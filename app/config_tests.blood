@@ -219,7 +219,7 @@ test "settings save writes tv beside the original keys and both programs read it
             audio: ["ac3", "opus"],
             subs: ["subrip", "ass", "ssa"],
         }
-        save_settings(path, cfg, tv.clone())
+        save_settings(path, cfg, tv)
         let text = std.sys.Fs.read_text(path)?
         assert text.contains("\"ffmpeg\": \"C:\\\\Temp\\\\ffmpeg.exe\"")
         assert text.contains("\"ffprobe\": \"D:\\\\Tools\\\\ffprobe.exe\"")
@@ -233,8 +233,8 @@ test "settings save writes tv beside the original keys and both programs read it
         let script = t.join("check_config.py")?
         std.sys.write_text(script, ORIGINAL_CONFIG_SCRIPT)?
         let marker = t.join("marker.txt")?
-        let args: [str] = [PYTHON_FOR_TESTS.clone(), script.clone(), "reference/mkvtoolkit.py".clone(),
-            path.clone(), "read_original".clone(), marker.clone()]
+        let args: [str] = [PYTHON_FOR_TESTS.clone(), script.clone(), "reference/mkvtoolkit.py",
+            path.clone(), "read_original", marker.clone()]
         let outcome = run_command_impl(args, Option<f64>.None, 0, { _ => () }, { _j, _p => () }, { => false }, { _l => Option<f64>.None })
         assert outcome is .Done
         let seen = std.sys.Fs.read_text(marker)?
@@ -245,8 +245,8 @@ test "settings save writes tv beside the original keys and both programs read it
         assert seen == want
 
         // A config written by the original has no tv key, so the starting formats apply.
-        let args2: [str] = [PYTHON_FOR_TESTS.clone(), script.clone(), "reference/mkvtoolkit.py".clone(),
-            path.clone(), "write_original".clone(), marker.clone()]
+        let args2: [str] = [PYTHON_FOR_TESTS.clone(), script.clone(), "reference/mkvtoolkit.py",
+            path.clone(), "write_original", marker.clone()]
         let outcome2 = run_command_impl(args2, Option<f64>.None, 0, { _ => () }, { _j, _p => () }, { => false }, { _l => Option<f64>.None })
         assert outcome2 is .Done
         assert cfg_tv_eq(load_tv(path), media.TvFormats {})

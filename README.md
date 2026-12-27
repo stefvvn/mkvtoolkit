@@ -7,6 +7,18 @@ a command line for audio conversion and cropping.
 With no arguments it opens a window where you choose files, set what to do, review
 the jobs and run them. With arguments it works in the terminal.
 
+The window has two pages. **Convert** starts both groups on **Make it play on my TV**:
+the audio and subtitles your TV cannot play become E-AC-3 and SRT, the rest stay as
+they are. You can also leave a group as it is, or choose one of the audio or subtitle
+actions the original had. **Extract** writes separate subtitle files, so the audio
+group is greyed out. **Crop** cuts a time range without re-encoding the video. The
+details card marks each track your TV does not play.
+
+**Browse Files**, dropping video files or folders, and **Add** gather any number of
+files. The first is probed, and at most 2000 files are added at a time. A list of one
+file looks as simple as before; adding files to a list that has already been run
+removes the completed ones.
+
 ## What it needs
 
 - **FFmpeg and FFprobe.** Audio conversion, cropping, subtitle work and probing use
@@ -104,5 +116,10 @@ Use `-h` or `--help` on the program or either command.
 ## Where the settings are
 
 `.mkvtoolkit_config.json` lives beside `mkvtoolkit.exe` and holds the FFmpeg and
-FFprobe paths. The window's Settings panel edits and saves that file. The command
-line reads the same file. The program never writes anywhere else.
+FFprobe paths and, under the key `tv`, the video, audio and subtitle formats your TV
+plays. The window's Settings panel edits and saves that file: tick what your TV can
+play (E-AC-3 is always on because that is what the app makes). Unknown or damaged
+`tv` values fall back on their own to the starting set (an LG C5 with the Plex
+client). A file written by the original is still read, and the original ignores the
+`tv` key. The command line reads the same file. The program never writes anywhere
+else.

@@ -23,6 +23,29 @@ test "config lives beside the program, from its own path" {
     }
 }
 
+test "a new window loads the TV formats from the config file" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("mkvtv")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join(".mkvtoolkit_config.json")?
+        let cfg = Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }
+        let tv = media.TvFormats { video: ["hevc"], audio: ["ac3"], subs: ["subrip"] }
+        save_settings(path, cfg.clone(), tv)
+        let a = new_app(cfg, path, false)
+        assert tv_on(a.s.options.tv.clone(), .Video, "hevc")
+        assert !tv_on(a.s.options.tv.clone(), .Video, "h264")
+        assert tv_on(a.s.options.tv.clone(), .Audio, "ac3")
+        assert tv_on(a.s.options.tv.clone(), .Subs, "subrip")
+        // The edges stay piece by piece when one list is damaged.
+        std.sys.write_text(path, r#"{"ffmpeg":"C:\\X\\ffmpeg.exe","tv":{"video":"bad","audio":["opus"]}}"#)?
+        let b = new_app(Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }, path, false)
+        assert tv_on(b.s.options.tv.clone(), .Video, "h264")
+        assert tv_on(b.s.options.tv.clone(), .Audio, "opus")
+        assert !tv_on(b.s.options.tv.clone(), .Audio, "aac")
+        assert tv_on(b.s.options.tv.clone(), .Subs, "subrip")
+    }
+}
+
 test "file and executable dialogs use the original titles and filters" {
     assert files_title() == "Select one or more video files"
     assert files_kinds() == [("MKV files", "*.mkv"), ("All video", "*.mkv;*.mp4;*.avi;*.ts")]

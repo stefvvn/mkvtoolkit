@@ -1103,6 +1103,26 @@ test "window margins hold at minimum size and panels fit" {
             let .Some(r) = scene.rect_of(id) else { assert false; return }
             assert r.x >= qr.x && r.x + r.w <= qr.x + qr.w + 0.5
         }
+        // Every TV check box fits inside the panel.
+        let tv = modal.child("settings_tv").child("frame").child("tv_groups")
+        let vcodes = tv_video_codes()
+        for i in 0..vcodes.len() {
+            let id = tv.child("tv_video").child("grid").child("row${i / 4u64}").child("tv-video-${vcodes[i]}")
+            let .Some(r) = scene.rect_of(id) else { assert false; return }
+            assert r.x >= qr.x && r.x + r.w <= qr.x + qr.w + 0.5 && r.y >= qr.y && r.y + r.h <= qr.y + qr.h + 0.5
+        }
+        let acodes = tv_audio_codes()
+        for i in 0..acodes.len() {
+            let id = tv.child("tv_audio").child("grid").child("row${i / 5u64}").child("tv-audio-${acodes[i]}")
+            let .Some(r) = scene.rect_of(id) else { assert false; return }
+            assert r.x >= qr.x && r.x + r.w <= qr.x + qr.w + 0.5 && r.y >= qr.y && r.y + r.h <= qr.y + qr.h + 0.5
+        }
+        let scodes = tv_sub_codes()
+        for i in 0..scodes.len() {
+            let id = tv.child("tv_subs").child("grid").child("row${i / 4u64}").child("tv-subs-${scodes[i]}")
+            let .Some(r) = scene.rect_of(id) else { assert false; return }
+            assert r.x >= qr.x && r.x + r.w <= qr.x + qr.w + 0.5 && r.y >= qr.y && r.y + r.h <= qr.y + qr.h + 0.5
+        }
         // Alert panel fits.
         let al = dt_state()
         al.modal = .Alert { title: "No ready files", text: "No files can run. Review the reasons in the file queue." }
@@ -1169,7 +1189,7 @@ test "convert page draws both groups, the extract note and the choose-something 
     dt_redraw(b, mut scene)
     assert rect_known(scene, idf("page").child("audio_group"))
     assert rect_known(scene, idf("page").child("sub_group"))
-    assert rect_known(scene, idf("page").child("audio_group").child("frame").child("extract_note"))
+    assert rect_known(scene, idf("page").child("audio_group").child("frame").child("extract_note_row").child("extract_note"))
     let .Some((ax, ay)) = dt_center(scene,
         idf("page").child("audio_group").child("frame").child("rows").child("both-audio-3")) else { assert false; return }
     dt_clear(mut b)
