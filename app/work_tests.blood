@@ -53,6 +53,8 @@ priv struct FakeState {
     problem: str,
     /// Burns that were handed on for their HDR10 data.
     kept: Vec<str> = [],
+    /// The argument lists of commands started, for checks of the chosen tracks and names.
+    commands: Vec<Vec<str>> = [],
 }
 
 priv struct CaseData {
@@ -417,7 +419,9 @@ priv fn fake_run(
     on_pct: (u64, f64) -> (),
     is_cancelled: () -> bool,
 ) -> Outcome {
-    let _ = args
+    let saved = Vec.new<str>()
+    for a in args { saved.push(a.clone()) }
+    h.with_mutex { mut s => s.commands.push(move saved) }
     let out = h.with_mutex { mut s =>
         let i = s.outcome_i
         s.outcome_i += 1
@@ -719,7 +723,8 @@ priv fn work_check_case(case: CaseData) -> () needs { std.test.Asserts } fails {
         { => fake_is_cancelled(phk) },
         prep_out,
         { _ffprobe, path, cancelled => fake_probe(php, path, cancelled) },
-        { path => fake_exists(phe, path) })
+        { path => fake_exists(phe, path) },
+        { _ => "" })
     let pevents = prep_out.with_mutex { mut v => std.mem.take(mut v) }
     if pevents.len() != 1 {
         std.test.assert_eq_str("transcript ${case.name} prepare event count", "${pevents.len()}", "1")
@@ -778,6 +783,11 @@ priv fn work_check_case(case: CaseData) -> () needs { std.test.Asserts } fails {
         { path => fake_exists(rhe, path) },
         { path => fake_size(rhs, path) },
         { path => fake_remove(rhm, path) },
+        { _ => "" },
+        { _ => Option<u64>.None },
+        { _p, _a, _c, _k => Option<f64>.None },
+        false,
+        { => 0.0 },
         { _path, _out, _video, _image => Option<str>.None })
     let events = out.with_mutex { mut v => std.mem.take(mut v) }
     let problem = st.with_mutex { s => s.problem.clone() }
@@ -824,6 +834,7 @@ priv struct RunResult {
     used: u64,
     problem: str,
     kept: Vec<str>,
+    commands: Vec<Vec<str>>,
 }
 
 priv fn work_ok() -> FakeOut {
@@ -883,6 +894,29 @@ priv fn work_drive_run(
     move sizes: Vec<(str, u64)>,
     move outcomes: Vec<FakeOut>,
 ) -> RunResult {
+    work_drive_run_full(
+        files, probes, jobs, options, existing, sizes, outcomes,
+        { _ => "" },
+        { _ => Option<u64>.None },
+        { _p, _a, _c, _k => Option<f64>.None },
+        false,
+        { => 0.0 })
+}
+
+priv fn work_drive_run_full(
+    move files: Vec<str>,
+    move probes: Vec<ProbeEntry>,
+    move jobs: Vec<media.Job>,
+    move options: media.Options,
+    move existing: Vec<str>,
+    move sizes: Vec<(str, u64)>,
+    move outcomes: Vec<FakeOut>,
+    folder_problem: str -> str,
+    free_space: str -> Option<u64>,
+    keyframe: (str, f64, Config, () -> bool) -> Option<f64>,
+    check_outputs: bool,
+    clock_ms: () -> f64,
+) -> RunResult {
     let st = std.sync.Shared.new_mutex(FakeState {
         files,
         probes,
@@ -922,13 +956,19 @@ priv fn work_drive_run(
         { path => fake_exists(he, path) },
         { path => fake_size(hs, path) },
         { path => fake_remove(hm, path) },
+        folder_problem,
+        free_space,
+        keyframe,
+        check_outputs,
+        clock_ms,
         { path, out, _video, image => fake_keep(hx, path, out, image) })
     let events = out.with_mutex { mut v => std.mem.take(mut v) }
     let removed = st.with_mutex { s => s.removed.clone() }
     let used = st.with_mutex { s => s.outcome_i }
     let problem = st.with_mutex { s => s.problem.clone() }
     let kept = st.with_mutex { s => s.kept.clone() }
-    RunResult { events, removed, used, problem, kept }
+    let commands = st.with_mutex { s => s.commands.clone() }
+    RunResult { events, removed, used, problem, kept, commands }
 }
 
 priv fn work_terminal(events: [Event]) -> str {
@@ -1176,8 +1216,19 @@ priv fn work_prepare_drive(
     files: Vec<str>,
     first_json: str,
     options: media.Options,
+    existing: Vec<str>,
+    probes: Vec<ProbeEntry>,
+) -> Vec<Event> fails { media.BadProbe } {
+    work_prepare_drive_full(files, first_json, options, existing.clone(), probes.clone(), { _ => "" })?
+}
+
+priv fn work_prepare_drive_full(
+    files: Vec<str>,
+    first_json: str,
+    options: media.Options,
     move existing: Vec<str>,
     move probes: Vec<ProbeEntry>,
+    folder_problem: str -> str,
 ) -> Vec<Event> fails { media.BadProbe } {
     let first = media.parse_probe(first_json)?
     let st = std.sync.Shared.new_mutex(FakeState {
@@ -1208,7 +1259,8 @@ priv fn work_prepare_drive(
         { => fake_is_cancelled(hk) },
         out,
         { _ffprobe, path, cancelled => fake_probe(hp, path, cancelled) },
-        { path => fake_exists(he, path) })
+        { path => fake_exists(he, path) },
+        folder_problem)
     out.with_mutex { mut v => std.mem.take(mut v) }
 }
 
@@ -1242,7 +1294,7 @@ test "kill ends asks added before it and not one added right after" {
         desk_add(d, .Run { jobs: jobs.clone(), options: opts.clone(), config: work_test_config() })
         let events = Vec.new<Event>()
         scope(max_concurrency = 2) {
-            let t = fork { work_impl(d) }
+            let t = fork { work_impl(d, { _ => Option<u64>.None }) }
             let terminals: u64 = 0
             for _ in 0..600u32 {
                 let got = desk_take(d)
@@ -1346,7 +1398,7 @@ test "real cancel and quit stop ffmpeg, remove partial output and return work" {
         desk_add(d, .Run { jobs, options: opts.clone(), config: work_test_config() })
         let events = Vec.new<Event>()
         scope(max_concurrency = 2) {
-            let worker = fork { work_impl(d) }
+            let worker = fork { work_impl(d, { _ => Option<u64>.None }) }
             let started = false
             for _ in 0..1200u32 {
                 let got = desk_take(d)
@@ -1389,7 +1441,7 @@ test "real cancel and quit stop ffmpeg, remove partial output and return work" {
         let jobs2 = work_one(media.Job { path: src.clone(), state: .Ready, tracks: "0:10:00  A:1 S:0", output: "long café.fixed.mkv" })
         desk_add(d2, .Run { jobs: jobs2, options: opts, config: work_test_config() })
         scope(max_concurrency = 2) {
-            let worker = fork { work_impl(d2) }
+            let worker = fork { work_impl(d2, { _ => Option<u64>.None }) }
             let started = false
             for _ in 0..1200u32 {
                 let got = desk_take(d2)
@@ -1477,7 +1529,7 @@ test "real Desk.kill cancels a running Probe and a running Prepare" {
             let p1 = pipe1.clone()
             let srv1 = fork { work_run_python_quiet(script.clone(), p1.clone(), ready1.clone(), conn1.clone(), stop1.clone()) }
             assert work_file_is(ready1, true, 600)
-            let worker = fork { work_impl(d) }
+            let worker = fork { work_impl(d, { _ => Option<u64>.None }) }
 
             desk_add(d, .Probe { path: pipe1, config: work_test_config() })
             assert work_file_is(conn1, true, 1200)
@@ -1691,7 +1743,8 @@ priv fn work_live_prepare_and_run(files: Vec<str>, options: media.Options) -> Li
         { => false },
         prep_out,
         { ffprobe, path, cancelled => live_probe(ffprobe, path, cancelled) },
-        { path => live_exists(path) })
+        { path => live_exists(path) },
+        { folder => live_folder_problem(folder) })
     let pevents = prep_out.with_mutex { mut v => std.mem.take(mut v) }
     let prepared = Vec.new<media.Job>()
     for e in pevents {
@@ -1715,6 +1768,11 @@ priv fn work_live_prepare_and_run(files: Vec<str>, options: media.Options) -> Li
         { path => live_exists(path) },
         { path => live_size(path) },
         { path => live_remove(path) },
+        { folder => live_folder_problem(folder) },
+        { folder => live_free_space(folder) },
+        { p, at, cfg2, killed => look_keyframe(p, at, cfg2, killed) },
+        true,
+        { => live_clock_ms() },
         { path, out, video, image => keep_mastering(cfg, .None, path, out, video, image) })
     let events = run_out.with_mutex { mut v => std.mem.take(mut v) }
     LiveResult { jobs: prepared, events }

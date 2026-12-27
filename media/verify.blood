@@ -1,0 +1,141 @@
+namespace media
+
+// F11: what an output of a job is expected to contain, and whether ffprobe's reading of the
+// finished file agrees. Pure: the probes are passed in.
+
+/// The planned shape of one output file. `duration` is the length it should have when the
+/// source has one; `longer_by` is the extra time a fast crop may include from the keyframe
+/// before the wanted start (F1).
+pub struct Expected {
+    pub video: u64,
+    pub audio: u64,
+    pub subtitle: u64,
+    pub duration: Option<f64> = .None,
+    pub longer_by: f64 = 0.0,
+}
+
+/// Whether the output agrees with `Expected`; `text` is the line shown after "✅ Checked:"
+/// when it does and the reason the job fails when it does not.
+pub struct Verdict {
+    pub ok: bool,
+    pub text: str,
+}
+
+priv fn verify_count(p: Probe, kind: str) -> u64 {
+    let n: u64 = 0
+    for s in p.streams {
+        if s.kind == kind { n += 1 }
+    }
+    n
+}
+
+/// Expected shape after the Audio tab: every video stream copied, the planned audio, and all
+/// subtitles when there are any.
+pub fn expected_audio(source: Probe, audio: [AudioPlan], subtitles: [Stream]) -> Expected {
+    Expected {
+        video: verify_count(source, "video"),
+        audio: audio.len(),
+        subtitle: subtitles.len(),
+        duration: seconds_of(source),
+        longer_by: 0.0,
+    }
+}
+
+/// Expected shape after the Subtitle tab, apart from Extract (one file per extracted track).
+pub fn expected_subtitles(source: Probe, plan: [SubPlan], action: SubAction) -> Expected {
+    let video = verify_count(source, "video")
+    let audio = verify_count(source, "audio")
+    let duration = seconds_of(source)
+    if action == .RemoveAll {
+        return Expected { video, audio, subtitle: 0, duration, longer_by: 0.0 }
+    }
+    if action == .Burn {
+        // The burn maps one video stream and drops every subtitle.
+        return Expected { video: 1, audio, subtitle: 0, duration, longer_by: 0.0 }
+    }
+    Expected { video, audio, subtitle: plan.len(), duration, longer_by: 0.0 }
+}
+
+/// Expected shape after the Combined tab.
+pub fn expected_combined(source: Probe, audio_plan: [AudioPlan], sub_action: SubAction, sub_plan: [SubPlan]) -> Expected {
+    let video = verify_count(source, "video")
+    let duration = seconds_of(source)
+    let audio = audio_plan.len()
+    if sub_action == .Burn {
+        return Expected { video: 1, audio, subtitle: 0, duration, longer_by: 0.0 }
+    }
+    let subtitle = if sub_action == .Copy {
+        verify_count(source, "subtitle")
+    } else if sub_action == .RemoveAll {
+        0
+    } else {
+        sub_plan.len()
+    }
+    Expected { video, audio, subtitle, duration, longer_by: 0.0 }
+}
+
+/// Expected shape of one extracted subtitle file: one subtitle track and no film. Its length
+/// is the subtitle's own, not the source's, so only the track count is checked.
+pub fn expected_extract() -> Expected {
+    Expected { video: 0, audio: 0, subtitle: 1, duration: .None, longer_by: 0.0 }
+}
+
+/// Expected shape of a crop: only the kept streams, and the segment's length (plus the keyframe
+/// lead of a fast cut when `longer_by` is set).
+pub fn expected_crop(source: Probe, kept: [u64], duration: Option<f64>, longer_by: f64) -> Expected {
+    let video: u64 = 0
+    let audio: u64 = 0
+    let subtitle: u64 = 0
+    for s in source.streams {
+        let picked = for k in kept {
+            if k == s.index { break true }
+        } else { false }
+        if !picked { continue }
+        if s.kind == "video" {
+            video += 1
+        } else if s.kind == "audio" {
+            audio += 1
+        } else if s.kind == "subtitle" {
+            subtitle += 1
+        }
+    }
+    Expected { video, audio, subtitle, duration, longer_by }
+}
+
+priv fn verify_track_failure(got: u64, want: u64, kind: str) -> Verdict {
+    Verdict { ok: false, text: "Output is incomplete: ${got} ${kind} instead of ${want}" }
+}
+
+/// Compares the output's probe with what was planned. Counts must be exact; a length must be
+/// within 2 s or 1 % of the expected one, the larger, and a fast crop may be longer by its
+/// keyframe lead. Without a planned length only the tracks are compared.
+pub fn verify(expect: Expected, output: Probe) -> Verdict {
+    let video = verify_count(output, "video")
+    if video != expect.video { return verify_track_failure(video, expect.video, "video") }
+    let audio = verify_count(output, "audio")
+    if audio != expect.audio { return verify_track_failure(audio, expect.audio, "audio") }
+    let subtitle = verify_count(output, "subtitle")
+    if subtitle != expect.subtitle { return verify_track_failure(subtitle, expect.subtitle, "subtitle") }
+
+    let out_duration = seconds_of(output)
+    if expect.duration is .Some(want) {
+        let .Some(got) = out_duration else {
+            return Verdict { ok: false, text: "Output is incomplete: no duration instead of ${format_seconds(want)}" }
+        }
+        let tolerance = std.f64.max(2.0, want * 0.01)
+        let longest = want + tolerance + (if expect.longer_by > 0.0 { expect.longer_by } else { 0.0 })
+        let shortest = want - tolerance
+        if got < shortest || got > longest {
+            return Verdict { ok: false, text: "Output is incomplete: ${format_seconds(got)} instead of ${format_seconds(want)}" }
+        }
+    }
+    let counts = "${video} video, ${audio} audio, ${subtitle} subtitle"
+    let text = match out_duration {
+        .Some(got) => "${format_seconds(got)}, ${counts}",
+        .None => match expect.duration {
+            .Some(want) => "${format_seconds(want)}, ${counts}",
+            .None => counts,
+        },
+    }
+    Verdict { ok: true, text }
+}

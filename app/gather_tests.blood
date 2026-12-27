@@ -1,0 +1,220 @@
+namespace app
+
+priv struct GatherTest {
+    files: Vec<str>,
+    why: str,
+}
+
+priv fn gather_test_result(paths: [str], mine: [str]) -> GatherTest needs { std.sys.Fs } {
+    let ev = gather(paths, mine)
+    match ev {
+        .Gathered { files, why } => GatherTest { files, why }
+        _ => GatherTest { files: Vec.new<str>(), why: "not Gathered" },
+    }
+}
+
+priv fn gather_test_mkfile(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.write(path, std.bytes.of_str(""))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn gather_test_mkdir(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.make_dir_all(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn gather_test_child(base: str, child: str) -> str {
+    if base.is_empty() { return child.clone() }
+    let last = base.byte(base.len() - 1)
+    if last == '\\' || last == '/' { "${base}${child}" } else { "${base}\\${child}" }
+}
+
+priv fn gather_test_symlink(target: str, link: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.symlink(target, link)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn gather_test_has(files: [str], want: str) -> bool {
+    for f in files {
+        if f == want { return true }
+    }
+    false
+}
+
+priv fn gather_test_show(files: [str]) -> str {
+    std.text.join(files, "\n")
+}
+
+test "gather walks subfolders in Explorer order and keeps only the video extensions" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("gatherwalk")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.join("Show")?
+        let ep2 = t.join("Show")?
+        let ep2 = gather_test_child(ep2, "Episode 2")
+        let ep10 = t.join("Show")?
+        let ep10 = gather_test_child(ep10, "Episode 10")
+        gather_test_mkdir(ep2)
+        gather_test_mkdir(ep10)
+        let a = gather_test_child(ep2, "Episode 2.mkv")
+        let b = gather_test_child(ep2, "cover.jpg")
+        let c = gather_test_child(ep10, "Episode 10.MKV")
+        let d = gather_test_child(ep10, "episode 10.ts")
+        let e = gather_test_child(root, "Trailer.MP4")
+        let f = gather_test_child(root, "notes.txt")
+        gather_test_mkfile(a)
+        gather_test_mkfile(b)
+        gather_test_mkfile(c)
+        gather_test_mkfile(d)
+        gather_test_mkfile(e)
+        gather_test_mkfile(f)
+        let r = gather_test_result([root], [])
+        assert r.why == ""
+        let want = Vec.new<str>()
+        want.push(a.clone())
+        want.push(c.clone())
+        want.push(d.clone())
+        want.push(e.clone())
+        assert r.files.len() == want.len()
+        for i in 0..want.len() {
+            std.test.assert_eq_str("gather order $i", r.files[i], want[i])
+        }
+        // Passing a file directly keeps it even when it is already in mine only if mine has it?
+        // No: mine always wins, and a double of the same path is dropped.
+        let again = gather_test_result([a.clone(), a.clone()], [])
+        assert again.files.len() == 1
+    }
+}
+
+test "gather leaves out own outputs of a folder source, but a directly named file is taken" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("gatherout")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let folder = t.path().clone()
+        let src = t.join("Film.mkv")?
+        let fixed = t.join("Film.fixed.mkv")?
+        let fixed2 = t.join("Film.fixed (2).mkv")?
+        let av = t.join("Film.av.mkv")?
+        let tv = t.join("Film.tv.mkv")?
+        let subsfix = t.join("Film.subsfix.mkv")?
+        let nosubs = t.join("Film.nosubs.mkv")?
+        let burned = t.join("Film.burned.mkv")?
+        let avburned = t.join("Film.av.burned.mkv")?
+        let crop = t.join("Film.crop_0_10.mkv")?
+        let crop2 = t.join("Film.crop_0_10 (3).mkv")?
+        let lonely = t.join("Other.fixed.mkv")?
+        gather_test_mkfile(src)
+        gather_test_mkfile(fixed)
+        gather_test_mkfile(fixed2)
+        gather_test_mkfile(av)
+        gather_test_mkfile(tv)
+        gather_test_mkfile(subsfix)
+        gather_test_mkfile(nosubs)
+        gather_test_mkfile(burned)
+        gather_test_mkfile(avburned)
+        gather_test_mkfile(crop)
+        gather_test_mkfile(crop2)
+        gather_test_mkfile(lonely)
+
+        let r = gather_test_result([folder.clone()], [])
+        assert r.files.len() == 2
+        assert gather_test_has(r.files, src)
+        assert gather_test_has(r.files, lonely)
+
+        // Named directly, an output is always taken.
+        let direct = gather_test_result([folder.clone(), fixed.clone()], [])
+        assert direct.files.len() == 3
+        assert gather_test_has(direct.files, fixed)
+
+        // Mine removes a path regardless of case or slashes.
+        let mine_path = std.text.lower(src)
+        let m = gather_test_result([folder.clone()], [mine_path])
+        assert m.files.len() == 1
+        assert gather_test_has(m.files, lonely)
+    }
+}
+
+test "gather says why nothing was usable, and handles a missing or deep folder" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("gatherwhy")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let txt = t.join("readme.txt")?
+        gather_test_mkfile(txt)
+        let one = gather_test_result([txt.clone()], [])
+        assert one.files.len() == 0
+        assert one.why == "Dropped file is not a supported video format."
+
+        let missing = t.join("not there")?
+        let miss = gather_test_result([missing], [])
+        assert miss.files.len() == 0
+        assert miss.why == "Dropped file is not a supported video format."
+
+        let two = t.join("other.txt")?
+        gather_test_mkfile(two)
+        let many = gather_test_result([txt.clone(), two.clone()], [])
+        assert many.files.len() == 0
+        assert many.why == "No supported video files were found."
+
+        let empty = t.join("Empty")?
+        gather_test_mkdir(empty)
+        let nothing = gather_test_result([empty], [])
+        assert nothing.files.len() == 0
+        assert nothing.why == "No supported video files were found in the folder."
+
+        // A file passed where a folder is expected is not readable as a folder and does not crash.
+        let as_folder = gather_test_result([txt], [])
+        assert as_folder.files.len() == 0
+
+        // Deep folders do not recurse on the stack.
+        let deep = t.join("deep")?
+        let at = deep.clone()
+        let i: u64 = 0
+        while i < 80 {
+            at = gather_test_child(at, "d")
+            i += 1
+        }
+        gather_test_mkdir(at)
+        let bottom = gather_test_child(at, "Bottom.mkv")
+        gather_test_mkfile(bottom)
+        let got = gather_test_result([deep], [])
+        assert got.files.len() == 1
+        assert got.files[0] == bottom
+    }
+}
+
+test "gather handles a link loop and caps at 2000 files in memory" {
+    provide { std.sys.MemFs } {
+        gather_test_mkdir("/v")
+        gather_test_mkfile("/v/one.mkv")
+        gather_test_mkfile("/v/two.MP4")
+        gather_test_symlink("/v", "/v/loop")
+        let r = gather_test_result(["/v"], [])
+        assert r.why == ""
+        assert r.files.len() == 2
+        assert gather_test_has(r.files, "/v/one.mkv")
+        assert gather_test_has(r.files, "/v/two.MP4")
+
+        gather_test_mkdir("/many")
+        let i: u64 = 0
+        while i < 2003 {
+            let name = "/many/f${i}.mkv"
+            gather_test_mkfile(name)
+            i += 1
+        }
+        let m = gather_test_result(["/many"], [])
+        assert m.files.len() == 2000
+        assert m.why.contains("2000")
+    }
+}

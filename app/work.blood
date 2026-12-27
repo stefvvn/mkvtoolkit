@@ -127,9 +127,9 @@ priv fn desk_is_quit(d: Desk) -> bool {
 }
 
 /// The worker task. Runs until `Ask.Quit`, `Desk.quit` or `Desk.add(.Quit)`.
-pub fn work(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs } { work_impl(d) }
+pub fn work(d: Desk) needs { win.Api, win.Call, std.sys.Process, std.sys.Fs, std.Unsafe } { work_impl(d, { folder => live_free_space(folder) }) }
 
-priv fn work_impl(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs } {
+priv fn work_impl(d: Desk, free_space: str -> Option<u64>) needs { win.Api, std.sys.Process, std.sys.Fs } {
     let pending = Vec<Queued>.new()
     loop {
         if pending.len() == 0 {
@@ -181,7 +181,8 @@ priv fn work_impl(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs } {
                 { => desk_killed(d.state, id) },
                 d.outbox,
                 { ffprobe, p, cancelled => live_probe(ffprobe, p, cancelled) },
-                { path => live_exists(path) }),
+                { path => live_exists(path) },
+                { folder => live_folder_problem(folder) }),
             .Run { jobs, options, config } => perform_run(
                 jobs,
                 options,
@@ -194,6 +195,11 @@ priv fn work_impl(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs } {
                 { path => live_exists(path) },
                 { path => live_size(path) },
                 { path => live_remove(path) },
+                { folder => live_folder_problem(folder) },
+                { folder => free_space(folder) },
+                { p, at, cfg, killed => look_keyframe(p, at, cfg, killed) },
+                true,
+                { => live_clock_ms() },
                 { path, out, video, image => keep_mastering(config, d.program_files, path, out, video, image) }),
             .Gather { paths, mine } => send(d.outbox, gather(paths, mine)),
             .Keyframe { path, at, config } => send(d.outbox, .KeyframeIs {
@@ -261,6 +267,53 @@ priv fn live_remove(path: str) needs { std.sys.Fs } {
     } catch {
         std.sys.IoError { .. } => false
     }
+}
+
+priv fn live_join(folder: str, child: str) -> str {
+    if folder.is_empty() { return child.clone() }
+    let last = folder.byte(folder.len() - 1)
+    if last == '\\' || last == '/' { "${folder}${child}" } else { "${folder}\\${child}" }
+}
+
+/// Empty when `folder` exists and a file can be created in it; otherwise the reason a job is skipped.
+priv fn live_folder_problem(folder: str) -> str needs { std.sys.Fs } {
+    if folder.is_empty() { return "" }
+    let stat = try { std.sys.Fs.stat(folder)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { return "Output folder does not exist" }
+            return "Output folder is not writable"
+        }
+    }
+    if stat.kind != .Dir { return "Output folder does not exist" }
+    let now = std.perf.now_ns()
+    let thread = std.perf.thread_id()
+    let probe = live_join(folder, ".mkvtoolkit-write-${now}-${thread}.tmp")
+    let fd = try { std.sys.Fs.open(probe, .CreateNew)? } catch {
+        std.sys.IoError { .. } => { return "Output folder is not writable" }
+    }
+    let closed = try {
+        std.sys.Fs.close(fd)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    let removed = try {
+        std.sys.Fs.remove(probe)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    let _ = removed
+    if closed { "" } else { "Output folder is not writable" }
+}
+
+/// Free bytes on the drive that holds `folder`; unknown is None, which counts as enough.
+// The Win32 call in win.Disk is the real implementation; it is wired in work once the
+// window root provides its service (see the task report).
+priv fn live_free_space(_folder: str) -> Option<u64> { Option<u64>.None }
+
+priv fn live_clock_ms() -> f64 {
+    (std.perf.now_ns() / 1_000_000).to_f64()
 }
 
 // ---- Shared helpers for the core ----
@@ -370,6 +423,189 @@ priv fn log_size(
     }
 }
 
+// ---- F4: output names, folders and numbered names ----
+
+priv fn work_folder_prefix(path: str) -> str {
+    let i = path.len()
+    while i > 0 {
+        let b = path.byte(i - 1)
+        if b == '\\' || b == '/' {
+            let head: view str = path[0..i]
+            return head.to_owned()
+        }
+        i -= 1
+    }
+    ""
+}
+
+priv fn work_join_folder(folder: str, child: str) -> str {
+    if folder.is_empty() { return child.clone() }
+    let last = folder.byte(folder.len() - 1)
+    if last == '\\' || last == '/' { "${folder}${child}" } else { "${folder}\\${child}" }
+}
+
+priv fn work_place_in_folder(path: str, folder: str) -> str {
+    if folder.is_empty() { return path.clone() }
+    work_join_folder(folder, media.file_name(path))
+}
+
+/// The app's first output names with the chosen folder in front. `Job.outs` from Prepare
+/// already holds these; a run gets the same answer from pure `media.outputs`.
+priv fn work_base_outputs(path: str, options: media.Options, probe: media.Probe) -> Vec<str> {
+    let subs = media.of_kind(probe, "subtitle")
+    let raw = media.outputs(path, options, subs)
+    let out = Vec.new<str>()
+    for i in 0..raw.len() {
+        out.push(work_place_in_folder(raw[i], options.folder))
+    }
+    out
+}
+
+fn work_numbered_name(path: str, n: u64) -> str {
+    let folder = work_folder_prefix(path)
+    let name = media.file_name(path)
+    let len = name.len()
+    let dot = len
+    while dot > 0 {
+        if name.byte(dot - 1) == '.' { break }
+        dot -= 1
+    }
+    let lead: u64 = 0
+    while lead < len && name.byte(lead) == '.' { lead += 1 }
+    if dot > lead {
+        let stem: view str = name[0..dot - 1]
+        let ext: view str = name[dot - 1..len]
+        "${folder}${stem} (${n})${ext}"
+    } else {
+        "${folder}${name} (${n})"
+    }
+}
+
+/// Removes a trailing " (2)" numbering before the extension, when there is one.
+priv fn work_strip_number_path(path: str) -> str {
+    let folder = work_folder_prefix(path)
+    let name = media.file_name(path)
+    let len = name.len()
+    let dot = len
+    while dot > 0 {
+        if name.byte(dot - 1) == '.' { break }
+        dot -= 1
+    }
+    let lead: u64 = 0
+    while lead < len && name.byte(lead) == '.' { lead += 1 }
+    if dot <= lead { return path.clone() }
+    let ext_at = dot - 1
+    let stem_len = ext_at
+    if stem_len < 4 || name.byte(stem_len - 1) != ')' { return path.clone() }
+    let close = stem_len - 1
+    let i = close
+    while i > 0 && name.byte(i - 1) >= '0' && name.byte(i - 1) <= '9' { i -= 1 }
+    if i == close || i < 2 { return path.clone() }
+    if name.byte(i - 1) != '(' { return path.clone() }
+    if name.byte(i - 2) != ' ' { return path.clone() }
+    let keep = i - 2
+    let stem: view str = name[0..keep]
+    let ext: view str = name[ext_at..len]
+    "${folder}${stem}${ext}"
+}
+
+priv fn work_strip_all(names: [str]) -> Vec<str> {
+    let out = Vec.new<str>()
+    for i in 0..names.len() { out.push(work_strip_number_path(names[i])) }
+    out
+}
+
+priv fn work_path_in(names: [str], path: str) -> bool {
+    for i in 0..names.len() {
+        if names[i] == path { return true }
+    }
+    false
+}
+
+/// First free names, numbering all outputs of a job with the same number when `numbered`.
+/// To be replaced by `media.free_outputs` when T14's output naming is merged.
+fn free_outputs(names: [str], numbered: bool, exists: str -> bool) -> Vec<str> {
+    let base = Vec.new<str>()
+    for i in 0..names.len() { base.push(names[i].clone()) }
+    if !numbered { return base }
+    let used = false
+    for i in 0..base.len() {
+        if exists(base[i]) { used = true; break }
+    }
+    if !used { return base }
+    let n: u64 = 2
+    while n < 100_000 {
+        let trial = Vec.new<str>()
+        for i in 0..base.len() { trial.push(work_numbered_name(base[i], n)) }
+        let free = true
+        for i in 0..trial.len() {
+            if exists(trial[i]) { free = false; break }
+        }
+        if free { return trial }
+        n += 1
+    }
+    base
+}
+
+priv fn work_names_joined(outs: [str]) -> str {
+    let joined = ""
+    for i in 0..outs.len() {
+        if i > 0 { joined.push(", ") }
+        joined.push(media.file_name(outs[i]))
+    }
+    joined
+}
+
+priv fn work_source_bytes(info: media.Probe) -> Option<u64> {
+    let .Some(text) = info.size else { return .None }
+    let t = text.trim()
+    if t.is_empty() { return .None }
+    let f = try { std.num.parse_f64(t)? } catch {
+        std.Malformed { .. } => { return .None }
+    }
+    if !std.f64.is_finite(f) || f < 0.0 || f >= u64.MAX.to_f64() { return .None }
+    .Some(f.to_u64())
+}
+
+/// Bytes the job needs on the output drive: the source's size, or for Crop its share of the
+/// source's length. Unknown is None and counts as enough.
+priv fn work_needed_bytes(info: media.Probe, crop_seconds: Option<f64>) -> Option<u64> {
+    let .Some(bytes) = work_source_bytes(info) else { return .None }
+    let .Some(seconds) = crop_seconds else { return .Some(bytes) }
+    let .Some(total) = media.seconds_of(info) else { return .None }
+    if total <= 0.0 || seconds <= 0.0 { return .Some(0) }
+    let ratio = if seconds >= total { 1.0 } else { seconds / total }
+    let need = std.f64.round(bytes.to_f64() * ratio)
+    if need <= 0.0 { return .Some(0) }
+    if need >= u64.MAX.to_f64() { return .Some(u64.MAX) }
+    .Some(need.to_u64())
+}
+
+/// Whether a start has to be skipped before ffmpeg is run: folder, existing output, free space.
+priv fn work_start_reason(
+    out: str,
+    numbered: bool,
+    dry: bool,
+    folder_problem: str -> str,
+    exists: str -> bool,
+    needed: Option<u64>,
+    free_space: str -> Option<u64>,
+) -> str {
+    if out.is_empty() { return "" }
+    let folder = work_folder_prefix(out)
+    let fp = folder_problem(folder)
+    if !fp.is_empty() { return fp }
+    if !dry && exists(out) { return "Output already exists" }
+    if !dry && needed is .Some(need) {
+        if free_space(folder) is .Some(free) && free < need {
+            let want_text = media.human_size(.Some("${need}"))
+            let free_text = media.human_size(.Some("${free}"))
+            return "Not enough free space: ${want_text} needed, ${free_text} free"
+        }
+    }
+    ""
+}
+
 priv fn make_run_ctx(jobs: Vec<media.Job>, options: media.Options, config: Config) -> RunCtx {
     let kept = Vec.new<media.Job>()
     for j in jobs {
@@ -410,6 +646,61 @@ priv fn perform_probe(
     }
 }
 
+priv fn work_prepare_one(
+    path: str,
+    p: media.Probe,
+    first: media.Probe,
+    options: media.Options,
+    exists: str -> bool,
+    folder_problem: str -> str,
+    mut claimed: Vec<str>,
+) -> media.Job {
+    // The check inside check_job looks beside the source in media/outputs before T14; when a
+    // folder or numbering is chosen the worker applies the real output check below.
+    let job = if options.folder.is_empty() && !options.numbered {
+        media.check_job(path, p, first, options, exists)
+    } else {
+        media.check_job(path, p, first, options, { _ => false })
+    }
+    let base = work_base_outputs(path, options, p)
+    let final = if options.numbered {
+        free_outputs(base.view_of(), true, { q => exists(q) || work_path_in(claimed.view_of(), q) })
+    } else {
+        base.clone()
+    }
+    job.outs = final.clone()
+    job.output = work_names_joined(final.view_of())
+    if job.reason.is_empty() && final.len() > 0 {
+        let folder = work_folder_prefix(final[0])
+        let fp = folder_problem(folder)
+        if !fp.is_empty() {
+            job.reason = fp
+        } else if !options.dry && !options.numbered {
+            let hit = false
+            let i: u64 = 0
+            while i < final.len() {
+                if exists(final[i]) || work_path_in(claimed.view_of(), final[i]) {
+                    hit = true
+                    break
+                }
+                i += 1
+            }
+            if hit { job.reason = "Output already exists" }
+        }
+    }
+    if !job.reason.is_empty() {
+        job.state = .Skipped
+    } else {
+        job.state = .Ready
+        let i: u64 = 0
+        while i < final.len() {
+            claimed.push(final[i].clone())
+            i += 1
+        }
+    }
+    job
+}
+
 priv fn perform_prepare(
     files: Vec<str>,
     first: media.Probe,
@@ -419,15 +710,17 @@ priv fn perform_prepare(
     outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
     probe: (str, str, () -> bool) -> ProbeResult,
     exists: str -> bool,
+    folder_problem: str -> str,
 ) {
     let jobs = Vec.new<media.Job>()
+    let claimed = Vec.new<str>()
     if killed_now(is_killed) {
         send(outbox, .Cancelled)
         return
     }
     if options.tab == .Crop {
         if files.len() > 0 {
-            jobs.push(media.check_job(files[0], first, first, options, exists))
+            jobs.push(work_prepare_one(files[0], first, first, options, exists, folder_problem, mut claimed))
             let k: u64 = 1
             while k < files.len() {
                 jobs.push(media.Job {
@@ -457,7 +750,7 @@ priv fn perform_prepare(
         }
         let path = files[k].clone()
         if k == 0 {
-            jobs.push(media.check_job(path, first, first, options, exists))
+            jobs.push(work_prepare_one(path, first, first, options, exists, folder_problem, mut claimed))
         } else {
             let got = probe_path(ffprobe, path.clone(), { => killed_now(is_killed) }, probe)
             if killed_now(is_killed) {
@@ -469,7 +762,7 @@ priv fn perform_prepare(
                     send(outbox, .Cancelled)
                     return
                 }
-                .Ok { probe: p } => jobs.push(media.check_job(path, p, first, options, exists)),
+                .Ok { probe: p } => jobs.push(work_prepare_one(path, p, first, options, exists, folder_problem, mut claimed)),
                 .Exited { why } => jobs.push(media.failed_probe(path, why)),
                 .Failed { why } => jobs.push(media.failed_probe(path, why)),
             }
@@ -569,6 +862,22 @@ priv fn RunCtx.finish(
     send(outbox, .Finished { why: stop_why.clone() })
 }
 
+priv fn emit_line_paced(
+    h_line: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+    h_pace: std.sync.Shared<std.sync.Mutex<media.Pace>>,
+    h_out: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+    job: u64,
+    total: Option<f64>,
+    line: str,
+    now_ms: f64,
+) {
+    emit_line(h_line, line.clone())
+    let reading = h_pace.with_mutex { mut p => media.Pace.feed(mut p, line, total, now_ms) }
+    if reading is .Some(r) {
+        h_out.with_mutex { mut events => events.push(Event.Pace { job, left: r.left, speed: r.speed }) }
+    }
+}
+
 priv fn execute_command(
     args: Vec<str>,
     total: Option<f64>,
@@ -579,6 +888,7 @@ priv fn execute_command(
     is_killed: () -> bool,
     announced: std.sync.Atomic<bool>,
     run: ([str], Option<f64>, u64, str -> (), (u64, f64) -> (), () -> bool) -> Outcome,
+    clock_ms: () -> f64,
 ) -> Outcome {
     let view = args.view_of()
     send(outbox, .Command { text: media.as_copied(view) })
@@ -593,10 +903,19 @@ priv fn execute_command(
     let h_cancel = outbox.share()
     defer h_cancel.release_mutex()
     if progress {
+        send(outbox, .Pace { job, left: Option<f64>.None, speed: Option<f64>.None })
+        let pace = std.sync.Shared.new_mutex(media.Pace.new(clock_ms()))
+        defer pace.release_mutex()
+        let h_pace_line = outbox.share()
+        defer h_pace_line.release_mutex()
+        let h_pace_out = outbox.share()
+        defer h_pace_out.release_mutex()
         let h_pct = outbox.share()
         defer h_pct.release_mutex()
+        let pace_state = pace.share()
+        defer pace_state.release_mutex()
         run(view, total, job,
-            { line => emit_line(h_line, line) },
+            { line => emit_line_paced(h_pace_line, pace_state, h_pace_out, job, total, line, clock_ms()) },
             { j, p => emit_pct(h_pct, j, p) },
             { => cancel_seen(is_killed, announced, h_cancel) })
     } else {
@@ -621,8 +940,9 @@ priv fn RunCtx.write(
     outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
     run: ([str], Option<f64>, u64, str -> (), (u64, f64) -> (), () -> bool) -> Outcome,
     remove: str -> (),
+    clock_ms: () -> f64,
 ) -> Option<Step> {
-    let outcome = execute_command(args, total, c.dry, progress, idx, outbox, is_killed, announced, run)
+    let outcome = execute_command(args, total, c.dry, progress, idx, outbox, is_killed, announced, run, clock_ms)
     // A command that never started wrote nothing.
     let wrote = !c.dry && !(outcome is .NotStarted { .. })
     if cancel_seen(is_killed, announced, outbox) || outcome is .Cancelled {
@@ -646,6 +966,67 @@ priv fn RunCtx.write(
     }
 }
 
+priv fn work_check_output(
+    ffprobe: str,
+    out: str,
+    expected: media.Expected,
+    probe: (str, str, () -> bool) -> ProbeResult,
+) -> media.Verdict {
+    let got = probe_path(ffprobe, out.clone(), { => false }, probe)
+    match got {
+        .Ok { probe: p } => media.verify(expected, p),
+        _ => media.Verdict { ok: false, text: "Output is incomplete: could not read the output" },
+    }
+}
+
+priv fn RunCtx.checked(
+    mut c: RunCtx,
+    idx: u64,
+    ffprobe: str,
+    out: str,
+    expected: media.Expected,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+    probe: (str, str, () -> bool) -> ProbeResult,
+) -> Option<Step> {
+    let v = work_check_output(ffprobe, out, expected, probe)
+    if !v.ok {
+        let i = idx + 1
+        send(outbox, .Log { text: "[${i}/${c.total_files}] ❌ ${v.text}\n" })
+        c.mark(idx, .Failed, v.text, outbox)
+        return .Some(.Next)
+    }
+    send(outbox, .Log { text: "✅ Checked: ${v.text}\n" })
+    .None
+}
+
+priv fn work_job_outs(job: media.Job, path: str, options: media.Options, info: media.Probe) -> Vec<str> {
+    if !job.outs.is_empty() { return job.outs.clone() }
+    work_base_outputs(path, options, info)
+}
+
+priv fn RunCtx.start_single(
+    mut c: RunCtx,
+    idx: u64,
+    base: Vec<str>,
+    needed: Option<u64>,
+    exists: str -> bool,
+    folder_problem: str -> str,
+    free_space: str -> Option<u64>,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+) -> Option<str> {
+    let numbered = c.options.numbered
+    let stripped = if numbered { work_strip_all(base.view_of()) } else { base.clone() }
+    let picked = free_outputs(stripped.view_of(), numbered, exists)
+    if picked.len() == 0 { return Option<str>.None }
+    let out = picked[0].clone()
+    let reason = work_start_reason(out, numbered, c.dry, folder_problem, exists, needed, free_space)
+    if !reason.is_empty() {
+        c.mark(idx, .Skipped, reason, outbox)
+        return Option<str>.None
+    }
+    .Some(out)
+}
+
 priv fn perform_run(
     jobs: Vec<media.Job>,
     options: media.Options,
@@ -657,12 +1038,17 @@ priv fn perform_run(
     exists: str -> bool,
     size: str -> Option<u64>,
     remove: str -> (),
+    folder_problem: str -> str,
+    free_space: str -> Option<u64>,
+    keyframe: (str, f64, Config, () -> bool) -> Option<f64>,
+    check_outputs: bool,
+    clock_ms: () -> f64,
     keep: (str, str, media.Stream, bool) -> Option<str>,
 ) {
     let c = make_run_ctx(jobs, options, config)
     let announced = std.sync.Atomic.new(false)
     if c.options.tab == .Crop {
-        run_crop(mut c, announced, is_killed, outbox, run, exists, remove)
+        run_crop(mut c, announced, is_killed, outbox, probe, run, exists, remove, folder_problem, free_space, keyframe, check_outputs, clock_ms)
         return
     }
     let idx: u64 = 0
@@ -676,7 +1062,7 @@ priv fn perform_run(
             continue
         }
         c.mark(idx, .Running, "", outbox)
-        let step = run_one(mut c, idx, is_killed, announced, outbox, probe, run, exists, size, remove, keep)
+        let step = run_one(mut c, idx, is_killed, announced, outbox, probe, run, exists, size, remove, folder_problem, free_space, check_outputs, clock_ms, keep)
         match step {
             .Next => idx += 1,
             .Cancel => {
@@ -707,6 +1093,10 @@ priv fn run_one(
     exists: str -> bool,
     size: str -> Option<u64>,
     remove: str -> (),
+    folder_problem: str -> str,
+    free_space: str -> Option<u64>,
+    check_outputs: bool,
+    clock_ms: () -> f64,
     keep: (str, str, media.Stream, bool) -> Option<str>,
 ) -> Step {
     let i = idx + 1
@@ -744,7 +1134,10 @@ priv fn run_one(
 
     if tab == .Audio {
         let action = opt.audio.action
-        let track = opt.audio.track
+        let track = match c.jobs[idx].audio_track {
+            .Some(v) => Option<u64>.Some(v),
+            .None => opt.audio.track,
+        }
         if action == .KeepOne || action == .ConvertOne {
             let ok = match track {
                 .Some(t) => t < audio.len(),
@@ -765,15 +1158,19 @@ priv fn run_one(
             c.mark(idx, .Skipped, "No audio tracks in output", outbox)
             return .Next
         }
-        let out = media.beside(path, ".fixed.mkv")
-        if !dry && exists(out.clone()) {
-            c.mark(idx, .Skipped, "Output already exists", outbox)
-            return .Next
+        let base = work_job_outs(c.jobs[idx], path, opt, info)
+        let need = work_needed_bytes(info, Option<f64>.None)
+        let out = match c.start_single(idx, base, need, exists, folder_problem, free_space, outbox) {
+            .Some(v) => v,
+            .None => return .Next,
         }
         send(outbox, .Status { text: "Processing file ${i} of ${n}: ${name}" })
         send(outbox, .Log { text: "\n=== [${i}/${n}] Processing: ${name} ===\n" })
-        let cmd = media.audio_command(ffmpeg, path, out, plan.view_of(), subs.len() > 0)
-        if c.write(cmd, total, true, idx, out, is_killed, announced, outbox, run, remove) is .Some(step) { return step }
+        let cmd = media.audio_command(ffmpeg, path, out.clone(), plan.view_of(), subs.len() > 0)
+        if c.write(cmd, total, true, idx, out.clone(), is_killed, announced, outbox, run, remove, clock_ms) is .Some(step) { return step }
+        if !dry && check_outputs {
+            if c.checked(idx, ffprobe.clone(), out.clone(), media.expected_audio(info, plan.view_of(), subs.view_of()), outbox, probe) is .Some(step) { return step }
+        }
         if !dry { log_size(path, out, outbox, size) }
         let suffix = if dry { " (dry run)" } else { "" }
         send(outbox, .Log { text: "[${i}/${n}] Audio processing complete!${suffix}\n" })
@@ -792,17 +1189,34 @@ priv fn run_one(
         send(outbox, .Log { text: "\n=== [${i}/${n}] Processing: ${name} ===\n" })
         if action == .Extract {
             let commands = media.extract_commands(ffmpeg, path, subs)
+            let base = work_job_outs(c.jobs[idx], path, opt, info)
+            let stripped = if opt.numbered { work_strip_all(base.view_of()) } else { base.clone() }
+            let final_outs = free_outputs(stripped.view_of(), opt.numbered, exists)
+            if final_outs.len() > 0 {
+                let folder = work_folder_prefix(final_outs[0])
+                let fp = folder_problem(folder)
+                if !fp.is_empty() {
+                    c.mark(idx, .Skipped, fp, outbox)
+                    return .Next
+                }
+            }
             let k: u64 = 0
             while k < commands.len() {
                 let ex_args = commands[k].args.clone()
-                let ex_out = commands[k].out.clone()
+                let ex_out = if k < final_outs.len() { final_outs[k].clone() } else { work_place_in_folder(commands[k].out, opt.folder) }
+                if ex_args.len() > 0 {
+                    ex_args[ex_args.len() - 1] = ex_out.clone()
+                }
                 send(outbox, .Log { text: "  Extracting track ${k} → ${media.file_name(ex_out)}\n" })
                 let existed_before = !dry && exists(ex_out.clone())
                 if existed_before {
                     c.mark(idx, .Skipped, "Output already exists", outbox)
                     return .Next
                 }
-                if c.write(ex_args, Option<f64>.None, false, idx, ex_out, is_killed, announced, outbox, run, remove) is .Some(step) { return step }
+                if c.write(ex_args, Option<f64>.None, false, idx, ex_out.clone(), is_killed, announced, outbox, run, remove, clock_ms) is .Some(step) { return step }
+                if !dry && check_outputs {
+                    if c.checked(idx, ffprobe.clone(), ex_out.clone(), media.expected_extract(), outbox, probe) is .Some(step) { return step }
+                }
                 if !dry { log_size(path, ex_out, outbox, size) }
                 k += 1
             }
@@ -812,13 +1226,18 @@ priv fn run_one(
             c.mark(idx, st, "", outbox)
             .Next
         } else if action == .RemoveAll {
-            let out = media.beside(path, ".nosubs.mkv")
-            if !dry && exists(out.clone()) {
-                c.mark(idx, .Skipped, "Output already exists", outbox)
-                return .Next
+            let base = work_job_outs(c.jobs[idx], path, opt, info)
+            let need = work_needed_bytes(info, Option<f64>.None)
+            let out = match c.start_single(idx, base, need, exists, folder_problem, free_space, outbox) {
+                .Some(v) => v,
+                .None => return .Next,
             }
-            let cmd = media.no_subs_command(ffmpeg, path, out)
-            if c.write(cmd, total, true, idx, out, is_killed, announced, outbox, run, remove) is .Some(step) { return step }
+            let cmd = media.no_subs_command(ffmpeg, path, out.clone())
+            if c.write(cmd, total, true, idx, out.clone(), is_killed, announced, outbox, run, remove, clock_ms) is .Some(step) { return step }
+            if !dry && check_outputs {
+                let none = Vec.new<media.SubPlan>()
+                if c.checked(idx, ffprobe.clone(), out.clone(), media.expected_subtitles(info, none.view_of(), .RemoveAll), outbox, probe) is .Some(step) { return step }
+            }
             if !dry { log_size(path, out, outbox, size) }
             let suffix = if dry { " (dry run)" } else { "" }
             send(outbox, .Log { text: "[${i}/${n}] Done!${suffix}\n" })
@@ -827,7 +1246,11 @@ priv fn run_one(
             c.mark(idx, st, "", outbox)
             .Next
         } else if action == .Burn {
-            let selected = match opt.sub.burn {
+            let chosen_burn = match c.jobs[idx].sub_track {
+                .Some(v) => Option<u64>.Some(v),
+                .None => opt.sub.burn,
+            }
+            let selected = match chosen_burn {
                 .Some(v) if v < subs.len() => v,
                 _ => return .Stop { why: "Please select a subtitle track to burn." },
             }
@@ -837,14 +1260,19 @@ priv fn run_one(
             if media.has_dovi(vs) {
                 send(outbox, .Log { text: "[${i}/${n}] ⚠ Dolby Vision RPU detected — it will NOT be preserved during re-encode.\n" })
             }
-            let out = media.beside(path, ".burned.mkv")
-            if !dry && exists(out.clone()) {
-                c.mark(idx, .Skipped, "Output already exists", outbox)
-                return .Next
+            let base = work_job_outs(c.jobs[idx], path, opt, info)
+            let need = work_needed_bytes(info, Option<f64>.None)
+            let out = match c.start_single(idx, base, need, exists, folder_problem, free_space, outbox) {
+                .Some(v) => v,
+                .None => return .Next,
             }
-            let cmd = media.burn_command(ffmpeg, path, out, selected, subs[selected], vs, cq)
-            if c.write(cmd, total, true, idx, out, is_killed, announced, outbox, run, remove) is .Some(step) { return step }
-            if !dry && keep(path, out, vs, media.is_image_sub(subs[selected])) is .Some(lost) { send(outbox, .Log { text: lost }) }
+            let cmd = media.burn_command(ffmpeg, path, out.clone(), selected, subs[selected], vs, cq)
+            if c.write(cmd, total, true, idx, out.clone(), is_killed, announced, outbox, run, remove, clock_ms) is .Some(step) { return step }
+            if !dry && keep(path, out.clone(), vs, media.is_image_sub(subs[selected])) is .Some(lost) { send(outbox, .Log { text: lost }) }
+            if !dry && check_outputs {
+                let none = Vec.new<media.SubPlan>()
+                if c.checked(idx, ffprobe.clone(), out.clone(), media.expected_subtitles(info, none.view_of(), .Burn), outbox, probe) is .Some(step) { return step }
+            }
             if !dry { log_size(path, out, outbox, size) }
             let suffix = if dry { " (dry run)" } else { "" }
             send(outbox, .Log { text: "[${i}/${n}] Burn complete!${suffix}\n" })
@@ -853,13 +1281,17 @@ priv fn run_one(
             c.mark(idx, st, "", outbox)
             .Next
         } else {
+            let chosen_sub = match c.jobs[idx].sub_track {
+                .Some(v) => Option<u64>.Some(v),
+                .None => opt.sub.track,
+            }
             let selected: Option<u64> = if action == .KeepOne {
-                let valid = match opt.sub.track {
+                let valid = match chosen_sub {
                     .Some(v) if v < subs.len() => true,
                     _ => false,
                 }
                 if !valid { return .Stop { why: "Please select a subtitle track to keep." } }
-                opt.sub.track
+                chosen_sub
             } else {
                 Option<u64>.None
             }
@@ -879,13 +1311,17 @@ priv fn run_one(
                 c.mark(idx, .Skipped, "No subtitles in output", outbox)
                 return .Next
             }
-            let out = media.beside(path, ".subsfix.mkv")
-            if !dry && exists(out.clone()) {
-                c.mark(idx, .Skipped, "Output already exists", outbox)
-                return .Next
+            let base = work_job_outs(c.jobs[idx], path, opt, info)
+            let need = work_needed_bytes(info, Option<f64>.None)
+            let out = match c.start_single(idx, base, need, exists, folder_problem, free_space, outbox) {
+                .Some(v) => v,
+                .None => return .Next,
             }
-            let cmd = media.subs_command(ffmpeg, path, out, plan.view_of())
-            if c.write(cmd, total, true, idx, out, is_killed, announced, outbox, run, remove) is .Some(step) { return step }
+            let cmd = media.subs_command(ffmpeg, path, out.clone(), plan.view_of())
+            if c.write(cmd, total, true, idx, out.clone(), is_killed, announced, outbox, run, remove, clock_ms) is .Some(step) { return step }
+            if !dry && check_outputs {
+                if c.checked(idx, ffprobe.clone(), out.clone(), media.expected_subtitles(info, plan.view_of(), action), outbox, probe) is .Some(step) { return step }
+            }
             let suffix = if dry { " (dry run)" } else { "\nOutput: ${out}" }
             send(outbox, .Log { text: "[${i}/${n}] Done!${suffix}\n" })
             let st: media.JobState = if dry { .Previewed } else { .Completed }
@@ -896,8 +1332,12 @@ priv fn run_one(
         // Combined
         let audio_choice = opt.both_audio.action
         let sub_action = opt.both_sub.action
+        let use_audio_track = match c.jobs[idx].audio_track {
+            .Some(v) => Option<u64>.Some(v),
+            .None => opt.both_audio.track,
+        }
         if audio_choice == .KeepOne || audio_choice == .ConvertOne {
-            let ok = match opt.both_audio.track {
+            let ok = match use_audio_track {
                 .Some(t) => t < audio.len(),
                 .None => false,
             }
@@ -908,27 +1348,33 @@ priv fn run_one(
         if warns && !has_convertible(audio.view_of()) {
             send(outbox, .Log { text: "[${i}/${n}] ⚠ No DTS, TrueHD, FLAC, or OPUS audio tracks found.\n" })
         }
-        let audio_plan = media.audio_for(audio.view_of(), opt.both_audio, opt.tv)
+        let audio_plan = media.audio_for(audio.view_of(), media.AudioChoice { action: audio_choice, track: use_audio_track }, opt.tv)
         if audio_plan.len() == 0 {
             send(outbox, .Log { text: "[${i}/${n}] ⚠ Audio plan is empty — skipping.\n" })
             c.mark(idx, .Skipped, "No audio tracks in output", outbox)
             return .Next
         }
         let burn_sub = sub_action == .Burn
+        let use_sub_track = match c.jobs[idx].sub_track {
+            .Some(v) => Option<u64>.Some(v),
+            .None => opt.both_sub.track,
+        }
         let keep_idx: Option<u64> = if sub_action == .KeepOne {
-            let ok = match opt.both_sub.track {
+            let ok = match use_sub_track {
                 .Some(t) => t < subs.len(),
                 .None => false,
             }
             if !ok { return .Stop { why: "Please select a subtitle track to keep." } }
-            opt.both_sub.track
+            use_sub_track
         } else {
             Option<u64>.None
         }
-        let out = media.beside(path, ".av.mkv")
-        let burn_out = media.beside(path, ".av.burned.mkv")
         if burn_sub {
-            let s_idx = match opt.both_sub.burn {
+            let burn_choice = match c.jobs[idx].sub_track {
+                .Some(v) => Option<u64>.Some(v),
+                .None => opt.both_sub.burn,
+            }
+            let s_idx = match burn_choice {
                 .Some(v) if v < subs.len() => v,
                 _ => return .Stop { why: "Please select a subtitle track to burn." },
             }
@@ -938,37 +1384,51 @@ priv fn run_one(
             if media.has_dovi(vs) {
                 send(outbox, .Log { text: "[${i}/${n}] ⚠ Dolby Vision RPU detected — it will NOT be preserved during re-encode.\n" })
             }
-            if !dry && exists(burn_out.clone()) {
-                c.mark(idx, .Skipped, "Output already exists", outbox)
-                return .Next
+            let base = work_job_outs(c.jobs[idx], path, opt, info)
+            let need = work_needed_bytes(info, Option<f64>.None)
+            let burn_out = match c.start_single(idx, base, need, exists, folder_problem, free_space, outbox) {
+                .Some(v) => v,
+                .None => return .Next,
             }
             send(outbox, .Status { text: "Processing file ${i} of ${n}: ${name}" })
             send(outbox, .Log { text: "\n=== [${i}/${n}] Processing: ${name} ===\n" })
-            let cmd = media.both_burn_command(ffmpeg, path, burn_out, audio_plan.view_of(), s_idx, subs[s_idx], vs, cq)
-            if c.write(cmd, total, true, idx, burn_out, is_killed, announced, outbox, run, remove) is .Some(step) { return step }
-            if !dry && keep(path, burn_out, vs, media.is_image_sub(subs[s_idx])) is .Some(lost) { send(outbox, .Log { text: lost }) }
+            let cmd = media.both_burn_command(ffmpeg, path, burn_out.clone(), audio_plan.view_of(), s_idx, subs[s_idx], vs, cq)
+            if c.write(cmd, total, true, idx, burn_out.clone(), is_killed, announced, outbox, run, remove, clock_ms) is .Some(step) { return step }
+            if !dry && keep(path, burn_out.clone(), vs, media.is_image_sub(subs[s_idx])) is .Some(lost) { send(outbox, .Log { text: lost }) }
+            if !dry && check_outputs {
+                let none = Vec.new<media.SubPlan>()
+                if c.checked(idx, ffprobe.clone(), burn_out.clone(), media.expected_combined(info, audio_plan.view_of(), .Burn, none.view_of()), outbox, probe) is .Some(step) { return step }
+            }
             let suffix = if dry { " (dry run)" } else { "\nOutput: ${burn_out}" }
             send(outbox, .Log { text: "[${i}/${n}] Combined processing complete!${suffix}\n" })
             let st: media.JobState = if dry { .Previewed } else { .Completed }
             c.mark(idx, st, "", outbox)
             .Next
         } else {
-            let cmd = if sub_action == .Copy {
-                media.both_command(ffmpeg, path, out, audio_plan.view_of(), Option<[media.SubPlan]>.None)
-            } else if sub_action == .RemoveAll {
-                let empty = Vec.new<media.SubPlan>()
-                media.both_command(ffmpeg, path, out, audio_plan.view_of(), Option<[media.SubPlan]>.Some(empty.view_of()))
-            } else {
-                let sp = media.subs_for(subs.view_of(), sub_action, keep_idx, opt.tv)
-                media.both_command(ffmpeg, path, out, audio_plan.view_of(), Option<[media.SubPlan]>.Some(sp.view_of()))
+            let base = work_job_outs(c.jobs[idx], path, opt, info)
+            let need = work_needed_bytes(info, Option<f64>.None)
+            let out = match c.start_single(idx, base, need, exists, folder_problem, free_space, outbox) {
+                .Some(v) => v,
+                .None => return .Next,
             }
-            if !dry && exists(out.clone()) {
-                c.mark(idx, .Skipped, "Output already exists", outbox)
-                return .Next
+            let expect_plan = if sub_action == .Copy || sub_action == .RemoveAll {
+                Vec.new<media.SubPlan>()
+            } else {
+                media.subs_for(subs.view_of(), sub_action, keep_idx, opt.tv)
+            }
+            let cmd = if sub_action == .Copy {
+                media.both_command(ffmpeg, path, out.clone(), audio_plan.view_of(), Option<[media.SubPlan]>.None)
+            } else if sub_action == .RemoveAll {
+                media.both_command(ffmpeg, path, out.clone(), audio_plan.view_of(), Option<[media.SubPlan]>.Some(expect_plan.view_of()))
+            } else {
+                media.both_command(ffmpeg, path, out.clone(), audio_plan.view_of(), Option<[media.SubPlan]>.Some(expect_plan.view_of()))
             }
             send(outbox, .Status { text: "Processing file ${i} of ${n}: ${name}" })
             send(outbox, .Log { text: "\n=== [${i}/${n}] Processing: ${name} ===\n" })
-            if c.write(cmd, total, true, idx, out, is_killed, announced, outbox, run, remove) is .Some(step) { return step }
+            if c.write(cmd, total, true, idx, out.clone(), is_killed, announced, outbox, run, remove, clock_ms) is .Some(step) { return step }
+            if !dry && check_outputs {
+                if c.checked(idx, ffprobe.clone(), out.clone(), media.expected_combined(info, audio_plan.view_of(), sub_action, expect_plan.view_of()), outbox, probe) is .Some(step) { return step }
+            }
             let suffix = if dry { " (dry run)" } else { "\nOutput: ${out}" }
             send(outbox, .Log { text: "[${i}/${n}] Combined processing complete!${suffix}\n" })
             let st: media.JobState = if dry { .Previewed } else { .Completed }
@@ -983,9 +1443,15 @@ priv fn run_crop(
     announced: std.sync.Atomic<bool>,
     is_killed: () -> bool,
     outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+    probe: (str, str, () -> bool) -> ProbeResult,
     run: ([str], Option<f64>, u64, str -> (), (u64, f64) -> (), () -> bool) -> Outcome,
     exists: str -> bool,
     remove: str -> (),
+    folder_problem: str -> str,
+    free_space: str -> Option<u64>,
+    keyframe: (str, f64, Config, () -> bool) -> Option<f64>,
+    check_outputs: bool,
+    clock_ms: () -> f64,
 ) {
     if cancel_seen(is_killed, announced, outbox) {
         c.finish(true, Option<str>.None, outbox)
@@ -1030,17 +1496,58 @@ priv fn run_crop(
     }
     let safe_start = start.replace(":", "-")
     let safe_end = end.replace(":", "-")
-    let out = media.beside(path, ".crop_${safe_start}_${safe_end}.mkv")
+    let fallback = media.beside(path, ".crop_${safe_start}_${safe_end}.mkv")
+    let fallback_placed = Vec.new<str>()
+    fallback_placed.push(work_place_in_folder(fallback, c.options.folder))
+    let base = if !c.jobs[0].outs.is_empty() { c.jobs[0].outs.clone() } else { fallback_placed.clone() }
+    let numbered = c.options.numbered
+    let stripped = if numbered { work_strip_all(base.view_of()) } else { base.clone() }
+    let picked = free_outputs(stripped.view_of(), numbered, exists)
+    let out = if picked.len() > 0 { picked[0].clone() } else { fallback_placed[0].clone() }
     let dry = c.dry
-    let cmd = media.crop_command(c.config.ffmpeg, path, out, start, end, selected.view_of())
-    if !dry && exists(out.clone()) {
-        c.mark(0, .Skipped, "Output already exists", outbox)
-        c.finish(false, Option<str>.None, outbox)
-        return
+    let segment_sec = e_sec - s_sec
+    let source_probe: Option<media.Probe> = .None
+    let ffprobe = c.config.ffprobe.clone()
+    if !dry {
+        let folder = work_folder_prefix(out)
+        let fp = folder_problem(folder)
+        if !fp.is_empty() {
+            c.mark(0, .Skipped, fp, outbox)
+            c.finish(false, Option<str>.None, outbox)
+            return
+        }
+        if exists(out.clone()) && numbered {
+            let again = free_outputs(stripped.view_of(), true, exists)
+            if again.len() > 0 { out = again[0].clone() }
+        }
+        if exists(out.clone()) {
+            c.mark(0, .Skipped, "Output already exists", outbox)
+            c.finish(false, Option<str>.None, outbox)
+            return
+        }
+        if free_space(folder) is .Some(free) {
+            let got = probe_path(ffprobe.clone(), path.clone(), { => false }, probe)
+            match got {
+                .Ok { probe: p } => {
+                    source_probe = .Some(p.clone())
+                    let needed = work_needed_bytes(p, Option<f64>.Some(segment_sec))
+                    if needed is .Some(need) && free < need {
+                        let want_text = media.human_size(.Some("${need}"))
+                        let free_text = media.human_size(.Some("${free}"))
+                        let reason = "Not enough free space: ${want_text} needed, ${free_text} free"
+                        c.mark(0, .Skipped, reason, outbox)
+                        c.finish(false, Option<str>.None, outbox)
+                        return
+                    }
+                }
+                _ => {}
+            }
+        }
     }
+    let cmd = media.crop_command(c.config.ffmpeg.clone(), path.clone(), out.clone(), start, end, selected.view_of())
     let fresh = !dry
-    let segment = Option<f64>.Some(e_sec - s_sec)
-    let outcome = execute_command(cmd, segment, dry, true, 0, outbox, is_killed, announced, run)
+    let segment = Option<f64>.Some(segment_sec)
+    let outcome = execute_command(cmd, segment, dry, true, 0, outbox, is_killed, announced, run, clock_ms)
     let cancelled = cancel_seen(is_killed, announced, outbox)
     if cancelled {
         if fresh { remove(out.clone()) }
@@ -1049,6 +1556,31 @@ priv fn run_crop(
     }
     match outcome {
         .Done => {
+            if !dry && check_outputs {
+                if source_probe is .None {
+                    let got = probe_path(ffprobe.clone(), path.clone(), { => false }, probe)
+                    if got is .Ok { probe: p } { source_probe = .Some(p) }
+                }
+                if source_probe is .Some(p) {
+                    let longer = if c.options.crop_exact {
+                        0.0
+                    } else {
+                        match keyframe(path.clone(), s_sec, c.config.clone(), is_killed) {
+                            .Some(starts) => if starts < s_sec { s_sec - starts } else { 0.0 },
+                            .None => 0.0,
+                        }
+                    }
+                    let duration = match media.seconds_of(p) {
+                        .Some(_) => Option<f64>.Some(segment_sec),
+                        .None => Option<f64>.None,
+                    }
+                    let expected = media.expected_crop(p, selected.view_of(), duration, longer)
+                    if c.checked(0, ffprobe.clone(), out.clone(), expected, outbox, probe) is .Some(_) {
+                        c.finish(false, Option<str>.None, outbox)
+                        return
+                    }
+                }
+            }
             let st: media.JobState = if dry { .Previewed } else { .Completed }
             c.mark(0, st, "", outbox)
             c.finish(false, Option<str>.None, outbox)

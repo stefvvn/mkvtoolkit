@@ -1,0 +1,14 @@
+namespace win
+
+test "free space reports bytes on the system drive and nothing for a missing folder" {
+    provide { Disk.Live } {
+        let root = "C:\\"
+        let got = Disk.free_space(root)
+        assert got is .Some(_)
+        let .Some(bytes) = got else { assert false; return }
+        assert bytes > 0
+        let missing = "C:\\__mkvtoolkit_no_such_folder_for_disk_test__"
+        assert Disk.free_space(missing) is .None
+        assert Disk.free_space("") is .None
+    }
+}

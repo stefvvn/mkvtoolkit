@@ -1,0 +1,440 @@
+namespace app
+
+priv fn wn_has_arg(args: [str], value: str) -> bool {
+    for i in 0..args.len() {
+        if args[i] == value { return true }
+    }
+    false
+}
+
+priv fn wn_has_map(args: [str], value: str) -> bool {
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        if args[i] == "-map" && args[i + 1] == value { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn wn_replace_duration(json: str, from: str, to: str) -> str {
+    json.replace("\"duration\":\"${from}\"", "\"duration\":\"${to}\"").replace("\"duration\": \"${from}\"", "\"duration\": \"${to}\"")
+}
+
+priv fn wn_clock_now(h: std.sync.Shared<std.sync.Mutex<u64>>) -> f64 {
+    let v = h.with_mutex { c => c }
+    v.to_f64()
+}
+
+priv fn wn_clock_set(h: std.sync.Shared<std.sync.Mutex<u64>>, v: u64) {
+    h.with_mutex { mut c => c = v }
+}
+
+priv fn wn_pace_run(
+    h: std.sync.Shared<std.sync.Mutex<u64>>,
+    _args: [str],
+    _total: Option<f64>,
+    job: u64,
+    on_line: str -> (),
+    on_pct: (u64, f64) -> (),
+    _cancelled: () -> bool,
+) -> Outcome {
+    wn_clock_set(h, 3000)
+    on_line("time=00:00:10.00 speed=2.0x\n")
+    on_line("time=00:00:10.50 speed=2.0x\n")
+    wn_clock_set(h, 3200)
+    on_line("time=00:00:11.00 speed=2.0x\n")
+    wn_clock_set(h, 3600)
+    on_line("time=00:00:12.00 speed=4.0x\n")
+    on_pct(job, 100.0)
+    .Done
+}
+
+priv fn wn_log_index(events: [Event], prefix: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < events.len() {
+        if events[i] is .Log { text } {
+            if text.starts_with(prefix) { return .Some(i) }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv struct WnRunResult {
+    events: Vec<Event>,
+    used: u64,
+    removed: Vec<str>,
+    commands: Vec<Vec<str>>,
+}
+
+priv fn wn_run(
+    move files: Vec<str>,
+    move probes: Vec<ProbeEntry>,
+    move jobs: Vec<media.Job>,
+    move options: media.Options,
+    move existing: Vec<str>,
+    move outcomes: Vec<FakeOut>,
+    folder_problem: str -> str,
+    free_space: str -> Option<u64>,
+    check_outputs: bool,
+) -> WnRunResult {
+    let r = work_drive_run_full(
+        files, probes, jobs, options, existing, Vec.new<(str, u64)>(), outcomes,
+        folder_problem, free_space, { _p, _a, _c, _k => Option<f64>.None }, check_outputs, { => 0.0 })
+    WnRunResult { events: r.events, used: r.used, removed: r.removed, commands: r.commands }
+}
+
+test "F4 two sources with one output name are numbered or the second is skipped in Prepare" {
+    let fixtures = work_fixtures()?
+    let json = work_fixture_json(fixtures, "mixed_basic")
+    let files = Vec.new<str>()
+    files.push("C:\\A\\Film.mkv")
+    files.push("C:\\B\\Film.mkv")
+    files.push("C:\\C\\Film.mkv")
+    let probes = Vec.new<ProbeEntry>()
+    probes.push(work_probe_error("unused first probe"))
+    probes.push(work_probe_fixture(json.clone()))
+    probes.push(work_probe_fixture(json.clone()))
+
+    let opts = media.Options {
+        tab: .Audio,
+        audio: media.AudioChoice { action: .Add, track: Option<u64>.None },
+        folder: "C:\\Out",
+    }
+    let evs = work_prepare_drive_full(files.clone(), json.clone(), opts.clone(), Vec.new<str>(), probes.clone(), { _ => "" })?
+    let jobs = work_prepared_jobs(evs)
+    assert jobs.len() == 3
+    assert jobs[0].state == .Ready && jobs[0].outs.len() == 1
+    assert jobs[0].outs[0] == "C:\\Out\\Film.fixed.mkv"
+    assert jobs[0].output == "Film.fixed.mkv"
+    assert jobs[1].state == .Skipped && jobs[1].reason == "Output already exists"
+    assert jobs[2].state == .Skipped && jobs[2].reason == "Output already exists"
+
+    let numbered = opts.clone()
+    numbered.numbered = true
+    let evs2 = work_prepare_drive_full(files.clone(), json.clone(), numbered, Vec.new<str>(), probes.clone(), { _ => "" })?
+    let nj = work_prepared_jobs(evs2)
+    assert nj.len() == 3
+    assert nj[0].state == .Ready && nj[0].outs[0] == "C:\\Out\\Film.fixed.mkv"
+    assert nj[1].state == .Ready && nj[1].outs[0] == "C:\\Out\\Film.fixed (2).mkv"
+    assert nj[1].output == "Film.fixed (2).mkv"
+    assert nj[2].state == .Ready && nj[2].outs[0] == "C:\\Out\\Film.fixed (3).mkv"
+
+    // When the base name already exists, numbering starts at (2), and a second job gets (3).
+    let numbered2 = opts.clone()
+    numbered2.numbered = true
+    let existing = work_one("C:\\Out\\Film.fixed.mkv")
+    let evs3 = work_prepare_drive_full(files.clone(), json.clone(), numbered2, existing, probes.clone(), { _ => "" })?
+    let ej = work_prepared_jobs(evs3)
+    assert ej[0].outs[0] == "C:\\Out\\Film.fixed (2).mkv"
+    assert ej[1].outs[0] == "C:\\Out\\Film.fixed (3).mkv"
+    assert ej[2].outs[0] == "C:\\Out\\Film.fixed (4).mkv"
+}
+
+test "F4 Extract numbers all outputs of one job with the same number in Prepare" {
+    let fixtures = work_fixtures()?
+    let json = work_fixture_json(fixtures, "subtitle_ass_only")
+    let probe = media.parse_probe(json)?
+    let subs = media.of_kind(probe, "subtitle")
+    let path = "C:\\Videos\\Plain.mkv"
+    let opts = media.Options {
+        tab: .Subtitle,
+        sub: media.SubChoice { action: .Extract, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" },
+        folder: "C:\\Out",
+        numbered: true,
+    }
+    let first_names = media.outputs(path, opts, subs)
+    assert first_names.len() == 2
+    let existing = work_one("C:\\Out\\${media.file_name(first_names[0])}")
+    let evs = work_prepare_drive_full(work_one(path.clone()), json.clone(), opts, existing, work_one(work_probe_fixture(json)), { _ => "" })?
+    let jobs = work_prepared_jobs(evs)
+    assert jobs.len() == 1 && jobs[0].outs.len() == 2
+    for i in 0..jobs[0].outs.len() {
+        let name = media.file_name(jobs[0].outs[i])
+        assert name.contains(" (2).")
+    }
+}
+
+test "F4 existing output is numbered at the start, D18 removes the name really used, and a missing folder skips" {
+    let fixtures = work_fixtures()?
+    let json = work_fixture_json(fixtures, "hdr10_no_mastering")
+    let path = "C:\\Videos\\Plain.mkv"
+    let base = "C:\\Videos\\Plain.nosubs.mkv"
+    let next_name = "C:\\Videos\\Plain.nosubs (2).mkv"
+    let opts = media.Options {
+        tab: .Subtitle,
+        sub: media.SubChoice { action: .RemoveAll, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" },
+        numbered: true,
+    }
+    let job = work_ready_job(path.clone(), "Plain.nosubs.mkv")
+    let good = wn_run(work_one(path.clone()), work_one(work_probe_fixture(json.clone())), work_one(job.clone()), opts.clone(), work_one(base.clone()), work_one(work_ok()), { _ => "" }, { _ => Option<u64>.None }, false)
+    assert good.used == 1 && good.commands.len() == 1
+    let args = good.commands[0]
+    assert args[args.len() - 1] == next_name
+    assert good.removed.len() == 0
+
+    let bad = wn_run(work_one(path.clone()), work_one(work_probe_fixture(json.clone())), work_one(job.clone()), opts.clone(), work_one(base.clone()), work_one(work_fail()), { _ => "" }, { _ => Option<u64>.None }, false)
+    assert work_removed_list(bad.removed.view_of()) == next_name
+    assert !work_removed_list(bad.removed.view_of()).contains(base)
+
+    let no_folder = wn_run(work_one(path.clone()), work_one(work_probe_fixture(json.clone())), work_one(job.clone()), media.Options { tab: .Subtitle, sub: media.SubChoice { action: .RemoveAll, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" } }, Vec.new<str>(), Vec.new<FakeOut>(), { _ => "Output folder does not exist" }, { _ => Option<u64>.None }, false)
+    assert no_folder.used == 0
+    assert work_has_job(no_folder.events, 0, .Skipped, "Output folder does not exist")
+}
+
+test "F4 live folder check sees missing folders and leaves no probe file behind" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("workfolder")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let good = t.join("Out")?
+        std.sys.Fs.make_dir_all(good)?
+        assert live_folder_problem(good) == ""
+        let left = std.sys.Fs.list(good)?
+        assert left.len() == 0
+        let missing = t.join("Gone")?
+        assert live_folder_problem(missing) == "Output folder does not exist"
+        let file = t.join("file.mkv")?
+        std.sys.write_text(file, "")?
+        assert live_folder_problem(file) == "Output folder does not exist"
+    }
+}
+
+test "F11 free space skips with needed and free amounts, uses Crop's share, and never checks Extract" {
+    let fixtures = work_fixtures()?
+    let json = work_fixture_json(fixtures, "hdr10_no_mastering")
+    let path = "C:\\Videos\\Plain.mkv"
+    let job = work_ready_job(path.clone(), "Plain.nosubs.mkv")
+    let opts = media.Options {
+        tab: .Subtitle,
+        sub: media.SubChoice { action: .RemoveAll, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" },
+    }
+    let full = wn_run(work_one(path.clone()), work_one(work_probe_fixture(json.clone())), work_one(job.clone()), opts, Vec.new(), work_one(work_ok()), { _ => "" }, { _ => Option<u64>.Some(100) }, false)
+    assert full.used == 0
+    assert work_has_job(full.events, 0, .Skipped, "Not enough free space: 701.0 B needed, 100.0 B free")
+
+    // Crop needs the source's size for its share of the time: 15 s of a 60 s, 701 B file is 175 B.
+    let crop_opts = media.Options {
+        tab: .Crop,
+        crop_start: "00:00:15",
+        crop_end: "00:00:30",
+        crop_streams: [0, 1],
+    }
+    let crop_probes = work_one(work_probe_fixture(json.clone()))
+    let crop_skip = wn_run(work_one(path.clone()), crop_probes.clone(), work_one(job.clone()), crop_opts.clone(), Vec.new(), work_one(work_ok()), { _ => "" }, { _ => Option<u64>.Some(174) }, false)
+    assert crop_skip.used == 0
+    assert work_has_job(crop_skip.events, 0, .Skipped, "Not enough free space: 175.0 B needed, 174.0 B free")
+    let crop_run = wn_run(work_one(path.clone()), crop_probes, work_one(job.clone()), crop_opts, Vec.new(), work_one(work_ok()), { _ => "" }, { _ => Option<u64>.Some(175) }, false)
+    assert crop_run.used == 1
+
+    // Extract writes subtitle files and is not skipped for free space.
+    let sub_json = work_fixture_json(fixtures, "subtitle_ass_only")
+    let extract = media.Options {
+        tab: .Subtitle,
+        sub: media.SubChoice { action: .Extract, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" },
+    }
+    let res = wn_run(work_one(path.clone()), work_one(work_probe_fixture(sub_json)), work_one(work_ready_job(path, "Plain.eng.0.srt, Plain.jpn.1.srt")), extract, Vec.new(), work_two(work_ok(), work_ok()), { _ => "" }, { _ => Option<u64>.Some(0) }, false)
+    assert res.used == 2
+    assert work_has_job(res.events, 0, .Completed, "")
+}
+
+test "F11 checks output afterwards, logs Checked only in real runs, and keeps a failed file" {
+    let fixtures = work_fixtures()?
+    let src_json = work_fixture_json(fixtures, "hdr10_no_mastering")
+    let no_subs = work_fixture_json(fixtures, "no_subs")
+    let short_json = wn_replace_duration(no_subs.clone(), "90.25", "30.0")
+    let good_out_json = wn_replace_duration(no_subs, "90.25", "60.0")
+    let path = "C:\\Videos\\Plain.mkv"
+    let out = "C:\\Videos\\Plain.nosubs.mkv"
+    let job = work_ready_job(path.clone(), "Plain.nosubs.mkv")
+    let opts = media.Options {
+        tab: .Subtitle,
+        sub: media.SubChoice { action: .RemoveAll, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" },
+    }
+    let files = work_two(path.clone(), out.clone())
+
+    let short_probes = work_two(work_probe_fixture(src_json.clone()), work_probe_fixture(short_json))
+    let short = wn_run(files.clone(), short_probes, work_one(job.clone()), opts.clone(), Vec.new<str>(), work_one(work_ok()), { _ => "" }, { _ => Option<u64>.None }, true)
+    assert short.used == 1
+    assert short.removed.len() == 0
+    assert work_has_job(short.events, 0, .Failed, "Output is incomplete: 0:00:30 instead of 0:01:00")
+    assert work_logs_with(short.events, "[1/1] ❌ Output is incomplete: 0:00:30 instead of 0:01:00\n")
+    assert !work_logs_with(short.events, "✅ Checked:")
+
+    let good_probes = work_two(work_probe_fixture(src_json.clone()), work_probe_fixture(good_out_json))
+    let good = wn_run(files.clone(), good_probes, work_one(job.clone()), opts.clone(), Vec.new<str>(), work_one(work_ok()), { _ => "" }, { _ => Option<u64>.None }, true)
+    assert good.used == 1
+    assert work_has_job(good.events, 0, .Completed, "")
+    assert work_logs_with(good.events, "✅ Checked: 0:01:00, 1 video, 1 audio, 0 subtitle\n")
+
+    let dry_opts = opts.clone()
+    dry_opts.dry = true
+    let dry = wn_run(work_one(path.clone()), work_one(work_probe_fixture(src_json)), work_one(work_ready_job(path, "Plain.nosubs.mkv")), dry_opts, Vec.new<str>(), Vec.new<FakeOut>(), { _ => "" }, { _ => Option<u64>.None }, true)
+    assert dry.used == 0
+    assert !work_logs_with(dry.events, "✅ Checked:")
+}
+
+test "F11 mastering step is logged before the output check on a good burn" {
+    let fixtures = work_fixtures()?
+    let src_json = work_fixture_json(fixtures, "hdr10_mastering")
+    let out_json = "{\"streams\":[{\"codec_type\":\"video\",\"index\":0},{\"codec_type\":\"audio\",\"index\":1}],\"format\":{\"duration\":\"120.0\",\"size\":\"100\"}}"
+    let path = "C:\\Videos\\Plain.mkv"
+    let out = "C:\\Videos\\Plain.burned.mkv"
+    let job = work_ready_job(path.clone(), "Plain.burned.mkv")
+    let opts = media.Options {
+        tab: .Subtitle,
+        sub: media.SubChoice { action: .Burn, track: Option<u64>.None, burn: Option<u64>.Some(0), cq: "15" },
+    }
+    let r = wn_run(work_two(path, out), work_two(work_probe_fixture(src_json), work_probe_fixture(out_json)), work_one(job), opts, Vec.new<str>(), work_one(work_ok()), { _ => "" }, { _ => Option<u64>.None }, true)
+    assert r.used == 1
+    let lost = wn_log_index(r.events, "⚠ lost")
+    let checked = wn_log_index(r.events, "✅ Checked: 0:02:00, 1 video, 1 audio, 0 subtitle")
+    let .Some(a) = lost else { assert false; return }
+    let .Some(b) = checked else { assert false; return }
+    assert a < b
+}
+
+test "F8.3 the run uses the job's track when set and the option's number otherwise" {
+    let fixtures = work_fixtures()?
+    let mixed = work_fixture_json(fixtures, "mixed_basic")
+    let subs_json = work_fixture_json(fixtures, "subtitle_ass_only")
+    let path = "C:\\Videos\\Plain.mkv"
+
+    // Audio KeepOne: job says track 1, options say 0.
+    let audio_opts = media.Options {
+        tab: .Audio,
+        audio: media.AudioChoice { action: .KeepOne, track: Option<u64>.Some(0) },
+    }
+    let job1 = media.Job {
+        path: path.clone(), state: .Ready, reason: "", warning: "", tracks: "", output: "Plain.fixed.mkv",
+        audio_track: Option<u64>.Some(1),
+    }
+    let r1 = wn_run(work_one(path.clone()), work_one(work_probe_fixture(mixed.clone())), work_one(job1), audio_opts.clone(), Vec.new<str>(), work_one(work_ok()), { _ => "" }, { _ => Option<u64>.None }, false)
+    assert r1.used == 1 && r1.commands.len() == 1
+    assert wn_has_map(r1.commands[0], "0:a:1")
+    assert !wn_has_map(r1.commands[0], "0:a:0")
+
+    // Audio without a job track falls back to the option's 0.
+    let job2 = work_ready_job(path.clone(), "Plain.fixed.mkv")
+    let r2 = wn_run(work_one(path.clone()), work_one(work_probe_fixture(mixed.clone())), work_one(job2), audio_opts, Vec.new<str>(), work_one(work_ok()), { _ => "" }, { _ => Option<u64>.None }, false)
+    assert r2.used == 1 && wn_has_map(r2.commands[0], "0:a:0")
+
+    // Subtitle KeepOne: job says 1, options say 0.
+    let sub_opts = media.Options {
+        tab: .Subtitle,
+        sub: media.SubChoice { action: .KeepOne, track: Option<u64>.Some(0), burn: Option<u64>.None, cq: "15" },
+    }
+    let job3 = media.Job {
+        path: path.clone(), state: .Ready, reason: "", warning: "", tracks: "", output: "Plain.subsfix.mkv",
+        sub_track: Option<u64>.Some(1),
+    }
+    let r3 = wn_run(work_one(path.clone()), work_one(work_probe_fixture(subs_json.clone())), work_one(job3), sub_opts.clone(), Vec.new<str>(), work_one(work_ok()), { _ => "" }, { _ => Option<u64>.None }, false)
+    assert r3.used == 1 && wn_has_map(r3.commands[0], "0:s:1")
+    assert !wn_has_map(r3.commands[0], "0:s:0")
+
+    // Subtitle without a job track falls back to the option's 0.
+    let job4 = work_ready_job(path.clone(), "Plain.subsfix.mkv")
+    let r4 = wn_run(work_one(path.clone()), work_one(work_probe_fixture(subs_json.clone())), work_one(job4), sub_opts, Vec.new<str>(), work_one(work_ok()), { _ => "" }, { _ => Option<u64>.None }, false)
+    assert r4.used == 1 && wn_has_map(r4.commands[0], "0:s:0")
+
+    // Combined audio: job says 1, options say 0.
+    let both_opts = media.Options {
+        tab: .Combined,
+        both_audio: media.AudioChoice { action: .KeepOne, track: Option<u64>.Some(0) },
+        both_sub: media.SubChoice { action: .Copy, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" },
+    }
+    let job5 = media.Job {
+        path: path.clone(), state: .Ready, reason: "", warning: "", tracks: "", output: "Plain.av.mkv",
+        audio_track: Option<u64>.Some(1),
+    }
+    let r5 = wn_run(work_one(path.clone()), work_one(work_probe_fixture(mixed)), work_one(job5), both_opts, Vec.new<str>(), work_one(work_ok()), { _ => "" }, { _ => Option<u64>.None }, false)
+    assert r5.used == 1 && wn_has_map(r5.commands[0], "0:a:1")
+}
+
+test "F2 the worker sends smoothed pace at most twice a second and none in a dry run" {
+    let fixtures = work_fixtures()?
+    let json = work_fixture_json(fixtures, "hdr10_no_mastering")
+    let path = "C:\\Videos\\Plain.mkv"
+    let opts = media.Options {
+        tab: .Subtitle,
+        sub: media.SubChoice { action: .RemoveAll, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" },
+    }
+    let job = work_ready_job(path.clone(), "Plain.nosubs.mkv")
+    let st = std.sync.Shared.new_mutex(FakeState {
+        files: work_one(path.clone()),
+        probes: work_one(work_probe_fixture(json.clone())),
+        outcomes: Vec.new<FakeOut>(),
+        outcome_i: 0,
+        cancelled: false,
+        existing: Vec.new<str>(),
+        sizes: Vec.new<(str, u64)>(),
+        removed: Vec.new<str>(),
+        problem: "",
+    })
+    defer st.release_mutex()
+    let out = std.sync.Shared.new_mutex(Vec.new<Event>())
+    defer out.release_mutex()
+    let clock = std.sync.Shared.new_mutex(0u64)
+    defer clock.release_mutex()
+    let hk = st.share()
+    defer hk.release_mutex()
+    let hp = st.share()
+    defer hp.release_mutex()
+    let h_run = clock.share()
+    defer h_run.release_mutex()
+    let h_cb = clock.share()
+    defer h_cb.release_mutex()
+    let jobs = work_one(job)
+    perform_run(
+        jobs,
+        opts,
+        work_test_config(),
+        { => false },
+        out,
+        { _ffprobe, p, cancelled => fake_probe(hp, p, cancelled) },
+        { args, total, j, on_line, on_pct, cancelled => wn_pace_run(h_run, args, total, j, on_line, on_pct, cancelled) },
+        { _ => false },
+        { _ => Option<u64>.None },
+        { _ => () },
+        { _ => "" },
+        { _ => Option<u64>.None },
+        { _p, _a, _c, _k => Option<f64>.None },
+        false,
+        { => wn_clock_now(h_cb) },
+        { _p, _o, _v, _i => Option<str>.None })
+    let events = out.with_mutex { mut v => std.mem.take(mut v) }
+    assert st.with_mutex { s => s.problem.clone() } == ""
+    let readings: u64 = 0
+    let reset_seen = false
+    let first_left: f64 = 0.0
+    let second_left: f64 = 0.0
+    let second_speed: f64 = 0.0
+    for e in events {
+        if e is .Pace { job, left, speed } {
+            if job == 0 && left is .None && speed is .None { reset_seen = true }
+            if left is .Some(l) {
+                readings += 1
+                if readings == 1 { first_left = l }
+                if readings == 2 {
+                    second_left = l
+                    match speed { .Some(s) => second_speed = s, .None => {} }
+                }
+            }
+        }
+    }
+    assert reset_seen
+    assert readings == 2
+    assert std.f64.abs(first_left - 25.0) < 1.0e-9
+    assert std.f64.abs(second_speed - 2.6) < 1.0e-9
+    assert std.f64.abs(second_left - 48.0 / 2.6) < 1.0e-9
+
+    // A dry run sends no pace at all.
+    let dry_opts = media.Options {
+        tab: .Subtitle,
+        dry: true,
+        sub: media.SubChoice { action: .RemoveAll, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" },
+    }
+    let dry = wn_run(work_one(path), work_one(work_probe_fixture(json)), work_one(work_ready_job("C:\\Videos\\Plain.mkv", "Plain.nosubs.mkv")), dry_opts, Vec.new<str>(), work_one(work_ok()), { _ => "" }, { _ => Option<u64>.None }, false)
+    assert dry.used == 0
+    let pace = for e in dry.events { if e is .Pace { .. } { break true } } else { false }
+    assert !pace
+}

@@ -1,0 +1,78 @@
+namespace media
+
+// F2: speed and time left read from ffmpeg's progress lines. The clock is passed in so
+// that tests do not wait and the worker can say how much is left without guessing.
+
+/// A pace reading for `Event.Pace`.
+@derive(Copy, Eq) pub struct PaceReading {
+    pub left: Option<f64>,
+    pub speed: Option<f64>,
+}
+
+priv const PACE_QUIET_MS: f64 = 3000.0
+priv const PACE_INTERVAL_MS: f64 = 500.0
+priv const PACE_SPEED_WEIGHT: f64 = 0.3
+
+/// The number after `speed=` on an ffmpeg progress line, or None for `speed=N/A`,
+/// a missing speed and a speed that is not finite or not positive.
+pub fn parse_speed(line: str) -> Option<f64> {
+    let at = try { line.find("speed=")? } catch { std.NotFound { .. } => { return .None } }
+    let n = line.len()
+    let i = at + 6
+    while i < n && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+    let start = i
+    while i < n {
+        let b = line.byte(i)
+        if (b >= '0' && b <= '9') || b == '.' || b == '+' || b == '-' {
+            i += 1
+        } else {
+            break
+        }
+    }
+    if i == start { return .None }
+    let text: view str = line[start..i]
+    let r: Result<f64, std.Malformed> = try { std.num.parse_f64(text.to_owned())? }
+    match r {
+        .Ok(v) => if std.f64.is_finite(v) && v > 0.0 { .Some(v) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+/// One command's pace while it runs. `Pace.new` marks the start of the command.
+pub struct Pace {
+    priv started_ms: f64,
+    priv last_emit_ms: f64,
+    priv has_emitted: bool,
+    priv speed: Option<f64>,
+}
+
+pub fn Pace.new(now_ms: f64) -> Pace {
+    Pace {
+        started_ms: now_ms,
+        last_emit_ms: now_ms,
+        has_emitted: false,
+        speed: Option<f64>.None,
+    }
+}
+
+/// Feeds one stderr line. Some is an update worth sending: only after the first 3 s,
+/// only with a length and a real speed, and at most about twice a second. The speed
+/// moves a third of the way to each new line, so a burst does not make the time left jump.
+pub fn Pace.feed(mut p: Pace, line: str, length: Option<f64>, now_ms: f64) -> Option<PaceReading> {
+    let .Some(total) = length else { return .None }
+    if !std.f64.is_finite(total) || total <= 0.0 { return .None }
+    if !std.f64.is_finite(now_ms) { return .None }
+    if now_ms - p.started_ms < PACE_QUIET_MS { return .None }
+    let .Some(done) = ffmpeg_time(line) else { return .None }
+    let .Some(raw_speed) = parse_speed(line) else { return .None }
+    let smoothed = match p.speed {
+        .Some(prev) => prev * (1.0 - PACE_SPEED_WEIGHT) + raw_speed * PACE_SPEED_WEIGHT,
+        .None => raw_speed,
+    }
+    p.speed = .Some(smoothed)
+    if p.has_emitted && now_ms - p.last_emit_ms < PACE_INTERVAL_MS { return .None }
+    p.has_emitted = true
+    p.last_emit_ms = now_ms
+    let remaining = if total > done { total - done } else { 0.0 }
+    .Some(PaceReading { left: .Some(remaining / smoothed), speed: .Some(smoothed) })
+}

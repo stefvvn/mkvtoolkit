@@ -1,0 +1,26 @@
+namespace win
+
+/// F11: the disk space Win32 reports for the drive that holds a folder. This package
+/// declares its own small foreign service so the worker does not depend on the rest of `win`.
+@target(os: "windows")
+pub shareable extern service DiskSys {
+    fn get_disk_free_space(@ptr path: [u16], mut free_available: u64, mut total: u64, mut total_free: u64) -> i32 = "GetDiskFreeSpaceExW";
+}
+
+/// Free space of the drive that holds a folder, in bytes. The default layer is the Win32 call.
+pub shareable service Disk default Disk.Live {
+    fn free_space(path: str) -> Option<u64>;
+}
+
+pub layer Disk.Live: Disk needs { DiskSys } {
+    fn free_space(path: str) -> Option<u64> {
+        if path.is_empty() { return .None }
+        let units = wide(path)
+        let available: u64 = 0
+        let total: u64 = 0
+        let total_free: u64 = 0
+        let ok = DiskSys.get_disk_free_space(units.view_of(), mut available, mut total, mut total_free)
+        if ok == 0 { return .None }
+        .Some(available)
+    }
+}

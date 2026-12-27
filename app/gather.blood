@@ -1,8 +1,373 @@
-/// F9: the files among what was dropped or picked, folders included. T15 fills this in.
+/// F9: the files among what was dropped or picked, folders included.
 namespace app
 
-priv fn gather(paths: [str], _mine: [str]) -> Event needs { std.sys.Fs } {
+priv struct GatherTask {
+    path: str,
+    direct: bool,
+    is_dir: bool,
+}
+
+priv struct GatherFound {
+    path: str,
+    direct: bool,
+}
+
+priv const GATHER_LIMIT: u64 = 2000
+
+priv fn gather_join(base: str, child: str) -> str {
+    if base.is_empty() { return child.clone() }
+    let last = base.byte(base.len() - 1)
+    if last == '\\' || last == '/' { return "${base}${child}" }
+    let slash = base.contains("/") && !base.contains("\\")
+    if slash { "${base}/${child}" } else { "${base}\\${child}" }
+}
+
+priv fn gather_folder_prefix(path: str) -> str {
+    let i = path.len()
+    while i > 0 {
+        let b = path.byte(i - 1)
+        if b == '\\' || b == '/' {
+            let head: view str = path[0..i]
+            return head.to_owned()
+        }
+        i -= 1
+    }
+    ""
+}
+
+priv fn gather_file_name(path: str) -> str { media.file_name(path) }
+
+priv fn gather_folder_key(path: str) -> str {
+    std.text.lower(gather_folder_prefix(path)).replace("/", "\\")
+}
+
+priv fn gather_path_key(path: str) -> str {
+    std.text.lower(path.replace("/", "\\"))
+}
+
+priv fn gather_stem(name: str) -> str {
+    let n = name.len()
+    let dot = n
+    while dot > 0 {
+        if name.byte(dot - 1) == '.' { break }
+        dot -= 1
+    }
+    let lead: u64 = 0
+    while lead < n && name.byte(lead) == '.' { lead += 1 }
+    let end = if dot > lead { dot - 1 } else { n }
+    let part: view str = name[0..end]
+    std.text.lower(part.to_owned())
+}
+
+priv fn gather_stem_key(path: str) -> str {
+    "${gather_folder_key(path)}|${gather_stem(gather_file_name(path))}"
+}
+
+priv fn gather_supported(name: str) -> bool {
+    let low = std.text.lower(name)
+    if low.ends_with(".mkv") { return true }
+    if low.ends_with(".mp4") { return true }
+    if low.ends_with(".avi") { return true }
+    if low.ends_with(".ts") { return true }
+    false
+}
+
+priv fn gather_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// Compares names the way Explorer does: case does not matter and a run of digits counts by
+/// value, so "Episode 2" comes before "Episode 10".
+priv fn gather_natural_cmp(a: str, b: str) -> std.Ordering {
+    let la = std.text.lower(a)
+    let lb = std.text.lower(b)
+    let ia: u64 = 0
+    let ib: u64 = 0
+    while ia < la.len() && ib < lb.len() {
+        let ba = la.byte(ia)
+        let bb = lb.byte(ib)
+        if gather_digit(ba) && gather_digit(bb) {
+            let sa = ia
+            while ia < la.len() && gather_digit(la.byte(ia)) { ia += 1 }
+            let sb = ib
+            while ib < lb.len() && gather_digit(lb.byte(ib)) { ib += 1 }
+            let za = sa
+            while za + 1 < ia && la.byte(za) == '0' { za += 1 }
+            let zb = sb
+            while zb + 1 < ib && lb.byte(zb) == '0' { zb += 1 }
+            let lena = ia - za
+            let lenb = ib - zb
+            if lena < lenb { return .Less }
+            if lena > lenb { return .Greater }
+            let k: u64 = 0
+            while k < lena {
+                let ca = la.byte(za + k)
+                let cb = lb.byte(zb + k)
+                if ca < cb { return .Less }
+                if ca > cb { return .Greater }
+                k += 1
+            }
+        } else {
+            if ba < bb { return .Less }
+            if ba > bb { return .Greater }
+            ia += 1
+            ib += 1
+        }
+    }
+    if ia < la.len() { return .Greater }
+    if ib < lb.len() { return .Less }
+    .Equal
+}
+
+/// Folders before files, both by Explorer's natural order.
+priv fn gather_sorted(entries: Vec<std.sys.DirEntry>) -> Vec<std.sys.DirEntry> {
+    let dirs = Vec.new<std.sys.DirEntry>()
+    let files = Vec.new<std.sys.DirEntry>()
+    for e in entries {
+        if e.kind == .Dir { dirs.push(e.clone()) } else { files.push(e.clone()) }
+    }
+    let sorted_dirs = gather_sort_one_group(move dirs)
+    let sorted_files = gather_sort_one_group(move files)
+    let out = Vec.new<std.sys.DirEntry>()
+    for e in sorted_dirs { out.push(e.clone()) }
+    for e in sorted_files { out.push(e.clone()) }
+    out
+}
+
+priv fn gather_sort_one_group(move items: Vec<std.sys.DirEntry>) -> Vec<std.sys.DirEntry> {
+    let i: u64 = 0
+    while i < items.len() {
+        let least = i
+        let j = i + 1
+        while j < items.len() {
+            if gather_natural_cmp(items[j].name, items[least].name) == .Less { least = j }
+            j += 1
+        }
+        if least != i { items.swap(i, least) }
+        i += 1
+    }
+    items
+}
+
+priv fn gather_kind(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let raw: Result<std.sys.Stat, std.sys.IoError> = try { std.sys.Fs.stat(path)? }
+    match raw {
+        .Ok(st) => {
+            if st.kind != .Symlink { return .Some(st.kind) }
+            let resolved: Result<str, std.sys.IoError> = try { std.sys.Fs.resolve(path)? }
+            match resolved {
+                .Err(_) => .None,
+                .Ok(rp) => {
+                    let rr: Result<std.sys.Stat, std.sys.IoError> = try { std.sys.Fs.stat(rp)? }
+                    match rr {
+                        .Ok(rst) => if rst.kind == .Symlink { .None } else { .Some(rst.kind) },
+                        .Err(_) => .None,
+                    }
+                }
+            }
+        }
+        .Err(_) => .None,
+    }
+}
+
+/// Removes a numbering suffix such as " (2)" from a stem, right before its extension.
+priv fn gather_strip_number(stem: str) -> str {
+    let n = stem.len()
+    if n < 4 || stem.byte(n - 1) != ')' { return stem.clone() }
+    let close = n - 1
+    let i = close
+    while i > 0 && gather_digit(stem.byte(i - 1)) { i -= 1 }
+    if i == close { return stem.clone() }
+    if i < 2 { return stem.clone() }
+    if stem.byte(i - 1) != '(' { return stem.clone() }
+    if stem.byte(i - 2) != ' ' { return stem.clone() }
+    let keep = i - 2
+    let part: view str = stem[0..keep]
+    part.to_owned()
+}
+
+/// The source stem of an app output such as "Film.fixed (2).mkv", or None when the name is
+/// not one of the app's own outputs. The answer is lowercase; only names ending in .mkv count.
+priv fn gather_output_source(name: str) -> Option<str> {
+    let low = std.text.lower(name)
+    if !low.ends_with(".mkv") { return .None }
+    let stem_part: view str = low[0..low.len() - 4]
+    let stem = gather_strip_number(stem_part.to_owned())
+    let suffixes = [".av.burned", ".subsfix", ".nosubs", ".burned", ".fixed", ".av", ".tv"]
+    for suffix in suffixes {
+        if stem.ends_with(suffix) {
+            let keep = stem.len() - suffix.len()
+            if keep == 0 { return .None }
+            let base: view str = stem[0..keep]
+            return .Some(base.to_owned())
+        }
+    }
+    let crop = try { stem.find(".crop_")? } catch { std.NotFound { .. } => { return .None } }
+    if crop == 0 { return .None }
+    let rest_len = stem.len() - (crop + 6)
+    if rest_len == 0 { return .None }
+    let rest: view str = stem[crop + 6..stem.len()]
+    if !rest.contains("_") { return .None }
+    let base: view str = stem[0..crop]
+    .Some(base.to_owned())
+}
+
+priv fn gather_add_candidate(
+    mut found: Vec<GatherFound>,
+    mut index_of: Map<str, u64>,
+    mine: Map<str, bool>,
+    path: str,
+    direct: bool,
+) {
+    if !gather_supported(gather_file_name(path)) { return }
+    let key = gather_path_key(path)
+    if mine.contains(key) { return }
+    let existing: Option<u64> = try { .Some(index_of.get(key)?) } catch { std.NotFound { .. } => Option<u64>.None }
+    if existing is .Some(idx) {
+        if direct { found[idx].direct = true }
+        return
+    }
+    if found.len() >= GATHER_LIMIT + 1 { return }
+    let idx = found.len()
+    index_of.insert(key, idx)
+    found.push(GatherFound { path: path.clone(), direct })
+}
+
+/// Lists one directory and returns its children in the order they are to be processed:
+/// folders first, then files, each naturally sorted.
+priv fn gather_children(dir: str) -> Vec<GatherTask> needs { std.sys.Fs } {
+    let out = Vec.new<GatherTask>()
+    let listed: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try { std.sys.Fs.list(dir)? }
+    let entries = match listed {
+        .Ok(v) => v,
+        .Err(_) => return out,
+    }
+    let sorted = gather_sorted(entries)
+    for e in sorted {
+        let full = gather_join(dir, e.name)
+        if e.kind == .Dir {
+            out.push(GatherTask { path: full, direct: false, is_dir: true })
+        } else if e.kind == .File {
+            out.push(GatherTask { path: full, direct: false, is_dir: false })
+        } else if e.kind == .Symlink {
+            let resolved: Result<str, std.sys.IoError> = try { std.sys.Fs.resolve(full)? }
+            let target = match resolved {
+                .Ok(p) => p,
+                .Err(_) => continue,
+            }
+            let target_kind = gather_kind(target)
+            if target_kind is .Some(.Dir) {
+                out.push(GatherTask { path: target, direct: false, is_dir: true })
+            } else if target_kind is .Some(.File) {
+                out.push(GatherTask { path: target, direct: false, is_dir: false })
+            }
+        }
+    }
+    out
+}
+
+priv fn gather_drain(
+    mut stack: Vec<GatherTask>,
+    mut found: Vec<GatherFound>,
+    mut index_of: Map<str, u64>,
+    mine: Map<str, bool>,
+    mut visited: Map<str, bool>,
+) needs { std.sys.Fs } {
+    while stack.len() > 0 && found.len() < GATHER_LIMIT + 1 {
+        let task_opt: Option<GatherTask> = try { .Some(stack.pop()?) } catch { std.NotFound { .. } => Option<GatherTask>.None }
+        let .Some(task) = task_opt else { break }
+        if !task.is_dir {
+            gather_add_candidate(mut found, mut index_of, mine, task.path, task.direct)
+            continue
+        }
+        let resolved: Result<str, std.sys.IoError> = try { std.sys.Fs.resolve(task.path)? }
+        let real = match resolved {
+            .Ok(r) => r,
+            .Err(_) => continue,
+        }
+        let key = gather_path_key(real)
+        if visited.contains(key) { continue }
+        visited.insert(key, true)
+        let children = gather_children(task.path)
+        // Push in reverse so the first child is popped first.
+        let n = children.len()
+        let k: u64 = 0
+        while k < n {
+            let item = try { children.pop()? } catch { std.NotFound { .. } => break }
+            stack.push(move item)
+            k += 1
+        }
+    }
+}
+
+fn gather(paths: [str], mine: [str]) -> Event needs { std.sys.Fs } {
+    let found = Vec.new<GatherFound>()
+    let index_of = Map.new<str, u64>()
+    let mine_keys = Map.new<str, bool>()
+    for m in mine {
+        mine_keys.insert(gather_path_key(m), true)
+    }
+    let visited = Map.new<str, bool>()
+    let stack = Vec.new<GatherTask>()
+    let had_folder = false
+
+    let ri: u64 = 0
+    while ri < paths.len() {
+        let root = paths[ri].clone()
+        let kind_opt = gather_kind(root)
+        let .Some(kind) = kind_opt else {
+            ri += 1
+            continue
+        }
+        if kind == .Dir {
+            had_folder = true
+            stack.push(GatherTask { path: root, direct: false, is_dir: true })
+        } else if kind == .File {
+            stack.push(GatherTask { path: root, direct: true, is_dir: false })
+        }
+        gather_drain(mut stack, mut found, mut index_of, mine_keys, mut visited)
+        ri += 1
+    }
+
+    // Build the set of source stems so an output in a folder can be matched to its source.
+    let sources = Map.new<str, bool>()
+    for f in found {
+        sources.insert(gather_stem_key(f.path), true)
+    }
+    for m in mine {
+        sources.insert(gather_stem_key(m), true)
+    }
+
     let files = Vec.new<str>()
-    for p in paths { files.push(p.clone()) }
-    .Gathered { files, why: "" }
+    let truncated = false
+    for f in found {
+        let keep = if f.direct {
+            true
+        } else if gather_output_source(gather_file_name(f.path)) is .Some(base) {
+            let key = "${gather_folder_key(f.path)}|${base}"
+            !sources.contains(key)
+        } else {
+            true
+        }
+        if !keep { continue }
+        if files.len() >= GATHER_LIMIT {
+            truncated = true
+            break
+        }
+        files.push(f.path.clone())
+    }
+    let why = if files.len() == 0 {
+        if paths.len() == 1 && !had_folder {
+            "Dropped file is not a supported video format."
+        } else if paths.len() == 1 && had_folder {
+            "No supported video files were found in the folder."
+        } else if had_folder {
+            "No supported video files were found in the folders."
+        } else {
+            "No supported video files were found."
+        }
+    } else if truncated || found.len() > GATHER_LIMIT {
+        "More than 2000 files were found; only the first 2000 were added."
+    } else {
+        ""
+    }
+    .Gathered { files, why }
 }

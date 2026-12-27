@@ -1,0 +1,242 @@
+namespace app
+
+priv fn wr_prepare(files: Vec<str>, options: media.Options) -> Vec<media.Job> needs { std.sys.Process, std.sys.Fs } fails { ProbeError, media.BadProbe } {
+    let cfg = work_test_config()
+    let first_json = probe_file_impl(cfg.ffprobe.clone(), files[0].clone(), { => false })?
+    let first = media.parse_probe(first_json)?
+    let prep_out = std.sync.Shared.new_mutex(Vec.new<Event>())
+    defer prep_out.release_mutex()
+    perform_prepare(
+        files,
+        first,
+        options,
+        cfg,
+        { => false },
+        prep_out,
+        { ffprobe, path, cancelled => live_probe(ffprobe, path, cancelled) },
+        { path => live_exists(path) },
+        { folder => live_folder_problem(folder) })
+    let events = prep_out.with_mutex { mut v => std.mem.take(mut v) }
+    let jobs = Vec.new<media.Job>()
+    for e in events {
+        if e is .Prepared { jobs: got } {
+            for j in got { jobs.push(j.clone()) }
+        }
+    }
+    jobs
+}
+
+priv fn wr_run(
+    jobs: Vec<media.Job>,
+    options: media.Options,
+    free_space: str -> Option<u64>,
+    check_outputs: bool,
+) -> Vec<Event> needs { std.sys.Process, std.sys.Fs } {
+    let cfg = work_test_config()
+    let run_out = std.sync.Shared.new_mutex(Vec.new<Event>())
+    defer run_out.release_mutex()
+    perform_run(
+        jobs,
+        options,
+        cfg,
+        { => false },
+        run_out,
+        { ffprobe, path, cancelled => live_probe(ffprobe, path, cancelled) },
+        { args, total, job, on_line, on_pct, cancelled =>
+            live_run(args, total, job, on_line, on_pct, cancelled) },
+        { path => live_exists(path) },
+        { path => live_size(path) },
+        { path => live_remove(path) },
+        { folder => live_folder_problem(folder) },
+        free_space,
+        { _p, _a, _c, _k => Option<f64>.None },
+        check_outputs,
+        { => live_clock_ms() },
+        { path, out, video, image => keep_mastering(cfg, .None, path, out, video, image) })
+    run_out.with_mutex { mut v => std.mem.take(mut v) }
+}
+
+priv fn wr_make_clip(path: str, seconds: str, with_audio: bool) needs { std.sys.Process } {
+    let args = Vec.new<str>()
+    args.push(work_test_config().ffmpeg.clone())
+    args.push("-hide_banner")
+    args.push("-loglevel")
+    args.push("error")
+    args.push("-y")
+    args.push("-f")
+    args.push("lavfi")
+    args.push("-i")
+    args.push("color=c=black:s=32x18:r=10:d=${seconds}")
+    if with_audio {
+        args.push("-f")
+        args.push("lavfi")
+        args.push("-i")
+        args.push("anullsrc=channel_layout=stereo:sample_rate=48000")
+        args.push("-t")
+        args.push(seconds.clone())
+        args.push("-c:v")
+        args.push("mpeg4")
+        args.push("-c:a")
+        args.push("ac3")
+        args.push("-b:a")
+        args.push("96k")
+    } else {
+        args.push("-c:v")
+        args.push("mpeg4")
+    }
+    args.push(path.clone())
+    let _ = work_ffmpeg_quiet(args)
+}
+
+priv fn wr_copy(from: str, to: str) needs { std.sys.Fs } {
+    let bytes = try { std.sys.Fs.read(from)? } catch { std.sys.IoError { .. } => { return } }
+    let _ = try {
+        std.sys.Fs.write(to, bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+test "F4 and F11 real runs cover a vanished folder, two same names, numbering, and a full drive stand-in" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("workreal2")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let base = t.join("base.mkv")?
+        wr_make_clip(base, "0.4", true)
+        let a_dir = t.join("A")?
+        let b_dir = t.join("B")?
+        let out_dir = t.join("Out")?
+        let out_dir2 = t.join("Out2")?
+        let gone_dir = t.join("Gone")?
+        std.sys.Fs.make_dir_all(a_dir)?
+        std.sys.Fs.make_dir_all(b_dir)?
+        std.sys.Fs.make_dir_all(out_dir)?
+        std.sys.Fs.make_dir_all(out_dir2)?
+        std.sys.Fs.make_dir_all(gone_dir)?
+        let a = media.beside(a_dir, "Episode.mkv")
+        let b = media.beside(b_dir, "Episode.mkv")
+        wr_copy(base, a)
+        wr_copy(base, b)
+
+        let strip = media.Options {
+            tab: .Audio,
+            audio: media.AudioChoice { action: .Strip, track: Option<u64>.None },
+        }
+
+        // A folder that vanished after Prepare skips the job in the run.
+        let gone_opts = strip.clone()
+        gone_opts.folder = gone_dir.clone()
+        let gone_jobs = wr_prepare(work_one(a.clone()), gone_opts.clone())?
+        assert gone_jobs.len() == 1 && gone_jobs[0].state == .Ready
+        std.sys.Fs.remove_tree(gone_dir)?
+        let gone_events = wr_run(gone_jobs, gone_opts, { _ => Option<u64>.None }, true)
+        assert work_has_job(gone_events, 0, .Skipped, "Output folder does not exist")
+        assert !work_file_is(gone_dir, true, 1)
+
+        // Two sources with one name: the second is skipped without numbering.
+        let plain_opts = strip.clone()
+        plain_opts.folder = out_dir.clone()
+        let same = wr_prepare(work_two(a.clone(), b.clone()), plain_opts.clone())?
+        assert same.len() == 2
+        assert same[0].state == .Ready && same[1].state == .Skipped
+        assert same[1].reason == "Output already exists"
+        let one_out = media.beside(out_dir, "Episode.fixed.mkv")
+        let plain_events = wr_run(same, plain_opts, { _ => Option<u64>.None }, true)
+        assert work_terminal(plain_events.view_of()) == "Finished"
+        assert work_logs_with(plain_events.view_of(), "✅ Checked:")
+        let p = work_probe_real(one_out)?
+        assert media.of_kind(p, "video").len() == 1
+        assert media.of_kind(p, "audio").len() == 1
+        work_remove_quiet(one_out)
+
+        // With Add a number both run, one after the other.
+        let numbered_opts = strip.clone()
+        numbered_opts.folder = out_dir.clone()
+        numbered_opts.numbered = true
+        let numbered_jobs = wr_prepare(work_two(a.clone(), b.clone()), numbered_opts.clone())?
+        assert numbered_jobs[0].outs[0] == media.beside(out_dir, "Episode.fixed.mkv")
+        assert numbered_jobs[1].outs[0] == media.beside(out_dir, "Episode.fixed (2).mkv")
+        let numbered_events = wr_run(numbered_jobs, numbered_opts, { _ => Option<u64>.None }, true)
+        assert work_terminal(numbered_events.view_of()) == "Finished"
+        let first_out = media.beside(out_dir, "Episode.fixed.mkv")
+        let second_out = media.beside(out_dir, "Episode.fixed (2).mkv")
+        assert work_file_is(first_out.clone(), true, 1)
+        assert work_file_is(second_out.clone(), true, 1)
+        let p1 = work_probe_real(first_out)?
+        let p2 = work_probe_real(second_out)?
+        assert media.of_kind(p1, "audio").len() == 1 && media.of_kind(p2, "audio").len() == 1
+
+        // A stand-in for the free-space function says the drive is full: skipped before ffmpeg.
+        let full_opts = strip.clone()
+        full_opts.folder = out_dir2.clone()
+        let full_jobs = wr_prepare(work_one(a.clone()), full_opts.clone())?
+        let full_events = wr_run(full_jobs, full_opts, { _ => Option<u64>.Some(0) }, true)
+        let out_full = media.beside(out_dir2, "Episode.fixed.mkv")
+        let reason = ""
+        for e in full_events {
+            if e is .JobIs { job: 0, state: .Skipped, reason: r } { reason = r.clone() }
+        }
+        assert reason.starts_with("Not enough free space: ")
+        assert !work_file_is(out_full, true, 1)
+    }
+}
+
+priv fn wr_short_run(
+    short_path: str,
+    args: [str],
+    _total: Option<f64>,
+    job: u64,
+    _on_line: str -> (),
+    on_pct: (u64, f64) -> (),
+    _cancelled: () -> bool,
+) -> Outcome needs { std.sys.Fs } {
+    let target = args[args.len() - 1]
+    wr_copy(short_path, target)
+    on_pct(job, 100.0)
+    .Done
+}
+
+test "F11 a real short output from a stand-in ffmpeg is Failed, kept, and named with its duration" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("workshort")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let src = t.join("Long.mkv")?
+        let short = t.join("short.mkv")?
+        wr_make_clip(src, "5", true)
+        wr_make_clip(short, "1", true)
+        let opts = media.Options {
+            tab: .Audio,
+            audio: media.AudioChoice { action: .Strip, track: Option<u64>.None },
+        }
+        let jobs = wr_prepare(work_one(src.clone()), opts.clone())?
+        assert jobs.len() == 1 && jobs[0].state == .Ready
+        let out_path = jobs[0].outs[0].clone()
+        let cfg = work_test_config()
+        let events_out = std.sync.Shared.new_mutex(Vec.new<Event>())
+        defer events_out.release_mutex()
+        let short_path = short.clone()
+        perform_run(
+            jobs,
+            opts,
+            cfg,
+            { => false },
+            events_out,
+            { ffprobe, path, cancelled => live_probe(ffprobe, path, cancelled) },
+            { args, total, job, on_line, on_pct, cancelled =>
+                wr_short_run(short_path.clone(), args, total, job, on_line, on_pct, cancelled) },
+            { path => live_exists(path) },
+            { path => live_size(path) },
+            { path => live_remove(path) },
+            { folder => live_folder_problem(folder) },
+            { _ => Option<u64>.None },
+            { _p, _a, _c, _k => Option<f64>.None },
+            true,
+            { => live_clock_ms() },
+            { path, out, video, image => keep_mastering(cfg, .None, path, out, video, image) })
+        let events = events_out.with_mutex { mut v => std.mem.take(mut v) }
+        assert work_has_job(events.view_of(), 0, .Failed, "Output is incomplete: 0:00:01 instead of 0:00:05")
+        assert work_logs_with(events.view_of(), "✅ Checked:") == false
+        assert work_file_is(out_path, true, 1)
+    }
+}
