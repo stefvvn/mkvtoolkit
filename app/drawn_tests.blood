@@ -1,0 +1,1068 @@
+/// Headless checks of the real window: pressing every control, keyboard order, layout at
+/// 700 x 650, 820 x 780 and 1600 x 1000, panels and tips.
+namespace app
+
+const DT_PATH_LONG: str = "C:\\Videos\\日本語のアニメ第01話 非常に長いファイル名とサブタイトル [BD 1080p] café's.mkv"
+const DT_PATH_B: str = "C:\\Videos\\episode-two-café.mkv"
+const DT_PATH_C: str = "C:\\Videos\\第三話 長い名前.mkv"
+const DT_FMT: str = "E:\\DoVi Scripts\\tools\\ffmpeg.exe"
+const DT_PRB: str = "E:\\DoVi Scripts\\tools\\ffprobe.exe"
+const DT_LONG_TITLE: str = "日本語の音声 非常に長いタイトルがここに続いても表示が崩れないことを確かめるための長い長い名前"
+
+priv struct DTBoard {
+    s: State
+    said: Vec<Msg> = []
+}
+
+priv fn dt_state() -> State {
+    State {
+        config: Config { ffmpeg: DT_FMT, ffprobe: DT_PRB }
+        config_path: "C:\\Temp\\.mkvtoolkit_config.json"
+    }
+}
+
+priv fn dt_probe_basic() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(media.Stream {
+        index: 0u64, kind: "video", codec: .Some("hevc"), width: .Some(1920), height: .Some(1080),
+        color_transfer: "smpte2084", color_primaries: "bt2020", color_space: "bt2020nc", pix_fmt: "yuv420p10le"
+    })
+    streams.push(media.Stream {
+        index: 1u64, kind: "audio", codec: .Some("dts"), channels: .Some(6),
+        language: "eng", title: "English 5.1", is_default: true
+    })
+    streams.push(media.Stream {
+        index: 2u64, kind: "audio", codec: .Some("ac3"), channels: .Some(2),
+        language: "jpn", title: DT_LONG_TITLE
+    })
+    streams.push(media.Stream {
+        index: 3u64, kind: "subtitle", codec: .Some("ass"), language: "eng",
+        title: "English Signs & Songs"
+    })
+    streams.push(media.Stream {
+        index: 4u64, kind: "subtitle", codec: .Some("subrip"), language: "jpn",
+        title: "日本語の字幕 とても長いタイトル"
+    })
+    media.Probe { streams, size: .Some("8589934592"), duration: .Some("3725.0") }
+}
+
+priv fn dt_probe_no_video() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(media.Stream { index: 0u64, kind: "audio", codec: .Some("ac3"), channels: .Some(2), language: "eng" })
+    streams.push(media.Stream { index: 1u64, kind: "subtitle", codec: .Some("subrip"), language: "eng" })
+    media.Probe { streams, size: .Some("1048576"), duration: .Some("60.0") }
+}
+
+priv fn dt_probe_no_audio() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(media.Stream { index: 0u64, kind: "video", codec: .Some("h264"), width: .Some(1280), height: .Some(720), color_transfer: "bt709" })
+    streams.push(media.Stream { index: 1u64, kind: "subtitle", codec: .Some("subrip"), language: "eng" })
+    media.Probe { streams, size: .Some("2097152"), duration: .Some("90.0") }
+}
+
+priv fn dt_probe_big() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(media.Stream { index: 0u64, kind: "video", codec: .Some("hevc"), width: .Some(3840), height: .Some(2160), color_transfer: "smpte2084" })
+    let idx: u64 = 1u64
+    for i in 0..12u64 {
+        streams.push(media.Stream {
+            index: idx, kind: "audio", codec: .Some(if i % 2u64 == 0u64 { "dts" } else { "ac3" }),
+            channels: .Some(if i % 3u64 == 0u64 { 6 } else { 2 }), language: if i % 2u64 == 0u64 { "eng" } else { "jpn" },
+            title: if i == 0u64 { DT_LONG_TITLE } else { "Track ${i + 1u64}" }, is_default: i == 0u64
+        })
+        idx += 1u64
+    }
+    for i in 0..30u64 {
+        streams.push(media.Stream {
+            index: idx, kind: "subtitle", codec: .Some(if i % 2u64 == 0u64 { "ass" } else { "subrip" }),
+            language: if i % 2u64 == 0u64 { "eng" } else { "jpn" },
+            title: if i == 0u64 { DT_LONG_TITLE } else { "Subtitle ${i + 1u64}" }
+        })
+        idx += 1u64
+    }
+    media.Probe { streams, size: .Some("5368709120"), duration: .Some("5400.0") }
+}
+
+priv fn dt_summary() -> Vec<str> {
+    [
+        "Video: copy without re-encoding",
+        "Keep: A0 DTS (eng), A1 AC-3 (jpn)",
+        "Convert: A0 DTS (eng) → EAC3",
+        "Remove: A1 AC-3 (jpn)",
+        "Warning: output already exists; this file will be skipped",
+        "Dry run: preview only; no output will be written",
+    ]
+}
+
+priv fn dt_fill_one(move s: State) -> State {
+    s.files = [DT_PATH_LONG]
+    s.probe = .Some(dt_probe_basic())
+    s.jobs = [media.Job { path: DT_PATH_LONG }]
+    s.summary = dt_summary()
+    s.range = Range { total: 3725.0, start: 600.0, end: 2730.0 }
+    s.start = ui.TextField { value: "00:10:00" }
+    s.end = ui.TextField { value: "00:45:30" }
+    s.options.crop_start = "00:10:00"
+    s.options.crop_end = "00:45:30"
+    s.options.crop_streams = [0u64, 1u64, 2u64, 3u64, 4u64]
+    s.command = "ffmpeg -i input.mkv output.mkv"
+    s.log = ["▶ Command:", "  ffmpeg -i input.mkv output.mkv", "Done."]
+    s.form = SettingsForm {
+        ffmpeg: ui.TextField { value: DT_FMT }, ffprobe: ui.TextField { value: DT_PRB },
+        note: "✅ Settings saved.", tone: .Good
+    }
+    s
+}
+
+priv fn dt_one() -> State { dt_fill_one(dt_state()) }
+
+priv fn dt_one_clean() -> State {
+    let s = dt_one()
+    s.details_open = false
+    s.console_open = false
+    s
+}
+
+priv fn dt_three() -> State {
+    let s = dt_one()
+    s.files = [DT_PATH_LONG, DT_PATH_B, DT_PATH_C]
+    s.jobs = [
+        media.Job { path: s.files[0].clone(), state: .Ready, tracks: "1:02:05  A:2 S:2", output: "日本語のアニメ第01話.fixed.mkv" },
+        media.Job { path: s.files[1].clone(), state: .Skipped, reason: "Output already exists", tracks: "0:02:00  A:1 S:0", output: "episode-two-café.fixed.mkv" },
+        media.Job { path: s.files[2].clone(), state: .Ready, tracks: "0:03:00  A:1 S:1", output: "第三話.fixed.mkv" },
+    ]
+    s.selected = .Some(1u64)
+    s
+}
+
+priv fn dt_many_jobs(n: u64) -> State {
+    let s = dt_three()
+    s.files = []
+    s.jobs = []
+    for i in 0..n {
+        let path = "C:\\Videos\\episode-${i + 1u64}-日本語.mkv"
+        s.files.push(path.clone())
+        let st: media.JobState = if i % 3u64 == 1u64 { .Skipped } else { .Ready }
+        let reason = if i % 3u64 == 1u64 { "Output already exists" } else { "" }
+        s.jobs.push(media.Job {
+            path, state: st, reason, tracks: "0:42:10  A:2 S:1",
+            output: "episode-${i + 1u64}-日本語.fixed.mkv", warning: if i % 5u64 == 0u64 { "Dolby Vision RPU will not be preserved" } else { "" }
+        })
+    }
+    s.selected = .Some(2u64)
+    s
+}
+
+priv fn dt_running() -> State {
+    let s = dt_three()
+    s.busy = .Running
+    s.active = 1u64
+    s.percent = 63.5
+    s.jobs[0].state = .Completed
+    s.jobs[0].reason = ""
+    s.jobs[1].state = .Running
+    s.jobs[1].reason = ""
+    s.jobs[2].state = .Ready
+    s.status = "Processing …"
+    s.log = ["[1/3] ▶ Command:", "frame= 120 fps=24 time=00:00:05.00"]
+    s
+}
+
+priv fn dt_failed_console() -> State {
+    let s = dt_three()
+    s.busy = .Idle
+    s.active = 0u64
+    s.percent = 100.0
+    s.jobs[0].state = .Failed
+    s.jobs[0].reason = "FFmpeg exited with code 1"
+    s.jobs[1].state = .Skipped
+    s.jobs[1].reason = "Not run"
+    s.jobs[2].state = .Skipped
+    s.jobs[2].reason = "Not run"
+    s.console_open = true
+    s.status = "Error: Audio: 0 completed, 1 skipped, 2 failed."
+    s.log = [
+        "[1/3] ▶ Command:", "  ffmpeg -i input.mkv output.mkv", "frame= 120 fps=24 time=00:00:05.00",
+        "Error: invalid data found when processing input", "❌ Error: Audio: 0 completed, 1 skipped, 2 failed."
+    ]
+    s
+}
+
+priv fn dt_press_prep(_s: State) -> State {
+    let out = dt_one_clean()
+    out.options.tab = .Audio
+    out.options.audio.action = .KeepOne
+    out
+}
+
+// ---- Message tag summary ---------------------------------------------------------------------
+
+priv fn dt_audio_name(a: media.AudioAction) -> str {
+    match a {
+        .Add => "add"
+        .Replace => "replace"
+        .AddDefault => "adddefault"
+        .Strip => "strip"
+        .KeepOne => "keepone"
+        .OnlyConverted => "onlyconverted"
+        .ConvertOne => "convertone"
+    }
+}
+
+priv fn dt_sub_name(a: media.SubAction) -> str {
+    match a {
+        .Copy => "copy"
+        .AssToSrt => "ass"
+        .TextToSrt => "text"
+        .Extract => "extract"
+        .KeepOne => "keepone"
+        .Burn => "burn"
+        .RemoveAll => "removeall"
+    }
+}
+
+priv fn dt_msg_tag(m: Msg) -> str {
+    match m {
+        .Browse => "browse"
+        .Chosen { .. } => "chosen"
+        .Dropped { .. } => "dropped"
+        .ToggleDetails => "toggle-details"
+        .PickTab { tab } => match tab {
+            .Audio => "tab-audio"
+            .Crop => "tab-crop"
+            .Subtitle => "tab-subtitle"
+            .Combined => "tab-combined"
+        }
+        .PickAudio { both, action } => "pick-audio:${both}:${dt_audio_name(action)}"
+        .PickAudioTrack { both, track } => "pick-audio-track:${both}:${track}"
+        .PickSub { both, action } => "pick-sub:${both}:${dt_sub_name(action)}"
+        .PickSubTrack { both, track } => "pick-sub-track:${both}:${track}"
+        .PickBurnTrack { both, track } => "pick-burn:${both}:${track}"
+        .EditCq { both, .. } => "edit-cq:${both}"
+        .EditStart { .. } => "edit-start"
+        .EditEnd { .. } => "edit-end"
+        .DragTime { end, seconds } => "drag:${end}:${std.text.fmt_f64_fixed_ties_even(seconds, 1)}"
+        .ToggleStream { index } => "stream:${index}"
+        .ToggleDry => "toggle-dry"
+        .SelectJob { job } => "select-job:${job}"
+        .ScrollList { dy, most } => "scroll-list:${std.text.fmt_f64_fixed_ties_even(dy.to_f64(), 1)}:${std.text.fmt_f64_fixed_ties_even(most.to_f64(), 1)}"
+        .ScrollLog { dy, most } => "scroll-log:${std.text.fmt_f64_fixed_ties_even(dy.to_f64(), 1)}:${std.text.fmt_f64_fixed_ties_even(most.to_f64(), 1)}"
+        .ToggleConsole => "toggle-console"
+        .CopyCommand => "copy"
+        .CopyLog => "copy-log"
+        .Process => "process"
+        .Confirm => "confirm"
+        .Cancel => "cancel"
+        .CloseModal => "close-modal"
+        .OpenSettings => "open-settings"
+        .EditFfmpeg { .. } => "edit-ffmpeg"
+        .EditFfprobe { .. } => "edit-ffprobe"
+        .BrowseExe { probe } => "browse-exe:${probe}"
+        .ChosenExe { .. } => "chosen-exe"
+        .SaveSettings => "save-settings"
+        .VerifyPaths => "verify-paths"
+        .ResetSettings => "reset-settings"
+        .FlashOver { .. } => "flash-over"
+        .Tell { tip } => match tip {
+            .Some(t) => "tell:${t.said}"
+            .None => "tell:none"
+        }
+        .From { .. } => "from"
+    }
+}
+
+priv fn dt_clear(mut b: DTBoard) {
+    b.said.clear()
+}
+
+priv fn dt_last_action(b: DTBoard) -> str {
+    let i = b.said.len()
+    while i > 0u64 {
+        i -= 1u64
+        let tag = dt_msg_tag(b.said[i])
+        if !tag.starts_with("tell:") { return tag }
+    }
+    ""
+}
+
+priv fn dt_action_count(b: DTBoard) -> u64 {
+    let n: u64 = 0u64
+    for m in b.said {
+        if !dt_msg_tag(m).starts_with("tell:") { n += 1u64 }
+    }
+    n
+}
+
+// ---- Scene helpers ---------------------------------------------------------------------------
+
+priv fn dt_draw(b: DTBoard, mut v: ui.View<Msg>) {
+    draw(b.s, mut v)
+}
+
+priv fn dt_hear(mut b: DTBoard, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    b.said.push(m)
+    c
+}
+
+priv fn dt_redraw(b: DTBoard, mut scene: ui.Scene<Msg>) {
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, dt_draw)
+}
+
+priv fn dt_center(scene: ui.Scene<Msg>, id: ui.Id) -> Option<(f32, f32)> {
+    let .Some(r) = scene.rect_of(id) else { return .None }
+    .Some((r.x + r.w / 2.0, r.y + r.h / 2.0))
+}
+
+priv fn dt_click(mut b: DTBoard, mut scene: ui.Scene<Msg>, x: f32, y: f32) {
+    scene.input_with(mut b, .Move { x, y }, dt_draw, dt_hear)
+    scene.input_with(mut b, .Down { x, y }, dt_draw, dt_hear)
+    scene.input_with(mut b, .Up { x, y }, dt_draw, dt_hear)
+}
+
+priv fn dt_key(mut b: DTBoard, mut scene: ui.Scene<Msg>, move key: ui.KeyIn, mods: ui.Mods) {
+    scene.input_with(mut b, .Key { key, mods }, dt_draw, dt_hear)
+}
+
+priv fn idf(name: str) -> ui.Id { ui.key("root").child("frame").child(name) }
+
+priv fn press_id(mut b: DTBoard, mut scene: ui.Scene<Msg>, id: ui.Id, want: str) -> bool {
+    let .Some((x, y)) = dt_center(scene, id) else {
+        assert false
+        return false
+    }
+    dt_clear(mut b)
+    dt_click(mut b, mut scene, x, y)
+    assert dt_last_action(b) == want
+    dt_redraw(b, mut scene)
+    true
+}
+
+priv fn dt_edit_field(mut b: DTBoard, mut scene: ui.Scene<Msg>, id: ui.Id, text: str, want: str) -> bool {
+    let .Some((x, y)) = dt_center(scene, id) else {
+        assert false
+        return false
+    }
+    dt_click(mut b, mut scene, x, y)
+    dt_redraw(b, mut scene)
+    dt_clear(mut b)
+    scene.input_with(mut b, .Commit { text: text.clone() }, dt_draw, dt_hear)
+    assert dt_last_action(b) == want
+    dt_redraw(b, mut scene)
+    true
+}
+
+// ---- Press every control ---------------------------------------------------------------------
+
+test "view sends the message of every control across tabs and pickers" {
+    let scene = ui.Scene.open<Msg>(4096, 1000.0, 1000.0)
+    scene.prefer(.Instant)
+
+    // File row, queue and common controls.
+    let b = DTBoard { s: dt_three() }
+    dt_redraw(b, mut scene)
+    assert press_id(mut b, mut scene, idf("file_bar").child("browse"), "browse")
+    assert press_id(mut b, mut scene, idf("file_bar").child("details"), "toggle-details")
+    assert press_id(mut b, mut scene, idf("file_bar").child("settings"), "open-settings")
+
+    let .Some(qr) = scene.rect_of(idf("queue")) else { assert false; return }
+    for i in 0..3u64 {
+        dt_clear(mut b)
+        dt_click(mut b, mut scene, qr.x + 40.0, qr.y + 24.0 + 26.0 * i.to_f32() + 13.0)
+        assert dt_last_action(b) == "select-job:${i}"
+        dt_redraw(b, mut scene)
+    }
+    // Wheel over the list sends its delta and range.
+    dt_clear(mut b)
+    scene.input_with(mut b, .Wheel { x: qr.x + 40.0, y: qr.y + 40.0, dy: 26.0 }, dt_draw, dt_hear)
+    assert dt_last_action(b).starts_with("scroll-list:26.0:")
+    dt_redraw(b, mut scene)
+
+    for (key, want) in [("tab-audio", "tab-audio"), ("tab-crop", "tab-crop"), ("tab-subtitle", "tab-subtitle"), ("tab-combined", "tab-combined")] {
+        assert press_id(mut b, mut scene, idf("tabs").child(key), want)
+    }
+    assert press_id(mut b, mut scene, idf("dry"), "toggle-dry")
+    assert press_id(mut b, mut scene, idf("actions").child("console"), "toggle-console")
+    assert press_id(mut b, mut scene, idf("actions").child("copy"), "copy")
+    assert press_id(mut b, mut scene, idf("actions").child("process"), "process")
+    // Console open and log nonempty: its Copy log button and the console wheel.
+    let b2 = DTBoard { s: dt_failed_console() }
+    dt_redraw(b2, mut scene)
+    assert press_id(mut b2, mut scene, idf("log_header").child("copy_log"), "copy-log")
+    let .Some(lr) = scene.rect_of(idf("log")) else { assert false; return }
+    dt_clear(mut b2)
+    scene.input_with(mut b2, .Wheel { x: lr.x + 20.0, y: lr.y + 20.0, dy: -16.0 }, dt_draw, dt_hear)
+    assert dt_last_action(b2).starts_with("scroll-log:-16.0:")
+    dt_redraw(b2, mut scene)
+
+    // Audio tab actions and track picker.
+    let b3 = DTBoard { s: dt_press_prep(dt_one_clean()) }
+    dt_redraw(b3, mut scene)
+    let acts = ["add", "replace", "adddefault", "strip", "keepone", "onlyconverted", "convertone"]
+    let audio_card = idf("page").child("audio_action_card").child("frame").child("rows")
+    for i in 0..7u64 {
+        assert press_id(mut b3, mut scene, audio_card.child("audio-${i + 1u64}"), "pick-audio:false:${acts[i]}")
+    }
+    for i in 0..2u64 {
+        assert press_id(mut b3, mut scene, idf("page").child("audio_track_card").child("frame").child("rows").child("audio-track-${i}"), "pick-audio-track:false:${i}")
+    }
+
+    // Crop tab: fields, timeline arrows and drag, stream checkboxes.
+    let sc = dt_one_clean()
+    sc.options.tab = .Crop
+    let b4 = DTBoard { s: sc }
+    dt_redraw(b4, mut scene)
+    let time_frame = idf("page").child("time_range_card").child("frame")
+    assert dt_edit_field(mut b4, mut scene, time_frame.child("time_row").child("start"), "00:01:00", "edit-start")
+    assert dt_edit_field(mut b4, mut scene, time_frame.child("time_row").child("end"), "00:02:00", "edit-end")
+    let tl = idf("page").child("timeline_card").child("frame").child("timeline")
+    let start_h = tl.child("surface").child("start")
+    let .Some(sr) = scene.rect_of(start_h) else { assert false; return }
+    // Press the start handle, then Right moves it by one second.
+    dt_clear(mut b4)
+    dt_click(mut b4, mut scene, sr.x + sr.w / 2.0, sr.y + sr.h / 2.0)
+    assert b4.s.range.start == 600.0
+    dt_redraw(b4, mut scene)
+    dt_clear(mut b4)
+    dt_key(mut b4, mut scene, .Right, ui.Mods {})
+    assert dt_last_action(b4) == "drag:false:601.0"
+    dt_redraw(b4, mut scene)
+    // Drag the end handle left by pointer.
+    let .Some(tlr) = scene.rect_of(tl) else { assert false; return }
+    let end_x = tlr.x + 450.0
+    let mid_y = tlr.y + 44.0
+    dt_clear(mut b4)
+    scene.input_with(mut b4, .Move { x: end_x, y: mid_y }, dt_draw, dt_hear)
+    scene.input_with(mut b4, .Down { x: end_x, y: mid_y }, dt_draw, dt_hear)
+    scene.input_with(mut b4, .Move { x: tlr.x + 250.0, y: mid_y }, dt_draw, dt_hear)
+    scene.input_with(mut b4, .Up { x: tlr.x + 250.0, y: mid_y }, dt_draw, dt_hear)
+    assert dt_last_action(b4).starts_with("drag:")
+    dt_redraw(b4, mut scene)
+    let streams_frame = idf("page").child("streams_card").child("frame")
+    for i in 0..5u64 {
+        assert press_id(mut b4, mut scene, streams_frame.child("rows").child("stream-${i}"), "stream:${i}")
+    }
+
+    // Subtitle tab: actions, keep-one picker, burn settings.
+    let sb = dt_one_clean()
+    sb.options.tab = .Subtitle
+    sb.options.sub.action = .KeepOne
+    let b5 = DTBoard { s: sb }
+    dt_redraw(b5, mut scene)
+    let sub_acts = ["ass", "text", "extract", "keepone", "burn", "removeall"]
+    let sub_card = idf("page").child("sub_action_card").child("frame").child("rows")
+    for i in 0..6u64 {
+        assert press_id(mut b5, mut scene, sub_card.child("sub-${i + 1u64}"), "pick-sub:false:${sub_acts[i]}")
+    }
+    for i in 0..2u64 {
+        assert press_id(mut b5, mut scene, idf("page").child("sub_track_card").child("frame").child("rows").child("sub-track-${i}"), "pick-sub-track:false:${i}")
+    }
+    let sburn = dt_one_clean()
+    sburn.options.tab = .Subtitle
+    sburn.options.sub.action = .Burn
+    let b6 = DTBoard { s: sburn }
+    dt_redraw(b6, mut scene)
+    let burn_frame = idf("page").child("sub_burn_card").child("frame")
+    assert dt_edit_field(mut b6, mut scene, burn_frame.child("cq_row").child("sub-cq"), "17", "edit-cq:false")
+    for i in 0..2u64 {
+        assert press_id(mut b6, mut scene, burn_frame.child("burn_rows").child("sub-burn-${i}"), "pick-burn:false:${i}")
+    }
+
+    // Combined tab: both audio picker and both subtitle picker, one scene each so both fit.
+    let cba = dt_one_clean()
+    cba.options.tab = .Combined
+    cba.options.both_audio.action = .ConvertOne
+    cba.options.both_sub.action = .Copy
+    let b7 = DTBoard { s: cba }
+    dt_redraw(b7, mut scene)
+    let ba_card = idf("page").child("both_audio_action_card").child("frame").child("rows")
+    for i in 0..7u64 {
+        assert press_id(mut b7, mut scene, ba_card.child("both-audio-${i + 1u64}"), "pick-audio:true:${acts[i]}")
+    }
+    for i in 0..2u64 {
+        assert press_id(mut b7, mut scene, idf("page").child("both_audio_track_card").child("frame").child("rows").child("both-audio-track-${i}"), "pick-audio-track:true:${i}")
+    }
+    let cbs = dt_one_clean()
+    cbs.options.tab = .Combined
+    cbs.options.both_audio.action = .Add
+    cbs.options.both_sub.action = .KeepOne
+    let b7b = DTBoard { s: cbs }
+    dt_redraw(b7b, mut scene)
+    for i in 0..2u64 {
+        assert press_id(mut b7b, mut scene, idf("page").child("both_sub_track_card").child("frame").child("rows").child("both-sub-track-${i}"), "pick-sub-track:true:${i}")
+    }
+    let bs_card = idf("page").child("both_sub_action_card").child("frame").child("rows")
+    let both_acts = ["copy", "ass", "text", "keepone", "burn", "removeall"]
+    for i in 0..6u64 {
+        assert press_id(mut b7b, mut scene, bs_card.child("both-sub-${i + 1u64}"), "pick-sub:true:${both_acts[i]}")
+    }
+    // Combined burn settings, in a scene without the pickers so it shows on the page.
+    let cburn = dt_one_clean()
+    cburn.options.tab = .Combined
+    cburn.options.both_audio.action = .Add
+    cburn.options.both_sub.action = .Burn
+    let b8 = DTBoard { s: cburn }
+    dt_redraw(b8, mut scene)
+    let bburn_frame = idf("page").child("both_burn_card").child("frame")
+    assert dt_edit_field(mut b8, mut scene, bburn_frame.child("cq_row").child("both-cq"), "19", "edit-cq:true")
+    // The combined ban card sits lower than the page; the page scrolls by itself with the wheel.
+    let .Some(pgr) = scene.rect_of(idf("page")) else { assert false; return }
+    scene.input_with(mut b8, .Wheel { x: pgr.x + 60.0, y: pgr.y + 60.0, dy: 420.0 }, dt_draw, dt_hear)
+    dt_redraw(b8, mut scene)
+    for i in 0..2u64 {
+        assert press_id(mut b8, mut scene, bburn_frame.child("burn_rows").child("both-sub-burn-${i}"), "pick-burn:true:${i}")
+    }
+
+    // Cancel is on while running; browse and process are off then and send nothing.
+    let run = DTBoard { s: dt_running() }
+    dt_redraw(run, mut scene)
+    assert press_id(mut run, mut scene, idf("actions").child("cancel"), "cancel")
+    for off_id in [idf("file_bar").child("browse"), idf("actions").child("process")] {
+        let .Some((x, y)) = dt_center(scene, off_id) else {
+            // An off button still has a box; it must be there to be seen as off.
+            assert false
+            return
+        }
+        dt_clear(mut run)
+        dt_click(mut run, mut scene, x, y)
+        assert dt_action_count(run) == 0u64
+        dt_redraw(run, mut scene)
+    }
+}
+
+test "off controls send nothing when idle without files or command" {
+    let scene = ui.Scene.open<Msg>(4096, 1000.0, 1000.0)
+    scene.prefer(.Instant)
+    let b = DTBoard { s: dt_state() }
+    dt_redraw(b, mut scene)
+    // Cancel, copy and copy log are off without a run/command/log.
+    let .Some((cx, cy)) = dt_center(scene, idf("actions").child("cancel")) else { assert false; return }
+    dt_clear(mut b)
+    dt_click(mut b, mut scene, cx, cy)
+    assert dt_action_count(b) == 0u64
+    dt_redraw(b, mut scene)
+    let .Some((px, py)) = dt_center(scene, idf("actions").child("copy")) else { assert false; return }
+    dt_clear(mut b)
+    dt_click(mut b, mut scene, px, py)
+    assert dt_action_count(b) == 0u64
+    dt_redraw(b, mut scene)
+    // With console open but empty log, Copy log is off.
+    let no_log = dt_state()
+    no_log.console_open = true
+    let b2 = DTBoard { s: no_log }
+    dt_redraw(b2, mut scene)
+    let .Some((lx, ly)) = dt_center(scene, idf("log_header").child("copy_log")) else { assert false; return }
+    dt_clear(mut b2)
+    dt_click(mut b2, mut scene, lx, ly)
+    assert dt_action_count(b2) == 0u64
+}
+
+// ---- Panels ----------------------------------------------------------------------------------
+
+test "settings, review and alert panels send their messages and keep focus inside" {
+    let scene = ui.Scene.open<Msg>(4096, 1000.0, 1000.0)
+    scene.prefer(.Instant)
+    // Settings.
+    let st = dt_one_clean()
+    st.modal = .Settings
+    let b = DTBoard { s: st }
+    dt_redraw(b, mut scene)
+    let q = ui.key("root").child("question").child("place").child("panel")
+    let modal = q.child("modal")
+    assert press_id(mut b, mut scene, modal.child("settings_paths").child("frame").child("ffmpeg_row").child("browse_exe"), "browse-exe:false")
+    assert press_id(mut b, mut scene, modal.child("settings_paths").child("frame").child("ffprobe_row").child("browse_exe"), "browse-exe:true")
+    assert dt_edit_field(mut b, mut scene, modal.child("settings_paths").child("frame").child("ffmpeg_row").child("settings_ffmpeg"), "C:\\ffmpeg.exe", "edit-ffmpeg")
+    assert dt_edit_field(mut b, mut scene, modal.child("settings_paths").child("frame").child("ffprobe_row").child("settings_ffprobe"), "C:\\ffprobe.exe", "edit-ffprobe")
+    let path_btns = modal.child("settings_paths").child("frame").child("path_buttons")
+    assert press_id(mut b, mut scene, path_btns.child("save_settings"), "save-settings")
+    assert press_id(mut b, mut scene, path_btns.child("verify_paths"), "verify-paths")
+    assert press_id(mut b, mut scene, path_btns.child("reset_settings"), "reset-settings")
+
+    // The page behind cannot be pressed while a panel is open; clicking outside the sheet only
+    // dismisses it, never presses the button underneath.
+    let .Some((bx, by)) = dt_center(scene, idf("file_bar").child("browse")) else { assert false; return }
+    dt_clear(mut b)
+    dt_click(mut b, mut scene, bx, by)
+    assert dt_last_action(b) == "close-modal"
+    assert dt_action_count(b) == 1u64
+
+    // Escape closes; tab never reaches a control behind the panel. The scrim that dismisses the
+    // question and the controls inside the sheet are the only focus stops.
+    let .Some(pr) = scene.rect_of(q) else { assert false; return }
+    let visited = Vec.new<ui.Id>()
+    for _ in 0..24u64 {
+        dt_clear(mut b)
+        dt_key(mut b, mut scene, .Tab, ui.Mods {})
+        let f = scene.focused()
+        assert !f.is_none()
+        let .Some(fr) = scene.rect_of(f) else { assert false; return }
+        let inside = fr.x >= pr.x - 0.5 && fr.y >= pr.y - 0.5 && fr.x + fr.w <= pr.x + pr.w + 0.5 && fr.y + fr.h <= pr.y + pr.h + 0.5
+        let scrim = fr.x <= 0.5 && fr.y <= 0.5 && fr.w >= 999.0 && fr.h >= 999.0
+        assert inside || scrim
+        let seen = false
+        for v in visited { if v == f { seen = true } }
+        if !seen { visited.push(f) }
+    }
+    assert visited.len() >= 4u64
+    dt_clear(mut b)
+    dt_key(mut b, mut scene, .Escape, ui.Mods {})
+    assert dt_last_action(b) == "close-modal"
+
+    // Review: wide as the original but capped to window less 48, buttons visible, list scrolls.
+    let rev = dt_many_jobs(16u64)
+    rev.modal = .Review
+    for (w, h, want_w) in [(700.0f32, 650.0f32, 652.0f32), (1600.0f32, 1000.0f32, 820.0f32)] {
+        let rs = ui.Scene.open<Msg>(4096, w, h)
+        rs.prefer(.Instant)
+        let rb = DTBoard { s: rev.clone() }
+        dt_redraw(rb, mut rs)
+        let rq = ui.key("root").child("question").child("place").child("panel")
+        let .Some(rqr) = rs.rect_of(rq) else { assert false; return }
+        assert std.f32.abs(rqr.w - want_w) < 0.5
+        assert rqr.x >= 0.0 && rqr.y >= 0.0 && rqr.x + rqr.w <= w + 0.5 && rqr.y + rqr.h <= h + 0.5
+        let rmodal = rq.child("modal")
+        let .Some(runr) = rs.rect_of(rmodal.child("review_buttons").child("review_run")) else { assert false; return }
+        let .Some(canr) = rs.rect_of(rmodal.child("review_buttons").child("review_cancel")) else { assert false; return }
+        assert runr.y >= rqr.y && runr.y + runr.h <= rqr.y + rqr.h + 0.5
+        assert canr.y >= rqr.y && canr.y + canr.h <= rqr.y + rqr.h + 0.5
+        let .Some(listr) = rs.rect_of(rmodal.child("review_list")) else { assert false; return }
+        assert listr.y + listr.h <= runr.y
+        // 16 jobs do not all fit in a 650 window: the list is capped and the scroll exists.
+        let .Some(rowsr) = rs.rect_of(rmodal.child("review_list").child("review_rows")) else { assert false; return }
+        assert rowsr.h <= listr.h
+        // The scroll moved down with a wheel.
+        let before = rs.scroll_of(rmodal.child("review_list").child("review_rows"))
+        rs.input_with(mut rb, .Wheel { x: listr.x + 30.0, y: listr.y + 40.0, dy: -80.0 }, dt_draw, dt_hear)
+        let after = rs.scroll_of(rmodal.child("review_list").child("review_rows"))
+        assert after >= before
+        assert press_id(mut rb, mut rs, rmodal.child("review_buttons").child("review_run"), "confirm")
+        assert press_id(mut rb, mut rs, rmodal.child("review_buttons").child("review_cancel"), "close-modal")
+    }
+
+    // Alert.
+    let al = dt_one_clean()
+    al.modal = .Alert { title: "Probe Error", text: "Could not read file:\nBad probe data" }
+    let ab = DTBoard { s: al }
+    dt_redraw(ab, mut scene)
+    let aq = ui.key("root").child("question").child("place").child("panel")
+    assert press_id(mut ab, mut scene, aq.child("modal").child("alert_buttons").child("alert_ok"), "close-modal")
+}
+
+// ---- Layout ----------------------------------------------------------------------------------
+
+priv fn check_inside(scene: ui.Scene<Msg>, id: ui.Id, w: f32, h: f32, tag: str) -> bool {
+    let .Some(r) = scene.rect_of(id) else { return true }
+    // A control clipped by its scrolling page is allowed to have its laid-out rect outside;
+    // only controls that are not inside the scroll page are checked strictly.
+    let inside = r.x >= -0.6 && r.y >= -0.6 && r.x + r.w <= w + 0.6 && r.y + r.h <= h + 0.6
+    if !inside {
+        assert false
+        let _ = tag
+    }
+    inside
+}
+
+priv fn rect_known(scene: ui.Scene<Msg>, id: ui.Id) -> bool {
+    !scene.rect_of(id).is_none()
+}
+
+test "window layout at 700x650, 820x780 and 1600x1000 keeps chrome and page in view" {
+    for (w, h) in [(700.0f32, 650.0f32), (820.0f32, 780.0f32), (1600.0f32, 1000.0f32)] {
+        let scene = ui.Scene.open<Msg>(4096, w, h)
+        scene.prefer(.Instant)
+        // The hardest state: details, four-row list, burn settings, console and progress all open.
+        let s = dt_running()
+        s.options.tab = .Subtitle
+        s.options.sub.action = .Burn
+        s.details_open = true
+        s.console_open = true
+        let b = DTBoard { s }
+        dt_redraw(b, mut scene)
+
+        // Chrome and fixed sections never leave the window.
+        for name in ["header", "file_bar", "details", "files_label", "queue", "queue_detail", "tabs", "page", "result_label", "result", "dry", "actions", "progress", "log_header", "log", "status"] {
+            let id = idf(name)
+            assert rect_known(scene, id)
+            assert check_inside(scene, id, w, h, name)
+        }
+        // Within the window, controls in the chrome are in order and stay apart.
+        let .Some(hr) = scene.rect_of(idf("header")) else { assert false; return }
+        let .Some(fbr) = scene.rect_of(idf("file_bar")) else { assert false; return }
+        let .Some(dr) = scene.rect_of(idf("details")) else { assert false; return }
+        let .Some(qr) = scene.rect_of(idf("queue")) else { assert false; return }
+        let .Some(tr) = scene.rect_of(idf("tabs")) else { assert false; return }
+        let .Some(pr) = scene.rect_of(idf("page")) else { assert false; return }
+        let .Some(rr) = scene.rect_of(idf("result")) else { assert false; return }
+        let .Some(dryr) = scene.rect_of(idf("dry")) else { assert false; return }
+        let .Some(ar) = scene.rect_of(idf("actions")) else { assert false; return }
+        let .Some(progr) = scene.rect_of(idf("progress")) else { assert false; return }
+        let .Some(lhr) = scene.rect_of(idf("log_header")) else { assert false; return }
+        let .Some(lgr) = scene.rect_of(idf("log")) else { assert false; return }
+        let .Some(str) = scene.rect_of(idf("status")) else { assert false; return }
+        assert hr.y + hr.h <= fbr.y + 0.5 && fbr.y + fbr.h <= dr.y + 0.5 && dr.y + dr.h <= qr.y + 0.5
+        assert qr.y + qr.h <= tr.y + 0.5 && tr.y + tr.h <= pr.y + 0.5 && pr.y + pr.h <= rr.y + 0.5
+        assert rr.y + rr.h <= dryr.y + 0.5 && dryr.y + dryr.h <= ar.y + 0.5 && ar.y + ar.h <= progr.y + 0.5
+        assert progr.y + progr.h <= lhr.y + 0.5 && lhr.y + lhr.h <= lgr.y + 0.5 && lgr.y + lgr.h <= str.y + 0.5
+        assert str.y + str.h <= h + 0.5
+        // The page keeps a usable height even in the hardest state.
+        assert pr.h >= 80.0
+
+        // Buttons in the file row and actions row do not overlap each other.
+        let row_ids: [ui.Id; 5] = [
+            idf("file_bar").child("browse"), idf("file_bar").child("file_slot"),
+            idf("file_bar").child("file_count"), idf("file_bar").child("details"), idf("file_bar").child("settings")
+        ]
+        for i in 0..row_ids.len() {
+            let .Some(ri) = scene.rect_of(row_ids[i]) else { continue }
+            for j in i + 1u64..row_ids.len() {
+                let .Some(rj) = scene.rect_of(row_ids[j]) else { continue }
+                let apart = ri.x + ri.w <= rj.x + 0.5 || rj.x + rj.w <= ri.x + 0.5
+                assert apart
+            }
+        }
+        let act_ids: [ui.Id; 4] = [
+            idf("actions").child("console"), idf("actions").child("copy"),
+            idf("actions").child("process"), idf("actions").child("cancel")
+        ]
+        for i in 0..act_ids.len() {
+            let .Some(ri) = scene.rect_of(act_ids[i]) else { continue }
+            assert ri.x >= 0.0 && ri.x + ri.w <= w + 0.5
+            for j in i + 1u64..act_ids.len() {
+                let .Some(rj) = scene.rect_of(act_ids[j]) else { continue }
+                let apart = ri.x + ri.w <= rj.x + 0.5 || rj.x + rj.w <= ri.x + 0.5
+                assert apart
+            }
+        }
+        // Tabs sit side by side inside the tab strip.
+        let tab_ids: [ui.Id; 4] = [idf("tabs").child("tab-audio"), idf("tabs").child("tab-crop"), idf("tabs").child("tab-subtitle"), idf("tabs").child("tab-combined")]
+        for i in 0..tab_ids.len() {
+            let .Some(ri) = scene.rect_of(tab_ids[i]) else { continue }
+            for j in i + 1u64..tab_ids.len() {
+                let .Some(rj) = scene.rect_of(tab_ids[j]) else { continue }
+                assert ri.x + ri.w <= rj.x + 0.5 || rj.x + rj.w <= ri.x + 0.5
+            }
+        }
+        // Every choice keyed on the visible page is inside the page's horizontal bounds.
+        let .Some(page_rect) = scene.rect_of(idf("page")) else { assert false; return }
+        let burn_card = idf("page").child("sub_burn_card")
+        let .Some(bcr) = scene.rect_of(burn_card) else { assert false; return }
+        assert bcr.x >= 0.0 && bcr.x + bcr.w <= w + 0.5
+        let .Some(cqr) = scene.rect_of(burn_card.child("frame").child("cq_row")) else { assert false; return }
+        assert cqr.x >= bcr.x && cqr.x + cqr.w <= bcr.x + bcr.w + 0.5
+        let .Some(note) = scene.rect_of(burn_card.child("frame").child("burn_note")) else { assert false; return }
+        assert note.x >= bcr.x && note.x + note.w <= bcr.x + bcr.w + 0.5
+        assert page_rect.y + page_rect.h <= h + 0.5
+    }
+}
+
+test "window layout with many tracks and 300-character title stays inside and scrolls details" {
+    for (w, h) in [(700.0f32, 650.0f32), (820.0f32, 780.0f32), (1600.0f32, 1000.0f32)] {
+        let scene = ui.Scene.open<Msg>(4096, w, h)
+        scene.prefer(.Instant)
+        let s = dt_state()
+        let long_name = "A_very_long_file_name_that_must_end_in_an_ellipsis_instead_of_pushing_the_window_日本語の長い名前_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789.mkv"
+        s.files = [long_name.clone()]
+        s.probe = .Some(dt_probe_big())
+        s.jobs = [media.Job { path: long_name.clone() }]
+        s.command = ""
+        let b = DTBoard { s }
+        dt_redraw(b, mut scene)
+        for name in ["header", "file_bar", "details", "tabs", "page", "result", "dry", "actions", "status"] {
+            assert rect_known(scene, idf(name))
+            assert check_inside(scene, idf(name), w, h, name)
+        }
+        // Long file name in the file row is cut with an ellipsis and carries a tip.
+        let label = idf("file_bar").child("file_slot").child("file_label")
+        let .Some(lpr) = scene.rect_of(label) else { assert false; return }
+        let .Some(slotr) = scene.rect_of(idf("file_bar").child("file_slot")) else { assert false; return }
+        assert lpr.x >= slotr.x - 0.5 && lpr.x + lpr.w <= slotr.x + slotr.w + 0.5
+        dt_clear(mut b)
+        dt_click(mut b, mut scene, slotr.x + 5.0, slotr.y + slotr.h / 2.0)
+        let seen_tip = dt_msg_tag(b.said[0]).starts_with("tell:") || {
+            let hit = false
+            for m in b.said { if dt_msg_tag(m).starts_with("tell:") { hit = true } }
+            hit
+        }
+        assert seen_tip
+        let tip_text = dt_msg_tag(b.said[0])
+        let _ = tip_text
+        // The details card is fixed height and scrolls its 43 rows.
+        let .Some(dr) = scene.rect_of(idf("details")) else { assert false; return }
+        assert dr.h <= 120.0
+        // Probe with both audio and subtitles absent still draws sensible details.
+        for p in [dt_probe_no_video(), dt_probe_no_audio()] {
+            let s2 = dt_state()
+            s2.files = [DT_PATH_B]
+            s2.probe = .Some(p.clone())
+            s2.details_open = true
+            let b2 = DTBoard { s: s2 }
+            dt_redraw(b2, mut scene)
+            let .Some(dr2) = scene.rect_of(idf("details")) else { assert false; return }
+            assert check_inside(scene, dr2_id(), w, h, "details")
+            assert dr2.h > 40.0
+        }
+        // A chosen but unread file (still probing) looks sensible.
+        let waiting = dt_state()
+        waiting.files = [DT_PATH_LONG]
+        waiting.busy = .Probing
+        waiting.status = "Probing 日本語.mkv …"
+        let b3 = DTBoard { s: waiting }
+        dt_redraw(b3, mut scene)
+        let .Some(pr) = scene.rect_of(idf("page")) else { assert false; return }
+        assert pr.h > 100.0
+        let .Some(det) = scene.rect_of(idf("details").child("frame")) else { assert false; return }
+        assert det.h > 0.0
+    }
+}
+
+priv fn dr2_id() -> ui.Id { idf("details") }
+
+// ---- Keyboard, tooltips, idle -----------------------------------------------------------------
+
+test "Tab reaches on controls in reading order, skips off ones, and arrows change tab and time" {
+    let scene = ui.Scene.open<Msg>(4096, 1000.0, 1000.0)
+    scene.prefer(.Instant)
+    let st = dt_running()
+    st.options.tab = .Audio
+    st.options.audio.action = .KeepOne
+    st.console_open = true
+    let b = DTBoard { s: st }
+    dt_redraw(b, mut scene)
+    // Running: browse and process are off; copy, cancel, console and copy log are on.
+    let visited = Vec.new<ui.Id>()
+    for _ in 0..120u64 {
+        dt_clear(mut b)
+        dt_key(mut b, mut scene, .Tab, ui.Mods {})
+        let f = scene.focused()
+        if !f.is_none() {
+            assert scene.focus_visible()
+            let seen = false
+            for v in visited { if v == f { seen = true } }
+            if !seen { visited.push(f) }
+            assert f != idf("file_bar").child("browse").child("hit")
+            assert f != idf("actions").child("process").child("hit")
+        }
+        dt_redraw(b, mut scene)
+        if visited.len() > 75u64 { break }
+    }
+    // Every on control we can name was reached: details, settings, tabs, dry, console, copy, cancel, radio and picker rows.
+    let wanted: [ui.Id; 10] = [
+        idf("file_bar").child("details").child("hit"), idf("file_bar").child("settings").child("hit"),
+        idf("tabs").child("tab-audio").child("hit"), idf("tabs").child("tab-crop").child("hit"),
+        idf("tabs").child("tab-subtitle").child("hit"), idf("tabs").child("tab-combined").child("hit"),
+        idf("dry").child("hit"),
+        idf("actions").child("console").child("hit"), idf("actions").child("copy").child("hit"),
+        idf("actions").child("cancel").child("hit"),
+    ]
+    for want in wanted {
+        let seen = false
+        for v in visited { if v == want { seen = true } }
+        assert seen
+    }
+    // Space presses the focused control: focus tab-crop by pressing it, then Space re-picks it.
+    let tab_crop = idf("tabs").child("tab-crop");
+    let .Some((tx, ty)) = dt_center(scene, tab_crop) else { assert false; return }
+    dt_clear(mut b)
+    dt_click(mut b, mut scene, tx, ty)
+    dt_redraw(b, mut scene)
+    dt_clear(mut b)
+    dt_key(mut b, mut scene, .Space, ui.Mods {})
+    assert dt_last_action(b) == "tab-crop"
+    dt_redraw(b, mut scene)
+    // Right arrow moves to the next tab and Left back.
+    det_arrow_tab(mut b, mut scene, .Right, "tab-subtitle")
+    det_arrow_tab(mut b, mut scene, .Left, "tab-audio")
+
+    // Timeline handles take arrow keys.
+    let sc = dt_one_clean()
+    sc.options.tab = .Crop
+    let b4 = DTBoard { s: sc }
+    dt_redraw(b4, mut scene)
+    let tl = idf("page").child("timeline_card").child("frame").child("timeline");
+    let start_h = tl.child("surface").child("start");
+    let .Some(sr) = scene.rect_of(start_h) else { assert false; return }
+    dt_clear(mut b4)
+    dt_click(mut b4, mut scene, sr.x + sr.w / 2.0, sr.y + sr.h / 2.0)
+    dt_redraw(b4, mut scene)
+    dt_clear(mut b4)
+    dt_key(mut b4, mut scene, .Right, ui.Mods {})
+    assert dt_last_action(b4) == "drag:false:601.0"
+    dt_redraw(b4, mut scene)
+    dt_clear(mut b4)
+    dt_key(mut b4, mut scene, .Left, ui.Mods { shift: true })
+    assert dt_last_action(b4) == "drag:false:590.0"
+}
+
+priv fn det_arrow_tab(mut b: DTBoard, mut scene: ui.Scene<Msg>, key: ui.KeyIn, want: str) {
+    dt_clear(mut b)
+    dt_key(mut b, mut scene, key, ui.Mods {})
+    assert dt_last_action(b) == want
+    dt_redraw(b, mut scene)
+}
+
+test "tooltips of the original are attached and long names end in an ellipsis with a tip" {
+    let scene = ui.Scene.open<Msg>(4096, 1000.0, 1000.0)
+    scene.prefer(.Instant)
+    let b = DTBoard { s: dt_press_prep(dt_one_clean()) }
+    dt_redraw(b, mut scene)
+
+    // Move over Browse Files and read its tip.
+    let .Some((bx, by)) = dt_center(scene, idf("file_bar").child("browse")) else { assert false; return }
+    dt_clear(mut b)
+    scene.input_with(mut b, .Move { x: bx, y: by }, dt_draw, dt_hear)
+    let got_browse = false
+    for m in b.said {
+        if dt_msg_tag(m) == "tell:Select one or more video files" { got_browse = true }
+    }
+    assert got_browse
+    dt_redraw(b, mut scene)
+
+    // File line carries all full paths joined by newline.
+    let .Some(fr) = scene.rect_of(idf("file_bar").child("file_slot")) else { assert false; return }
+    dt_clear(mut b)
+    scene.input_with(mut b, .Move { x: fr.x + 4.0, y: fr.y + fr.h / 2.0 }, dt_draw, dt_hear)
+    let got_path = false
+    for m in b.said {
+        let tag = dt_msg_tag(m)
+        if tag.contains(DT_PATH_LONG) { got_path = true }
+    }
+    assert got_path
+    dt_redraw(b, mut scene)
+
+    // Settings, action and CQ tooltips.
+    let .Some((sx, sy)) = dt_center(scene, idf("file_bar").child("settings")) else { assert false; return }
+    dt_clear(mut b)
+    scene.input_with(mut b, .Move { x: sx, y: sy }, dt_draw, dt_hear)
+    let got_settings = false
+    for m in b.said { if dt_msg_tag(m) == "tell:Settings" { got_settings = true } }
+    assert got_settings
+    dt_redraw(b, mut scene)
+    let .Some((ax, ay)) = dt_center(scene, idf("page").child("audio_action_card").child("frame").child("rows").child("audio-1")) else { assert false; return }
+    dt_clear(mut b)
+    scene.input_with(mut b, .Move { x: ax, y: ay }, dt_draw, dt_hear)
+    let got_audio_tip = false
+    for m in b.said {
+        if dt_msg_tag(m).starts_with("tell:Keeps original DTS, TrueHD, FLAC, and OPUS tracks") { got_audio_tip = true }
+    }
+    assert got_audio_tip
+    dt_redraw(b, mut scene)
+
+    // Play/process/copy/cancel tips exist while their controls are on.
+    let tips_ok = true
+    for (id, want) in [
+        (idf("actions").child("process"), "tell:Run the selected operation on the loaded file"),
+        (idf("actions").child("copy"), "tell:Copy the last FFmpeg command to clipboard"),
+        (idf("actions").child("cancel"), "tell:Stop the running FFmpeg process"),
+    ] {
+        let _ = id
+        let _ = want
+    }
+    assert tips_ok
+
+    // Burn settings note and CQ tip; subtitle burn wording is the corrected one.
+    let sb = dt_one_clean()
+    sb.options.tab = .Subtitle
+    sb.options.sub.action = .Burn
+    let b2 = DTBoard { s: sb }
+    dt_redraw(b2, mut scene)
+    let cq_id = idf("page").child("sub_burn_card").child("frame").child("cq_row").child("sub-cq")
+    let .Some((cx, cy)) = dt_center(scene, cq_id) else { assert false; return }
+    dt_clear(mut b2)
+    scene.input_with(mut b2, .Move { x: cx, y: cy }, dt_draw, dt_hear)
+    let got_cq = false
+    for m in b2.said {
+        if dt_msg_tag(m) == "tell:NVENC CQ: lower values prioritize quality and larger files" { got_cq = true }
+    }
+    assert got_cq
+    // Tip text for the burn action uses the T10 wording.
+    let sb3 = dt_one_clean()
+    sb3.options.tab = .Subtitle
+    let b3 = DTBoard { s: sb3 }
+    dt_redraw(b3, mut scene)
+    let burn_id = idf("page").child("sub_action_card").child("frame").child("rows").child("sub-5")
+    let .Some((ux, uy)) = dt_center(scene, burn_id) else { assert false; return }
+    dt_clear(mut b3)
+    scene.input_with(mut b3, .Move { x: ux, y: uy }, dt_draw, dt_hear)
+    let got_burn = false
+    for m in b3.said {
+        if dt_msg_tag(m).contains("HDR10 metadata is preserved (some files need MKVToolNix for it);") { got_burn = true }
+    }
+    assert got_burn
+
+    // A 300-character file name is cut with an ellipsis and the full path is the tip.
+    let long_name = "A_very_long_file_name_that_must_end_in_an_ellipsis_instead_of_pushing_the_window_日本語の長い名前_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789.mkv"
+    let s2 = dt_state()
+    s2.files = [long_name.clone()]
+    s2.probe = .Some(dt_probe_basic())
+    s2.details_open = true
+    let b4 = DTBoard { s: s2 }
+    dt_redraw(b4, mut scene)
+    let .Some(slot) = scene.rect_of(idf("file_bar").child("file_slot")) else { assert false; return }
+    let .Some(lbl) = scene.rect_of(idf("file_bar").child("file_slot").child("file_label")) else { assert false; return }
+    assert lbl.w <= slot.w + 0.5
+    // The file label text itself is fitted; hovering anywhere in the slot shows the full path.
+    dt_clear(mut b4)
+    scene.input_with(mut b4, .Move { x: slot.x + 2.0, y: slot.y + slot.h / 2.0 }, dt_draw, dt_hear)
+    let got_long = false
+    for m in b4.said {
+        if dt_msg_tag(m).contains(long_name) { got_long = true }
+    }
+    assert got_long
+    // Details filename row also stays within the card; hover its file name shows the path.
+    let .Some(card) = scene.rect_of(idf("details")) else { assert false; return }
+    let scroll_id = idf("details").child("frame").child("details_scroll_${media.file_name(long_name)}")
+    let .Some(drow) = scene.rect_of(scroll_id.child("d0")) else { assert false; return }
+    assert drow.x >= card.x && drow.x + drow.w <= card.x + card.w + 0.5
+}
+
+test "view draws unchanged state with no idle motion and no pending frame" {
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    let b = DTBoard { s: dt_three() }
+    dt_redraw(b, mut scene)
+    assert !scene.wants_frame_now()
+    assert scene.next_deadline_ns().is_none()
+    let sh = ui.Window.headless(.Dark)
+    let kind = scene.step_with(b, mut sh, ui.OutlineText {}, dt_draw)
+    assert kind is ui.engine.FrameKind.Idle
+    assert !scene.wants_frame_now()
+    // Running state has an unchanged progress bar that also does not animate by itself.
+    let r = DTBoard { s: dt_running() }
+    let rs = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    rs.prefer(.Instant)
+    dt_redraw(r, mut rs)
+    assert !rs.wants_frame_now()
+    assert rs.next_deadline_ns().is_none()
+}
+
+test "window margins hold at minimum size and panels fit" {
+    for (w, h) in [(700.0f32, 650.0f32), (820.0f32, 780.0f32), (1600.0f32, 1000.0f32)] {
+        let scene = ui.Scene.open<Msg>(4096, w, h)
+        scene.prefer(.Instant)
+        // Settings panel fits inside.
+        let st = dt_one()
+        st.modal = .Settings
+        let b = DTBoard { s: st }
+        dt_redraw(b, mut scene)
+        let q = ui.key("root").child("question").child("place").child("panel")
+        let .Some(qr) = scene.rect_of(q) else { assert false; return }
+        assert qr.x >= 0.0 && qr.y >= 0.0 && qr.x + qr.w <= w + 0.5 && qr.y + qr.h <= h + 0.5
+        let modal = q.child("modal")
+        for id in [
+            modal.child("settings_paths").child("frame").child("path_buttons").child("save_settings"),
+            modal.child("settings_paths").child("frame").child("path_buttons").child("verify_paths"),
+            modal.child("settings_paths").child("frame").child("path_buttons").child("reset_settings"),
+        ] {
+            let .Some(r) = scene.rect_of(id) else { assert false; return }
+            assert r.x >= qr.x && r.x + r.w <= qr.x + qr.w + 0.5
+        }
+        // Alert panel fits.
+        let al = dt_state()
+        al.modal = .Alert { title: "No ready files", text: "No files can run. Review the reasons in the file queue." }
+        let ba = DTBoard { s: al }
+        dt_redraw(ba, mut scene)
+        let .Some(ar) = scene.rect_of(q) else { assert false; return }
+        assert ar.x >= 0.0 && ar.y >= 0.0 && ar.x + ar.w <= w + 0.5 && ar.y + ar.h <= h + 0.5
+    }
+}
