@@ -48,6 +48,40 @@ python tools/finish.py out/mkvtoolkit.exe "MKV Toolkit" "0.1.0"
 quick `--help` check of the finished program. `tools/icon.py` regenerates
 `tools/mkvtoolkit.ico` from the palette of `app/skin.blood`.
 
+## Releases
+
+Publishing a release is the owner's decision. The program reads the list of packages from the
+latest GitHub release of `stefvvn/mkvtoolkit`:
+
+```text
+https://github.com/stefvvn/mkvtoolkit/releases/latest/download/releases.win.json
+```
+
+To make one, from a clean `main` that passes `bash tools/check.sh`, pick the next version and run:
+
+```sh
+bash tools/pack.sh 0.1.0 dist/0.1.0
+```
+
+The script builds and finishes `app`, copies `vcruntime140.dll` from the Visual Studio
+redistributable, and runs Velopack's `vpk` (from `PATH`, or from the NuGet cache through `dotnet
+tool exec`). `dist/0.1.0/release` then holds the three files that are published:
+
+- `MKVToolkit-Setup.exe`, the installer (per user, no administrator rights, Start menu entry)
+- `MKVToolkit-0.1.0-full.nupkg`, the package for an installed copy
+- `releases.win.json`, the feed the app reads
+
+Builds are unsigned, so SmartScreen warns. FFmpeg is not packed. A plain `mkvtoolkit.exe` still
+works from any folder. Publishing means tagging the commit `v0.1.0`, creating a draft GitHub
+release with those three files and the note "This update is unsigned.", and publishing it as the
+latest release. Nothing in this repository publishes, tags or uploads by itself.
+
+An installed copy lives in the Velopack folder and keeps its settings in
+`%APPDATA%\MKV Toolkit\.mkvtoolkit_config.json`, so an update does not replace them. A copy that
+was not installed keeps `.mkvtoolkit_config.json` beside the exe. Uninstalling removes the program
+and the `%APPDATA%\MKV Toolkit` folder, and nothing else. Velopack starts the program with
+`--veloapp-…` around an install; those arguments end the program at once with code 0.
+
 ## Command line
 
 ```text
