@@ -1412,7 +1412,7 @@ test "choosing neither group turns Process off and says what to do" {
 
         let _ = state_on(mut s, .PickSub { action: .AssToSrt })
         assert media.settled(s.options.clone()) is .Some(_)
-        assert can_process(s) && process_label(s) == "▶  Convert subtitles"
+        assert can_process(s) && process_label(s) == "▶  Convert"
         assert s.status == "Ready" && s.summary[0] != "Choose something to do"
 
         let _ = state_on(mut s, .PickAudio { action: .Leave })
@@ -1525,6 +1525,24 @@ test "gathered files replace or extend the list, and why goes to the status" {
             if f == "C:\\Videos\\Four.mkv" { has_four = true }
         }
         assert !has_two && has_four && s.jobs.len() == 3
+
+        // When the finished file was the first, the next one becomes it and is probed; the selection
+        // stays on its file.
+        let o = t8_state()
+        let _ = state_on(mut o, .Chosen { paths: paths.clone(), add: false })
+        let _ = state_on(mut o, .From { event: .Gathered { files: paths.clone(), why: "" } })
+        t8_probed(mut o, "C:\\Videos\\One.mkv")?
+        o.jobs[0].state = .Completed
+        o.selected = .Some(1u64)
+        let _ = state_on(mut o, .Dropped { paths: drop.clone() })
+        let next = state_on(mut o, .From { event: .Gathered { files: drop.clone(), why: "" } })
+        assert next.len() == 1
+        assert match next[0] {
+            .Tell { ask: .Probe { path, .. } } => path == "C:\\Videos\\Two.mkv",
+            _ => false,
+        }
+        assert o.files.len() == 2 && o.probe is .None && o.busy == .Probing
+        assert o.selected is .Some(at) && at == 0u64
 
         // Nothing usable: the reason goes to the status and nothing changes.
         let nothing = state_on(mut s, .Dropped { paths: ["C:\\Videos\\note.txt"] })

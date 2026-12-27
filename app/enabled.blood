@@ -29,10 +29,9 @@ priv fn process_label(s: State) -> str {
         _ => if s.flash == .Done { "✅  Done!" } else {
             match media.settled(s.options) {
                 .Some(opts) => match opts.tab {
-                    .Audio => "▶  Convert audio"
                     .Crop => "▶  Crop file"
-                    .Subtitle => "▶  Convert subtitles"
-                    .Combined => "▶  Process combined"
+                    .Subtitle => if opts.sub.action == .Extract { "▶  Extract subtitles" } else { "▶  Convert" }
+                    .Audio | .Combined => "▶  Convert"
                 }
                 .None => "Choose something to do"
             }

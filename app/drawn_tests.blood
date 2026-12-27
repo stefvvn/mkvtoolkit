@@ -435,7 +435,7 @@ test "view sends the message of every control across pages and pickers" {
     let b3 = DTBoard { s: dt_press_prep(dt_one_clean()) }
     dt_redraw(b3, mut scene)
     let acts = ["fortv", "leave", "add", "replace", "adddefault", "strip", "keepone", "onlyconverted", "convertone"]
-    let audio_card = idf("page").child("audio_group").child("frame").child("rows")
+    let audio_card = idf("page").child("groups").child("audio_group").child("frame").child("rows")
     for i in 0..9u64 {
         assert press_id(mut b3, mut scene, audio_card.child("both-audio-${i + 1u64}"), "pick-audio:${acts[i]}")
     }
@@ -486,7 +486,7 @@ test "view sends the message of every control across pages and pickers" {
     let b5 = DTBoard { s: sb }
     dt_redraw(b5, mut scene)
     let sub_acts = ["fortv", "copy", "ass", "text", "extract", "keepone", "burn", "removeall"]
-    let sub_card = idf("page").child("sub_group").child("frame").child("rows")
+    let sub_card = idf("page").child("groups").child("sub_group").child("frame").child("rows")
     for i in 0..8u64 {
         assert press_id(mut b5, mut scene, sub_card.child("both-sub-${i + 1u64}"), "pick-sub:${sub_acts[i]}")
     }
@@ -562,16 +562,16 @@ test "settings, review and alert panels send their messages and keep focus insid
     dt_redraw(b, mut scene)
     let q = ui.key("root").child("question").child("place").child("panel")
     let modal = q.child("modal")
-    assert press_id(mut b, mut scene, modal.child("settings_paths").child("frame").child("ffmpeg_row").child("browse_exe"), "browse-exe:false")
-    assert press_id(mut b, mut scene, modal.child("settings_paths").child("frame").child("ffprobe_row").child("browse_exe"), "browse-exe:true")
-    assert dt_edit_field(mut b, mut scene, modal.child("settings_paths").child("frame").child("ffmpeg_row").child("settings_ffmpeg"), "C:\\ffmpeg.exe", "edit-ffmpeg")
-    assert dt_edit_field(mut b, mut scene, modal.child("settings_paths").child("frame").child("ffprobe_row").child("settings_ffprobe"), "C:\\ffprobe.exe", "edit-ffprobe")
-    let path_btns = modal.child("settings_paths").child("frame").child("path_buttons")
+    assert press_id(mut b, mut scene, modal.child("settings_cards").child("settings_paths").child("frame").child("ffmpeg_row").child("browse_exe"), "browse-exe:false")
+    assert press_id(mut b, mut scene, modal.child("settings_cards").child("settings_paths").child("frame").child("ffprobe_row").child("browse_exe"), "browse-exe:true")
+    assert dt_edit_field(mut b, mut scene, modal.child("settings_cards").child("settings_paths").child("frame").child("ffmpeg_row").child("settings_ffmpeg"), "C:\\ffmpeg.exe", "edit-ffmpeg")
+    assert dt_edit_field(mut b, mut scene, modal.child("settings_cards").child("settings_paths").child("frame").child("ffprobe_row").child("settings_ffprobe"), "C:\\ffprobe.exe", "edit-ffprobe")
+    let path_btns = modal.child("settings_buttons")
     assert press_id(mut b, mut scene, path_btns.child("save_settings"), "save-settings")
     assert press_id(mut b, mut scene, path_btns.child("verify_paths"), "verify-paths")
     assert press_id(mut b, mut scene, path_btns.child("reset_settings"), "reset-settings")
     // TV format check boxes: ordinary ones toggle, ASS/SSA toggles its pair, E-AC-3 is off-limits.
-    let tv = modal.child("settings_tv").child("frame").child("tv_groups")
+    let tv = modal.child("settings_cards").child("settings_tv").child("frame").child("tv_groups")
     assert press_id(mut b, mut scene,
         tv.child("tv_video").child("grid").child("row0").child("tv-video-h264"), "toggle-tv:video:h264")
     assert press_id(mut b, mut scene,
@@ -895,7 +895,7 @@ test "Tab reaches on controls in reading order, skips off ones, and arrows chang
     let choices = DTBoard { s: dt_press_prep(dt_one_clean()) }
     dt_redraw(choices, mut scene)
     let page = idf("page")
-    let .Some((rx, ry)) = dt_center(scene, page.child("audio_group").child("frame").child("rows").child("both-audio-7")) else { assert false; return }
+    let .Some((rx, ry)) = dt_center(scene, page.child("groups").child("audio_group").child("frame").child("rows").child("both-audio-7")) else { assert false; return }
     dt_click(mut choices, mut scene, rx, ry)
     dt_redraw(choices, mut scene)
     det_arrow(mut choices, mut scene, .Down, "pick-audio:onlyconverted")
@@ -983,7 +983,7 @@ test "tooltips of the original are attached and long names end in an ellipsis wi
     for m in b.said { if dt_msg_tag(m) == "tell:Settings" { got_settings = true } }
     assert got_settings
     dt_redraw(b, mut scene)
-    let .Some((ax, ay)) = dt_center(scene, idf("page").child("audio_group").child("frame").child("rows").child("both-audio-3")) else { assert false; return }
+    let .Some((ax, ay)) = dt_center(scene, idf("page").child("groups").child("audio_group").child("frame").child("rows").child("both-audio-3")) else { assert false; return }
     dt_clear(mut b)
     scene.input_with(mut b, .Move { x: ax, y: ay }, dt_draw, dt_hear)
     let got_audio_tip = false
@@ -1026,7 +1026,7 @@ test "tooltips of the original are attached and long names end in an ellipsis wi
     let b3 = DTBoard { s: sb3 }
     dt_redraw(b3, mut scene)
     dt_scroll_page(mut b3, mut scene, -2000.0)
-    let burn_id = idf("page").child("sub_group").child("frame").child("rows").child("both-sub-7")
+    let burn_id = idf("page").child("groups").child("sub_group").child("frame").child("rows").child("both-sub-7")
     let .Some((ux, uy)) = dt_center(scene, burn_id) else { assert false; return }
     dt_clear(mut b3)
     scene.input_with(mut b3, .Move { x: ux, y: uy }, dt_draw, dt_hear)
@@ -1096,15 +1096,15 @@ test "window margins hold at minimum size and panels fit" {
         assert qr.x >= 0.0 && qr.y >= 0.0 && qr.x + qr.w <= w + 0.5 && qr.y + qr.h <= h + 0.5
         let modal = q.child("modal")
         for id in [
-            modal.child("settings_paths").child("frame").child("path_buttons").child("save_settings"),
-            modal.child("settings_paths").child("frame").child("path_buttons").child("verify_paths"),
-            modal.child("settings_paths").child("frame").child("path_buttons").child("reset_settings"),
+            modal.child("settings_buttons").child("save_settings"),
+            modal.child("settings_buttons").child("verify_paths"),
+            modal.child("settings_buttons").child("reset_settings"),
         ] {
             let .Some(r) = scene.rect_of(id) else { assert false; return }
             assert r.x >= qr.x && r.x + r.w <= qr.x + qr.w + 0.5
         }
         // Every TV check box fits inside the panel.
-        let tv = modal.child("settings_tv").child("frame").child("tv_groups")
+        let tv = modal.child("settings_cards").child("settings_tv").child("frame").child("tv_groups")
         let vcodes = tv_video_codes()
         for i in 0..vcodes.len() {
             let id = tv.child("tv_video").child("grid").child("row${i / 4u64}").child("tv-video-${vcodes[i]}")
@@ -1187,18 +1187,18 @@ test "convert page draws both groups, the extract note and the choose-something 
     s.options.both_sub.action = .Extract
     let b = DTBoard { s }
     dt_redraw(b, mut scene)
-    assert rect_known(scene, idf("page").child("audio_group"))
-    assert rect_known(scene, idf("page").child("sub_group"))
-    assert rect_known(scene, idf("page").child("audio_group").child("frame").child("extract_note_row").child("extract_note"))
+    assert rect_known(scene, idf("page").child("groups").child("audio_group"))
+    assert rect_known(scene, idf("page").child("groups").child("sub_group"))
+    assert rect_known(scene, idf("page").child("groups").child("audio_group").child("frame").child("extract_note_row").child("extract_note"))
     let .Some((ax, ay)) = dt_center(scene,
-        idf("page").child("audio_group").child("frame").child("rows").child("both-audio-3")) else { assert false; return }
+        idf("page").child("groups").child("audio_group").child("frame").child("rows").child("both-audio-3")) else { assert false; return }
     dt_clear(mut b)
     dt_click(mut b, mut scene, ax, ay)
     assert dt_action_count(b) == 0u64
     dt_redraw(b, mut scene)
     // The subtitle group stays on and its choices send messages.
     assert press_id(mut b, mut scene,
-        idf("page").child("sub_group").child("frame").child("rows").child("both-sub-3"), "pick-sub:ass")
+        idf("page").child("groups").child("sub_group").child("frame").child("rows").child("both-sub-3"), "pick-sub:ass")
 
     // Neither group chosen: Process is off and its tip says what to do.
     let none = dt_one_clean()
@@ -1276,13 +1276,27 @@ test "crop page and details leave a cover picture out" {
     assert tv_track_note(cover, media.TvFormats {}) == ""
 }
 
+test "both groups of the Convert page are in sight at the smallest window" {
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    let b = DTBoard { s: dt_one() }
+    dt_redraw(b, mut scene)
+    let .Some(page) = scene.rect_of(idf("page")) else { assert false; return }
+    let groups = idf("page").child("groups")
+    let .Some(au) = scene.rect_of(groups.child("audio_group")) else { assert false; return }
+    let .Some(su) = scene.rect_of(groups.child("sub_group")) else { assert false; return }
+    assert std.f32.abs(au.y - su.y) < 0.5 && au.x + au.w <= su.x && std.f32.abs(au.w - su.w) < 0.5
+    let .Some(first) = scene.rect_of(groups.child("sub_group").child("frame").child("rows").child("both-sub-1")) else { assert false; return }
+    assert first.y + first.h <= page.y + page.h
+}
+
 test "everything under the header keeps the same edge" {
     let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
     scene.prefer(.Instant)
     let b = DTBoard { s: dt_three() }
     dt_redraw(b, mut scene)
     let .Some(tabs) = scene.rect_of(idf("pages")) else { assert false; return }
-    for id in [idf("details"), idf("queue"), idf("queue_detail"), idf("result"), idf("page").child("audio_group")] {
+    for id in [idf("details"), idf("queue"), idf("queue_detail"), idf("result"), idf("page").child("groups")] {
         let .Some(r) = scene.rect_of(id) else { assert false; return }
         assert std.f32.abs(r.x - tabs.x) < 0.5 && std.f32.abs(r.x + r.w - tabs.x - tabs.w) < 0.5
     }

@@ -16,7 +16,7 @@ priv fn audio_labels() -> [str; 9] {
         "Remove supported audio tracks",
         "Keep only one audio track",
         "Keep converted EAC3 tracks only",
-        "Convert one track to EAC3, remove other audio",
+        "Convert one track, remove other audio",
     ]
 }
 
@@ -175,11 +175,6 @@ priv fn audio_group(s: State, mut v: ui.View<Msg>, page_w: f32, card_inner: f32)
     })
 }
 
-priv fn convert_audio(s: State, mut v: ui.View<Msg>, page_w: f32, card_inner: f32) {
-    audio_group(s, mut v, page_w, card_inner)
-    audio_picker(s, mut v, page_w, card_inner)
-}
-
 // ---- Convert page: subtitle group ------------------------------------------------------------
 
 priv fn sub_track_label(sub: media.Stream, i: u64) -> str {
@@ -287,12 +282,20 @@ priv fn sub_group(s: State, mut v: ui.View<Msg>, page_w: f32, card_inner: f32) {
 
 // ---- Convert page ----------------------------------------------------------------------------
 
+priv const GROUP_GAP: f32 = 10.0
+
 priv fn convert_page(s: State, mut v: ui.View<Msg>, win_w: f32) {
     let page_w = std.num.max(win_w - 2.0 * EDGE, 100.0)
     let card_inner = std.num.max(page_w - 2.0 * CARD_PAD, 60.0)
     page_desc(mut v, "Make your file play on your TV, or change its audio and subtitles.")
-    convert_audio(s, mut v, page_w, card_inner)
-    sub_group(s, mut v, page_w, card_inner)
+    // Side by side, so both choices are in sight at the smallest window too.
+    let col_w = std.num.max((page_w - GROUP_GAP) / 2.0, 80.0)
+    let col_inner = std.num.max(col_w - 2.0 * CARD_PAD, 60.0)
+    v.row("groups", ui.Box { w: .Fixed(page_w), gap: GROUP_GAP, align: .Start }) { mut v =>
+        audio_group(s, mut v, col_w, col_inner)
+        sub_group(s, mut v, col_w, col_inner)
+    }
+    audio_picker(s, mut v, page_w, card_inner)
     sub_picker(s, mut v, page_w, card_inner)
     burn_settings(s, mut v, page_w, card_inner)
 }

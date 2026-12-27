@@ -36,11 +36,6 @@ priv fn settings_path_row(s: State, mut v: ui.View<Msg>, width: f32, probe: bool
 priv fn settings_paths_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
     settings_path_row(s, mut v, card_w, false)
     settings_path_row(s, mut v, card_w, true)
-    v.row("path_buttons", ui.Box { w: .Fixed(card_w), h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
-        app.button(mut v, "save_settings", "Save & Apply", .Blood, .SaveSettings)
-        app.button(mut v, "verify_paths", "Verify Paths", .Glass, .VerifyPaths)
-        app.button(mut v, "reset_settings", "Reset to Defaults", .Glass, .ResetSettings)
-    }
 }
 
 priv fn tv_group(
@@ -92,35 +87,50 @@ priv fn settings_tv_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
     }
 }
 
-priv fn settings_body(s: State, mut v: ui.View<Msg>, width: f32) {
-    let inner_w = std.num.max(width - 44.0, 100.0)
+/// The title, the note and the buttons around the scrolling part, and the window's margin.
+priv const SETTINGS_FRAME_H: f32 = 190.0
+/// The height the cards need; a lower window scrolls them.
+priv const SETTINGS_CARDS_H: f32 = 420.0
+
+priv fn settings_cards(s: State, mut v: ui.View<Msg>, inner_w: f32) {
     let card_w = std.num.max(inner_w - 2.0 * CARD_PAD, 60.0)
+    v.text("settings_desc", "Configure tool paths and what your TV can play. Changes are saved with Save & Apply.",
+        v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
+    app.card(mut v, "settings_paths", "Tool Paths", inner_w, { mut v =>
+        settings_paths_body(s, mut v, card_w)
+    })
+    app.card(mut v, "settings_tv", "TV Formats", inner_w, { mut v =>
+        settings_tv_body(s, mut v, card_w)
+    })
+}
+
+/// The cards scroll; the note and the buttons that act on all of them stay in sight below.
+priv fn settings_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
+    let inner_w = std.num.max(width - 44.0, 100.0)
+    let cards_h = std.num.max(std.num.min(win_h - SETTINGS_FRAME_H, SETTINGS_CARDS_H), 120.0)
     v.col("modal", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
-        v.text("settings_desc", "Configure tool paths and what your TV can play. Changes are saved with Save & Apply.",
-            v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
-        app.card(mut v, "settings_paths", "Tool Paths", inner_w, { mut v =>
-            settings_paths_body(s, mut v, card_w)
-        })
+        v.scroll("settings_cards", ui.Box {
+            w: .Fixed(inner_w), h: .Fixed(cards_h), gap: 8.0,
+            style: v.style(ui.Style { clip_children: true })
+        }) { mut v => settings_cards(s, mut v, inner_w) }
         let note_text = s.form.note.clone()
         if note_text.len() > 0u64 {
             v.text("settings_note", note_text, v.style(text_style(12.0, ui.FACE_REGULAR, tone_color(s.form.tone))))
         } else {
-            v.spacer("settings_note_gap", .Fixed(1.0), .Fixed(2.0))
+            v.spacer("settings_note_gap", .Fixed(1.0), .Fixed(16.0))
         }
-        app.card(mut v, "settings_tv", "TV Formats", inner_w, { mut v =>
-            settings_tv_body(s, mut v, card_w)
-        })
-        app.card(mut v, "settings_dnd", "Drag & Drop", inner_w, { mut v =>
-            v.text("dnd_text", "✅  Drag & drop is enabled.",
-                v.style(text_style(12.0, ui.FACE_REGULAR, good())))
-        })
+        v.row("settings_buttons", ui.Box { w: .Fixed(inner_w), h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
+            app.button(mut v, "save_settings", "Save & Apply", .Blood, .SaveSettings)
+            app.button(mut v, "verify_paths", "Verify Paths", .Glass, .VerifyPaths)
+            app.button(mut v, "reset_settings", "Reset to Defaults", .Glass, .ResetSettings)
+        }
     }
 }
 
-priv fn settings_modal(s: State, mut v: ui.View<Msg>, win_w: f32) {
+priv fn settings_modal(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {
     let width = std.num.min(670.0, win_w - 48.0)
     app.question(mut v, "Settings · MKV Toolkit", width, .CloseModal, { mut v =>
-        settings_body(s, mut v, width)
+        settings_body(s, mut v, width, win_h)
     })
 }
 
@@ -269,7 +279,7 @@ priv fn alert_modal(mut v: ui.View<Msg>, title: str, text: str, win_w: f32) {
 priv fn modal_panel(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {
     match s.modal {
         .Closed => {}
-        .Settings => settings_modal(s, mut v, win_w)
+        .Settings => settings_modal(s, mut v, win_w, win_h)
         .Review => review_modal(s, mut v, win_w, win_h)
         .Alert { title, text } => alert_modal(mut v, title, text, win_w)
     }

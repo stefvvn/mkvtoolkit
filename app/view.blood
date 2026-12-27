@@ -521,9 +521,9 @@ priv fn action_bar(s: State, mut v: ui.View<Msg>, win_w: f32) {
     let copy_natural = std.num.max(
         app.button_width(mut v, "📋  Copy Command"), app.button_width(mut v, "✅  Copied!"))
     let process_natural = std.num.max(
-        app.button_width(mut v, "▶  Convert audio"),
-        std.num.max(app.button_width(mut v, "▶  Convert subtitles"),
-            std.num.max(app.button_width(mut v, "▶  Process combined"),
+        app.button_width(mut v, "▶  Convert"),
+        std.num.max(app.button_width(mut v, "▶  Extract subtitles"),
+            std.num.max(app.button_width(mut v, "▶  Crop file"),
                 std.num.max(app.button_width(mut v, "Choose something to do"),
                     std.num.max(app.button_width(mut v, "⏳  Processing…"),
                         std.num.max(app.button_width(mut v, "⏳  Checking…"),

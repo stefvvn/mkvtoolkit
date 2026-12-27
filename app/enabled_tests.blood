@@ -23,17 +23,17 @@ test "buttons are on as in the original" {
 test "button and progress texts follow the settled page, run and flash" {
     let s = plain_state()
     // Convert starts on ForTv for both groups, which settles to the original's Combined tab.
-    assert process_label(s) == "▶  Process combined" && copy_label(s) == "📋  Copy Command"
+    assert process_label(s) == "▶  Convert" && copy_label(s) == "📋  Copy Command"
 
     s.options.page = .Crop
     assert process_label(s) == "▶  Crop file"
     s.options.page = .Convert
     s.options.both_audio.action = .Replace
     s.options.both_sub.action = .Copy
-    assert process_label(s) == "▶  Convert audio"
+    assert process_label(s) == "▶  Convert"
     s.options.both_audio.action = .Leave
     s.options.both_sub.action = .AssToSrt
-    assert process_label(s) == "▶  Convert subtitles"
+    assert process_label(s) == "▶  Convert"
 
     // Neither group changes anything: Process is off and says what to do.
     s.options.both_sub.action = .Copy

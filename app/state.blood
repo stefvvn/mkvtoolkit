@@ -82,23 +82,32 @@ priv fn jobs_placeholder(mut s: State, crop: bool) {
 priv fn choose_files(mut s: State, move paths: Vec<str>) -> bool {
     if paths.len() == 0 { return false }
     s.files = paths
-    s.probe = .None
     s.selected = .None
-    s.busy = .Probing
     jobs_placeholder(mut s, s.options.page == .Crop)
-    let first = s.files[0].clone()
-    s.status = "Probing ${media.file_name(first)} …"
+    probe_first(mut s)
     true
 }
 
+/// What is known of the first file no longer holds; the caller sends `probe_ask`.
+priv fn probe_first(mut s: State) {
+    s.probe = .None
+    s.busy = .Probing
+    let first = s.files[0].clone()
+    s.status = "Probing ${media.file_name(first)} …"
+}
+
 /// F9: files gathered by "Add" or a drop on a list join it. Completed files leave the list then.
-priv fn append_gathered(mut s: State, move more: Vec<str>) {
+/// True when that made another file the first one, which must then be probed.
+priv fn append_gathered(mut s: State, move more: Vec<str>) -> bool {
     let crop = s.options.page == .Crop
+    let first_was = s.files[0].clone()
     let files = Vec.new<str>()
     let jobs = Vec.new<media.Job>()
+    let selected: Option<u64> = .None
     for i in 0..s.files.len() {
         let done = i < s.jobs.len() && s.jobs[i].state == .Completed
         if done { continue }
+        if s.selected is .Some(sel) && sel == i { selected = .Some(files.len()) }
         files.push(s.files[i].clone())
         if i < s.jobs.len() {
             jobs.push(s.jobs[i].clone())
@@ -126,10 +135,15 @@ priv fn append_gathered(mut s: State, move more: Vec<str>) {
     s.jobs = jobs
     s.list_scroll = 0.0
     if s.modal is .Review { s.modal = .Closed }
-    if s.selected is .Some(sel) && sel >= s.jobs.len() { s.selected = .None }
+    s.selected = selected
+    if s.files[0] == first_was { return false }
+    if crop && s.jobs[0].state == .NotInCrop {
+        s.jobs[0].state = .Selected
+        s.jobs[0].reason = ""
+    }
+    probe_first(mut s)
+    true
 }
-
-
 
 priv fn probe_ask(s: State) -> Effect {
     .Tell { ask: .Probe { path: s.files[0].clone(), config: s.config.clone() } }
@@ -559,8 +573,9 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                     if !in_run(s) {
                         if files.len() > 0 {
                             if add_mode && s.files.len() > 0 {
-                                append_gathered(mut s, move files)
+                                let other_first = append_gathered(mut s, move files)
                                 refresh_summary(mut s)
+                                if other_first { out.push(probe_ask(s)) }
                             } else if choose_files(mut s, move files) {
                                 refresh_summary(mut s)
                                 out.push(probe_ask(s))

@@ -173,7 +173,7 @@ The owner confirmed **D1** and **D2** on 2026-12-27. The others are defaults tha
 | **D4** | ffprobe's output is read as cp1252, so accented and Asian titles are garbled, also in the output file | UTF-8 | Bug |
 | **D5** | The copied command has no quotes, so it breaks at the space in `E:\DoVi Scripts\…` | Arguments with spaces are quoted when copied. The log line stays as it was | Bug |
 | **D6** | Probing and checking jobs freeze the window | Done by the worker; Process says "⏳  Checking…" meanwhile, and Cancel works | R9 |
-| **D7** | Drag and drop only with tkinterdnd2 | Always there. Settings says "✅  Drag & drop is enabled." | Native |
+| **D7** | Drag and drop only with tkinterdnd2 | Always there; no line about it is needed | Native |
 | **D8** | Settings, review and alerts are windows of their own | Panels over the page | One window, testable |
 | **D9** | Console text can be selected | A "Copy log" button copies all of it. No selecting | The toolkit has no read-only multi-line text |
 | **D10** | List shows one row and scrolls | Up to four rows, then it scrolls | One row hides the queue |
@@ -679,6 +679,8 @@ builders, checks and texts stay the golden ones.
 1. Page Crop: `tab` Crop. Extract: Subtitle, and audio is left. Audio left, subtitles not: Subtitle. Subtitles left, audio not: Audio. Both changed, or one of them
    ForTv: Combined. The choices for the tab are filled from `both_audio` and `both_sub`. Neither changed: `None`; Process is off and says "Choose something to do".
 2. Picking Extract greys out the audio group and says why: "Extracting writes separate files and no film".
+3. The two groups stand side by side, so that both are in sight at 700 x 650. The button says "Convert", "Extract subtitles" or "Crop file".
+   Settings keeps its buttons and its note below the cards, which scroll.
 
 **F14. Covers and fonts.** Tried: a cover picture is a video stream with `disposition.attached_pic` = 1. Copied by `-map 0:v -c copy` it comes out without that mark, as a second video track of
 one frame, which a player may take for the film. `-map 0:V` leaves it out. Attached fonts are not mapped at all, so ASS subtitles are drawn with a wrong font afterwards.

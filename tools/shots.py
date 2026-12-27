@@ -14,18 +14,12 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PARTS = ["main", "question", "tip"]
 WINDOWS = [
-    "empty", "one", "three", "audio-picker", "crop", "sub-picker", "sub-burn",
-    "both-audio-picker", "both-sub-picker", "both-burn", "running",
-    "failed-console", "settings", "review", "alert",
+    "convert-empty", "convert-file", "convert-audio-picker", "convert-sub-picker",
+    "convert-burn", "convert-extract", "crop", "settings",
 ]
 SHOTS = [f"{base}-{scale}.png" for base in PARTS for scale in ("1x", "2x")]
 for _name in WINDOWS:
-    SHOTS += [
-        f"win-{_name}-700x650.png",
-        f"win-{_name}-820x780.png",
-        f"win-{_name}-820x780-2x.png",
-        f"win-{_name}-1600x1000.png",
-    ]
+    SHOTS += [f"{_name}-700x650.png", f"{_name}-820x780.png"]
 
 
 def png_size(path: pathlib.Path):
@@ -74,12 +68,6 @@ def main() -> int:
             w2, h2 = sizes[f"{base}-2x.png"]
             if (w2, h2) != (w1 * 2, h1 * 2):
                 sys.stderr.write(f"{base}: 2x is {w2}x{h2}, expected {w1 * 2}x{h1 * 2}\n")
-                return 1
-        for name in WINDOWS:
-            w1, h1 = sizes[f"win-{name}-820x780.png"]
-            w2, h2 = sizes[f"win-{name}-820x780-2x.png"]
-            if (w2, h2) != (w1 * 2, h1 * 2):
-                sys.stderr.write(f"win-{name}: 2x is {w2}x{h2}, expected {w1 * 2}x{h1 * 2}\n")
                 return 1
         print(f"{len(SHOTS)} pictures in {out.resolve()}")
         return 0
