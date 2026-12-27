@@ -176,7 +176,8 @@ priv fn run_command_impl(
             let waited = try {
                 c.wait_within(READ_POLL_NS)?
             } catch {
-                std.sys.IoError { .. } => Option<std.sys.Exit>.None
+                // A wait that failed once would fail for ever, so the loop ends here.
+                std.sys.IoError { .. } => Option<std.sys.Exit>.Some(.Unknown)
             }
             if waited is .Some(done) {
                 exit = .Some(done)
@@ -201,12 +202,14 @@ priv fn run_command_impl(
     }
 }
 
-/// Runs ffprobe for a file and returns its whole stdout as UTF-8 text.
-pub fn probe_file(ffprobe: str, path: str) -> str needs { std.sys.Process } fails { ProbeError } {
-    probe_file_impl(ffprobe, path)?
+/// Runs ffprobe for a file and returns its whole stdout as UTF-8 text. `is_cancelled` is asked
+/// between reads: a file on a sleeping or lost network drive can hold ffprobe for a long time.
+/// A cancelled probe fails too, so the caller looks at its own cancel flag before showing `why`.
+pub fn probe_file(ffprobe: str, path: str, is_cancelled: () -> bool) -> str needs { std.sys.Process } fails { ProbeError } {
+    probe_file_impl(ffprobe, path, is_cancelled)?
 }
 
-priv fn probe_file_impl(ffprobe: str, path: str) -> str needs { std.sys.Process } fails { ProbeError } {
+priv fn probe_file_impl(ffprobe: str, path: str, is_cancelled: () -> bool) -> str needs { std.sys.Process } fails { ProbeError } {
     let args: [str] = [
         ffprobe.clone(),
         "-v",
@@ -217,7 +220,8 @@ priv fn probe_file_impl(ffprobe: str, path: str) -> str needs { std.sys.Process 
         "-show_format",
         path.clone(),
     ]
-    match capture_command(args) {
+    match capture_command(args, is_cancelled) {
+        .Cancelled => fail ProbeError { why: "Cancelled" },
         .NotStarted { why } => fail ProbeError { why },
         .Done { out, err, code } => {
             if code == 0 {
@@ -236,11 +240,12 @@ priv fn probe_file_impl(ffprobe: str, path: str) -> str needs { std.sys.Process 
 
 priv enum CaptureOutcome {
     Done { out: str, err: str, code: i32 }
+    Cancelled
     NotStarted { why: str }
 }
 
 /// Captures stdout and stderr of a command together so neither pipe can block the other.
-priv fn capture_command(args: [str]) -> CaptureOutcome needs { std.sys.Process } {
+priv fn capture_command(args: [str], is_cancelled: () -> bool) -> CaptureOutcome needs { std.sys.Process } {
     if args.len() == 0 || args[0].is_empty() {
         return .NotStarted { why: "No program to run" }
     }
@@ -266,6 +271,10 @@ priv fn capture_command(args: [str]) -> CaptureOutcome needs { std.sys.Process }
     let exit: Option<std.sys.Exit> = .None
     loop {
         if out_eof && err_eof && exit.is_some() { break }
+        if is_cancelled() {
+            c.abort()
+            return .Cancelled
+        }
         let moved = false
         if !out_eof {
             scratch.clear()
@@ -288,7 +297,8 @@ priv fn capture_command(args: [str]) -> CaptureOutcome needs { std.sys.Process }
                 let waited = try {
                     c.wait_within(READ_POLL_NS)?
                 } catch {
-                    std.sys.IoError { .. } => Option<std.sys.Exit>.None
+                    // A wait that failed once would fail for ever, so the loop ends here.
+                    std.sys.IoError { .. } => Option<std.sys.Exit>.Some(.Unknown)
                 }
                 if waited is .Some(done) { exit = .Some(done) }
             }

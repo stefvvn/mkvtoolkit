@@ -375,7 +375,7 @@ draw(s: State, mut v: ui.View<Msg>)
    character is cut by the read; UTF-8 with replacement; blank lines dropped; the last line without an end counts.
 2. Percentage from `media.ffmpeg_time`, at most 100, and 100 at the end.
 3. Cancel is noticed within 150 ms, kills the tree and gives `Cancelled`, never `Failed`.
-4. `probe_file(ffprobe, path)`: stdout whole, UTF-8; on a bad exit the message holds ffprobe's stderr.
+4. `probe_file(ffprobe, path, is_cancelled)`: stdout whole, UTF-8; Cancel ends it like a command (D6); on a bad exit the message holds ffprobe's stderr.
 5. Config: C1-C3.
 - **Accept when** tests pass for lines cut at every place, a success, a failure, a program that is missing, a cancel after
   300 ms of a long run (no ffmpeg left, checked by pid), and a config round trip read by the original's `_load_config`.

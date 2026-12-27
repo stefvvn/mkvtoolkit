@@ -491,7 +491,7 @@ test "probe file reads utf8 json and reports ffprobe stderr on failure" {
         ]
         let made = run_simple(make, Option<f64>.None)
         assert made.outcome is .Done
-        let json = probe_file_impl(FFPROBE_T4, video)?
+        let json = probe_file_impl(FFPROBE_T4, video, { => false })?
         assert json.contains("\"streams\"")
         assert json.contains("\"format\"")
         assert json.contains("café")
@@ -501,7 +501,7 @@ test "probe file reads utf8 json and reports ffprobe stderr on failure" {
         let bad_ok = false
         let bad_why = ""
         try {
-            let _ = probe_file_impl(FFPROBE_T4, missing)?
+            let _ = probe_file_impl(FFPROBE_T4, missing, { => false })?
         } catch {
             ProbeError { why } => { bad_ok = true; bad_why = why }
         }
@@ -514,7 +514,7 @@ test "probe file reads utf8 json and reports ffprobe stderr on failure" {
         let miss_ok = false
         let miss_why = ""
         try {
-            let _ = probe_file_impl(no_probe, video)?
+            let _ = probe_file_impl(no_probe, video, { => false })?
         } catch {
             ProbeError { why } => { miss_ok = true; miss_why = why }
         }
@@ -523,7 +523,7 @@ test "probe file reads utf8 json and reports ffprobe stderr on failure" {
 
         let empty_ok = false
         try {
-            let _ = probe_file_impl("", video)?
+            let _ = probe_file_impl("", video, { => false })?
         } catch {
             ProbeError { .. } => { empty_ok = true }
         }
@@ -549,7 +549,8 @@ test "capture drains stdout and stderr without either blocking the other" {
         let script = t.join("both.py")?
         std.sys.write_text(script, BOTH_PIPES_SCRIPT)?
         let args: [str] = [PYTHON_T4.clone(), script.clone()]
-        match capture_command(args) {
+        match capture_command(args, { => false }) {
+            .Cancelled => assert false,
             .Done { out, err, code } => {
                 assert code == 0
                 assert out.len() == 4000 * 1001
@@ -562,5 +563,29 @@ test "capture drains stdout and stderr without either blocking the other" {
                 assert false
             }
         }
+    }
+}
+
+test "cancel stops a silent probe within 150 ms" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("probe")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let script = t.join("silent.py")?
+        std.sys.write_text(script, SILENT_SCRIPT)?
+        let args: [str] = [PYTHON_T4.clone(), script.clone()]
+        let deadline = std.perf.now_ns() + 250_000_000
+        let stopped = capture_command(args, { => std.perf.now_ns() >= deadline })
+        let done = std.perf.now_ns()
+        assert stopped is .Cancelled
+        assert done >= deadline
+        assert done - deadline < 150_000_000
+
+        let why = ""
+        try {
+            let _ = probe_file_impl(FFPROBE_T4, script, { => true })?
+        } catch {
+            ProbeError { why: said } => { why = said }
+        }
+        assert why == "Cancelled"
     }
 }
