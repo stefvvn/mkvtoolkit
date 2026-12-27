@@ -79,7 +79,7 @@ test "exact crop uses the burn's encode flags and copies everything else" {
     std.test.assert_eq_str("matrix", t16_find(cmd, "-colorspace:0") ?? "", "bt2020nc")
     std.test.assert_eq_str(
         "hdr bitstream",
-        t16_find(cmd, "-bsf:v:0") ?? "",
+        t16_find(cmd, "-bsf:0") ?? "",
         "hevc_metadata=transfer_characteristics=16:colour_primaries=9:matrix_coefficients=9",
     )
     assert t16_has(cmd, "-forced-idr:0") && t16_has(cmd, "-aud:0")
@@ -127,7 +127,7 @@ test "exact crop 8 bit SDR uses the burn's yuv420p format and no HDR flags" {
     let cmd = exact_crop_command("ffmpeg.exe", "in.mkv", "out.mkv", "0", "5", [0], video, 20)
     std.test.assert_eq_str("pix", t16_find(cmd, "-pix_fmt:0") ?? "", "yuv420p")
     std.test.assert_eq_str("encode cq", t16_find(cmd, "-cq:0") ?? "", "20")
-    assert !t16_has(cmd, "-bsf:v:0")
+    assert !t16_has(cmd, "-bsf:0")
     assert !t16_has(cmd, "-forced-idr:0")
     assert !t16_has(cmd, "-aud:0")
     std.test.assert_eq_str("transfer tag", t16_find(cmd, "-color_trc:0") ?? "", "bt709")
@@ -144,6 +144,12 @@ test "exact crop maps only the chosen streams" {
     assert maps.len() == 2
     std.test.assert_eq_str("first map", maps[0], "0:2")
     std.test.assert_eq_str("second map", maps[1], "0:4")
+}
+
+test "exact crop filters the film's own stream when it is not the first" {
+    // "-bsf:v:1" would name the second video stream, not the second stream.
+    let cmd = exact_crop_command("ffmpeg.exe", "in.mkv", "out.mkv", "0", "5", [1, 0], t16_hdr_video(), 15)
+    assert t16_has(cmd, "-bsf:1") && t16_has(cmd, "-c:1") && !t16_has(cmd, "-bsf:v:1")
 }
 
 test "keyframe parse and time helpers follow ffmpeg's start offset" {

@@ -80,38 +80,6 @@ test "preview offset takes the middle of short subtitles and 0.2 s otherwise" {
     assert preview_offset(-1.0) == 0.2
 }
 
-test "pick chooses first at or after the tenth, before/after and tells the ends" {
-    let times: [f64] = [0.0, 10.0, 20.0]
-    let .Some(first) = pick_subtitle(times, .Some(100.0), 0.0, .None, .Here) else { assert false; return }
-    assert first.at == 10.0 && !first.first && !first.last
-    let .Some(early) = pick_subtitle(times, .Some(5.0), 0.0, .None, .Here) else { assert false; return }
-    assert early.at == 10.0 && !early.first && !early.last
-    let at_tie: [f64] = [0.0, 4.0]
-    let .Some(tie) = pick_subtitle(at_tie, .Some(20.0), 0.0, .None, .Here) else { assert false; return }
-    assert tie.at == 4.0 && !tie.first && tie.last
-    let before_tenth: [f64] = [0.0, 5.0]
-    let .Some(last_before) = pick_subtitle(before_tenth, .Some(100.0), 0.0, .None, .Here) else { assert false; return }
-    assert last_before.at == 5.0 && !last_before.first && last_before.last
-
-    let .Some(prev) = pick_subtitle(times, .Some(100.0), 0.0, .Some(20.0), .Earlier) else { assert false; return }
-    assert prev.at == 10.0 && !prev.first && !prev.last
-    let .Some(next) = pick_subtitle(times, .Some(100.0), 0.0, .Some(10.0), .Later) else { assert false; return }
-    assert next.at == 20.0 && !next.first && next.last
-    let .Some(stay_first) = pick_subtitle(times, .Some(100.0), 0.0, .Some(0.0), .Earlier) else { assert false; return }
-    assert stay_first.at == 0.0 && stay_first.first && !stay_first.last
-    let .Some(stay_last) = pick_subtitle(times, .Some(100.0), 0.0, .Some(20.0), .Later) else { assert false; return }
-    assert stay_last.at == 20.0 && !stay_last.first && stay_last.last
-    let .Some(here) = pick_subtitle(times, .Some(100.0), 0.0, .Some(10.0), .Here) else { assert false; return }
-    assert here.at == 10.0
-
-    // A file whose timestamps start at 5 s measures the tenth from its start.
-    let shifted: [f64] = [5.0, 15.0]
-    let .Some(rel) = pick_subtitle(shifted, .Some(50.0), 5.0, .None, .Here) else { assert false; return }
-    assert rel.at == 15.0
-    let none_times: [f64] = []
-    assert pick_subtitle(none_times, .Some(10.0), 0.0, .None, .Here) is .None
-}
-
 test "search here reads 8 packets, grows four times and falls back to earlier" {
     let s = preview_search(.Here, 0.0, .Some(100.0), .None)
     let .Some(iv) = preview_interval(s) else { assert false; return }

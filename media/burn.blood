@@ -141,14 +141,7 @@ pub fn burn_pixel_format(video: Stream) -> str {
     pix.target.clone()
 }
 
-/// The NVENC options, pixel depth rule and colour/HDR tags shared by burning and an exact crop.
-pub fn burn_encode_flags(cq: u32, video: Stream) -> Vec<str> {
-    let cmd = Vec.new<str>()
-    append_encode_flags(mut cmd, cq, video)
-    cmd
-}
-
-/// The same NVENC flags for the video at output stream position `position`, so a copied cover is not encoded.
+/// The burn's NVENC options and colour/HDR tags, for the video at output stream position `position`, so a copied cover is not encoded.
 pub fn burn_encode_flags_at(position: u64, cq: u32, video: Stream) -> Vec<str> {
     let cmd = Vec.new<str>()
     append_encode_flags_at(mut cmd, position, cq, video)
@@ -219,7 +212,7 @@ priv fn parse_nvenc_hdr(video: Stream, suffix: str) -> (Vec<str>, Vec<str>) {
         if colorspace == "bt2020nc" { bsf.push("matrix_coefficients=9") }
         if bsf.len() > 0 {
             let opts = std.text.join(bsf, ":")
-            nvenc_flags.push("-bsf:v${suffix}")
+            nvenc_flags.push(if suffix.is_empty() { "-bsf:v" } else { "-bsf${suffix}" })
             nvenc_flags.push("hevc_metadata=$opts")
         }
     }
