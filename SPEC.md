@@ -156,6 +156,7 @@ The owner confirmed **D1** and **D2** on 2026-12-27. The others are defaults tha
 | **D14** | Colour emoji | The same symbols in one colour | The toolkit draws them so |
 | **D15** | Closing the window leaves ffmpeg running | It is killed | No stray processes |
 | **D16** | Paths with `/` from the file dialog | `\` everywhere | Native |
+| **D17** | Burning promises "HDR10 metadata is preserved", which is often untrue | True: `mkvpropedit` writes back what ffmpeg drops (T12). Without MKVToolNix the log says that the data was lost | The owner asked for it on 2026-12-27 |
 
 Kept although odd: the new track of a 7.1 source is named "EAC3 7.1" while `-ac 6` makes it 5.1; image subtitles of any kind are
 extracted as `.sup`; a cancelled run leaves its partial file, which later counts as "Output already exists". Never
@@ -266,6 +267,9 @@ as_logged(args) -> str                                as_copied(args) -> str    
 cq_of(text: str) -> u32                               // clamped to 0-51; 15 when it is no whole number
 burn_command(ffmpeg, path, out, track, sub: Stream, video: Stream, cq)
 both_burn_command(ffmpeg, path, out, plan, track, sub, video, cq)
+// media/mastering.blood
+frame_data(json: str) -> Vec<SideData>                // from ffprobe -show_frames; fails BadProbe
+mastering_command(mkvpropedit, out, data: [SideData]) -> Option<Vec<str>>       // None: nothing to write
 // media/outputs.blood, jobs.blood, summary.blood; `exists: |str| -> bool` is passed in
 outputs(path, options, subs) -> Vec<str>
 check_job(path, probe, first: Probe, options, exists) -> Job
@@ -285,6 +289,8 @@ run_command(args, total: Option<f64>, job, on_line, on_pct, is_cancelled, parse_
 probe_file(ffprobe, path, is_cancelled) -> str        // the JSON; fails ProbeError { why }, also when cancelled
 work(desk)                                            // the task; Desk.add(Ask), Desk.take() -> Vec<Event>, Desk.kill()
                                                       // kill ends every Ask added before it, and none added after it
+// app/mastering.blood
+keep_mastering(config, path, out, video: Stream, image: bool) -> Option<str>    // after a burn; Some is a line for the log
 // app/state.blood, view.blood
 State.on(mut s, msg) -> Vec<Effect>  needs { std.sys.Fs }
 State.wait_to_tell(mut s, now_ns)                     // tips
@@ -465,15 +471,33 @@ draw(s: State, mut v: ui.View<Msg>)
 3. HDR10 mastering and light level data: find out whether this ffmpeg can carry them with NVENC. If yes, do it. If not,
    change the text so that it promises only what is true, and say in the report what would be needed.
 4. The two combined and subtitle builders share one chain.
-5. Found out: with this ffmpeg a text subtitle keeps mastering and light level data in the MKV, an image subtitle loses them
-   (`-filter_complex` does not hand them on); the colour tags are always kept. T9 therefore writes, in both tabs:
-   - tip of "burn", in place of the original's "HDR10 metadata is preserved; …": "HDR colours are kept; HDR10 mastering data is
-     kept with text subtitles, but not with image subtitles (PGS, DVB, DVD). Dolby Vision RPU cannot be preserved during re-encode."
-   - note: "ℹ  HDR colours kept. HDR10 mastering data is lost with image subtitles, Dolby Vision RPU always."
+5. Found out: ffmpeg hands on the colour tags always, but mastering and light level data only when they are in the MKV header
+   *and* the subtitle is text. T12 puts them back in the other cases. T9 therefore writes, in both tabs, the note as in
+   the original ("ℹ  HDR10 metadata preserved.  Dolby Vision RPU cannot be preserved during re-encode.") and in the tip of
+   "burn" "HDR10 metadata is preserved (some files need MKVToolNix for it);" in place of "HDR10 metadata is preserved;".
 - **Accept when** for HDR10 with and without mastering data, HLG, 8-bit SDR, text and PGS, and a path with `' [ ] , ;` and an accent:
   ffmpeg ends with 0, a frame shows the subtitle (looked at), transfer and primaries are as in the source, and video
   outside the subtitle differs from the source no more than an encode without it does. The report has a table old
   against new.
+
+### T12. Mastering data after burning (`media/mastering.blood`, `app/mastering.blood`)
+
+- **Needs** T4, T10. **Owns** those two files and their tests. The orchestrator puts the call into `app/work.blood` after T7.
+1. Tried by hand and works: `mkvpropedit <out> --edit track:v1 --set <name>=<value> …` writes the data into the header in place,
+   0.5 s for 400 MB. Names: `chromaticity-coordinates-{red,green,blue}-{x,y}`, `white-coordinates-{x,y}`, `max-luminance`,
+   `min-luminance`, `max-content-light`, `max-frame-light`. Values are plain decimals; it refuses `9.99e-05`. Exit 0 is good, 1 is
+   good with warnings, 2 is an error and leaves the file as it was.
+2. Where the data comes from: `Stream.side_data`; for a source that has it only inside the video, the first frame, 0.04 s:
+   `ffprobe -v error -print_format json -select_streams v:0 -show_frames -read_intervals %+#1 <path>`, `frames[0].side_data_list`.
+3. Only for a PQ source (`smpte2084`) that has such data, and only when ffmpeg did not hand it on (5 in T10): otherwise
+   nothing is started and nothing is needed. Mastering and light level data are independent; either may be missing.
+4. `mkvpropedit.exe` is looked for beside ffmpeg, in `mkvtoolnix\` beside ffmpeg, then in `%ProgramFiles%\MKVToolNix\`.
+5. The burn is a success whatever happens here. When the data could not be written, one line in the log says so and why. When it
+   was, nothing is said, so the golden transcripts stay as they are. A running mkvpropedit is not killed by Cancel, since it
+   writes into the finished film; a dry run does none of this.
+- **Accept when** real burns give an output whose mastering and light level data equal the source's to 6 digits: PGS with
+  the data in the header; PGS and text with the data only inside the video; and text with the data in the header without
+  starting mkvpropedit. HLG, SDR and PQ without the data start nothing. The output decodes without a message.
 
 ### T11. Put together, and audit
 
@@ -508,7 +532,7 @@ Two agents, one after the other. The second must not have written any of the cod
 | 1 | T1 | Merged; look over the golden data |
 | 2 | T2, T3, T4, T5 | Merged one by one, tests after each |
 | 3 | T6 | Merged |
-| 4 | T7, T8, T9, T10 (its text change comes after T9) | Merged; look at the pictures |
+| 4 | T7, T8, T9, T10, T12 | Merged; look at the pictures |
 | 5 | T11a | Merged; build runs |
 | 6 | T11b | Fixes, then the audit again for what was not met |
 
