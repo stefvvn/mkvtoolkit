@@ -1,0 +1,101 @@
+namespace media
+
+priv fn t6_argv_parse_strings(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let out = Vec.new<str>()
+    let it = c
+    while true {
+        let .Some(e) = it.next_elem()? else { break }
+        out.push(e.as_str()?)
+    }
+    out
+}
+
+priv fn t6_argv_bool(b: bool) -> str {
+    if b { "true" } else { "false" }
+}
+
+priv fn t6_argv_cli_text(cli: Cli) -> str {
+    match cli {
+        .Window => "window",
+        .Audio { mkv, dry_run } => "audio|mkv=$mkv|dry_run=${t6_argv_bool(dry_run)}",
+        .Crop { mkv, start, end, dry_run } => "crop|mkv=$mkv|start=$start|end=$end|dry_run=${t6_argv_bool(dry_run)}",
+        .Help { text } => "help|exit=0|text=$text",
+        .Wrong { text } => "wrong|exit=2|text=$text",
+    }
+}
+
+priv fn t6_argv_want(res: std.json.Cursor) -> str fails { std.json.Bad } {
+    let kind = res.field("kind")?.as_str()?
+    if kind == "window" { return "window" }
+    if kind == "audio" {
+        let mkv = res.field("mkv")?.as_str()?
+        let dry = res.field("dry_run")?.as_bool()?
+        return "audio|mkv=$mkv|dry_run=${t6_argv_bool(dry)}"
+    }
+    if kind == "crop" {
+        let mkv = res.field("mkv")?.as_str()?
+        let start = res.field("start")?.as_str()?
+        let end = res.field("end")?.as_str()?
+        let dry = res.field("dry_run")?.as_bool()?
+        return "crop|mkv=$mkv|start=$start|end=$end|dry_run=${t6_argv_bool(dry)}"
+    }
+    let text = res.field("text")?.as_str()?
+    let code = res.field("exit")?.as_u64()?
+    "$kind|exit=$code|text=$text"
+}
+
+test "golden argv cases all match" {
+    let src = std.bytes.of_str(GOLDEN_ARGV)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { assert false; return }
+    let total: u64 = 0
+    let compared: u64 = 0
+    while true {
+        let .Some(elem) = root.next_elem()? else { break }
+        total += 1
+        let name = elem.field("name")?.as_str()?
+        let args = t6_argv_parse_strings(elem.field("args")?)?
+        let got_cli = parse_args(args)
+        let got = t6_argv_cli_text(got_cli)
+        let want = t6_argv_want(elem.field("result")?)?
+        std.test.assert_eq_str("argv $name got=$got want=$want", got, want)
+        compared += 1
+    }
+    assert total == t6_jobs_count("argv")?
+    assert compared == total
+}
+
+priv fn t6_argv_one(a: str, b: str, c: str, n: u64) -> str {
+    let args = Vec.new<str>()
+    args.push(a.clone())
+    if n >= 1 { args.push(b.clone()) }
+    if n >= 2 { args.push(c.clone()) }
+    let cli = parse_args(args)
+    t6_argv_cli_text(cli)
+}
+
+test "argv extra argparse behaviours" {
+    std.test.assert_eq_str("argv --dry", t6_argv_one("audio", "x.mkv", "--dry", 2),
+        "audio|mkv=x.mkv|dry_run=true")
+    let a1 = Vec.new<str>()
+    a1.push("audio")
+    a1.push("--")
+    a1.push("-n")
+    std.test.assert_eq_str("argv -- protects -n", t6_argv_cli_text(parse_args(a1)),
+        "audio|mkv=-n|dry_run=false")
+    let a2 = Vec.new<str>()
+    a2.push("crop")
+    a2.push("x.mkv")
+    a2.push("-5")
+    a2.push("-6")
+    std.test.assert_eq_str("argv negative crop times", t6_argv_cli_text(parse_args(a2)),
+        "crop|mkv=x.mkv|start=-5|end=-6|dry_run=false")
+    let got_help = t6_argv_one("-h", "audio", "", 1)
+    assert got_help.starts_with("help|exit=0|text=usage: mkvtoolkit [-h]")
+    let a3 = Vec.new<str>()
+    a3.push("audio")
+    a3.push("x.mkv")
+    a3.push("-h")
+    let got_sub_help = t6_argv_cli_text(parse_args(a3))
+    assert got_sub_help.starts_with("help|exit=0|text=usage: mkvtoolkit audio [-h]")
+}

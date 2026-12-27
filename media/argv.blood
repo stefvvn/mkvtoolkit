@@ -1,0 +1,579 @@
+namespace media
+
+// L3: the command line parser, behaving as the original's argparse setup.
+
+pub enum Cli {
+    Window
+    Audio { mkv: str, dry_run: bool }
+    Crop { mkv: str, start: str, end: str, dry_run: bool }
+    Help { text: str }
+    Wrong { text: str }
+}
+
+priv const TOP_HELP: str = "usage: mkvtoolkit [-h] {audio,crop} ...\n\nMKV Toolkit — Audio Fixer + Crop Tool\n\npositional arguments:\n  {audio,crop}\n    audio       Fix audio tracks in an MKV file\n    crop        Crop (trim) an MKV file by time range\n\noptions:\n  -h, --help    show this help message and exit\n"
+priv const AUDIO_HELP: str = "usage: mkvtoolkit audio [-h] [-n] mkv\n\npositional arguments:\n  mkv            Path to MKV file\n\noptions:\n  -h, --help     show this help message and exit\n  -n, --dry-run\n"
+priv const CROP_HELP: str = "usage: mkvtoolkit crop [-h] [-n] mkv start end\n\npositional arguments:\n  mkv            Path to MKV file\n  start          Start time (HH:MM:SS)\n  end            End time (HH:MM:SS)\n\noptions:\n  -h, --help     show this help message and exit\n  -n, --dry-run\n"
+
+priv const TOP_USAGE: str = "usage: mkvtoolkit [-h] {audio,crop} ...\n"
+priv const AUDIO_USAGE: str = "usage: mkvtoolkit audio [-h] [-n] mkv\n"
+priv const CROP_USAGE: str = "usage: mkvtoolkit crop [-h] [-n] mkv start end\n"
+
+priv enum Tok {
+    Pos
+    Unknown { text: str }
+    Ambiguous { token: str, matches: str }
+    Opt { help: bool, dry: bool, option_string: str, sep_eq: bool, explicit_some: bool, explicit_arg: str }
+}
+
+priv enum SubResult {
+    Parsed { mkv: str, start: str, end: str, dry: bool, crop: bool, extras: Vec<str> }
+    Help { text: str }
+    Wrong { text: str }
+}
+
+priv struct PosStep { pub stop: u64, pub count: u64, pub values: Vec<str> }
+priv struct OptResult {
+    pub help: bool,
+    pub dry: bool,
+    pub error: str,
+    pub added_extras: Vec<str>,
+}
+
+priv fn argv_py_repr(s: str) -> str {
+    let has_single = s.contains("'")
+    let has_double = s.contains("\"")
+    let quote = if has_single && !has_double { '"' } else { '\'' }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(quote)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '\\' {
+            out.push_byte('\\')
+            out.push_byte('\\')
+        } else if b == quote {
+            out.push_byte('\\')
+            out.push_byte(quote)
+        } else if b == '\n' {
+            out.push_byte('\\')
+            out.push_byte('n')
+        } else if b == '\r' {
+            out.push_byte('\\')
+            out.push_byte('r')
+        } else if b == '\t' {
+            out.push_byte('\\')
+            out.push_byte('t')
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte(quote)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn argv_action_name(is_help: bool, is_dry: bool) -> str {
+    if is_help { "-h/--help" } else if is_dry { "-n/--dry-run" } else { "" }
+}
+
+priv fn argv_ignored_error(is_help: bool, is_dry: bool, arg: str) -> str {
+    "argument ${argv_action_name(is_help, is_dry)}: ignored explicit argument ${argv_py_repr(arg)}"
+}
+
+priv fn argv_classify(token: str, allow_dry: bool) -> Tok {
+    if token.is_empty() { return .Pos }
+    if token.byte(0) != '-' { return .Pos }
+    if token == "-h" || token == "--help" {
+        return .Opt { help: true, dry: false, option_string: token.clone(),
+            sep_eq: false, explicit_some: false, explicit_arg: "" }
+    }
+    if allow_dry && (token == "-n" || token == "--dry-run") {
+        return .Opt { help: false, dry: true, option_string: token.clone(),
+            sep_eq: false, explicit_some: false, explicit_arg: "" }
+    }
+    if token.len() == 1 { return .Pos }
+
+    let eq_pos: u64 = 0
+    let has_eq = false
+    for i in 0..token.len() {
+        if token.byte(i) == '=' { eq_pos = i; has_eq = true; break }
+    }
+    let opt_part = ""
+    if has_eq {
+        let p: view str = token[0..eq_pos]
+        opt_part = p.to_owned()
+    } else {
+        opt_part = token.clone()
+    }
+    let eq_arg = ""
+    if has_eq {
+        let p: view str = token[(eq_pos + 1)..token.len()]
+        eq_arg = p.to_owned()
+    }
+
+    if has_eq {
+        if opt_part == "-h" || opt_part == "--help" {
+            return .Opt { help: true, dry: false, option_string: opt_part.clone(),
+                sep_eq: true, explicit_some: true, explicit_arg: eq_arg }
+        }
+        if allow_dry && (opt_part == "-n" || opt_part == "--dry-run") {
+            return .Opt { help: false, dry: true, option_string: opt_part.clone(),
+                sep_eq: true, explicit_some: true, explicit_arg: eq_arg }
+        }
+    }
+
+    if token.byte(1) == '-' {
+        let count: u64 = 0
+        let found = ""
+        let found_help = false
+        let found_dry = false
+        if "--help".starts_with(opt_part) {
+            count += 1
+            found = "--help"
+            found_help = true
+        }
+        if allow_dry && "--dry-run".starts_with(opt_part) {
+            count += 1
+            found = "--dry-run"
+            if !found_help { found_help = false }
+            found_dry = true
+        }
+        if count == 1 {
+            let ex = if has_eq { eq_arg.clone() } else { "" }
+            return .Opt { help: found_help, dry: found_dry, option_string: found,
+                sep_eq: has_eq, explicit_some: has_eq, explicit_arg: ex }
+        }
+        if count > 1 {
+            let matches = ""
+            if "--help".starts_with(opt_part) {
+                matches = "--help"
+            }
+            if allow_dry && "--dry-run".starts_with(opt_part) {
+                if !matches.is_empty() { matches.push(", ") }
+                matches.push("--dry-run")
+            }
+            return .Ambiguous { token: token.clone(), matches }
+        }
+    } else {
+        let short_prefix = ""
+        {
+            let p: view str = token[0..2]
+            short_prefix = p.to_owned()
+        }
+        if short_prefix == "-h" || (allow_dry && short_prefix == "-n") {
+            let short_tail = ""
+            {
+                let p: view str = token[2..token.len()]
+                short_tail = p.to_owned()
+            }
+            let is_help = short_prefix == "-h"
+            return .Opt { help: is_help, dry: !is_help, option_string: short_prefix,
+                sep_eq: false, explicit_some: true, explicit_arg: short_tail }
+        }
+        let matches = Vec.new<str>()
+        let found_help = false
+        let found_dry = false
+        let found_opt = ""
+        if "-h".starts_with(opt_part) {
+            matches.push("-h")
+            found_help = true
+            found_opt = "-h"
+        }
+        if "--help".starts_with(opt_part) {
+            matches.push("--help")
+            found_help = true
+            found_opt = "--help"
+        }
+        if allow_dry && "-n".starts_with(opt_part) {
+            matches.push("-n")
+            found_opt = "-n"
+            found_dry = true
+        }
+        if allow_dry && "--dry-run".starts_with(opt_part) {
+            matches.push("--dry-run")
+            found_opt = "--dry-run"
+            found_dry = true
+        }
+        if matches.len() == 1 {
+            let ex = if has_eq { eq_arg.clone() } else { "" }
+            return .Opt { help: found_help, dry: found_dry, option_string: found_opt,
+                sep_eq: has_eq, explicit_some: has_eq, explicit_arg: ex }
+        }
+        if matches.len() > 1 {
+            return .Ambiguous { token: token.clone(), matches: std.text.join(matches, ", ") }
+        }
+    }
+
+    if token.len() >= 2 {
+        let b1 = token.byte(1)
+        if b1 >= '0' && b1 <= '9' { return .Pos }
+        if b1 == '.' && token.len() >= 3 {
+            let b2 = token.byte(2)
+            if b2 >= '0' && b2 <= '9' { return .Pos }
+        }
+    }
+    if token.contains(" ") { return .Pos }
+    .Unknown { text: token.clone() }
+}
+
+priv fn argv_pattern(tokens: [str], allow_dry: bool) -> str {
+    let pattern = ""
+    let after_dd = false
+    for i in 0..tokens.len() {
+        if !after_dd && tokens[i] == "--" {
+            pattern.push("-")
+            after_dd = true
+        } else if after_dd {
+            pattern.push("A")
+        } else {
+            let tok = argv_classify(tokens[i], allow_dry)
+            if tok is .Pos { pattern.push("A") } else { pattern.push("O") }
+        }
+    }
+    pattern
+}
+
+priv fn argv_consume_option(token: str, allow_dry: bool) -> OptResult {
+    let tok = argv_classify(token, allow_dry)
+    match tok {
+        .Pos => OptResult { help: false, dry: false, error: "", added_extras: [] },
+        .Unknown { text } => {
+            let extras = Vec.new<str>()
+            extras.push(text)
+            OptResult { help: false, dry: false, error: "", added_extras: extras }
+        },
+        .Ambiguous { token: t, matches } => OptResult {
+            help: false, dry: false,
+            error: "ambiguous option: $t could match $matches",
+            added_extras: [],
+        },
+        .Opt { help, dry, option_string, sep_eq, explicit_some, explicit_arg } => {
+            let cur_help = help
+            let cur_dry = dry
+            let opt_str = option_string
+            let sep = sep_eq
+            let has_explicit = explicit_some
+            let arg = explicit_arg
+            let act_help = false
+            let act_dry = false
+            let extras = Vec.new<str>()
+            let done = false
+            while !done {
+                if has_explicit {
+                    let is_short = opt_str.len() >= 2 && opt_str.byte(0) == '-' && opt_str.byte(1) != '-'
+                    if is_short && !arg.is_empty() {
+                        if sep || arg.byte(0) == '-' {
+                            return OptResult { help: false, dry: false,
+                                error: argv_ignored_error(cur_help, cur_dry, arg),
+                                added_extras: [] }
+                        }
+                        if cur_help { act_help = true } else { act_dry = true }
+                        let first = arg.byte(0)
+                        if first == 'h' || (allow_dry && first == 'n') {
+                            let next_help = first == 'h'
+                            let next_opt = if next_help { "-h" } else { "-n" }
+                            let rest_view: view str = arg[1..arg.len()]
+                            let rest = rest_view.to_owned()
+                            cur_help = next_help
+                            cur_dry = !next_help
+                            opt_str = next_opt
+                            if rest.is_empty() {
+                                sep = false
+                                has_explicit = false
+                                arg = ""
+                            } else if rest.byte(0) == '=' {
+                                let after_view: view str = rest[1..rest.len()]
+                                sep = true
+                                has_explicit = true
+                                arg = after_view.to_owned()
+                            } else {
+                                sep = false
+                                has_explicit = true
+                                arg = rest
+                            }
+                        } else {
+                            extras.push("-${arg}")
+                            done = true
+                        }
+                    } else {
+                        return OptResult { help: false, dry: false,
+                            error: argv_ignored_error(cur_help, cur_dry, arg),
+                            added_extras: [] }
+                    }
+                } else {
+                    if cur_help { act_help = true } else { act_dry = true }
+                    done = true
+                }
+            }
+            OptResult { help: act_help, dry: act_dry, error: "", added_extras: extras }
+        },
+    }
+}
+
+priv fn argv_match_groups(pattern: str, start: u64, limit: u64) -> Vec<u64> {
+    let groups = Vec.new<u64>()
+    let pos = start
+    let more = true
+    while more && groups.len() < limit {
+        let gstart = pos
+        while pos < pattern.len() && pattern.byte(pos) == '-' { pos += 1 }
+        if pos >= pattern.len() || pattern.byte(pos) != 'A' {
+            more = false
+        } else {
+            pos += 1
+            while pos < pattern.len() && pattern.byte(pos) == '-' { pos += 1 }
+            groups.push(pos - gstart)
+        }
+    }
+    groups
+}
+
+priv fn argv_consume_pos(tokens: [str], pattern: str, start_index: u64, remaining: u64) -> PosStep {
+    let groups = argv_match_groups(pattern, start_index, remaining)
+    let values = Vec.new<str>()
+    let pos = start_index
+    for gi in 0..groups.len() {
+        let len = groups[gi]
+        let end = pos + len
+        let has_dash = false
+        for k in pos..end {
+            if pattern.byte(k) == '-' { has_dash = true }
+        }
+        let removed = false
+        let val = ""
+        for k in pos..end {
+            let t = tokens[k]
+            if has_dash && !removed && t == "--" {
+                removed = true
+            } else {
+                val = t.clone()
+            }
+        }
+        values.push(val)
+        pos = end
+    }
+    PosStep { stop: pos, count: groups.len(), values }
+}
+
+priv fn argv_parse_sub(tokens: [str], is_crop: bool) -> SubResult {
+    let total_positions: u64 = if is_crop { 3 } else { 1 }
+    let usage = if is_crop { CROP_USAGE } else { AUDIO_USAGE }
+    let prog = if is_crop { "mkvtoolkit crop" } else { "mkvtoolkit audio" }
+    let pattern = argv_pattern(tokens, true)
+    let has_opt = false
+    let max_opt: u64 = 0
+    for i in 0..pattern.len() {
+        if pattern.byte(i) == 'O' { has_opt = true; max_opt = i }
+    }
+    let pos_values = Vec.new<str>()
+    let extras = Vec.new<str>()
+    let dry = false
+    let start: u64 = 0
+    if has_opt {
+        let looping = true
+        while looping && start <= max_opt {
+            let next_opt = start
+            let found_next = false
+            while next_opt <= max_opt {
+                if pattern.byte(next_opt) == 'O' { found_next = true; break }
+                next_opt += 1
+            }
+            if !found_next {
+                looping = false
+                break
+            }
+            if start != next_opt {
+                let remaining = total_positions - pos_values.len()
+                let step = argv_consume_pos(tokens, pattern, start, remaining)
+                if step.count > 0 {
+                    for k in 0..step.values.len() { pos_values.push(step.values[k].clone()) }
+                    start = step.stop
+                    continue
+                }
+            }
+            if pattern.byte(start) != 'O' {
+                let k = start
+                while k < next_opt {
+                    extras.push(tokens[k].clone())
+                    k += 1
+                }
+                start = next_opt
+            }
+            let res = argv_consume_option(tokens[start], true)
+            if !res.error.is_empty() {
+                return .Wrong { text: "${usage}${prog}: error: ${res.error}\n" }
+            }
+            for k in 0..res.added_extras.len() { extras.push(res.added_extras[k].clone()) }
+            if res.help {
+                return .Help { text: if is_crop { CROP_HELP } else { AUDIO_HELP } }
+            }
+            if res.dry { dry = true }
+            start += 1
+        }
+    }
+    let remaining = total_positions - pos_values.len()
+    let step = argv_consume_pos(tokens, pattern, start, remaining)
+    for k in 0..step.values.len() { pos_values.push(step.values[k].clone()) }
+    let stop = step.stop
+    let k2 = stop
+    while k2 < tokens.len() {
+        extras.push(tokens[k2].clone())
+        k2 += 1
+    }
+    if pos_values.len() < total_positions {
+        let missing = Vec.new<str>()
+        if pos_values.len() == 0 { missing.push("mkv") }
+        if is_crop {
+            if pos_values.len() <= 1 { missing.push("start") }
+            if pos_values.len() <= 2 { missing.push("end") }
+        }
+        let names = std.text.join(missing, ", ")
+        return .Wrong { text: "${usage}${prog}: error: the following arguments are required: ${names}\n" }
+    }
+    let mkv = pos_values[0].clone()
+    let s_val = ""
+    let e_val = ""
+    if is_crop {
+        s_val = pos_values[1].clone()
+        e_val = pos_values[2].clone()
+    }
+    .Parsed { mkv, start: s_val, end: e_val, dry, crop: is_crop, extras }
+}
+
+priv fn argv_parse_command(sub_args: [str]) -> SubResult {
+    let cmd = sub_args[0]
+    if cmd == "audio" || cmd == "crop" {
+        let rest = Vec.new<str>()
+        for i in 1..sub_args.len() { rest.push(sub_args[i].clone()) }
+        return argv_parse_sub(rest, cmd == "crop")
+    }
+    let msg = "argument command: invalid choice: ${argv_py_repr(cmd)} (choose from audio, crop)"
+    .Wrong { text: "${TOP_USAGE}mkvtoolkit: error: ${msg}\n" }
+}
+
+priv fn argv_top_take_pos(tokens: [str], pattern: str, start: u64) -> Option<Vec<str>> {
+    let p = start
+    while p < pattern.len() && pattern.byte(p) == '-' { p += 1 }
+    if p >= pattern.len() || pattern.byte(p) != 'A' { return .None }
+    let skip_first = pattern.byte(start) == '-'
+    let out = Vec.new<str>()
+    for k in start..tokens.len() {
+        if skip_first && k == start { continue }
+        out.push(tokens[k].clone())
+    }
+    .Some(out)
+}
+
+pub fn parse_args(args: [str]) -> Cli {
+    if args.len() == 0 { return .Window }
+    let tokens = args
+    let pattern = argv_pattern(tokens, false)
+    let has_opt = false
+    let max_opt: u64 = 0
+    for i in 0..pattern.len() {
+        if pattern.byte(i) == 'O' { has_opt = true; max_opt = i }
+    }
+    let extras = Vec.new<str>()
+    let sub_mkv = ""
+    let sub_start = ""
+    let sub_end = ""
+    let sub_dry = false
+    let sub_crop = false
+    let sub_extras = Vec.new<str>()
+    let has_sub = false
+    let start: u64 = 0
+    let broke = false
+    if has_opt {
+        while !broke && start <= max_opt {
+            let next_opt = start
+            let found_next = false
+            while next_opt <= max_opt {
+                if pattern.byte(next_opt) == 'O' { found_next = true; break }
+                next_opt += 1
+            }
+            if !found_next { break }
+            if start != next_opt {
+                let maybe = argv_top_take_pos(tokens, pattern, start)
+                if maybe is .Some(sub_args) {
+                    let sr = argv_parse_command(sub_args)
+                    match sr {
+                        .Help { text } => return .Help { text },
+                        .Wrong { text } => return .Wrong { text },
+                        .Parsed { mkv, start, end, dry, crop, extras: more_extras } => {
+                            sub_mkv = mkv
+                            sub_start = start
+                            sub_end = end
+                            sub_dry = dry
+                            sub_crop = crop
+                            for k in 0..more_extras.len() { sub_extras.push(more_extras[k].clone()) }
+                            has_sub = true
+                        },
+                    }
+                    start = tokens.len()
+                    broke = true
+                    break
+                }
+            }
+            if pattern.byte(start) != 'O' {
+                let k = start
+                while k < next_opt {
+                    extras.push(tokens[k].clone())
+                    k += 1
+                }
+                start = next_opt
+            }
+            let res = argv_consume_option(tokens[start], false)
+            if !res.error.is_empty() {
+                return .Wrong { text: "${TOP_USAGE}mkvtoolkit: error: ${res.error}\n" }
+            }
+            for k in 0..res.added_extras.len() { extras.push(res.added_extras[k].clone()) }
+            if res.help {
+                return .Help { text: TOP_HELP }
+            }
+            start += 1
+        }
+    }
+    if !broke && start < tokens.len() {
+        let maybe = argv_top_take_pos(tokens, pattern, start)
+        if maybe is .Some(sub_args) {
+            let sr = argv_parse_command(sub_args)
+            match sr {
+                .Help { text } => return .Help { text },
+                .Wrong { text } => return .Wrong { text },
+                .Parsed { mkv, start, end, dry, crop, extras: more_extras } => {
+                    sub_mkv = mkv
+                    sub_start = start
+                    sub_end = end
+                    sub_dry = dry
+                    sub_crop = crop
+                    for k in 0..more_extras.len() { sub_extras.push(more_extras[k].clone()) }
+                    has_sub = true
+                },
+            }
+            start = tokens.len()
+        }
+    }
+    if !broke {
+        let k = start
+        while k < tokens.len() {
+            extras.push(tokens[k].clone())
+            k += 1
+        }
+    }
+    if has_sub {
+        for k in 0..sub_extras.len() { extras.push(sub_extras[k].clone()) }
+    }
+    if extras.len() > 0 {
+        let msg = ""
+        for k in 0..extras.len() {
+            if k > 0 { msg.push(" ") }
+            msg.push(extras[k].clone())
+        }
+        return .Wrong { text: "${TOP_USAGE}mkvtoolkit: error: unrecognized arguments: ${msg}\n" }
+    }
+    if has_sub {
+        if sub_crop {
+            return .Crop { mkv: sub_mkv, start: sub_start, end: sub_end, dry_run: sub_dry }
+        }
+        return .Audio { mkv: sub_mkv, dry_run: sub_dry }
+    }
+    .Help { text: TOP_HELP }
+}
