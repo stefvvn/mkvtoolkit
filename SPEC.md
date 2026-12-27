@@ -637,9 +637,11 @@ names that keyframe in 0.05 s, also in the middle of 480 MB.
    it is set for the owner's TV, an LG C5 (2025): all video, AAC, AC-3 and SRT on, the rest off. LG names only Dolby Digital, Dolby Digital Plus and AAC as the audio of
    MKV files (its list for webOS 5; there is none to be found for 2025), its 2025 sets dropped DTS again, and owners report that PGS does not show. ASS plays by LG's list, but
    not in Plex, and its styling is lost either way, so it becomes SRT. Looked up on 2026-12-27; not tried on the TV.
+   The owner plays through Plex. There a track that the TV app cannot play is converted by the server while playing, and once the audio is, any subtitle makes it convert the video
+   too. So ForTv replaces such a track instead of adding one beside it. Whether PGS plays depends on the app's version, hence "may".
 2. `AudioAction.ForTv`: every audio track that does not play becomes E-AC-3 (D20, D21, F12), all others are copied, in their order. The track that was
    default stays it; if none was, the first is. `SubAction.ForTv`: text subtitles that do not play become SRT, all others are copied.
-3. What cannot be repaired without encoding is a warning of the job, not a reason to skip: "PGS subtitles will not show on your TV", "AV1 video will not
+3. What cannot be repaired without encoding is a warning of the job, not a reason to skip: "PGS subtitles may not play on your TV", "AV1 video will not
    play on your TV". Dolby Vision off warns only for profile 5 (`dv_profile` in the side data), as the others carry HDR10 or SDR too.
 4. A file in which all audio and text subtitles play is skipped: "Already plays on your TV". With warnings only, "Nothing here can be converted for your TV".
 5. With both actions ForTv the output is `<name>.tv.mkv`. RESULT names what is converted and what stays.
