@@ -1,0 +1,228 @@
+namespace media
+
+priv fn t2_probe_find(name: str) -> str fails { std.json.Bad } {
+    let src = std.bytes.of_str(GOLDEN_PROBES)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { assert false; return "" }
+    while true {
+        let .Some(elem) = root.next_elem()? else { break }
+        if elem.field("name")?.as_str()? == name {
+            return elem.field("json")?.as_str()?
+        }
+    }
+    ""
+}
+
+priv fn t2_probe_expect_str(got: Option<str>, want: Option<str>, label: str) needs { std.test.Asserts } {
+    let gs = if got is .Some(s) { "Some($s)" } else { "None" }
+    let ws = if want is .Some(s) { "Some($s)" } else { "None" }
+    std.test.assert_eq_str("$label got=$gs want=$ws", gs, ws)
+}
+
+priv fn t2_probe_json_text_opt(c: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    if c.opt_field(key)? is .Some(f) {
+        if f.kind()? == .Str { return .Some(f.as_str()?) }
+        if f.kind()? == .Number { return .Some(std.text.from_utf8_lossy(f.raw()?)) }
+    }
+    .None
+}
+
+priv fn t2_probe_json_default(e: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if e.opt_field("disposition")? is .Some(d) {
+        if d.kind()? == .Object {
+            if d.opt_field("default")? is .Some(f) {
+                if f.kind()? == .Bool { return f.as_bool()? }
+                if f.kind()? == .Number { return f.as_f64()? != 0.0 }
+            }
+        }
+    }
+    false
+}
+
+priv fn t2_probe_cursor_len(root: std.json.Cursor) -> u64 fails { std.json.Bad } {
+    let it = root
+    let n: u64 = 0
+    while true {
+        if it.next_elem()? is .None { break }
+        n += 1
+    }
+    n
+}
+
+test "all probe fixtures parse with their stream fields" {
+    let src = std.bytes.of_str(GOLDEN_PROBES)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { assert false; return }
+    let count: u64 = 0
+    while true {
+        let .Some(elem) = root.next_elem()? else { break }
+        count += 1
+        let name = elem.field("name")?.as_str()?
+        let json = elem.field("json")?.as_str()?
+        let p = parse_probe(json)?
+        let raw_src = std.bytes.of_str(json)
+        let rc = std.json.Cursor.new(raw_src.view_of())
+        let .Some(raw_root) = rc.next_doc()? else { assert false; return }
+        let raw_streams = raw_root.field("streams")?
+        let raw_count = t2_probe_cursor_len(raw_streams)?
+        assert p.streams.len() == raw_count
+        let it = raw_streams
+        let fmt = raw_root.field("format")?
+        let want_size = t2_probe_json_text_opt(fmt, "size")?
+        let want_dur = t2_probe_json_text_opt(fmt, "duration")?
+        t2_probe_expect_str(p.size, want_size, "probe $name size")
+        t2_probe_expect_str(p.duration, want_dur, "probe $name duration")
+        for i in 0..p.streams.len() {
+            let .Some(e) = it.next_elem()? else { assert false; return }
+            let s = p.streams[i]
+            let want_index = e.opt_u64("index")? ?? 0
+            assert s.index == want_index
+            let want_kind = e.opt_str("codec_type")? ?? ""
+            assert s.kind == want_kind
+            let want_codec: Option<str> = .None
+            if e.opt_field("codec_name")? is .Some(cc) {
+                if cc.kind()? == .Str { want_codec = .Some(cc.as_str()?) }
+            }
+            t2_probe_expect_str(s.codec, want_codec, "probe $name stream $i codec")
+            let want_channels: Option<u64> = .None
+            if e.opt_field("channels")? is .Some(ch) {
+                if ch.kind()? == .Number { want_channels = .Some(ch.as_u64()?) }
+            }
+            assert s.channels == want_channels
+            let want_lang = "und"
+            let want_title = ""
+            if e.opt_field("tags")? is .Some(tags) {
+                if tags.kind()? == .Object {
+                    let lo = t2_probe_json_text_opt(tags, "language")?
+                    if lo is .Some(v) { want_lang = v }
+                    let to = t2_probe_json_text_opt(tags, "title")?
+                    if to is .Some(v) { want_title = v }
+                }
+            }
+            assert s.language == want_lang
+            assert s.title == want_title
+            let want_pix = e.opt_str("pix_fmt")? ?? ""
+            assert s.pix_fmt == want_pix
+            let want_trc = e.opt_str("color_transfer")? ?? ""
+            assert s.color_transfer == want_trc
+            let want_prim = e.opt_str("color_primaries")? ?? ""
+            assert s.color_primaries == want_prim
+            let want_space = e.opt_str("color_space")? ?? ""
+            assert s.color_space == want_space
+            let sd_count: u64 = 0
+            if e.opt_field("side_data_list")? is .Some(sd) {
+                if sd.kind()? == .Array { sd_count = t2_probe_cursor_len(sd)? }
+            }
+            assert s.side_data.len() == sd_count
+            let want_default = t2_probe_json_default(e)?
+            assert s.is_default == want_default
+        }
+    }
+    assert count == 49
+}
+
+test "side data values stay text" {
+    let p = parse_probe(t2_probe_find("hdr10_mastering")?)?
+    let v = of_kind(p, "video")
+    assert v.len() == 1
+    let sd = v[0].side_data
+    assert sd.len() == 2
+    assert sd[0].kind == "Mastering display metadata"
+    let gx = sd[0].fields.lookup("green_x")
+    let .Some(gxs) = gx else { assert false; return }
+    assert gxs == "26500/50000"
+    let p2 = parse_probe(t2_probe_find("hdr10_numbers")?)?
+    let v2 = of_kind(p2, "video")
+    let sd2 = v2[0].side_data
+    let gx2 = sd2[0].fields.lookup("green_x")
+    let .Some(gxs2) = gx2 else { assert false; return }
+    assert gxs2 == "0.17"
+    let maxc = sd2[1].fields.lookup("max_content")
+    let .Some(mcs) = maxc else { assert false; return }
+    assert mcs == "1000"
+    let p3 = parse_probe(t2_probe_find("hdr10_broken")?)?
+    let v3 = of_kind(p3, "video")
+    let minl = v3[0].side_data[0].fields.lookup("min_luminance")
+    let .Some(mls) = minl else { assert false; return }
+    assert mls == "None"
+}
+
+test "missing and unknown fields are calm" {
+    let p = parse_probe("{\"streams\":[{\"codec_type\":\"audio\",\"unknown\":{\"a\":[1,2]},\"side_data_list\":[{\"side_data_type\":\"Mystery\",\"weird\":true}]}],\"format\":{\"extra\":\"x\"}}")?
+    assert p.streams.len() == 1
+    let s = p.streams[0]
+    assert s.kind == "audio"
+    assert s.codec is .None
+    assert s.language == "und"
+    assert s.title == ""
+    assert s.side_data.len() == 1
+    let weird = s.side_data[0].fields.lookup("weird")
+    let .Some(ws) = weird else { assert false; return }
+    assert ws == "True"
+    assert p.size is .None
+    assert p.duration is .None
+}
+
+test "probe predicates and helpers" {
+    let p = parse_probe(t2_probe_find("mixed_basic")?)?
+    let a = of_kind(p, "audio")
+    assert a.len() == 3
+    assert is_convertible(a[0])
+    assert is_convertible(a[1])
+    assert !is_convertible(a[2])
+    assert layout_of(a[0]) == "5.1"
+    assert layout_of(a[1]) == "7.1"
+    assert layout_of(a[2]) == "5.1"
+    assert title_of(a[2]) == ""
+    let a2 = of_kind(p, "audio")
+    assert same_track(a, a2, .Some(0))
+    assert same_track(a, a2, .Some(2))
+    assert !same_track(a, a2, .Some(3))
+    assert !same_track(a, a2, .None)
+    let s = of_kind(p, "subtitle")
+    assert is_ass(s[0])
+    assert is_text_sub(s[0])
+    assert !is_image_sub(s[0])
+    assert has_dovi(of_kind(p, "video")[0]) == false
+
+    let psub = parse_probe(t2_probe_find("subtitle_codecs")?)?
+    let subs = of_kind(psub, "subtitle")
+    assert is_ass(subs[0])
+    assert is_text_sub(subs[2])
+    assert !is_text_sub(subs[7])
+    assert is_image_sub(subs[7])
+    assert is_image_sub(subs[8])
+    assert is_image_sub(subs[9])
+    assert !is_image_sub(subs[10])
+
+    let pdovi = parse_probe(t2_probe_find("dovi_hdr10")?)?
+    assert has_dovi(of_kind(pdovi, "video")[0])
+    let pclean = parse_probe(t2_probe_find("hdr10_mastering")?)?
+    assert !has_dovi(of_kind(pclean, "video")[0])
+}
+
+test "seconds_of reads probe duration like float()" {
+    let m = parse_probe(t2_probe_find("duration_missing")?)?
+    assert seconds_of(m) is .None
+    let e = parse_probe(t2_probe_find("duration_empty")?)?
+    assert seconds_of(e) is .None
+    let bad = parse_probe(t2_probe_find("duration_nonnumeric")?)?
+    assert seconds_of(bad) is .None
+    let frac = parse_probe(t2_probe_find("duration_fraction")?)?
+    let .Some(f) = seconds_of(frac) else { assert false; return }
+    assert f == 12.9
+    let z = parse_probe(t2_probe_find("duration_zero")?)?
+    let .Some(zv) = seconds_of(z) else { assert false; return }
+    assert zv == 0.0
+    let neg = parse_probe(t2_probe_find("duration_negative")?)?
+    let .Some(nv) = seconds_of(neg) else { assert false; return }
+    assert nv == -5.5
+}
+
+test "parse_probe rejects non json" {
+    let ok = try {
+        let _ = parse_probe("{")?
+        false
+    } catch { BadProbe {} => true }
+    assert ok
+}

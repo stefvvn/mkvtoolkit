@@ -1,0 +1,252 @@
+namespace media
+
+// M1: the small text and number helpers the window and the command builders share.
+
+priv fn parse_finite_f64(text: str) -> Option<f64> {
+    let t = text.trim()
+    if t.is_empty() { return .None }
+    let r: Result<f64, std.Malformed> = try { std.num.parse_f64(t)? }
+    match r {
+        .Ok(v) => if std.f64.is_finite(v) { .Some(v) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+priv fn parse_i64_loose(text: str) -> Option<i64> {
+    let t = text.trim()
+    if t.is_empty() { return .None }
+    let n = t.len()
+    let neg = t.byte(0) == '-'
+    let i: u64 = if t.byte(0) == '+' || t.byte(0) == '-' { 1 } else { 0 }
+    if i >= n { return .None }
+    let acc: u64 = 0
+    let digits: u64 = 0
+    while i < n {
+        let b = t.byte(i)
+        if b == '_' {
+            i += 1
+            continue
+        }
+        if b < '0' || b > '9' { return .None }
+        let d: u64 = (b - '0').to_u64()
+        if acc > 922337203685477580 {
+            return .None
+        }
+        let next = acc * 10 + d
+        if next > 9223372036854775807 {
+            return .None
+        }
+        acc = next
+        digits += 1
+        i += 1
+    }
+    if digits == 0 { return .None }
+    if neg { return .Some(-(acc.to_i64())) }
+    .Some(acc.to_i64())
+}
+
+priv fn pad2(v: i64) -> str {
+    if v < 10 && v >= 0 { "0$v" } else { "$v" }
+}
+
+priv fn human_size_f64(x: f64) -> str {
+    let units = ["B", "KB", "MB", "GB", "TB"]
+    let mut_x = x
+    for unit in units {
+        if std.f64.abs(mut_x) < 1024.0 {
+            return "${std.text.fmt_f64_fixed_ties_even(mut_x, 1)} $unit"
+        }
+        mut_x = mut_x / 1024.0
+    }
+    "${std.text.fmt_f64_fixed_ties_even(mut_x, 1)} PB"
+}
+
+priv fn format_timedelta_i64(s: i64) -> str {
+    let rem0 = s % 86400
+    let rem = if rem0 < 0 { rem0 + 86400 } else { rem0 }
+    let days = (s - rem) / 86400
+    let h = rem / 3600
+    let m = (rem % 3600) / 60
+    let sec = rem % 60
+    let clock = "$h:${pad2(m)}:${pad2(sec)}"
+    if days == 0 { return clock }
+    let word = if days == 1 || days == -1 { "day" } else { "days" }
+    "$days $word, $clock"
+}
+
+pub fn format_duration(seconds: Option<str>) -> str {
+    let .Some(text) = seconds else { return "N/A" }
+    let .Some(v) = parse_finite_f64(text) else { return "N/A" }
+    format_timedelta_i64(v.to_i64())
+}
+
+pub fn format_seconds(seconds: f64) -> str {
+    if !std.f64.is_finite(seconds) { return "N/A" }
+    format_timedelta_i64(seconds.to_i64())
+}
+
+pub fn parse_time(text: str) -> Option<f64> {
+    let t = text.trim()
+    if t.is_empty() { return .None }
+    let raw = t.split(":")
+    let vals = Vec.new<f64>()
+    for part in raw {
+        if part.contains("_") { return .None }
+        let p = part.trim()
+        if p.is_empty() { return .None }
+        let .Some(v) = parse_finite_f64(p) else { return .None }
+        vals.push(v)
+    }
+    if vals.len() == 3 {
+        return .Some(vals[0] * 3600.0 + vals[1] * 60.0 + vals[2])
+    }
+    if vals.len() == 2 {
+        return .Some(vals[0] * 60.0 + vals[1])
+    }
+    if vals.len() == 1 {
+        return .Some(vals[0])
+    }
+    .None
+}
+
+pub fn hms(seconds: f64) -> str {
+    let s: i64 = if !std.f64.is_finite(seconds) || seconds <= 0.0 { 0 } else { seconds.to_i64() }
+    let h = s / 3600
+    let m = (s % 3600) / 60
+    let sec = s % 60
+    "${pad2(h)}:${pad2(m)}:${pad2(sec)}"
+}
+
+pub fn human_size(bytes: Option<str>) -> str {
+    let .Some(text) = bytes else { return "N/A" }
+    let .Some(n) = parse_i64_loose(text) else { return "N/A" }
+    human_size_f64(n.to_f64())
+}
+
+pub fn size_line(before: u64, after: u64) -> Option<str> {
+    if before == 0 { return .None }
+    let b = before.to_f64()
+    let a = after.to_f64()
+    let pct = ((a - b) / b) * 100.0
+    let sign = if pct > 0.0 { "+" } else { "" }
+    let bs = human_size_f64(b)
+    let os = human_size_f64(a)
+    let ps = std.text.fmt_f64_fixed_ties_even(pct, 0)
+    .Some("📊 Size: $bs → $os (${sign}${ps}%)")
+}
+
+pub fn ffmpeg_time(line: str) -> Option<f64> {
+    let n = line.len()
+    for i in 0..n {
+        if i + 16 > n { break }
+        if !std.text.matches_at(line, i, "time=") { continue }
+        let hh = line.byte(i + 5)
+        let h2 = line.byte(i + 6)
+        let c1 = line.byte(i + 7)
+        let mm = line.byte(i + 8)
+        let m2 = line.byte(i + 9)
+        let c2 = line.byte(i + 10)
+        let ss = line.byte(i + 11)
+        let s2 = line.byte(i + 12)
+        let dot = line.byte(i + 13)
+        let cc = line.byte(i + 14)
+        let c2d = line.byte(i + 15)
+        if hh < 48 || hh > 57 || h2 < 48 || h2 > 57 || c1 != ':' ||
+           mm < 48 || mm > 57 || m2 < 48 || m2 > 57 || c2 != ':' ||
+           ss < 48 || ss > 57 || s2 < 48 || s2 > 57 || dot != '.' ||
+           cc < 48 || cc > 57 || c2d < 48 || c2d > 57 {
+            continue
+        }
+        let h = (hh - 48).to_u64() * 10 + (h2 - 48).to_u64()
+        let mi = (mm - 48).to_u64() * 10 + (m2 - 48).to_u64()
+        let sec = (ss - 48).to_u64() * 10 + (s2 - 48).to_u64()
+        let cs = (cc - 48).to_u64() * 10 + (c2d - 48).to_u64()
+        return .Some(h.to_f64() * 3600.0 + mi.to_f64() * 60.0 + sec.to_f64() + cs.to_f64() / 100.0)
+    }
+    .None
+}
+
+pub fn codec_label(codec: Option<str>) -> str {
+    let name = codec ?? "?"
+    if name == "hevc" || name == "h265" { return "HEVC (H.265)" }
+    if name == "h264" { return "AVC (H.264)" }
+    if name == "av1" { return "AV1" }
+    if name == "vp9" { return "VP9" }
+    if name == "aac" { return "AAC" }
+    if name == "ac3" { return "AC-3" }
+    if name == "eac3" { return "E-AC-3 (DDP)" }
+    if name == "dts" { return "DTS" }
+    if name == "truehd" { return "TrueHD" }
+    if name == "flac" { return "FLAC" }
+    if name == "opus" { return "Opus" }
+    if name == "pcm_s16le" { return "PCM 16-bit" }
+    if name == "pcm_s24le" { return "PCM 24-bit" }
+    if name == "subrip" { return "SRT" }
+    if name == "ass" { return "ASS/SSA" }
+    if name == "hdmv_pgs_subtitle" { return "PGS" }
+    std.text.upper(name)
+}
+
+pub fn file_name(path: str) -> str {
+    let n = path.len()
+    let i = n
+    while i > 0 {
+        let b = path.byte(i - 1)
+        if b == '\\' || b == '/' {
+            let name: view str = path[i..n]
+            return name.to_owned()
+        }
+        i -= 1
+    }
+    path.clone()
+}
+
+pub fn beside(path: str, suffix: str) -> str {
+    let n = path.len()
+    let cut = n
+    while cut > 0 {
+        let b = path.byte(cut - 1)
+        if b == '\\' || b == '/' {
+            break
+        }
+        cut -= 1
+    }
+    let folder: view str = path[0..cut]
+    let name: view str = path[cut..n]
+    let name_len = name.len()
+    let dot = name_len
+    while dot > 0 {
+        let b = name.byte(dot - 1)
+        if b == '.' {
+            break
+        }
+        dot -= 1
+    }
+    let stem_len = if dot > 1 { dot - 1 } else { name_len }
+    let stem: view str = name[0..stem_len]
+    "${folder}${stem}${suffix}"
+}
+
+pub fn smart_title(stream: Stream, target_codec: str) -> str {
+    let orig = title_of(stream)
+    let ch = layout_of(stream)
+    if !orig.is_empty() && is_commentary(orig) { return orig }
+    if target_codec != "eac3" { return orig }
+    let new_codec = if ch.is_empty() { "EAC3" } else { "EAC3 $ch" }
+    let cleaned = raw_smart_clean(orig)
+    if cleaned.is_empty() { new_codec } else { "$cleaned $new_codec" }
+}
+
+priv fn is_commentary(title: str) -> bool {
+    let t = std.text.lower(title)
+    t.contains("commentary") || t.contains("comment")
+}
+
+priv fn raw_smart_clean(t: str) -> str {
+    let s = t.clone()
+    let tokens = ["DTS-HD MA", "DTS-HD", "DTS", "TRUEHD", "FLAC", "OPUS", "AC3", "E-AC-3", "EAC3"]
+    for token in tokens {
+        s = s.replace(token, "")
+    }
+    s.trim()
+}

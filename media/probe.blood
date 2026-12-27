@@ -1,0 +1,259 @@
+namespace media
+
+/// The ffprobe JSON could not be understood.
+@derive(Eq, Show, Copy)
+pub struct BadProbe {}
+
+priv fn json_str(c: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(f) = c.get_field(key)? else { return .None }
+    if f.kind()? != .Str { return .None }
+    .Some(f.as_str()?)
+}
+
+priv fn json_u64_opt(c: std.json.Cursor, key: str) -> Option<u64> fails { std.json.Bad } {
+    let .Some(f) = c.get_field(key)? else { return .None }
+    if f.kind()? != .Number { return .None }
+    let r: Result<u64, std.json.Bad> = try { f.as_u64()? }
+    match r {
+        .Ok(v) => .Some(v),
+        .Err(_) => .None,
+    }
+}
+
+priv fn json_bool_field(c: std.json.Cursor, key: str) -> bool fails { std.json.Bad } {
+    let .Some(f) = c.get_field(key)? else { return false }
+    let k = f.kind()?
+    if k == .Bool { return f.as_bool()? }
+    if k == .Number {
+        let r: Result<f64, std.json.Bad> = try { f.as_f64()? }
+        match r {
+            .Ok(v) => return v != 0.0,
+            .Err(_) => return false,
+        }
+    }
+    false
+}
+
+priv fn json_text_opt(c: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(f) = c.get_field(key)? else { return .None }
+    let k = f.kind()?
+    if k == .Str { return .Some(f.as_str()?) }
+    if k == .Number { return .Some(std.text.from_utf8_lossy(f.raw()?)) }
+    .None
+}
+
+priv fn json_value_text(c: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    let k = c.kind()?
+    if k == .Str { return .Some(c.as_str()?) }
+    if k == .Number { return .Some(std.text.from_utf8_lossy(c.raw()?)) }
+    if k == .Bool { return .Some(if c.as_bool()? { "True" } else { "False" }) }
+    if k == .Null { return .Some("None") }
+    .Some(std.text.from_utf8_lossy(c.raw()?))
+}
+
+priv fn parse_side_data(sdc: std.json.Cursor) -> SideData fails { std.json.Bad } {
+    let kind_opt = json_str(sdc, "side_data_type")?
+    let kind = kind_opt ?? ""
+    let fields = Map.new<str, str>()
+    let it = sdc
+    while true {
+        let .Some(f) = it.next_field()? else { break }
+        let key = f.key_str()?
+        if key == "side_data_type" { continue }
+        let val = json_value_text(f.value)?
+        if val is .Some(text) {
+            fields.insert(key, text)
+        }
+    }
+    SideData { kind, fields }
+}
+
+priv fn parse_stream(sc: std.json.Cursor) -> Stream fails { std.json.Bad } {
+    let index = json_u64_opt(sc, "index")? ?? 0
+    let kind = json_str(sc, "codec_type")? ?? ""
+    let codec = json_str(sc, "codec_name")?
+    let channels = json_u64_opt(sc, "channels")?
+    let width = json_u64_opt(sc, "width")?
+    let height = json_u64_opt(sc, "height")?
+
+    let language = "und"
+    let title = ""
+    let is_default = false
+    if sc.get_field("tags")? is .Some(tags) {
+        if tags.kind()? == .Object {
+            if json_str(tags, "language")? is .Some(lang) { language = lang }
+            if json_str(tags, "title")? is .Some(title_text) { title = title_text }
+        }
+    }
+    if sc.get_field("disposition")? is .Some(disp) {
+        if disp.kind()? == .Object {
+            is_default = json_bool_field(disp, "default")?
+        }
+    }
+
+    let pix_fmt = json_str(sc, "pix_fmt")? ?? ""
+    let color_transfer = json_str(sc, "color_transfer")? ?? ""
+    let color_primaries = json_str(sc, "color_primaries")? ?? ""
+    let color_space = json_str(sc, "color_space")? ?? ""
+
+    let side_data = Vec.new<SideData>()
+    if sc.get_field("side_data_list")? is .Some(list_c) {
+        if list_c.kind()? == .Array {
+            let it = list_c
+            while true {
+                let .Some(elem) = it.next_elem()? else { break }
+                if elem.kind()? == .Object {
+                    side_data.push(parse_side_data(elem)?)
+                }
+            }
+        }
+    }
+
+    Stream {
+        index,
+        kind,
+        codec,
+        channels,
+        width,
+        height,
+        language,
+        title,
+        is_default,
+        pix_fmt,
+        color_transfer,
+        color_primaries,
+        color_space,
+        side_data,
+    }
+}
+
+priv fn parse_probe_json(json: str) -> Option<Probe> fails { std.json.Bad } {
+    let src = std.bytes.of_str(json)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { return .None }
+    if root.kind()? != .Object { return .None }
+
+    let streams = Vec.new<Stream>()
+    if root.get_field("streams")? is .Some(sc) {
+        if sc.kind()? == .Array {
+            let it = sc
+            while true {
+                let .Some(elem) = it.next_elem()? else { break }
+                if elem.kind()? == .Object {
+                    streams.push(parse_stream(elem)?)
+                }
+            }
+        }
+    }
+
+    let size: Option<str> = .None
+    let duration: Option<str> = .None
+    if root.get_field("format")? is .Some(fc) {
+        if fc.kind()? == .Object {
+            let s = json_text_opt(fc, "size")?
+            if s is .Some(v) { size = .Some(v) }
+            let d = json_text_opt(fc, "duration")?
+            if d is .Some(v) { duration = .Some(v) }
+        }
+    }
+    .Some(Probe { streams, size, duration })
+}
+
+pub fn parse_probe(json: str) -> Probe fails { BadProbe } {
+    let parsed: Result<Option<Probe>, std.json.Bad> = try { parse_probe_json(json)? }
+    match parsed {
+        .Ok(.Some(p)) => p,
+        .Ok(.None) => fail BadProbe {},
+        .Err(_) => fail BadProbe {},
+    }
+}
+
+pub fn of_kind(p: Probe, kind: str) -> Vec<Stream> {
+    let out = Vec.new<Stream>()
+    for s in p.streams {
+        if s.kind == kind { out.push(s.clone()) }
+    }
+    out
+}
+
+pub fn title_of(stream: Stream) -> str {
+    stream.title.trim()
+}
+
+pub fn layout_of(stream: Stream) -> str {
+    let .Some(ch) = stream.channels else { return "" }
+    if ch == 8 { return "7.1" }
+    if ch == 6 { return "5.1" }
+    if ch == 2 { return "2.0" }
+    if ch == 1 { return "1.0" }
+    if ch == 0 { return "" }
+    "${ch}ch"
+}
+
+priv fn codec_text(stream: Stream) -> str {
+    let opt = stream.codec
+    if opt is .Some(c) { return c.clone() }
+    "?"
+}
+
+pub fn is_convertible(stream: Stream) -> bool {
+    let codec = codec_text(stream)
+    if codec.contains("dts") { return true }
+    codec == "truehd" || codec == "flac" || codec == "opus"
+}
+
+pub fn is_ass(stream: Stream) -> bool {
+    let codec = codec_text(stream)
+    codec == "ass" || codec == "ssa"
+}
+
+pub fn is_text_sub(stream: Stream) -> bool {
+    let codec = codec_text(stream)
+    codec == "ass" || codec == "ssa" || codec == "subrip" || codec == "srt" ||
+        codec == "webvtt" || codec == "mov_text" || codec == "text"
+}
+
+pub fn is_image_sub(stream: Stream) -> bool {
+    let codec = codec_text(stream)
+    codec == "hdmv_pgs_subtitle" || codec == "dvb_subtitle" || codec == "dvd_subtitle"
+}
+
+pub fn has_dovi(stream: Stream) -> bool {
+    for sd in stream.side_data {
+        if std.text.lower(sd.kind).contains("dovi") { return true }
+    }
+    false
+}
+
+pub fn seconds_of(p: Probe) -> Option<f64> {
+    let dur = p.duration
+    let .Some(text) = dur else { return .None }
+    let t = text.trim()
+    if t.is_empty() { return .None }
+    let r: Result<f64, std.Malformed> = try { std.num.parse_f64(t)? }
+    match r {
+        .Ok(v) => if std.f64.is_finite(v) { .Some(v) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+priv fn opt_str_eq(a: Option<str>, b: Option<str>) -> bool {
+    if a is .Some(x) {
+        if b is .Some(y) { return x == y }
+        return false
+    }
+    b.is_none()
+}
+
+pub fn same_track(first: [Stream], here: [Stream], track: Option<u64>) -> bool {
+    let .Some(idx) = track else { return false }
+    if idx >= first.len() || idx >= here.len() { return false }
+    let a = first[idx]
+    let b = here[idx]
+    let ca = a.codec
+    let cb = b.codec
+    if !opt_str_eq(ca, cb) { return false }
+    if a.language != b.language { return false }
+    if title_of(a) != title_of(b) { return false }
+    a.channels == b.channels
+}

@@ -1,0 +1,168 @@
+namespace media
+
+priv fn t2_text_count(group: str) -> u64 fails { std.json.Bad } {
+    let src = std.bytes.of_str(GOLDEN_COUNTS)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { return 0 }
+    root.field(group)?.as_u64()?
+}
+
+priv fn t2_text_opt_str(c: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    if c.kind()? == .Null { return .None }
+    .Some(c.as_str()?)
+}
+
+priv fn t2_text_opt_f64(c: std.json.Cursor) -> Option<f64> fails { std.json.Bad } {
+    if c.kind()? == .Null { return .None }
+    .Some(c.as_f64()?)
+}
+
+priv fn t2_text_show_opt_str(o: Option<str>) -> str {
+    if o is .Some(s) { return "Some($s)" }
+    "None"
+}
+
+priv fn t2_text_show_opt_f64(o: Option<f64>) -> str {
+    if o is .Some(v) { return "Some(${v})" }
+    "None"
+}
+
+priv fn t2_text_partial_stream(c: std.json.Cursor) -> Stream fails { std.json.Bad, BadProbe } {
+    let stream_c = c.field("stream")?
+    let raw_bytes = stream_c.raw()?
+    let raw = std.text.from_utf8_lossy(raw_bytes)
+    let json = "{\"streams\":[$raw],\"format\":{}}"
+    let p = parse_probe(json)?
+    p.streams[0].clone()
+}
+
+priv fn t2_text_parse_u64_digits(s: str) -> Option<u64> {
+    if s.len() == 0 { return .None }
+    let acc: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return .None }
+        let d = (b - '0').to_u64()
+        if acc > 1844674407370955161 { return .None }
+        let next = acc * 10 + d
+        if next < acc { return .None }
+        acc = next
+    }
+    .Some(acc)
+}
+
+test "golden text cases all match" {
+    let src = std.bytes.of_str(GOLDEN_TEXT)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { assert false; return }
+    let total: u64 = 0
+    let compared: u64 = 0
+    let excluded: u64 = 0
+    let excluded_names = ""
+    while true {
+        let .Some(elem) = root.next_elem()? else { break }
+        let name = elem.field("name")?.as_str()?
+        let kind = elem.field("kind")?.as_str()?
+        let has_d = elem.opt_field("d")? is .Some(_)
+        total += 1
+
+        if kind == "size_diff" {
+            let b_opt = elem.opt_str("before")?
+            let a_opt = elem.opt_str("after")?
+            let mut_b: Option<u64> = .None
+            if b_opt is .Some(bs) { mut_b = t2_text_parse_u64_digits(bs) }
+            let mut_a: Option<u64> = .None
+            if a_opt is .Some(as_) { mut_a = t2_text_parse_u64_digits(as_) }
+            if mut_b is .Some(b) && mut_a is .Some(a) {
+                let .Some(b) = mut_b else { assert false; return }
+                let .Some(a) = mut_a else { assert false; return }
+                let got = size_line(b, a)
+                let want_c = elem.field("result")?
+                let want = t2_text_opt_str(want_c)?
+                let label = "text $name got ${t2_text_show_opt_str(got)} want ${t2_text_show_opt_str(want)}"
+                std.test.assert_eq_str(label, t2_text_show_opt_str(got), t2_text_show_opt_str(want))
+                compared += 1
+            } else {
+                excluded += 1
+                excluded_names.push("$name")
+                excluded_names.push(";")
+            }
+        } else {
+            let expected = if has_d { elem.field("wanted")? } else { elem.field("result")? }
+            if kind == "format_duration" {
+                let seconds = elem.opt_str("seconds")?
+                let got = format_duration(seconds)
+                let want = expected.as_str()?
+                std.test.assert_eq_str("text $name got=$got want=$want", got, want)
+            } else if kind == "format_seconds" {
+                let sec = elem.field("seconds")?.as_f64()?
+                let got = format_seconds(sec)
+                let want = expected.as_str()?
+                std.test.assert_eq_str("text $name got=$got want=$want", got, want)
+            } else if kind == "parse_time" {
+                let text = elem.field("text")?.as_str()?
+                let got = parse_time(text)
+                let want = t2_text_opt_f64(expected)?
+                let gs = t2_text_show_opt_f64(got)
+                let ws = t2_text_show_opt_f64(want)
+                std.test.assert_eq_str("text $name got=$gs want=$ws", gs, ws)
+            } else if kind == "human_size" {
+                let bytes = elem.opt_str("bytes")?
+                let got = human_size(bytes)
+                let want = expected.as_str()?
+                std.test.assert_eq_str("text $name got=$got want=$want", got, want)
+            } else if kind == "codec_label" {
+                let codec = elem.opt_str("codec")?
+                let got = codec_label(codec)
+                let want = expected.as_str()?
+                std.test.assert_eq_str("text $name got=$got want=$want", got, want)
+            } else if kind == "language" {
+                let st = t2_text_partial_stream(elem)?
+                let got = st.language
+                let want = expected.as_str()?
+                std.test.assert_eq_str("text $name got=$got want=$want", got, want)
+            } else if kind == "title" {
+                let st = t2_text_partial_stream(elem)?
+                let got = title_of(st)
+                let want = expected.as_str()?
+                std.test.assert_eq_str("text $name got=$got want=$want", got, want)
+            } else if kind == "channel_layout" {
+                let st = t2_text_partial_stream(elem)?
+                let got = layout_of(st)
+                let want = expected.as_str()?
+                std.test.assert_eq_str("text $name got=$got want=$want", got, want)
+            } else if kind == "smart_title" {
+                let st = t2_text_partial_stream(elem)?
+                let target = elem.field("target_codec")?.as_str()?
+                let got = smart_title(st, target)
+                let want = expected.as_str()?
+                std.test.assert_eq_str("text $name got=$got want=$want", got, want)
+            } else if kind == "hms" {
+                let sec = elem.field("seconds")?.as_f64()?
+                let got = hms(sec)
+                let want = expected.as_str()?
+                std.test.assert_eq_str("text $name got=$got want=$want", got, want)
+            } else if kind == "ffmpeg_time" {
+                let line = elem.field("line")?.as_str()?
+                let got = ffmpeg_time(line)
+                let want = t2_text_opt_f64(expected)?
+                let gs = t2_text_show_opt_f64(got)
+                let ws = t2_text_show_opt_f64(want)
+                std.test.assert_eq_str("text $name got=$gs want=$ws", gs, ws)
+            } else {
+                assert false
+            }
+            compared += 1
+        }
+    }
+    let count = t2_text_count("text")?
+    assert total == count
+    assert compared == count - 4
+    assert excluded == 4
+    assert excluded_names == "diff_negative_in;diff_bad_in;diff_bad_out;diff_none_in;"
+}
+
+test "format_duration inf is N/A" {
+    assert format_duration(.Some("inf")) == "N/A"
+    assert format_duration(.Some("-inf")) == "N/A"
+}
