@@ -92,7 +92,7 @@ test "config save matches python json dump and reads back" {
             ffmpeg: "C:\\Temp\\café 日本 😀 \"q\" \\x.exe",
             ffprobe: "E:\\DoVi Scripts\\tools\\ffprobe.exe",
         }
-        save_config_impl(path, cfg)
+        save_config(path, cfg)
         let text = std.sys.Fs.read_text(path)?
         let expected = "{\r\n  \"ffmpeg\": \"C:\\\\Temp\\\\caf\\u00e9 \\u65e5\\u672c \\ud83d\\ude00 \\\"q\\\" \\\\x.exe\",\r\n  \"ffprobe\": \"E:\\\\DoVi Scripts\\\\tools\\\\ffprobe.exe\"\r\n}"
         assert text == expected
@@ -108,9 +108,9 @@ test "config failed write is ignored" {
         defer std.r#test.TempDir.close_quiet(move t)
         let bad = t.join("missing\\sub\\cfg.json")?
         let cfg = Config { ffmpeg: "a", ffprobe: "b" }
-        save_config_impl(bad, cfg)
+        save_config(bad, cfg)
         assert !std.sys.Fs.exists(bad)?
-        save_config_impl(t.path(), cfg)
+        save_config(t.path(), cfg)
     }
 }
 
@@ -151,7 +151,7 @@ test "config round trip with the original _save_config and _load_config" {
             ffmpeg: "C:\\For The\\日本 'café' \"x\".exe",
             ffprobe: "E:\\DoVi Scripts\\tools\\ffprobe.exe",
         }
-        save_config_impl(cfg_path, ours)
+        save_config(cfg_path, ours)
         let args2: [str] = [PYTHON_FOR_TESTS.clone(), script.clone(), reference.clone(), cfg_path.clone(), "read_original", marker.clone()]
         let outcome2 = run_command_impl(args2, Option<f64>.None, 0, { _ => () }, { _job, _pct => () }, { => false }, { _line => Option<f64>.None })
         assert outcome2 is .Done

@@ -37,8 +37,10 @@ priv fn process_label(s: State) -> str {
 /// `py:1652`, `py:3046`
 priv fn copy_label(s: State) -> str { if s.flash == .Copied { "✅  Copied!" } else { "📋  Copy Command" } }
 
-/// `py:2741`: "2/5 · 40 %", shown only while `running`.
+/// `py:2741`: "2/5 · 40 %", shown only while `running`. Files that Crop leaves alone are no jobs.
 priv fn progress_label(s: State) -> str {
     let done = std.num.clamp(s.percent, 0.0, 100.0)
-    "${s.active + 1}/${s.jobs.len()} · ${std.text.fmt_f64_fixed_ties_even(done, 0)} %"
+    let count: u64 = 0
+    for job in s.jobs { if job.state != .NotInCrop { count += 1 } }
+    "${s.active + 1}/$count · ${std.text.fmt_f64_fixed_ties_even(done, 0)} %"
 }

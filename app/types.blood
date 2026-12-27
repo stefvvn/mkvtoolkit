@@ -53,6 +53,8 @@ pub struct State {
     /// How far the list is scrolled, for `table`.
     pub list_scroll: f32 = 0.0
     pub options: media.Options = media.Options {}
+    /// What the jobs were checked with, from Process on. The review shows these and the run gets them, whatever
+    /// is clicked meanwhile.
     pub ran: Option<media.Options> = .None
     pub start: ui.TextField = ui.TextField {}
     pub end: ui.TextField = ui.TextField {}

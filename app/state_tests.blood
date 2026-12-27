@@ -348,7 +348,68 @@ test "process alerts without a file and asks Prepare with a copy of the moment" 
         let c2 = state_on(mut s, .Cancel)
         assert c2.len() == 0 && s.busy == .Cancelling
         let cancelled = state_on(mut s, .From { event: .Cancelled })
-        assert cancelled.len() == 0 && s.busy == .Idle && s.console_open
+        // Nothing ran, so there is nothing to read in the console.
+        assert cancelled.len() == 0 && s.busy == .Idle && s.status == "Cancelled" && !s.console_open
+    }
+}
+
+test "cancelling a check that was just done frees the window" {
+    provide { std.sys.Host } {
+        let s = t8_state()
+        t8_start_probed(mut s)?
+        let _ = state_on(mut s, .Process)
+        let _ = state_on(mut s, .Cancel)
+        // The worker had already sent this, so it has nothing left to cancel and says no more.
+        let _ = state_on(mut s, .From { event: .Prepared { jobs: t8_jobs_ready() } })
+        assert s.busy == .Idle && s.modal is .Closed && s.status == "Cancelled"
+        assert s.jobs.len() == 1 && s.jobs[0].state == .Selected
+        assert state_on(mut s, .Process).len() == 1 && s.busy == .Preparing
+    }
+}
+
+test "a run gets the options its jobs were checked with" {
+    provide { std.sys.Host } {
+        let s = t8_state()
+        t8_start_probed(mut s)?
+        s.options.audio.action = .Replace
+        let _ = state_on(mut s, .Process)
+        let _ = state_on(mut s, .PickAudio { both: false, action: .Strip })
+        let _ = state_on(mut s, .ToggleDry)
+        let _ = state_on(mut s, .PickTab { tab: .Combined })
+        let _ = state_on(mut s, .From { event: .Prepared { jobs: t8_jobs_ready() } })
+        let e = state_on(mut s, .Confirm)
+        assert match e[0] {
+            .Tell { ask: .Run { options, .. } } => options.tab == .Audio && options.audio.action == .Replace && !options.dry,
+            _ => false,
+        }
+        assert !s.console_open && s.options.tab == .Combined
+    }
+}
+
+test "new files or another tab close a review whose jobs are gone" {
+    provide { std.sys.Host } {
+        for tab in [false, true] {
+            let s = t8_state()
+            t8_start_probed(mut s)?
+            let _ = state_on(mut s, .Process)
+            let _ = state_on(mut s, .From { event: .Prepared { jobs: t8_jobs_ready() } })
+            assert s.modal is .Review
+            let _ = if tab { state_on(mut s, .PickTab { tab: .Subtitle }) } else { state_on(mut s, .Dropped { paths: ["C:\\Videos\\Plain.mkv"] }) }
+            assert s.modal is .Closed
+            let _ = state_on(mut s, .From { event: .Probed { path: "C:\\Videos\\Plain.mkv", probe: t8_probe("mixed_basic")? } })
+            assert state_on(mut s, .Confirm).len() == 0
+        }
+    }
+}
+
+test "a file that cannot be read leaves no timeline of the one before" {
+    provide { std.sys.Host } {
+        let s = t8_state()
+        t8_start_probed(mut s)?
+        assert s.range.total > 0.0
+        let _ = state_on(mut s, .Dropped { paths: ["C:\\Videos\\Broken.mkv"] })
+        let _ = state_on(mut s, .From { event: .NotProbed { path: "C:\\Videos\\Broken.mkv", why: "x" } })
+        assert s.range.total == 0.0 && s.options.crop_streams.len() == 0
     }
 }
 
@@ -383,15 +444,15 @@ test "prepared jobs open review or the no ready alert, and review dismissal keep
         // Dismiss Review.
         let close = state_on(mut s, .CloseModal)
         assert close.len() == 0 && s.modal is .Closed && s.jobs[1].reason == "No supported audio tracks"
-        assert s.log.len() == 0 && s.ran is .None
+        assert s.log.len() == 0
 
         // Again, approve.
+        s.options.dry = true
         let _ = state_on(mut s, .Process)
         let mixed2 = Vec.new<media.Job>()
         mixed2.push(media.Job { path: "C:\\Videos\\Plain.mkv", state: .Ready, tracks: "1 A:1 S:0", output: "Plain.fixed.mkv" })
         mixed2.push(media.Job { path: "C:\\Videos\\Two.mkv", state: .Skipped, reason: "No supported audio tracks" })
         let _ = state_on(mut s, .From { event: .Prepared { jobs: mixed2 } })
-        s.options.dry = true
         s.config = Config { ffmpeg: "run-ffmpeg.exe", ffprobe: "run-ffprobe.exe" }
         s.log.push("old log")
         s.command = "old command"
@@ -417,12 +478,12 @@ test "events during a run update progress, jobs, logs, command and end states wi
     provide { std.sys.Host } {
         let s = t8_state()
         t8_start_probed(mut s)?
+        s.options.dry = true
         let _ = state_on(mut s, .Process)
         let jobs = Vec.new<media.Job>()
         jobs.push(media.Job { path: "C:\\Videos\\Plain.mkv", state: .Ready, tracks: "t", output: "o1" })
         jobs.push(media.Job { path: "C:\\Videos\\Two.mkv", state: .Ready, tracks: "t2", output: "o2" })
         let _ = state_on(mut s, .From { event: .Prepared { jobs } })
-        s.options.dry = true
         let conf = state_on(mut s, .Confirm)
         assert conf.len() == 1 && s.console_open && s.busy == .Running
 
@@ -899,7 +960,7 @@ test "settings follow the original buttons, save and verify, and save affects th
         let empty_save = state_on(mut s, .SaveSettings)
         assert empty_save.len() == 0 && s.form.note == "⚠ Paths cannot be empty." && s.form.tone == .Bad
         assert s.config.ffmpeg == "old-ff.exe"
-        assert !path_exists(cfg_path.clone())
+        assert !path_exists(cfg_path)
 
         // Save trims paths, writes the file, keeps the typed text and updates config for the next ask.
         let _ = state_on(mut s, .ChosenExe { probe: false, path: "  ${good_ff}  " })
@@ -908,8 +969,8 @@ test "settings follow the original buttons, save and verify, and save affects th
         assert saved.len() == 0 && s.form.note == "✅ Settings saved." && s.form.tone == .Good
         assert s.config.ffmpeg == good_ff && s.config.ffprobe == good_fp
         assert s.form.ffmpeg.value == "  ${good_ff}  "
-        assert path_exists(cfg_path.clone())
-        let saved_text = std.sys.Fs.read_text(cfg_path.clone())?
+        assert path_exists(cfg_path)
+        let saved_text = std.sys.Fs.read_text(cfg_path)?
         assert saved_text.contains("ffmpeg") && saved_text.contains("ffprobe")
 
         // Verify paths: both valid, then both missing.
@@ -949,7 +1010,7 @@ test "settings follow the original buttons, save and verify, and save affects th
         assert s.config.ffmpeg == DEFAULT_FFMPEG && s.config.ffprobe == DEFAULT_FFPROBE
         assert s.form.ffmpeg.value == DEFAULT_FFMPEG && s.form.ffprobe.value == DEFAULT_FFPROBE
         assert s.form.note == "✅ Reset to defaults and saved." && s.form.tone == .Good
-        let reset_text = std.sys.Fs.read_text(cfg_path.clone())?
+        let reset_text = std.sys.Fs.read_text(cfg_path)?
         assert reset_text.contains("ffmpeg") && reset_text.contains("ffprobe")
 
         // OpenSettings is off while another panel is open.
@@ -1061,7 +1122,8 @@ test "every namespace event in every busy state leaves a known state and nothing
             assert s5.busy == want2
             if busy != .Probing { assert s5.modal is .Closed }
 
-            // Prepared only opens Review or the alert from Preparing; otherwise it is dropped.
+            // Prepared only opens Review or the alert from Preparing. After Cancel it is the only answer
+            // that comes, so it settles; otherwise it is dropped.
             let s6 = t8_state()
             s6.busy = busy
             s6.files = ["C:\\Videos\\Plain.mkv"]
@@ -1069,7 +1131,8 @@ test "every namespace event in every busy state leaves a known state and nothing
             if busy == .Preparing {
                 assert s6.busy == .Idle && s6.modal is .Review
             } else {
-                assert s6.busy == busy && s6.modal is .Closed && s6.jobs.len() == 0
+                let settled = if busy == .Cancelling { Busy.Idle } else { busy }
+                assert s6.busy == settled && s6.modal is .Closed && s6.jobs.len() == 0
             }
         }
 

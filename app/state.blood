@@ -24,14 +24,9 @@ priv fn path_is_file(path: str) -> bool needs { std.sys.Fs } {
 }
 
 /// `media.result_lines` asks whether an output exists, which only this layer can answer.
-priv fn summary_now(mut s: State) -> Vec<str> needs { std.sys.Fs } {
-    let path_opt: Option<str> = if s.files.len() > 0 { .Some(s.files[0].clone()) } else { .None }
-    let lines = media.result_lines(path_opt, s.probe.clone(), s.options.clone(), { path => path_exists(path) })
-    lines
-}
-
 priv fn refresh_summary(mut s: State) needs { std.sys.Fs } {
-    s.summary = summary_now(mut s)
+    let first: Option<str> = if s.files.len() > 0 { .Some(s.files[0].clone()) } else { .None }
+    s.summary = media.result_lines(first, s.probe, s.options, { path => path_exists(path) })
 }
 
 /// Lines for the console: the log is one stream, so a message ending in a newline finishes a
@@ -46,7 +41,9 @@ priv fn append_log(mut s: State, text: str) {
     }
 }
 
+/// A list of files nothing is known of yet. A review of the jobs that were there has lost its subject.
 priv fn jobs_placeholder(mut s: State, tab: media.Tab) {
+    if s.modal is .Review { s.modal = .Closed }
     let jobs = Vec.new<media.Job>()
     for i in 0..s.files.len() {
         let not_crop = tab == .Crop && i > 0
@@ -119,10 +116,6 @@ priv fn apply_loaded(mut s: State, total: Option<f64>) {
     s.percent = 0.0
 }
 
-priv fn add_stream(mut crops: Vec<u64>, index: u64) {
-    crops.push(index)
-}
-
 priv fn has_stream(crops: [u64], index: u64) -> bool {
     for i in 0..crops.len() {
         if crops[i] == index { return true }
@@ -141,7 +134,7 @@ priv fn toggle_stream(mut s: State, index: u64) {
     for i in 0..p.streams.len() {
         let idx = p.streams[i].index
         let on = if idx == index { !was } else { has_stream(s.options.crop_streams.view_of(), idx) }
-        if on { add_stream(mut next, idx) }
+        if on { next.push(idx) }
     }
     s.options.crop_streams = next
 }
@@ -161,22 +154,10 @@ priv fn run_success(s: State, why: Option<str>) -> bool {
     failed == 0 && done > 0
 }
 
-/// The window's single entry point for messages.
-pub fn State.on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs } {
-    let may_save = (msg is .SaveSettings || msg is .ResetSettings) && s.modal is .Settings
-    let out = state_on_with(mut s, msg, false)
-    if may_save && s.form.tone == .Good {
-        save_config(s.config_path.clone(), s.config.clone())
-    }
-    out
-}
+/// The one way a message changes the window. The answer is what `app.main` has to do for it.
+pub fn State.on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs } { state_on(mut s, msg) }
 
-/// Test entry to the same logic; it writes through the same config implementation.
 priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs } {
-    state_on_with(mut s, msg, true)
-}
-
-priv fn state_on_with(mut s: State, move msg: Msg, write_config: bool) -> Vec<Effect> needs { std.sys.Fs } {
     let out = Vec.new<Effect>()
     let quiet = msg is .Tell { .. } || msg is .From { .. } || msg is .FlashOver { .. }
     if !quiet { s.hint = hush(s.hint.clone()) }
@@ -378,6 +359,8 @@ priv fn state_on_with(mut s: State, move msg: Msg, write_config: bool) -> Vec<Ef
                     s.modal = .Alert { title: "No file", text: "Please open an MKV file first." }
                 } else if s.probe is .Some(first_probe) {
                     s.busy = .Preparing
+                    // The jobs hold for these options only, and more may be clicked before they are ready.
+                    s.ran = .Some(s.options.clone())
                     out.push(.Tell { ask: .Prepare {
                         files: s.files.clone(),
                         first: first_probe.clone(),
@@ -390,10 +373,9 @@ priv fn state_on_with(mut s: State, move msg: Msg, write_config: bool) -> Vec<Ef
             }
         }
         .Confirm => {
-            if s.modal is .Review && s.busy == .Idle {
+            if s.modal is .Review && s.busy == .Idle && s.ran is .Some(checked) {
+                let opts = checked.clone()
                 s.modal = .Closed
-                let opts = s.options.clone()
-                s.ran = .Some(opts.clone())
                 s.busy = .Running
                 s.log = Vec.new<str>()
                 s.command = ""
@@ -414,10 +396,7 @@ priv fn state_on_with(mut s: State, move msg: Msg, write_config: bool) -> Vec<Ef
             }
         }
         .CloseModal => {
-            if s.modal is .Closed {
-            } else {
-                s.modal = .Closed
-            }
+            s.modal = .Closed
         }
         .OpenSettings => {
             if s.modal is .Closed {
@@ -461,9 +440,7 @@ priv fn state_on_with(mut s: State, move msg: Msg, write_config: bool) -> Vec<Ef
                     s.form.tone = .Bad
                 } else {
                     s.config = Config { ffmpeg: ff, ffprobe: fp }
-                    if write_config && s.config_path.len() > 0 {
-                        save_config_impl(s.config_path.clone(), s.config.clone())
-                    }
+                    save_config(s.config_path, s.config)
                     s.form.note = "✅ Settings saved."
                     s.form.tone = .Good
                 }
@@ -495,9 +472,7 @@ priv fn state_on_with(mut s: State, move msg: Msg, write_config: bool) -> Vec<Ef
                 s.form.ffmpeg.set(DEFAULT_FFMPEG)
                 s.form.ffprobe.set(DEFAULT_FFPROBE)
                 s.config = Config { ffmpeg: DEFAULT_FFMPEG, ffprobe: DEFAULT_FFPROBE }
-                if write_config && s.config_path.len() > 0 {
-                    save_config_impl(s.config_path.clone(), s.config.clone())
-                }
+                save_config(s.config_path, s.config)
                 s.form.note = "✅ Reset to defaults and saved."
                 s.form.tone = .Good
             }
@@ -527,6 +502,8 @@ priv fn state_on_with(mut s: State, move msg: Msg, write_config: bool) -> Vec<Ef
                         s.probe = .None
                         s.busy = .Idle
                         s.status = "Error probing file"
+                        s.range = Range {}
+                        s.options.crop_streams = []
                         s.modal = .Alert { title: "Probe Error", text: "Could not read file:\n${why}" }
                         refresh_summary(mut s)
                     }
@@ -544,6 +521,12 @@ priv fn state_on_with(mut s: State, move msg: Msg, write_config: bool) -> Vec<Ef
                         } else {
                             s.modal = .Review
                         }
+                        refresh_summary(mut s)
+                    } else if s.busy == .Cancelling {
+                        // Cancel came when the check was just done: the worker has nothing left to cancel
+                        // and says no more, so this is the end of it.
+                        s.busy = .Idle
+                        s.status = "Cancelled"
                         refresh_summary(mut s)
                     }
                 }
@@ -599,9 +582,11 @@ priv fn state_on_with(mut s: State, move msg: Msg, write_config: bool) -> Vec<Ef
                     s.busy = .Idle
                     if was == .Running || was == .Cancelling || was == .Preparing {
                         s.flash = .Off
-                        s.console_open = true
-                        if s.status == "Cancelling …" || s.status == "Processing …" {
+                        // A run has said how it ended by now. A check has not, and has nothing in the console.
+                        if s.status == "Cancelling …" {
                             s.status = "Cancelled"
+                        } else {
+                            s.console_open = true
                         }
                         refresh_summary(mut s)
                     } else if was == .Probing {
@@ -617,9 +602,7 @@ priv fn state_on_with(mut s: State, move msg: Msg, write_config: bool) -> Vec<Ef
 
 /// The pointer has rested `WAIT_NS` over a tip: show it when it is due. A tip that just arrived
 /// carries `u64.MAX` as its start stamp and is stamped on the first turn.
-pub fn State.wait_to_tell(mut s: State, now_ns: u64) {
-    state_wait_to_tell(mut s, now_ns)
-}
+pub fn State.wait_to_tell(mut s: State, now_ns: u64) { state_wait_to_tell(mut s, now_ns) }
 
 priv fn state_wait_to_tell(mut s: State, now_ns: u64) {
     if s.hint.tip is .Some(_) {

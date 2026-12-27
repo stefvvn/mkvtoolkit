@@ -41,11 +41,7 @@ priv fn load_config_impl(path: str) -> Config needs { std.sys.Fs } {
 
 /// Writes the settings file in the original's format: UTF-8, two-space indent, ASCII escapes.
 /// A failed write is ignored.
-pub fn save_config(path: str, cfg: Config) needs { std.sys.Fs } {
-    save_config_impl(path, cfg)
-}
-
-priv fn save_config_impl(path: str, cfg: Config) needs { std.sys.Fs } {
+priv fn save_config(path: str, cfg: Config) needs { std.sys.Fs } {
     let out = ""
     out.push("{\r\n  \"ffmpeg\": ")
     push_json_string(mut out, cfg.ffmpeg)

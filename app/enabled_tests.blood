@@ -37,4 +37,8 @@ test "button and progress texts follow tab, run and flash" {
     assert progress_label(s) == "2/2 · 40 %"
     s.percent = 1.0e9
     assert progress_label(s) == "2/2 · 100 %"
+    // Crop uses only the first of the files.
+    s.active = 0
+    s.jobs[1].state = .NotInCrop
+    assert progress_label(s) == "1/1 · 100 %"
 }
