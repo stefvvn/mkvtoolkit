@@ -50,6 +50,8 @@ pub struct State {
     /// What the list shows: one for each file, also before anything was prepared.
     pub jobs: Vec<media.Job> = []
     pub selected: Option<u64> = .None
+    /// How far the list is scrolled, for `table`.
+    pub list_scroll: f32 = 0.0
     pub options: media.Options = media.Options {}
     pub ran: Option<media.Options> = .None
     pub start: ui.TextField = ui.TextField {}
@@ -63,6 +65,7 @@ pub struct State {
     pub summary: Vec<str> = []
     pub status: str = "Ready"
     pub log: Vec<str> = []
+    pub log_at: ConsoleState = ConsoleState {}
     pub command: str = ""
     pub details_open: bool = true
     pub console_open: bool = false
@@ -91,6 +94,10 @@ pub enum Msg {
     ToggleStream { index: u64 }
     ToggleDry
     SelectJob { job: u64 }
+    /// The wheel or a key over the list or the console: how far, and how far one can go at most. State
+    /// answers with `table_scroll` and `console_scrolled`.
+    ScrollList { dy: f32, most: f32 }
+    ScrollLog { dy: f32, most: f32 }
     ToggleConsole
     CopyCommand
     CopyLog

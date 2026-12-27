@@ -3,7 +3,7 @@
 Port `reference/mkvtoolkit.py` (3637 lines: a Tkinter window, a command line, a wrapper around ffmpeg) to a native
 [Blood](https://blood-lang.org) program, and keep every feature.
 
-Nothing is implemented yet. The work is cut into tasks T1 to T11 that can each be given to a subagent.
+The work is cut into tasks T1 to T19 that can each be given to a subagent. Section 8 has their order.
 
 **How to read this**
 
@@ -146,6 +146,7 @@ the user chooses otherwise. Built after T11a. The command line stays as it is.
 - **F3** Preview of a burn: one frame with the subtitle on it, before the long encode.
 - **F4** Output folder, and what happens when the output exists.
 - **F5** The last tab, choices and window size come back.
+- **F6** An installer, and updates from inside the app, as Phial has them.
 
 ---
 
@@ -451,7 +452,9 @@ draw(s: State, mut v: ui.View<Msg>)
 1. `State.on` for every `Msg`, W1-W17 as behaviour. The summary is worked out again after each message that can change it, and not
    while a run is on.
 2. Events that belong to a file no longer loaded are dropped.
-3. What is enabled is a function each (`can_process`, `can_copy`, …) that the view asks.
+3. `ScrollList` and `ScrollLog` go through `table_scroll` and `console_scrolled`. A new list starts at its top; the console follows its end
+   again when a run starts.
+4. What is enabled is a function each (`can_process`, `can_copy`, …) that the view asks.
 - **Accept when** tests cover every `Msg` and every row of this table:
 
 | When | Then |
@@ -475,7 +478,8 @@ draw(s: State, mut v: ui.View<Msg>)
 1. W1-W16, W18, W19. Texts from the original, symbols included; D7 replaces the drag and drop texts.
 2. Between 700 x 650 and full screen nothing is cut off or overlaps; long names end in "…" and have a tip. The page of
    the tab takes the space that is left, and scrolls.
-3. Panels keep the focus inside, and Escape closes them.
+3. Panels keep the focus inside, and Escape closes them. `question` takes its width: the review is as wide as the original's (820), but never
+   wider than the window less 48.
 - **Accept when** headless tests press every control and see its `Msg`; and pictures were looked at for: empty, one file, three
   files, each tab with each picker open, burn settings, running, failed with console, settings, review, alert; at
   700 x 650, 820 x 780 and 1600 x 1000, with long names and Japanese titles.
@@ -532,7 +536,7 @@ Two agents, one after the other. The second must not have written any of the cod
 - **Accept when** the command line's stdout in dry runs equals the original's (D4 aside), exit codes are right, a real `crop` and `audio` make
   good files, and an idle window uses no processor time over 10 s.
 
-**T11b. Audit.** Needs all, T13 to T18 included. Changes nothing, reports findings.
+**T11b. Audit.** Needs all, T13 to T19 included. Changes nothing, reports findings.
 1. Go through section 2 id by id: met or not, with the evidence. Compare every text in quotes in the original from `py:912` on
    with the port, by script, and explain each one missing.
 2. Run all actions on all samples with both programs and compare the streams, tags and dispositions of the outputs by script.
@@ -547,7 +551,7 @@ Two agents, one after the other. The second must not have written any of the cod
   in every golden group they touch, made by the original with only that departure changed.
 - **Accept when** all tests pass, and a DVD, a DVB and a PGS subtitle are really extracted and read back by ffprobe.
 
-### T14 to T18. New features (F1 to F5)
+### T14 to T19. New features (F1 to F6)
 
 They need T11a. The orchestrator first puts all their additions into `types.blood` at once. What belongs to `media` and the worker can be
 done side by side; what belongs to `app/state.blood` and `app/pages.blood` goes one after the other. Each brings tests, pictures of
@@ -594,6 +598,27 @@ names that keyframe in 0.05 s, also in the middle of 480 MB.
 3. Written on closing and after Save. A place that lies on no screen any more is not used.
 - **Accept when** a round trip, damaged values and a file from the original are tested.
 
+**T19 (F6). Installer and updates.** Needs T11a. Owns `win/http.blood`, `app/update.blood`, `tools/pack.sh`, their tests, and the release section of
+`README.md`; its part of Settings comes after T17's. Phial has all of it and is the pattern: `tools/pack.sh`, `library/update.blood`,
+`win/http.blood`, `recorder/main.blood:18` and `.agents/skills/phial-release/SKILL.md`. The packages come from the GitHub releases of `stefvvn/mkvtoolkit`, which is public.
+1. `tools/pack.sh VERSION FOLDER` builds, finishes and packs with `vpk` (Velopack): `MKVToolkit-Setup.exe`, `MKVToolkit-<version>-full.nupkg`,
+   `releases.win.json`. Unsigned, like Phial. `vcruntime140.dll` goes in, since a fresh Windows lacks it. Per user, without administrator rights; a
+   start menu entry; no portable package, but a plain exe goes on working from any folder.
+2. The program is started by the installer with `--veloapp-…`. Those end at once with 0, before the arguments are read.
+3. **Settings survive an update.** Velopack replaces the program's folder, so an installed copy keeps them in `%APPDATA%\MKV Toolkit\`. C1 stays
+   for a copy that was not installed. The first start of an installed copy asks for nothing.
+4. Settings shows the version. At the start, at most once a day, and on "Check for updates" the worker reads the list of releases. A newer one is
+   offered as "Update to 0.1.7"; nothing is downloaded before the click. Then: percent, size and SHA-256 checked, `Update.exe` takes over and
+   starts the app again. Without a network nothing is said, unless the user asked.
+5. Never during a run: the button is off then, with a tip that says why.
+6. A copy that was not installed says so and links to the releases page instead.
+7. On another computer the default programs (`py:37-38`) do not exist. If there is no config and they are missing, `ffmpeg.exe` and `ffprobe.exe` are looked for on the
+   `PATH`. If that fails too, the status says so and Settings opens with the first Browse. ffmpeg is not packed: it would be 200 MB, and its licence asks for more.
+8. An uninstall removes the program and its settings folder, and nothing else.
+- **Accept when** the feed, versions and names are tested without a network (a newer, an older, an equal version, a damaged list, a file with
+  another hash, a name with `..`), and an install, an update from one version to the next with settings kept, and an uninstall
+  were done for real, by the orchestrator with the owner's word, since they change this computer. Publishing a release is the owner's decision.
+
 ---
 
 ## 8. Order, and how to delegate
@@ -603,9 +628,9 @@ names that keyframe in 0.05 s, also in the middle of 480 MB.
 | 1 | T1 | Merged; look over the golden data |
 | 2 | T2, T3, T4, T5 | Merged one by one, tests after each |
 | 3 | T6 | Merged |
-| 4 | T7, T8, T9, T10, T12 | Merged; look at the pictures |
+| 4 | T7, T8, T9, T10, T12, T13 | Merged; look at the pictures |
 | 5 | T11a | Merged; build runs |
-| 6 | T13; the `media` and worker parts of T14 to T18, then their state and view parts | Merged one by one; look at the pictures |
+| 6 | The `media` and worker parts of T14 to T19, then their state and view parts | Merged one by one; look at the pictures |
 | 7 | T11b | Fixes, then the audit again for what was not met |
 
 At most four at a time. Each works in a worktree on a branch `t<number>`; the orchestrator merges, and is the only one to
