@@ -30,7 +30,7 @@ test "a new window loads the TV formats from the config file" {
         let path = t.join(".mkvtoolkit_config.json")?
         let cfg = Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }
         let tv = media.TvFormats { video: ["hevc"], audio: ["ac3"], subs: ["subrip"] }
-        save_settings(path, cfg.clone(), tv)
+        save_settings_all(path, cfg.clone(), tv, OutputSettings {})
         let a = new_app(cfg, path, false)
         assert tv_on(a.s.options.tv.clone(), .Video, "hevc")
         assert !tv_on(a.s.options.tv.clone(), .Video, "h264")
@@ -43,6 +43,25 @@ test "a new window loads the TV formats from the config file" {
         assert tv_on(b.s.options.tv.clone(), .Audio, "opus")
         assert !tv_on(b.s.options.tv.clone(), .Audio, "aac")
         assert tv_on(b.s.options.tv.clone(), .Subs, "subrip")
+    }
+}
+
+test "a new window loads the output folder and numbering from the config file" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("mkvout")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join(".mkvtoolkit_config.json")?
+        let cfg = Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }
+        save_settings_all(path, cfg.clone(), media.TvFormats {}, OutputSettings { folder: "D:\\Out", numbered: true })
+        let a = new_app(cfg.clone(), path.clone(), false)
+        assert a.s.options.folder == "D:\\Out" && a.s.options.numbered
+        // Each output value falls back alone when damaged.
+        std.sys.write_text(path, r#"{"ffmpeg":"C:\\X\\ffmpeg.exe","output":{"folder":"D:\\Out","numbered":"bad"}}"#)?
+        let b = new_app(cfg.clone(), path.clone(), false)
+        assert b.s.options.folder == "D:\\Out" && !b.s.options.numbered
+        std.sys.write_text(path, r#"{"ffmpeg":"C:\\X\\ffmpeg.exe","output":{"folder":7,"numbered":true}}"#)?
+        let c = new_app(cfg, path, false)
+        assert c.s.options.folder == "" && c.s.options.numbered
     }
 }
 
@@ -154,6 +173,28 @@ test "every effect becomes the action main carries out" {
         assert due_ns == now + 2_000_000_000u64
         assert flash == .Done
     } else { assert false }
+    let fp = action_of(.PickFolder, now)
+    assert fp is .PickFolder
+    let of = action_of(.OpenFolder { path: "C:\\Out\\a.mkv" }, now)
+    if of is .OpenFolder { path } { assert path == "C:\\Out\\a.mkv" } else { assert false }
+    let tb = action_of(.Taskbar { progress: .Value { done: 3, total: 10 } }, now)
+    if tb is .Taskbar { progress } {
+        assert progress is .Value { done: 3, total: 10 }
+    } else { assert false }
+    let re = action_of(.RunEnded { completed: 3, failed: 1 }, now)
+    if re is .RunEnded { completed, failed } {
+        assert completed == 3 && failed == 1
+    } else { assert false }
+    assert run_notice_text(3, 1) == "3 completed, 1 failed"
+    assert run_notice_text(0, 2) == "0 completed, 2 failed"
+    assert should_notify(true, 10u64, false)
+    assert !should_notify(true, 10u64, true)
+    assert !should_notify(false, 10u64, false)
+    assert !should_notify(true, 0u64, false)
+    assert folder_title() == "Select output folder"
+    assert taskbar_win_progress(.Off) is win.TaskProgress.Off
+    assert taskbar_win_progress(.Error) is win.TaskProgress.Error
+    assert taskbar_win_progress(.Value { done: 1, total: 4 }) is win.TaskProgress.Value { done: 1, total: 4 }
 }
 
 // ---- Real hidden window: dry run, real audio, cancel, close ---------------------------------
@@ -177,7 +218,7 @@ priv fn hidden_say(text: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(text)
 }
 
-priv fn hidden_send(mut a: App, d: Desk, move msg: Msg) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Clock } {
+priv fn hidden_send(mut a: App, d: Desk, move msg: Msg) needs { win.Os, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock } {
     a.hear(move msg)
     a.carry_out(d)
 }
@@ -203,7 +244,7 @@ priv fn hidden_ticks(
     (move r_, move back, good)
 }
 
-priv fn hidden_run(d: Desk, cfg: Config, cfg_path: str, sample: str, long: str) -> u8 needs { win.Os, win.WindowProc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost } {
+priv fn hidden_run(d: Desk, cfg: Config, cfg_path: str, sample: str, long: str) -> u8 needs { win.Os, win.WindowProc, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     let a = new_app(cfg, cfg_path, false)
     let step = 0u64
@@ -390,7 +431,7 @@ priv fn mt_run_ffmpeg(parts: [str], out: str) -> bool needs { std.sys.Process } 
 }
 
 test "hidden window runs a dry run, a real audio job, a cancel and a close" {
-    provide { std.Unsafe } { provide { win.Api, win.Call, win.WindowProc, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+    provide { std.Unsafe } { provide { win.Api, win.Call, win.WindowProc, win.NotifyProc, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
         let t = std.r#test.TempDir.with_prefix("mkvhidden")?
         defer std.r#test.TempDir.close_quiet(move t)
         let short = t.join("short.mkv")?

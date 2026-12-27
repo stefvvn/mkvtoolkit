@@ -208,6 +208,71 @@ test "tv settings fall back alone when damaged and keep empty lists" {
     }
 }
 
+test "output settings fall back alone when damaged" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("cfgout")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("cfg.json")?
+        assert load_output(path).folder == "" && !load_output(path).numbered
+        std.sys.write_text(path, r#"{"ffmpeg":"C:\\ffmpeg.exe","output":{"folder":"D:\\Out","numbered":true}}"#)?
+        let both = load_output(path)
+        assert both.folder == "D:\\Out" && both.numbered
+        // Each value falls back on its own.
+        std.sys.write_text(path, r#"{"output":{"folder":"D:\\Out","numbered":"yes"}}"#)?
+        let bad_num = load_output(path)
+        assert bad_num.folder == "D:\\Out" && !bad_num.numbered
+        std.sys.write_text(path, r#"{"output":{"folder":42,"numbered":true,"extra":[1]}}"#)?
+        let bad_folder = load_output(path)
+        assert bad_folder.folder == "" && bad_folder.numbered
+        // Not an object, or broken JSON: both defaults.
+        std.sys.write_text(path, r#"{"output":[1,2]}"#)?
+        assert load_output(path).folder == "" && !load_output(path).numbered
+        std.sys.write_text(path, "{")?
+        assert load_output(path).folder == "" && !load_output(path).numbered
+        // An empty folder string is the beside-the-source choice.
+        std.sys.write_text(path, r#"{"output":{"folder":"","numbered":false}}"#)?
+        assert load_output(path).folder == "" && !load_output(path).numbered
+    }
+}
+
+test "settings save writes output beside tv and keeps the file readable by the original" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("cfgoutsave")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join(".mkvtoolkit_config.json")?
+        let cfg = Config { ffmpeg: "C:\\Temp\\ffmpeg.exe", ffprobe: "D:\\Tools\\ffprobe.exe" }
+        let tv = media.TvFormats { video: ["hevc"], audio: ["ac3"], subs: ["subrip"] }
+        let output = OutputSettings { folder: "D:\\Temp\\café 日本", numbered: true }
+        save_settings_all(path, cfg.clone(), tv.clone(), output.clone())
+        let text = std.sys.Fs.read_text(path)?
+        assert text.contains("\"tv\": {") && text.contains("\"output\": {")
+        assert text.contains("\"folder\": \"D:\\\\Temp\\\\caf\\u00e9 \\u65e5\\u672c\"")
+        assert text.contains("\"numbered\": true")
+        let back = load_config(path)
+        assert config_matches(back, cfg.ffmpeg, cfg.ffprobe)
+        assert cfg_tv_eq(load_tv(path), tv)
+        let back_out = load_output(path)
+        assert back_out.folder == output.folder && back_out.numbered == output.numbered
+
+        // The original still reads the two path keys.
+        let script = t.join("check_config.py")?
+        std.sys.write_text(script, ORIGINAL_CONFIG_SCRIPT)?
+        let marker = t.join("marker.txt")?
+        let args: [str] = [PYTHON_FOR_TESTS.clone(), script.clone(), "reference/mkvtoolkit.py",
+            path.clone(), "read_original", marker.clone()]
+        let outcome = run_command_impl(args, Option<f64>.None, 0, { _ => () }, { _j, _p => () }, { => false }, { _l => Option<f64>.None })
+        assert outcome is .Done
+        let seen = std.sys.Fs.read_text(marker)?
+        let want = ""
+        want.push(cfg.ffmpeg)
+        want.push("\n")
+        want.push(cfg.ffprobe)
+        assert seen == want
+        // A failed write is ignored.
+        save_settings_all(t.join("missing\\sub\\cfg.json")?, cfg, tv, output)
+    }
+}
+
 test "settings save writes tv beside the original keys and both programs read it" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("cfgsave")?
@@ -219,7 +284,7 @@ test "settings save writes tv beside the original keys and both programs read it
             audio: ["ac3", "opus"],
             subs: ["subrip", "ass", "ssa"],
         }
-        save_settings(path, cfg, tv)
+        save_settings_all(path, cfg, tv, OutputSettings {})
         let text = std.sys.Fs.read_text(path)?
         assert text.contains("\"ffmpeg\": \"C:\\\\Temp\\\\ffmpeg.exe\"")
         assert text.contains("\"ffprobe\": \"D:\\\\Tools\\\\ffprobe.exe\"")
@@ -252,6 +317,6 @@ test "settings save writes tv beside the original keys and both programs read it
         assert cfg_tv_eq(load_tv(path), media.TvFormats {})
 
         // A failed write is ignored.
-        save_settings(t.join("missing\\sub\\cfg.json")?, cfg, media.TvFormats {})
+        save_settings_all(t.join("missing\\sub\\cfg.json")?, cfg, media.TvFormats {}, OutputSettings {})
     }
 }

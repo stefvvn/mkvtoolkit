@@ -8,9 +8,13 @@ pub struct LaterTimer { pub due_ns: u64, pub flash: Flash }
 priv enum Action {
     PickFiles { add: bool }
     PickExe { probe: bool }
+    PickFolder
     Tell { ask: Ask }
     Kill
     Copy { text: str }
+    OpenFolder { path: str }
+    Taskbar { progress: TaskProgress }
+    RunEnded { completed: u64, failed: u64 }
     Later { due_ns: u64, flash: Flash }
 }
 
@@ -24,6 +28,13 @@ struct App {
     /// The window, once there is one; the toolkit's own handle is not Windows'.
     window: u64
     visible: bool
+    taskbar: Option<win.Taskbar> = .None
+    notifier: Option<win.Notifier> = .None
+    taskbar_error: bool = false
+    flashing: bool = false
+    was_front: bool = false
+    taskbar_unavailable: bool = false
+    notifier_unavailable: bool = false
 }
 
 const TITLE: str = "MKV Toolkit"
@@ -68,6 +79,20 @@ priv fn exe_title() -> str { "Select executable" }
 
 priv fn exe_kinds() -> [(str, str); 2] {
     [("Executable", "*.exe"), ("All files", "*.*")]
+}
+
+priv fn folder_title() -> str { "Select output folder" }
+
+priv fn run_notice_text(completed: u64, failed: u64) -> str {
+    "${completed} completed, ${failed} failed"
+}
+
+priv fn taskbar_win_progress(p: TaskProgress) -> win.TaskProgress {
+    match p {
+        .Off => win.TaskProgress.Off,
+        .Value { done, total } => win.TaskProgress.Value { done, total },
+        .Error => win.TaskProgress.Error,
+    }
 }
 
 priv fn later_due(now_ns: u64, ms: u64) -> u64 {
@@ -122,9 +147,13 @@ priv fn action_of(move e: Effect, now_ns: u64) -> Action {
     match move e {
         .PickFiles { add } => .PickFiles { add },
         .PickExe { probe } => .PickExe { probe },
+        .PickFolder => .PickFolder,
         .Tell { ask } => .Tell { ask },
         .Kill => .Kill,
         .Copy { text } => .Copy { text },
+        .OpenFolder { path } => .OpenFolder { path },
+        .Taskbar { progress } => .Taskbar { progress },
+        .RunEnded { completed, failed } => .RunEnded { completed, failed },
         .Later { ms, flash } => .Later { due_ns: later_due(now_ns, ms), flash },
     }
 }
@@ -142,8 +171,55 @@ fn App.look_at_clock(mut a: App, now_ns: u64) needs { std.sys.Fs } {
     if a.s.hint.shown != was_shown { a.dirty = true }
 }
 
+fn App.show_taskbar(mut a: App, p: TaskProgress) needs { win.Os, std.Unsafe } {
+    a.taskbar_error = p is .Error
+    if !a.visible || a.window == 0u64 { return }
+    if a.taskbar is .None && !a.taskbar_unavailable {
+        let opened = win.Taskbar.open()
+        if opened is .None {
+            a.taskbar_unavailable = true
+            return
+        }
+        a.taskbar = opened
+    }
+    if a.taskbar is .Some(t) {
+        let _ = t.show(a.window, taskbar_win_progress(p))
+    }
+}
+
+priv fn should_notify(visible: bool, window: u64, in_front: bool) -> bool {
+    visible && window != 0u64 && !in_front
+}
+
+fn App.flash_and_notify(mut a: App, completed: u64, failed: u64) needs { win.Os, win.NotifyProc, std.Unsafe } {
+    if !should_notify(a.visible, a.window, win.in_front(a.window)) { return }
+    if win.flash(a.window) { a.flashing = true }
+    if a.notifier is .None && !a.notifier_unavailable {
+        let opened = win.Notifier.open()
+        if opened is .None {
+            a.notifier_unavailable = true
+            return
+        }
+        a.notifier = opened
+    }
+    if a.notifier is .Some(n) {
+        let _ = n.show(a.window, TITLE, run_notice_text(completed, failed))
+    }
+}
+
+fn App.close_services(mut a: App) needs { win.Os, std.Unsafe } {
+    if a.taskbar is .Some(t) {
+        t.close()
+        a.taskbar = .None
+    }
+    if a.notifier is .Some(n) {
+        n.close()
+        a.notifier = .None
+    }
+}
+
 /// Does what the messages asked for. A choice in a dialog is heard like a message; an empty one is none.
-fn App.carry_out(mut a: App, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Clock } {
+fn App.carry_out(mut a: App, d: Desk) needs { win.Os, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock } {
     while a.effects.len() > 0u64 {
         for e in std.mem.take(mut a.effects) {
             match action_of(e.clone(), std.sys.Clock.now()) {
@@ -155,9 +231,16 @@ fn App.carry_out(mut a: App, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs, st
                     let got = win.pick_files(a.window, exe_title(), exe_kinds(), false)
                     if got.len() > 0u64 { a.hear(.ChosenExe { probe, path: got[0].clone() }) }
                 }
+                .PickFolder => {
+                    let picked = win.pick_folder(a.window, folder_title())
+                    if picked is .Some(path) { a.hear(.ChosenFolder { path }) }
+                }
                 .Tell { ask } => d.add(ask),
                 .Kill => d.kill(),
                 .Copy { text } => { let _ = win.copy_text(text) }
+                .OpenFolder { path } => { let _ = win.show_in_explorer(path) }
+                .Taskbar { progress } => a.show_taskbar(progress),
+                .RunEnded { completed, failed } => a.flash_and_notify(completed, failed),
                 .Later { due_ns, flash } => a.timers.push(LaterTimer { due_ns, flash }),
             }
         }
@@ -165,9 +248,25 @@ fn App.carry_out(mut a: App, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs, st
 }
 
 /// One look after the toolkit's turn: drops, messages, the worker's events, flashes and tips.
-priv fn App.look(mut a: App, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Clock } {
+priv fn App.look(mut a: App, d: Desk) needs { win.Os, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock } {
     // What a loop of Windows' left to do.
     a.carry_out(d)
+    if a.notifier is .Some(n) {
+        if n.take_clicked() {
+            let _ = win.bring_to_front(a.window)
+        }
+    }
+    let now_front = a.window != 0u64 && win.in_front(a.window)
+    if now_front {
+        if a.flashing {
+            let _ = win.stop_flash(a.window)
+            a.flashing = false
+        }
+        if a.taskbar_error && !a.was_front {
+            a.show_taskbar(.Off)
+        }
+    }
+    a.was_front = now_front
     let dropped = win.take_dropped(a.window)
     if dropped.len() > 0u64 {
         a.hear(.Dropped { paths: dropped })
@@ -197,7 +296,10 @@ priv fn App.take_window(mut a: App) needs { win.Os, win.WindowProc } {
 
 priv fn new_app(cfg: Config, cfg_path: str, visible: bool) -> App needs { std.sys.Fs } {
     let state = State { config: cfg.clone(), config_path: cfg_path.clone() }
-    state.options.tv = load_tv(cfg_path)
+    state.options.tv = load_tv(cfg_path.clone())
+    let output = load_output(cfg_path)
+    state.options.folder = output.folder
+    state.options.numbered = output.numbered
     App {
         s: state,
         messages: Vec.new<Msg>(),
@@ -210,7 +312,7 @@ priv fn new_app(cfg: Config, cfg_path: str, visible: bool) -> App needs { std.sy
 }
 
 /// One turn of the window. False when it was closed.
-priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desk) -> bool needs { win.Os, win.WindowProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desk) -> bool needs { win.Os, win.WindowProc, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     r.set_idle_wait_ms(wait_ms(a.s.busy, a.timers.view_of(), a.s.hint, std.sys.Clock.now()))
     let on = r.next(mut a,
         { a, mut sh => sh.window_with(ui.app.MAIN, TITLE, window_spec(a.visible)) },
@@ -227,7 +329,7 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desk) -> boo
 }
 
 /// The window's loop: looks at the worker and its timers between turns of the toolkit, as Phial's main does.
-priv fn window_loop(d: Desk, cfg: Config, cfg_path: str) needs { win.Os, win.WindowProc, Tick, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+priv fn window_loop(d: Desk, cfg: Config, cfg_path: str) needs { win.Os, win.WindowProc, win.NotifyProc, Tick, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     r.font(ui.FACE_MONO, "Consolas")
     let a = new_app(cfg, cfg_path, true)
@@ -239,9 +341,10 @@ priv fn window_loop(d: Desk, cfg: Config, cfg_path: str) needs { win.Os, win.Win
         }
     }
     r.close()
+    a.close_services()
 }
 
-priv fn window_main() needs { win.Os, win.WindowProc, Tick, std.Unsafe, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } {
+priv fn window_main() needs { win.Os, win.WindowProc, win.NotifyProc, Tick, std.Unsafe, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } {
     let program = std.sys.Process.self_path() ?? ""
     let cfg_path = config_path_for(program)
     let cfg = load_config(cfg_path)
@@ -256,7 +359,7 @@ priv fn window_main() needs { win.Os, win.WindowProc, Tick, std.Unsafe, std.sys.
 }
 
 pub fn main() -> u8 {
-    provide { std.Unsafe } { provide { win.Api, win.Call, win.WindowProc, Tick, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+    provide { std.Unsafe } { provide { win.Api, win.Call, win.WindowProc, win.NotifyProc, Tick, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
         let args = std.os.args()
         if args.len() > 0u64 && is_veloapp_flag(args[0]) {
             if args[0] == "--veloapp-uninstall" { remove_installed_settings() }

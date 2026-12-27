@@ -16,8 +16,14 @@ pub fn load_tv(path: str) -> media.TvFormats needs { std.sys.Fs } {
     load_tv_impl(path)
 }
 
-/// Saves the window's settings: the original's two keys stay where they are, and `tv` goes beside them.
-pub fn save_settings(path: str, cfg: Config, tv: media.TvFormats) needs { std.sys.Fs } {
+/// F4.1: the output folder and numbering stored under the config's `output` key. The two
+/// values fall back on their own when damaged, like `tv`.
+pub fn load_output(path: str) -> OutputSettings needs { std.sys.Fs } {
+    load_output_impl(path)
+}
+
+/// Saves the original's keys, `tv`, and `output` together.
+pub fn save_settings_all(path: str, cfg: Config, tv: media.TvFormats, output: OutputSettings) needs { std.sys.Fs } {
     let out = ""
     out.push("{\r\n  \"ffmpeg\": ")
     push_json_string(mut out, cfg.ffmpeg)
@@ -29,6 +35,10 @@ pub fn save_settings(path: str, cfg: Config, tv: media.TvFormats) needs { std.sy
     push_str_array(mut out, tv.audio.view_of())
     out.push(",\r\n    \"subs\": ")
     push_str_array(mut out, tv.subs.view_of())
+    out.push("\r\n  },\r\n  \"output\": {\r\n    \"folder\": ")
+    push_json_string(mut out, output.folder)
+    out.push(",\r\n    \"numbered\": ")
+    out.push(if output.numbered { "true" } else { "false" })
     out.push("\r\n  }\r\n}")
     let _saved = try {
         std.sys.write_text(path, out)?
@@ -104,6 +114,87 @@ priv fn tv_codec_known(group: TvGroup, codec: str) -> bool {
         .Audio => in_list(tv_audio_codes(), low),
         .Subs => low == "ass" || low == "ssa" || in_list(tv_sub_codes(), low),
     }
+}
+
+priv fn read_utf8_document(path: str) -> Option<str> needs { std.sys.Fs } {
+    let raw = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => { return .None }
+    }
+    let start: u64 = 0
+    if raw.len() >= 3 && raw[0] == 0xef && raw[1] == 0xbb && raw[2] == 0xbf {
+        start = 3
+    }
+    let bytes = raw.view_of()
+    let decoded: Result<str, std.Malformed> = try {
+        std.text.from_utf8_slice(bytes[start..raw.len()])?
+    }
+    match decoded {
+        .Ok(text) => .Some(text),
+        .Err(_) => .None,
+    }
+}
+
+priv fn load_output_impl(path: str) -> OutputSettings needs { std.sys.Fs } {
+    let .Some(text) = read_utf8_document(path) else { return OutputSettings {} }
+    let source = std.bytes.of_str(text)
+    let parsed: Option<OutputSettings> = try {
+        parse_output(source)?
+    } catch {
+        std.json.Bad { .. } => Option<OutputSettings>.None
+    }
+    match parsed {
+        .Some(v) => v,
+        .None => OutputSettings {},
+    }
+}
+
+priv fn parse_output(src: [u8]) -> Option<OutputSettings> fails { std.json.Bad } {
+    let p = std.json.Pull.new(src)
+    p.enter_object()?
+    let output: Option<OutputSettings> = .None
+    loop {
+        let .Some(key) = p.next_field_key()? else { break }
+        if std.json.key_eq(key, "output") {
+            if p.peek_kind()? is .Object {
+                output = read_output_object(mut p)?
+            } else {
+                p.skip_value()?
+            }
+        } else {
+            p.skip_value()?
+        }
+    }
+    if !p.at_end() { return .None }
+    output
+}
+
+priv fn read_output_object(mut p: std.json.Pull) -> Option<OutputSettings> fails { std.json.Bad } {
+    let folder: Option<str> = .None
+    let numbered: Option<bool> = .None
+    p.enter_object()?
+    loop {
+        let .Some(key) = p.next_field_key()? else { break }
+        if std.json.key_eq(key, "folder") {
+            if p.peek_kind()? is .Str {
+                folder = .Some(p.read_str()?)
+            } else {
+                p.skip_value()?
+            }
+        } else if std.json.key_eq(key, "numbered") {
+            if p.peek_kind()? is .Bool {
+                numbered = .Some(p.read_bool()?)
+            } else {
+                p.skip_value()?
+            }
+        } else {
+            p.skip_value()?
+        }
+    }
+    let f = match folder { .Some(v) => v, .None => "" }
+    let n = match numbered { .Some(v) => v, .None => false }
+    .Some(OutputSettings { folder: f, numbered: n })
 }
 
 priv fn load_tv_impl(path: str) -> media.TvFormats needs { std.sys.Fs } {

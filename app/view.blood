@@ -5,14 +5,14 @@ namespace app
 priv const EDGE: f32 = 14.0
 priv const ROOT_GAP: f32 = 4.0
 priv const PAGE_MIN_H: f32 = 90.0
-priv const PAGE_GOOD_H: f32 = 300.0
+priv const PAGE_GOOD_H: f32 = 245.0
 priv const DETAIL_STEP: f32 = 22.0
 priv const DETAILS_MIN_H: f32 = 44.0
 priv const RESULT_MIN_H: f32 = 32.0
 priv const CONSOLE_MIN_H: f32 = 28.0
 priv const HEADER_H: f32 = 34.0
 priv const FILE_ROW_H: f32 = 32.0
-priv const FILES_LABEL_H: f32 = 14.0
+priv const FILES_LABEL_H: f32 = 32.0
 priv const QUEUE_DETAIL_H: f32 = 14.0
 priv const RESULT_LABEL_H: f32 = 14.0
 priv const DRY_H: f32 = 28.0
@@ -30,6 +30,7 @@ priv const TABLE_ROW: f32 = 26.0
     console_h: f32 = 0.0
 }
 
+priv fn has_files(s: State) -> bool { s.files.len() > 0u64 }
 priv fn multi_files(s: State) -> bool { s.files.len() > 1u64 }
 
 priv fn queue_count(s: State) -> u64 {
@@ -37,7 +38,7 @@ priv fn queue_count(s: State) -> u64 {
 }
 
 priv fn has_selected_detail(s: State) -> bool {
-    if !multi_files(s) { return false }
+    if !has_files(s) { return false }
     if s.selected is .Some(i) { return i < queue_count(s) }
     false
 }
@@ -63,8 +64,9 @@ priv fn take(mut h: f32, most: f32, free: f32) -> f32 {
 /// down to one line. In a tall one the console, the result and the details show more, as long as the page
 /// keeps `PAGE_GOOD_H`.
 priv fn window_layout(s: State, win_h: f32) -> WindowLayout {
+    let listed = has_files(s)
     let multi = multi_files(s)
-    let all_rows = if multi { queue_count(s) } else { 0u64 }
+    let all_rows = if listed { queue_count(s) } else { 0u64 }
     let shown_rows = std.num.min(all_rows, 4u64)
     let min_rows = std.num.min(all_rows, 2u64)
     let details_all = std.num.min(detail_rows(s), 10u64).to_f32() * DETAIL_STEP + 22.0
@@ -75,17 +77,17 @@ priv fn window_layout(s: State, win_h: f32) -> WindowLayout {
 
     let sections: u64 = 9u64
         + (if s.details_open { 1u64 } else { 0u64 })
-        + (if multi { 2u64 } else { 0u64 })
+        + (if listed { 2u64 } else { 0u64 })
         + (if det { 1u64 } else { 0u64 })
         + (if running(s) { 1u64 } else { 0u64 })
         + (if s.console_open { 2u64 } else { 0u64 })
     let gaps = ROOT_GAP * (sections - 1u64).to_f32()
     let fixed: f32 = HEADER_H + FILE_ROW_H + TAB_BAR_H + RESULT_LABEL_H + DRY_H + ACTIONS_H + STATUS_H
-        + (if multi { FILES_LABEL_H } else { 0.0 })
+        + (if listed { FILES_LABEL_H } else { 0.0 })
         + (if det { QUEUE_DETAIL_H } else { 0.0 })
         + (if running(s) { PROGRESS_H_ROW } else { 0.0 })
         + (if s.console_open { LOG_HEAD_H } else { 0.0 })
-    let table_h = if multi { TABLE_HEAD + TABLE_ROW * shown_rows.to_f32() } else { 0.0 }
+    let table_h = if listed { TABLE_HEAD + TABLE_ROW * shown_rows.to_f32() } else { 0.0 }
     let used = fixed + gaps + details_h + table_h + result_h + console_h
 
     let over = used + PAGE_MIN_H - win_h
@@ -241,12 +243,64 @@ priv fn mut_measure(mut v: ui.View<Msg>, text: str, font: ui.Font) -> f32 {
 
 // ---- File queue ------------------------------------------------------------------------------
 
+priv fn job_output_text(j: media.Job) -> str {
+    if j.outs.len() > 0u64 {
+        let out = ""
+        for i in 0..j.outs.len() {
+            if i > 0u64 { out.push(", ") }
+            out.push(j.outs[i].clone())
+        }
+        return out
+    }
+    j.output.clone()
+}
+
+/// F8.3: a track found by its language in another file, shown only when it moved.
+priv fn job_track_note(s: State, j: media.Job) -> str {
+    let .Some(opts) = s.ran.clone() else { return "" }
+    let notes = Vec.new<str>()
+    if opts.tab == .Audio || opts.tab == .Combined {
+        let choice = if opts.tab == .Audio { opts.audio } else { opts.both_audio }
+        if choice.action == .KeepOne || choice.action == .ConvertOne {
+            if choice.track is .Some(chosen) && j.audio_track is .Some(found) && chosen != found {
+                notes.push("track ${found}")
+            }
+        }
+    }
+    if opts.tab == .Subtitle || opts.tab == .Combined {
+        let sub = if opts.tab == .Subtitle { opts.sub.clone() } else { opts.both_sub.clone() }
+        let chosen: Option<u64> = if sub.action == .Burn { sub.burn } else if sub.action == .KeepOne { sub.track } else { Option<u64>.None }
+        if chosen is .Some(want) && j.sub_track is .Some(found) && want != found {
+            notes.push("track ${found}")
+        }
+    }
+    if notes.len() == 0u64 { return "" }
+    let out = ""
+    for i in 0..notes.len() {
+        if i > 0u64 { out.push(" · ") }
+        out.push(notes[i].clone())
+    }
+    out
+}
+
+priv fn job_full_detail(j: media.Job) -> str {
+    if j.reason.len() > 0u64 && j.warning.len() > 0u64 {
+        return "${j.reason} · ${j.warning}"
+    }
+    job_detail_text(j)
+}
+
 priv fn queue_cell(s: State, r: u64, c: u64) -> str {
     if r < s.jobs.len() {
         let j = s.jobs[r]
         if c == 0u64 { return media.file_name(j.path) }
-        if c == 1u64 { return j.tracks.clone() }
-        if c == 2u64 { return j.output.clone() }
+        if c == 1u64 {
+            let note = job_track_note(s, j)
+            if note.len() == 0u64 { return j.tracks.clone() }
+            if j.tracks.len() == 0u64 { return note }
+            return "${j.tracks} · $note"
+        }
+        if c == 2u64 { return job_output_text(j) }
         return job_status_text(j)
     }
     if r < s.files.len() {
@@ -256,6 +310,31 @@ priv fn queue_cell(s: State, r: u64, c: u64) -> str {
     ""
 }
 
+priv fn queue_row_tip(s: State, r: u64) -> str {
+    if r >= s.jobs.len() {
+        if r < s.files.len() { return s.files[r].clone() }
+        return ""
+    }
+    let j = s.jobs[r]
+    let out = j.path.clone()
+    let produced = job_output_text(j)
+    if produced.len() > 0u64 {
+        out.push("\n")
+        out.push(produced)
+    }
+    let detail = job_full_detail(j)
+    if detail.len() > 0u64 {
+        out.push("\n")
+        out.push(detail)
+    }
+    let track = job_track_note(s, j)
+    if track.len() > 0u64 {
+        out.push("\n")
+        out.push(track)
+    }
+    out
+}
+
 priv fn queue_ink(s: State, r: u64) -> Ink {
     if r < s.jobs.len() { return state_ink(s.jobs[r].state) }
     .Muted
@@ -263,17 +342,120 @@ priv fn queue_ink(s: State, r: u64) -> Ink {
 
 priv fn queue_columns() -> [TableCol; 4] {
     [
-        TableCol { title: "Source", weight: 1.6 },
-        TableCol { title: "Tracks", weight: 0.85 },
-        TableCol { title: "Output", weight: 1.5 },
+        TableCol { title: "Source", weight: 1.3 },
+        TableCol { title: "Tracks", weight: 1.4 },
+        TableCol { title: "Output", weight: 1.25 },
         TableCol { title: "Status", weight: 0.85 },
     ]
 }
 
-priv fn files_label(mut v: ui.View<Msg>, win_w: f32) {
-    let inner_w = std.num.max(win_w - 2.0 * EDGE, 40.0)
-    v.text_box("files_label", "FILES", .Fixed(inner_w), .Fixed(FILES_LABEL_H),
-        v.style(text_style(10.0, ui.FACE_SEMIBOLD, muted())))
+priv fn queue_off_reason(s: State) -> str {
+    if in_run(s) { return "Cannot change the queue while a run is in progress" }
+    if s.busy == .Probing { return "Not while a file is being read" }
+    ""
+}
+
+priv fn queue_widths(content_w: f32) -> [f32; 4] {
+    let total: f32 = 1.3 + 1.4 + 1.25 + 0.85
+    [
+        content_w * (1.3 / total),
+        content_w * (1.4 / total),
+        content_w * (1.25 / total),
+        content_w * (0.85 / total),
+    ]
+}
+
+/// A row or row-button tip that still lets the wheel reach the list around it.
+priv fn queue_tip(mut v: ui.View<Msg>, said: str, most: f32) {
+    let text = said.clone()
+    v.on_input({ move e => match e.kind {
+        .Move => .Send(.Tell { tip: .Some(Tip { said: text.clone(), at: [e.rect.x, e.rect.y, e.rect.w, e.rect.h] }) })
+        .Leave => .Send(.Tell { tip: .None })
+        .Wheel { dy, .. } => .Send(.ScrollList { dy, most })
+        _ => .Pass
+    } })
+}
+
+/// A disabled row button swallows presses so the row underneath is not picked instead.
+priv fn queue_blocked_tip(mut v: ui.View<Msg>, said: str, most: f32) {
+    let text = said.clone()
+    v.on_input({ move e => match e.kind {
+        .Move => .Send(.Tell { tip: .Some(Tip { said: text.clone(), at: [e.rect.x, e.rect.y, e.rect.w, e.rect.h] }) })
+        .Leave => .Send(.Tell { tip: .None })
+        .Wheel { dy, .. } => .Send(.ScrollList { dy, most })
+        .Down { .. } | .Up { .. } => .Take
+        _ => .Pass
+    } })
+}
+
+priv fn queue_remove_button(s: State, mut v: ui.View<Msg>, r: u64, enabled: bool, most: f32) {
+    let tip = if enabled { "Remove this file from the list" } else { queue_off_reason(s) }
+    let box_style = if enabled {
+        ui.Style {
+            font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(key_bg()),
+            border_w: 1.0, border: .Some(rgb(0x223055, 1.0)),
+            hover_bg: .Some(key_hover()), pressed_bg: .Some(key_pressed())
+        }
+    } else {
+        ui.Style { radius: 6.0, bg: .Some(surface()), border_w: 1.0, border: .Some(rgb(0x223055, 0.55)) }
+    }
+    v.stack("rm-${r}", ui.Box { w: .Fixed(22.0), h: .Fixed(20.0), style: v.style(box_style) }) { mut v =>
+        if enabled {
+            let st = v.style(ui.Style {
+                font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear())
+                hover_bg: .Some(key_hover()), pressed_bg: .Some(key_pressed())
+            })
+            v.button_box("hit", "✕", .Fill, .Fill, st, .RemoveJob { job: r })
+            v.describe(ui.SELECTABLE, "")
+        } else {
+            v.rect("off", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()) }) })
+            v.describe(ui.DISABLED | ui.SELECTABLE, "")
+        }
+        v.col("words", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.text("x", "✕", v.style(text_style(11.0, ui.FACE_SEMIBOLD, muted())))
+        }
+    }
+    if enabled {
+        queue_tip(mut v, tip, most)
+    } else {
+        queue_blocked_tip(mut v, tip, most)
+    }
+}
+
+priv fn queue_head_cell(mut v: ui.View<Msg>, title: str, w: f32, gap_r: f32) {
+    let fitted = fit_text(mut v, title, ui.Font.sized(11.0, ui.FACE_SEMIBOLD), std.num.max(w - gap_r, 0.0))
+    v.text_box("h", fitted, .Fixed(w), .Fill, v.style(text_style(11.0, ui.FACE_SEMIBOLD, muted())))
+}
+
+priv fn files_label(s: State, mut v: ui.View<Msg>, win_w: f32) {
+    let inner_w = std.num.max(win_w - 2.0 * EDGE, 120.0)
+    let enabled = can_queue(s)
+    let retry_label = "Retry ${retry_count(s)} failed"
+    let retry_on = retry_count(s) > 0u64
+    let open_on = has_completed_output(s)
+    let clear_w = app.button_width(mut v, "Clear")
+    let retry_w = if retry_on { app.button_width(mut v, retry_label) } else { 0.0 }
+    let open_w = if open_on { app.button_width(mut v, "Open folder") } else { 0.0 }
+    v.row("files_label", ui.Box {
+        w: .Fixed(inner_w), h: .Fixed(FILES_LABEL_H), gap: 6.0, align: .Center
+    }) { mut v =>
+        v.text("caption", "FILES", v.style(text_style(10.0, ui.FACE_SEMIBOLD, muted())))
+        v.space()
+        app.wide_button(mut v, "clear", "Clear", .Glass, clear_w, .ClearQueue, enabled)
+        tell_tip(mut v, if enabled { "Remove all files from the list" } else { queue_off_reason(s) })
+        if retry_on {
+            app.wide_button(mut v, "retry", retry_label, .Lit, retry_w, .RetryFailed, enabled && s.busy != .Probing)
+            let tip = if enabled && s.busy != .Probing {
+                "Check and run the failed or unfinished files again"
+            } else { queue_off_reason(s) }
+            tell_tip(mut v, tip)
+        }
+        if open_on {
+            app.wide_button(mut v, "open_folder", "Open folder", .Glass, open_w, .OpenFolder, enabled)
+            tell_tip(mut v, if enabled { "Show the output in Explorer" } else { queue_off_reason(s) })
+        }
+    }
 }
 
 priv fn queue_block(s: State, mut v: ui.View<Msg>, win_w: f32, rows: u64) {
@@ -281,9 +463,109 @@ priv fn queue_block(s: State, mut v: ui.View<Msg>, win_w: f32, rows: u64) {
     let n = queue_count(s)
     let show_rows = std.num.min(n, std.num.max(rows, 1u64))
     let table_h = TABLE_HEAD + TABLE_ROW * show_rows.to_f32()
-    let _ = app.table(mut v, "queue", inner_w, table_h, queue_columns(), n,
-        { r, c => queue_cell(s, r, c) }, { r => queue_ink(s, r) }, s.selected, s.list_scroll,
-        { r => .SelectJob { job: r } }, { dy, most => .Some(.ScrollList { dy, most }) })
+    let seen = table_seen(n, table_h, s.list_scroll)
+    let picked = s.selected
+    let action_w: f32 = 26.0
+    let pad_x: f32 = 6.0
+    let content_w = std.num.max(inner_w - 2.0 * pad_x - action_w, 40.0)
+    let widths = queue_widths(content_w)
+    let outer = v.style(ui.Style {
+        radius: 8.0, bg: .Some(card_bg()), border_w: 1.0, border: .Some(rgb(0x223055, 1.0)), clip_children: true
+    })
+    v.stack("queue", ui.Box { w: .Fixed(inner_w), h: .Fixed(table_h), style: outer }) { mut v =>
+        v.col("inner", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+            v.row("header", ui.Box {
+                h: .Fixed(TABLE_HEAD), w: .Fill, align: .Center,
+                pad: ui.Insets { left: pad_x, top: 0.0, right: pad_x, bottom: 0.0 }
+            }) { mut v =>
+                let cols = queue_columns()
+                for c in 0..4u64 {
+                    let gap_r: f32 = if c < 3u64 { 8.0 } else { 0.0 }
+                    v.row_ix(c, ui.Box {
+                        w: .Fixed(widths[c]), h: .Fill, align: .Center,
+                        pad: ui.Insets { left: 0.0, top: 0.0, right: gap_r, bottom: 0.0 }
+                    }) { mut v =>
+                        queue_head_cell(mut v, cols[c].title, widths[c], gap_r)
+                    }
+                }
+                v.spacer("action_h", .Fixed(action_w), .Fixed(1.0))
+            }
+            if seen.end > seen.first {
+                let top_off = std.num.clamp(s.list_scroll, 0.0, seen.most) - seen.first.to_f32() * TABLE_ROW
+                v.list("rows", ui.Box { w: .Fill, h: .Fill }, ui.ListAt {
+                    first: seen.first, end: seen.end, anchor: seen.first, top: 0.0 - top_off, sticky: .None, count: n
+                }) { mut v =>
+                    for r in seen.first..seen.end {
+                        let row_ink = queue_ink(s, r)
+                        let is_picked = picked is .Some(p) && p == r
+                        v.row_at("row", r, ui.Box { h: .Fixed(TABLE_ROW), w: .Fill }) { mut v =>
+                            v.row("line", ui.Box { h: .Fill, w: .Fill, gap: 0.0, align: .Center }) { mut v =>
+                                v.stack("fill", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+                                    let hit = v.style(ui.Style {
+                                        font: ui.Font.sized(0.0, 0u8), radius: 4.0
+                                        bg: .Some(if is_picked { picked_bg() } else { ui.Color.clear() })
+                                        hover_bg: .Some(if is_picked { picked_bg() } else { row_hover() })
+                                        pressed_bg: .Some(key_pressed())
+                                    })
+                                    let first_cell = queue_cell(s, r, 0u64)
+                                    v.button_box("hit", first_cell, .Fill, .Fill, hit, .SelectJob { job: r })
+                                    let flags: u8 = ui.SELECTABLE | (if is_picked { ui.SELECTED } else { 0u8 })
+                                    v.describe(flags, "")
+                                    let from = picked ?? r
+                                    if from > 0u64 { v.on_key(.Up, ui.Mods {}, .SelectJob { job: from - 1u64 }) }
+                                    if from + 1u64 < n { v.on_key(.Down, ui.Mods {}, .SelectJob { job: from + 1u64 }) }
+                                    v.on_key(.Home, ui.Mods {}, .SelectJob { job: 0u64 })
+                                    v.on_key(.End, ui.Mods {}, .SelectJob { job: n - 1u64 })
+                                    v.row("cells", ui.Box {
+                                        h: .Fill, align: .Center, w: .Fill,
+                                        pad: ui.Insets { left: pad_x, top: 0.0, right: pad_x, bottom: 0.0 }
+                                    }) { mut v =>
+                                        v.decorative()
+                                        for c in 0..4u64 {
+                                            let gap_r: f32 = if c < 3u64 { 8.0 } else { 0.0 }
+                                            let raw = queue_cell(s, r, c)
+                                            let fitted = fit_text(mut v, raw, ui.Font.sized(12.0, ui.FACE_REGULAR), std.num.max(widths[c] - gap_r, 0.0))
+                                            v.row_ix(c, ui.Box {
+                                                w: .Fixed(widths[c]), h: .Fill, align: .Center,
+                                                pad: ui.Insets { left: 0.0, top: 0.0, right: gap_r, bottom: 0.0 }
+                                            }) { mut v =>
+                                                v.text("t", fitted, v.style(text_style(12.0, ui.FACE_REGULAR, ink(row_ink))))
+                                            }
+                                        }
+                                    }
+                                }
+                                queue_remove_button(s, mut v, r, can_queue(s), seen.most)
+                            }
+                            queue_tip(mut v, queue_row_tip(s, r), seen.most)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let first_row = seen.first
+    let most = seen.most
+    v.on_input({ move e => match e.kind {
+        .Wheel { dy, .. } => .Send(.ScrollList { dy, most })
+        .Key { key, .. } => match key {
+            .Down => if n > 0u64 {
+                let target = match picked { .Some(p) => std.num.min(p + 1u64, n - 1u64), .None => first_row }
+                .Send(.SelectJob { job: target })
+            } else { .Pass }
+            .Up => if n > 0u64 {
+                let target = match picked { .Some(p) => if p > 0u64 { p - 1u64 } else { 0u64 }, .None => first_row }
+                .Send(.SelectJob { job: target })
+            } else { .Pass }
+            .Home => if n > 0u64 { .Send(.SelectJob { job: 0u64 }) } else { .Pass }
+            .End => if n > 0u64 { .Send(.SelectJob { job: n - 1u64 }) } else { .Pass }
+            .Space | .Enter => if n > 0u64 {
+                let target = match picked { .Some(p) => p, .None => first_row }
+                .Send(.SelectJob { job: std.num.clamp(target, 0u64, n - 1u64) })
+            } else { .Pass }
+            _ => .Pass
+        }
+        _ => .Pass
+    } })
 }
 
 priv fn queue_detail(s: State, mut v: ui.View<Msg>, win_w: f32) {
@@ -294,7 +576,7 @@ priv fn queue_detail(s: State, mut v: ui.View<Msg>, win_w: f32) {
         if j.state == .Selected || j.state == .NotInCrop {
             j.path.clone()
         } else {
-            "${j.path}  →  ${j.output}  ·  ${job_detail_text(j)}"
+            "${j.path}  →  ${job_output_text(j)}  ·  ${job_full_detail(j)}"
         }
     } else {
         s.files[sel].clone()
@@ -560,16 +842,24 @@ priv fn progress_row(s: State, mut v: ui.View<Msg>, win_w: f32) {
     let inner_w = std.num.max(win_w - 2.0 * EDGE, 80.0)
     let text = progress_label(s)
     let label_font = ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
-    let label_w = std.num.min(mut_measure(mut v, text, label_font) + 4.0, inner_w * 0.5)
+    // Fixed from the longest possible label so the bar does not jump when pace appears.
+    let wide_template = "2000/2000 · 100 % · 99 h 59 min left · 99.9×"
+    let short_template = "2000/2000 · 100 % · less than a minute left · 99.9×"
+    let want_label = std.num.max(
+        mut_measure(mut v, wide_template, label_font),
+        mut_measure(mut v, short_template, label_font)) + 4.0
+    let label_w = std.num.min(want_label, inner_w * 0.62)
     let bar_w = std.num.max(inner_w - label_w - 8.0, 24.0)
     let frac: f32 = std.num.clamp((s.percent / 100.0).to_f32(), 0.0, 1.0)
+    let shown = fit_text(mut v, text, label_font, label_w)
     v.row("progress", ui.Box {
         w: .Fill, h: .Fixed(PROGRESS_H_ROW), gap: 8.0, align: .Center,
         pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 }
     }) { mut v =>
         app.progress(mut v, "bar", bar_w, frac, .Blue)
-        v.text_box("progress_label", text, .Fixed(label_w), .Hug,
+        v.text_box("progress_label", shown, .Fixed(label_w), .Hug,
             v.style(text_style(12.0, ui.FACE_SEMIBOLD, muted())))
+        if shown != text { tell_tip(mut v, text) }
     }
 }
 
@@ -612,7 +902,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let win_w = v.width()
     let win_h = v.height()
     let layout = window_layout(s, win_h)
-    let multi = multi_files(s)
+    let listed = has_files(s)
     let det = has_selected_detail(s)
 
     v.stack("root", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
@@ -621,8 +911,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             header_bar(mut v, win_w)
             file_bar(s, mut v, win_w)
             if s.details_open { details_card(s, mut v, win_w, layout.details_h) }
-            if multi {
-                files_label(mut v, win_w)
+            if listed {
+                files_label(s, mut v, win_w)
                 queue_block(s, mut v, win_w, layout.queue_rows)
                 if det { queue_detail(s, mut v, win_w) }
             }

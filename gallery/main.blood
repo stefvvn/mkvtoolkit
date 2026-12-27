@@ -464,8 +464,80 @@ priv fn gwin_state(id: u64) -> app.State {
         gwin_summary(mut s)
         return s
     }
+    if id == 8u64 {
+        let s = gwin_one_with(gwin_base(), gwin_probe_plain())
+        s.details_open = false
+        let outs = Vec.new<str>(); outs.push("D:\\Converted\\日本語のアニメ第01話.tv.mkv")
+        s.jobs = [media.Job {
+            path: G_WIN_PATH, state: .Ready, tracks: "1:02:05  A:2 S:1",
+            output: "日本語のアニメ第01話.tv.mkv", outs,
+        }]
+        s.options.folder = "D:\\Converted"
+        gwin_summary(mut s)
+        return s
+    }
+    if id == 9u64 {
+        let s = gwin_one_with(gwin_base(), gwin_probe_plain())
+        s.details_open = false
+        s.files = [G_WIN_PATH, G_WIN_PATH_B, G_WIN_PATH_C]
+        let o0 = Vec.new<str>(); o0.push("D:\\Converted\\日本語のアニメ第01話-very-long-output-name-that-needs-an-ellipsis.tv.mkv")
+        let o1 = Vec.new<str>(); o1.push("D:\\Converted\\episode-two-café.tv.mkv")
+        let o2 = Vec.new<str>(); o2.push("D:\\Converted\\第三話.tv.mkv")
+        s.jobs = [
+            media.Job { path: G_WIN_PATH, state: .Completed, tracks: "1:02:05  A:2 S:1", output: "日本語のアニメ第01話-very-long-output-name-that-needs-an-ellipsis.tv.mkv", outs: o0 },
+            media.Job { path: G_WIN_PATH_B, state: .Failed, reason: "Output is incomplete: 0:43:10 instead of 1:02:05", tracks: "0:02:00  A:1 S:0", output: "episode-two-café.tv.mkv", outs: o1, audio_track: .Some(2) },
+            media.Job { path: G_WIN_PATH_C, state: .Skipped, reason: "Not run", tracks: "0:03:00  A:1 S:1", output: "第三話.tv.mkv", outs: o2 },
+        ]
+        s.selected = .Some(1u64)
+        s.options.folder = "D:\\Converted"
+        s.options.numbered = true
+        s.ran = .Some(media.Options {
+            tab: .Audio,
+            audio: media.AudioChoice { action: .KeepOne, track: .Some(0) },
+            sub: media.SubChoice { action: .Copy, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" },
+            both_audio: media.AudioChoice { action: .Add, track: Option<u64>.None },
+            both_sub: media.SubChoice { action: .Copy, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" },
+            folder: "D:\\Converted",
+            numbered: true,
+        })
+        gwin_summary(mut s)
+        return s
+    }
+    if id == 10u64 {
+        let s = gwin_one_with(gwin_base(), gwin_probe_plain())
+        s.details_open = false
+        s.files = [G_WIN_PATH, G_WIN_PATH_B, G_WIN_PATH_C]
+        let o0 = Vec.new<str>(); o0.push("D:\\Converted\\日本語のアニメ第01話.tv.mkv")
+        let o1 = Vec.new<str>(); o1.push("D:\\Converted\\episode-two-café.tv.mkv")
+        let o2 = Vec.new<str>(); o2.push("D:\\Converted\\第三話.tv.mkv")
+        s.jobs = [
+            media.Job { path: G_WIN_PATH, state: .Completed, tracks: "1:02:05  A:2 S:1", output: "日本語のアニメ第01話.tv.mkv", outs: o0 },
+            media.Job { path: G_WIN_PATH_B, state: .Running, tracks: "0:02:00  A:1 S:0", output: "episode-two-café.tv.mkv", outs: o1 },
+            media.Job { path: G_WIN_PATH_C, state: .Ready, tracks: "0:03:00  A:1 S:1", output: "第三話.tv.mkv", outs: o2 },
+        ]
+        s.selected = .Some(1u64)
+        s.options.folder = "D:\\Converted"
+        s.busy = .Running
+        s.active = 1u64
+        s.percent = 63.5
+        s.pace_left = .Some(720.0)
+        s.pace_speed = .Some(3.4)
+        s.status = "Processing file 2 of 3: ${media.file_name(G_WIN_PATH_B)}"
+        s.log = ["[1/3] ▶ Command:", "frame= 120 fps=24 time=00:00:05.00 speed=3.4x"]
+        gwin_summary(mut s)
+        return s
+    }
     let s = gwin_one_with(gwin_base(), gwin_probe_plain())
     s.modal = .Settings
+    if id == 11u64 {
+        s.form.out_use_folder = true
+        s.form.out_folder = ui.TextField { value: "D:\\Converted\\MKV Toolkit" }
+        s.form.out_numbered = true
+        s.options.folder = "D:\\Converted\\MKV Toolkit"
+        s.options.numbered = true
+        s.form.note = "✅ Settings saved."
+        s.form.tone = .Good
+    }
     s
 }
 
@@ -478,13 +550,18 @@ priv fn gwin_name(id: u64) -> str {
         4u64 => "convert-burn"
         5u64 => "convert-extract"
         6u64 => "crop"
-        _ => "settings"
+        7u64 => "settings"
+        8u64 => "queue-one"
+        9u64 => "queue-mixed"
+        10u64 => "running-pace"
+        _ => "settings-scrolled"
     }
 }
 
 priv fn gwin_scroll_for(id: u64, h: f32) -> f32 {
     if id == 2u64 { return if h < 700.0 { 300.0 } else { 120.0 } }
     if id == 3u64 || id == 4u64 { return 2000.0 }
+    if id == 11u64 { return 2000.0 }
     0.0
 }
 
@@ -546,7 +623,7 @@ pub fn main() -> u8 {
         ok = gallery_shot(1u64, .Retina2x, "${out}\\question-2x.png") && ok
         ok = gallery_shot(2u64, .Scale1x, "${out}\\tip-1x.png") && ok
         ok = gallery_shot(2u64, .Retina2x, "${out}\\tip-2x.png") && ok
-        for id in 0..8u64 {
+        for id in 0..12u64 {
             let name = gwin_name(id)
             ok = gwin_shot(id, 700.0, 650.0, .Scale1x, "${out}\\${name}-700x650.png") && ok
             ok = gwin_shot(id, 820.0, 780.0, .Scale1x, "${out}\\${name}-820x780.png") && ok

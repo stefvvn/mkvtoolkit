@@ -23,6 +23,62 @@ priv fn path_is_file(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
+priv fn path_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let r: Result<std.sys.Stat, std.sys.IoError> = try { std.sys.Fs.stat(path)? }
+    match r {
+        .Ok(st) => st.kind is .Dir,
+        .Err(_) => false,
+    }
+}
+
+priv fn map_job_row(s: State, job: u64) -> Option<u64> {
+    if s.run_rows.len() > 0u64 {
+        if job < s.run_rows.len() { return .Some(s.run_rows[job]) }
+        return .None
+    }
+    if job < s.jobs.len() { .Some(job) } else { .None }
+}
+
+priv fn count_run_rows(s: State) -> u64 {
+    if s.run_rows.len() > 0u64 { return s.run_rows.len() }
+    let n: u64 = 0
+    for j in s.jobs {
+        if j.state != .NotInCrop { n += 1 }
+    }
+    n
+}
+
+priv fn taskbar_value(s: State) -> TaskProgress {
+    let total_jobs = std.num.max(count_run_rows(s), 1u64)
+    let total = total_jobs * 100u64
+    let pct = std.num.clamp(s.percent, 0.0, 100.0)
+    let done = std.num.min(s.active * 100u64 + pct.to_u64(), total)
+    .Value { done, total }
+}
+
+/// The rows whose final states the run's closing counts speak of.
+priv fn finished_counts(s: State) -> (u64, u64) {
+    let done: u64 = 0
+    let failed: u64 = 0
+    if s.run_rows.len() > 0u64 {
+        for i in 0..s.run_rows.len() {
+            let r = s.run_rows[i]
+            if r < s.jobs.len() {
+                let st = s.jobs[r].state
+                if st == .Completed || st == .Previewed { done += 1 }
+                else if st == .Failed { failed += 1 }
+            }
+        }
+    } else {
+        for j in s.jobs {
+            if j.state == .NotInCrop { continue }
+            if j.state == .Completed || j.state == .Previewed { done += 1 }
+            else if j.state == .Failed { failed += 1 }
+        }
+    }
+    (done, failed)
+}
+
 /// `media.result_lines` asks whether an output exists, which only this layer can answer.
 /// The choices of the Convert page are settled into the original's tab fields before they leave.
 priv fn refresh_summary(mut s: State) needs { std.sys.Fs } {
@@ -81,8 +137,14 @@ priv fn jobs_placeholder(mut s: State, crop: bool) {
 /// New files: the list starts at its top, only the first file is probed, and old details go.
 priv fn choose_files(mut s: State, move paths: Vec<str>) -> bool {
     if paths.len() == 0 { return false }
+    let many = paths.len() > 1u64
     s.files = paths
-    s.selected = .None
+    s.selected = Option<u64>.None
+    s.review_rows = Vec.new<u64>()
+    s.prep_retry_rows = Vec.new<u64>()
+    s.run_rows = Vec.new<u64>()
+    // The list and the details card would crowd the page with more than one file.
+    s.details_open = !many
     jobs_placeholder(mut s, s.options.page == .Crop)
     probe_first(mut s)
     true
@@ -100,6 +162,7 @@ priv fn probe_first(mut s: State) {
 /// True when that made another file the first one, which must then be probed.
 priv fn append_gathered(mut s: State, move more: Vec<str>) -> bool {
     let crop = s.options.page == .Crop
+    let was_one = s.files.len() <= 1u64
     let first_was = s.files[0].clone()
     let files = Vec.new<str>()
     let jobs = Vec.new<media.Job>()
@@ -135,7 +198,9 @@ priv fn append_gathered(mut s: State, move more: Vec<str>) -> bool {
     s.jobs = jobs
     s.list_scroll = 0.0
     if s.modal is .Review { s.modal = .Closed }
+    s.review_rows = Vec.new<u64>()
     s.selected = selected
+    if was_one && s.files.len() > 1u64 { s.details_open = false }
     if s.files[0] == first_was { return false }
     if crop && s.jobs[0].state == .NotInCrop {
         s.jobs[0].state = .Selected
@@ -190,7 +255,79 @@ priv fn apply_loaded(mut s: State, total: Option<f64>) {
         s.options.both_sub.burn = Option<u64>.None
     }
     s.active = 0
+    s.active_row = 0
     s.percent = 0.0
+    s.pace_left = Option<f64>.None
+    s.pace_speed = Option<f64>.None
+}
+
+/// F10: emptying the queue returns to the start state with no file.
+priv fn clear_to_empty(mut s: State) needs { std.sys.Fs } {
+    s.files = Vec.new<str>()
+    s.jobs = Vec.new<media.Job>()
+    s.selected = Option<u64>.None
+    s.probe = Option<media.Probe>.None
+    s.busy = .Idle
+    s.range = Range {}
+    s.start.set("")
+    s.end.set("")
+    s.options.crop_start = ""
+    s.options.crop_end = ""
+    s.options.crop_streams = Vec.new<u64>()
+    s.ran = Option<media.Options>.None
+    s.review_rows = Vec.new<u64>()
+    s.prep_retry_rows = Vec.new<u64>()
+    s.run_rows = Vec.new<u64>()
+    s.list_scroll = 0.0
+    s.active = 0u64
+    s.active_row = 0u64
+    s.percent = 0.0
+    s.pace_left = Option<f64>.None
+    s.pace_speed = Option<f64>.None
+    s.status = "Ready"
+    s.details_open = true
+    if s.modal is .Review { s.modal = .Closed }
+    refresh_summary(mut s)
+}
+
+/// F10: remove one file; the first file's removal makes the next one the preview file.
+priv fn remove_file(mut s: State, index: u64) -> Vec<Effect> needs { std.sys.Fs } {
+    let out = Vec.new<Effect>()
+    if index >= s.files.len() || s.files.len() == 0u64 { return out }
+    if !can_queue(s) { return out }
+    let files = Vec.new<str>()
+    let jobs = Vec.new<media.Job>()
+    for i in 0..s.files.len() {
+        if i == index { continue }
+        files.push(s.files[i].clone())
+        if i < s.jobs.len() { jobs.push(s.jobs[i].clone()) }
+    }
+    let selected: Option<u64> = .None
+    if s.selected is .Some(sel) {
+        if sel < index { selected = .Some(sel) }
+        else if sel > index { selected = .Some(sel - 1u64) }
+    }
+    s.files = files
+    s.jobs = jobs
+    s.selected = selected
+    if s.files.len() == 0u64 {
+        clear_to_empty(mut s)
+        return out
+    }
+    if s.modal is .Review {
+        s.modal = .Closed
+        s.review_rows = Vec.new<u64>()
+    }
+    if index == 0u64 {
+        if s.options.page == .Crop && s.jobs.len() > 0u64 && s.jobs[0].state == .NotInCrop {
+            s.jobs[0].state = .Selected
+            s.jobs[0].reason = ""
+        }
+        probe_first(mut s)
+        refresh_summary(mut s)
+        out.push(probe_ask(s))
+    }
+    out
 }
 
 priv fn has_stream(crops: [u64], index: u64) -> bool {
@@ -221,12 +358,24 @@ priv fn run_success(s: State, why: Option<str>) -> bool {
     if why is .Some(_) { return false }
     let done: u64 = 0
     let failed: u64 = 0
-    for i in 0..s.jobs.len() {
-        let st = s.jobs[i].state
-        if st == .Completed || st == .Previewed {
-            done += 1
-        } else if st == .Failed {
-            failed += 1
+    if s.run_rows.len() > 0u64 {
+        for i in 0..s.run_rows.len() {
+            let r = s.run_rows[i]
+            if r < s.jobs.len() {
+                let st = s.jobs[r].state
+                if st == .Completed || st == .Previewed { done += 1 }
+                else if st == .Failed { failed += 1 }
+            }
+        }
+    } else {
+        for i in 0..s.jobs.len() {
+            if s.jobs[i].state == .NotInCrop { continue }
+            let st = s.jobs[i].state
+            if st == .Completed || st == .Previewed {
+                done += 1
+            } else if st == .Failed {
+                failed += 1
+            }
         }
     }
     failed == 0 && done > 0
@@ -238,7 +387,13 @@ pub fn State.on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs }
 priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs } {
     let out = Vec.new<Effect>()
     let quiet = msg is .Tell { .. } || msg is .From { .. } || msg is .FlashOver { .. }
-    if !quiet { s.hint = hush(s.hint.clone()) }
+    if !quiet {
+        s.hint = hush(s.hint.clone())
+        if s.taskbar_error && s.busy == .Idle {
+            s.taskbar_error = false
+            out.push(.Taskbar { progress: .Off })
+        }
+    }
 
     match move msg {
         .Browse => {
@@ -379,6 +534,45 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                 s.selected = .Some(job)
             }
         }
+        .RemoveJob { job } => {
+            let effects = remove_file(mut s, job)
+            for e in move effects { out.push(e) }
+        }
+        .ClearQueue => {
+            if can_queue(s) && s.files.len() > 0u64 {
+                clear_to_empty(mut s)
+            }
+        }
+        .RetryFailed => {
+            if can_queue(s) && s.busy != .Probing {
+                let rows = retry_rows(s)
+                if rows.len() > 0u64 {
+                    let settled_now = media.settled(s.options)
+                    if settled_now is .None {
+                        s.status = "Choose something to do"
+                    } else if settled_now is .Some(opts) && s.probe is .Some(first_probe) {
+                        s.busy = .Preparing
+                        s.prep_retry_rows = rows
+                        s.review_rows = Vec.new<u64>()
+                        s.ran = .Some(opts.clone())
+                        if s.modal is .Review { s.modal = .Closed }
+                        out.push(.Tell { ask: .Prepare {
+                            files: s.files.clone(),
+                            first: first_probe.clone(),
+                            options: opts,
+                            config: s.config.clone(),
+                        } })
+                    }
+                }
+            }
+        }
+        .OpenFolder => {
+            if can_queue(s) {
+                if open_folder_path(s) is .Some(path) {
+                    out.push(.OpenFolder { path })
+                }
+            }
+        }
         .ScrollList { dy, most } => {
             s.list_scroll = table_scroll(s.list_scroll, dy, most)
         }
@@ -408,6 +602,8 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                     let settled_now = media.settled(s.options)
                     if settled_now is .Some(opts) {
                         s.busy = .Preparing
+                        s.prep_retry_rows = Vec.new<u64>()
+                        s.review_rows = Vec.new<u64>()
                         // The jobs hold for these checked options only, and more may be clicked before they are ready.
                         s.ran = .Some(opts.clone())
                         out.push(.Tell { ask: .Prepare {
@@ -429,13 +625,33 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                 s.busy = .Running
                 s.log = Vec.new<str>()
                 s.command = ""
-                s.active = 0
+                s.active = 0u64
+                s.active_row = 0u64
                 s.percent = 0.0
+                s.pace_left = Option<f64>.None
+                s.pace_speed = Option<f64>.None
                 s.log_at = ConsoleState {}
                 s.flash = .Off
                 s.status = "Processing …"
+                s.run_dry = opts.dry
                 if opts.dry { s.console_open = true }
-                out.push(.Tell { ask: .Run { jobs: s.jobs.clone(), options: opts, config: s.config.clone() } })
+                let jobs = Vec.new<media.Job>()
+                if s.review_rows.len() > 0u64 {
+                    s.run_rows = s.review_rows.clone()
+                    for i in 0..s.review_rows.len() {
+                        let row = s.review_rows[i]
+                        if row < s.jobs.len() { jobs.push(s.jobs[row].clone()) }
+                    }
+                } else {
+                    s.run_rows = Vec.new<u64>()
+                    jobs = s.jobs.clone()
+                }
+                s.active_row = if s.run_rows.len() > 0u64 { s.run_rows[0] } else { 0u64 }
+                s.review_rows = Vec.new<u64>()
+                s.taskbar_on = true
+                s.taskbar_error = false
+                out.push(.Taskbar { progress: taskbar_value(s) })
+                out.push(.Tell { ask: .Run { jobs, options: opts, config: s.config.clone() } })
             }
         }
         .Cancel => {
@@ -446,6 +662,7 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
             }
         }
         .CloseModal => {
+            if s.modal is .Review { s.review_rows = Vec.new<u64>() }
             s.modal = .Closed
         }
         .OpenSettings => {
@@ -453,6 +670,9 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                 s.form.ffmpeg.set(s.config.ffmpeg.clone())
                 s.form.ffprobe.set(s.config.ffprobe.clone())
                 s.form.tv = s.options.tv.clone()
+                s.form.out_use_folder = s.options.folder.len() > 0u64
+                s.form.out_folder.set(s.options.folder.clone())
+                s.form.out_numbered = s.options.numbered
                 s.form.note = ""
                 s.form.tone = .Plain
                 s.modal = .Settings
@@ -466,6 +686,33 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
         .EditFfprobe { change } => {
             if s.modal is .Settings {
                 s.form.ffprobe.apply_change(change)
+            }
+        }
+        .EditOutFolder { change } => {
+            if s.modal is .Settings {
+                s.form.out_folder.apply_change(change)
+                s.form.out_use_folder = true
+            }
+        }
+        .PickOutputMode { folder } => {
+            if s.modal is .Settings {
+                s.form.out_use_folder = folder
+            }
+        }
+        .PickNumbered { numbered } => {
+            if s.modal is .Settings {
+                s.form.out_numbered = numbered
+            }
+        }
+        .BrowseFolder => {
+            if s.modal is .Settings {
+                out.push(.PickFolder)
+            }
+        }
+        .ChosenFolder { path } => {
+            if s.modal is .Settings && path.len() > 0u64 {
+                s.form.out_folder.set(path)
+                s.form.out_use_folder = true
             }
         }
         .ToggleTv { group, codec } => {
@@ -492,16 +739,34 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
             if s.modal is .Settings {
                 let ff = s.form.ffmpeg.value.trim()
                 let fp = s.form.ffprobe.value.trim()
+                let use_folder = s.form.out_use_folder
+                let folder = if use_folder { s.form.out_folder.value.trim() } else { "" }
                 if ff.len() == 0 || fp.len() == 0 {
                     s.form.note = "⚠ Paths cannot be empty."
+                    s.form.tone = .Bad
+                } else if use_folder && folder.len() == 0 {
+                    s.form.note = "⚠ Choose an output folder."
                     s.form.tone = .Bad
                 } else {
                     s.config = Config { ffmpeg: ff, ffprobe: fp }
                     s.options.tv = s.form.tv.clone()
-                    save_settings(s.config_path, s.config, s.options.tv.clone())
+                    s.options.folder = folder.clone()
+                    s.options.numbered = s.form.out_numbered
+                    save_settings_all(
+                        s.config_path, s.config, s.options.tv.clone(),
+                        OutputSettings { folder: folder.clone(), numbered: s.options.numbered })
                     if !in_run(s) { refresh_summary(mut s) }
-                    s.form.note = "✅ Settings saved."
-                    s.form.tone = .Good
+                    if folder.len() > 0u64 && !path_is_dir(folder) {
+                        if path_exists(folder) {
+                            s.form.note = "⚠ Saved, but the output path is not a folder: $folder"
+                        } else {
+                            s.form.note = "⚠ Saved, but the output folder does not exist: $folder"
+                        }
+                        s.form.tone = .Warn
+                    } else {
+                        s.form.note = "✅ Settings saved."
+                        s.form.tone = .Good
+                    }
                 }
             }
         }
@@ -533,7 +798,14 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                 s.config = Config { ffmpeg: DEFAULT_FFMPEG, ffprobe: DEFAULT_FFPROBE }
                 s.form.tv = media.TvFormats {}
                 s.options.tv = media.TvFormats {}
-                save_settings(s.config_path, s.config, s.options.tv.clone())
+                s.form.out_use_folder = false
+                s.form.out_folder.set("")
+                s.form.out_numbered = false
+                s.options.folder = ""
+                s.options.numbered = false
+                save_settings_all(
+                    s.config_path, s.config, s.options.tv.clone(),
+                    OutputSettings {})
                 if !in_run(s) { refresh_summary(mut s) }
                 s.form.note = "✅ Reset to defaults and saved."
                 s.form.tone = .Good
@@ -597,14 +869,38 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                 }
                 .Prepared { jobs } => {
                     if s.busy == .Preparing {
-                        s.jobs = jobs
+                        let retry = s.prep_retry_rows.len() > 0u64
+                        let rows = s.prep_retry_rows.clone()
+                        if retry {
+                            // Retry checked the whole list so track matching still speaks of the preview;
+                            // only its failed rows replace the old ones in the list.
+                            for i in 0..rows.len() {
+                                let row = rows[i]
+                                if row < s.jobs.len() && row < jobs.len() {
+                                    s.jobs[row] = jobs[row].clone()
+                                }
+                            }
+                            s.review_rows = rows
+                        } else {
+                            s.jobs = jobs
+                            s.review_rows = Vec.new<u64>()
+                        }
+                        s.prep_retry_rows = Vec.new<u64>()
                         s.busy = .Idle
                         let ready: u64 = 0
-                        for i in 0..s.jobs.len() {
-                            if s.jobs[i].state == .Ready { ready += 1 }
+                        if s.review_rows.len() > 0u64 {
+                            for i in 0..s.review_rows.len() {
+                                let row = s.review_rows[i]
+                                if row < s.jobs.len() && s.jobs[row].state == .Ready { ready += 1 }
+                            }
+                        } else {
+                            for i in 0..s.jobs.len() {
+                                if s.jobs[i].state == .Ready { ready += 1 }
+                            }
                         }
                         if ready == 0 {
                             s.modal = .Alert { title: "No ready files", text: "No files can run. Review the reasons in the file queue." }
+                            s.review_rows = Vec.new<u64>()
                         } else {
                             s.modal = .Review
                         }
@@ -614,35 +910,54 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                         // and says no more, so this is the end of it.
                         s.busy = .Idle
                         s.status = "Cancelled"
+                        s.prep_retry_rows = Vec.new<u64>()
+                        s.review_rows = Vec.new<u64>()
                         refresh_summary(mut s)
                     }
                 }
                 .JobIs { job, state, reason } => {
-                    if job < s.jobs.len() {
+                    let mapped = map_job_row(s, job)
+                    if mapped is .Some(row) {
                         if state == .Running {
                             s.active = job
+                            s.active_row = row
                             s.percent = 0.0
+                            s.pace_left = Option<f64>.None
+                            s.pace_speed = Option<f64>.None
+                            out.push(.Taskbar { progress: taskbar_value(s) })
                         }
-                        s.jobs[job].state = state
+                        s.jobs[row].state = state
                         if reason.len() > 0 {
-                            s.jobs[job].reason = reason
+                            s.jobs[row].reason = reason
                         }
                     }
                 }
                 .WritesTo { job, outs } => {
-                    if job < s.jobs.len() {
+                    if map_job_row(s, job) is .Some(row) {
                         let names = ""
                         for i in 0..outs.len() {
                             if i > 0 { names.push(", ") }
                             names.push(media.file_name(outs[i]))
                         }
-                        s.jobs[job].output = names
-                        s.jobs[job].outs = outs
+                        s.jobs[row].output = names
+                        s.jobs[row].outs = outs
                     }
                 }
                 .Percent { job, percent } => {
+                    if job != s.active {
+                        s.pace_left = Option<f64>.None
+                        s.pace_speed = Option<f64>.None
+                    }
                     s.active = job
+                    if map_job_row(s, job) is .Some(row) { s.active_row = row } else { s.active_row = job }
                     s.percent = std.num.clamp(percent, 0.0, 100.0)
+                    out.push(.Taskbar { progress: taskbar_value(s) })
+                }
+                .Pace { job, left, speed } => {
+                    if map_job_row(s, job) is .Some(row) && row == s.active_row {
+                        s.pace_left = left
+                        s.pace_speed = speed
+                    }
                 }
                 .Log { text } => {
                     append_log(mut s, text)
@@ -656,6 +971,11 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                 .Finished { why } => {
                     let was = s.busy
                     s.busy = .Idle
+                    s.pace_left = Option<f64>.None
+                    s.pace_speed = Option<f64>.None
+                    let counts = finished_counts(s)
+                    let done = counts.0
+                    let failed = counts.1
                     if was == .Running {
                         if run_success(s, why) {
                             s.flash = .Done
@@ -665,19 +985,41 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                             s.flash = .Off
                             s.console_open = true
                         }
+                        if s.taskbar_on {
+                            if failed > 0u64 {
+                                out.push(.Taskbar { progress: .Error })
+                                s.taskbar_error = true
+                            } else {
+                                out.push(.Taskbar { progress: .Off })
+                            }
+                            s.taskbar_on = false
+                        }
+                        if !s.run_dry && (done > 0u64 || failed > 0u64) {
+                            out.push(.RunEnded { completed: done, failed: failed })
+                        }
                     } else if was == .Cancelling {
                         s.flash = .Off
                         if !run_success(s, why) { s.console_open = true }
+                        if s.taskbar_on {
+                            out.push(.Taskbar { progress: .Off })
+                            s.taskbar_on = false
+                        }
                     } else if was == .Preparing {
                         s.flash = .Off
                     }
                     if was != .Idle && was != .Probing {
                         refresh_summary(mut s)
                     }
+                    if was == .Running || was == .Cancelling {
+                        s.run_rows = Vec.new<u64>()
+                        s.run_dry = false
+                    }
                 }
                 .Cancelled => {
                     let was = s.busy
                     s.busy = .Idle
+                    s.pace_left = Option<f64>.None
+                    s.pace_speed = Option<f64>.None
                     if was == .Running || was == .Cancelling || was == .Preparing {
                         s.flash = .Off
                         // A run has said how it ended by now. A check has not, and has nothing in the console.
@@ -691,9 +1033,22 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                         s.probe = .None
                         refresh_summary(mut s)
                     }
+                    if s.taskbar_on || s.taskbar_error {
+                        out.push(.Taskbar { progress: .Off })
+                        s.taskbar_on = false
+                        s.taskbar_error = false
+                    }
+                    if was == .Running || was == .Cancelling {
+                        s.run_rows = Vec.new<u64>()
+                        s.run_dry = false
+                    }
+                    if was == .Preparing || was == .Cancelling {
+                        s.prep_retry_rows = Vec.new<u64>()
+                        s.review_rows = Vec.new<u64>()
+                    }
                 }
-                // Shown from T19 on.
-                .Pace { .. } | .KeyframeIs { .. } | .PreviewIs { .. } | .NoPreview { .. }
+                // Shown from T20 on.
+                .KeyframeIs { .. } | .PreviewIs { .. } | .NoPreview { .. }
                 | .UpdateIs { .. } | .UpdatePercent { .. } | .UpdateReady | .UpdateFailed { .. } => ()
             }
         }

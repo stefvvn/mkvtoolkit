@@ -271,6 +271,10 @@ priv fn dt_msg_tag(m: Msg) -> str {
         .ToggleStream { index } => "stream:${index}"
         .ToggleDry => "toggle-dry"
         .SelectJob { job } => "select-job:${job}"
+        .RemoveJob { job } => "remove-job:${job}"
+        .ClearQueue => "clear-queue"
+        .RetryFailed => "retry-failed"
+        .OpenFolder => "open-folder"
         .ScrollList { dy, most } => "scroll-list:${std.text.fmt_f64_fixed_ties_even(dy.to_f64(), 1)}:${std.text.fmt_f64_fixed_ties_even(most.to_f64(), 1)}"
         .ScrollLog { dy, most } => "scroll-log:${std.text.fmt_f64_fixed_ties_even(dy.to_f64(), 1)}:${std.text.fmt_f64_fixed_ties_even(most.to_f64(), 1)}"
         .ToggleConsole => "toggle-console"
@@ -283,6 +287,11 @@ priv fn dt_msg_tag(m: Msg) -> str {
         .OpenSettings => "open-settings"
         .EditFfmpeg { .. } => "edit-ffmpeg"
         .EditFfprobe { .. } => "edit-ffprobe"
+        .EditOutFolder { .. } => "edit-out-folder"
+        .PickOutputMode { folder } => if folder { "output-mode-folder" } else { "output-mode-beside" }
+        .PickNumbered { numbered } => if numbered { "output-numbered" } else { "output-skip" }
+        .BrowseFolder => "browse-folder"
+        .ChosenFolder { path } => "chosen-folder:${path}"
         .ToggleTv { group, codec } => "toggle-tv:${dt_tv_group_name(group)}:${codec}"
         .BrowseExe { probe } => "browse-exe:${probe}"
         .ChosenExe { .. } => "chosen-exe"
@@ -335,6 +344,12 @@ priv fn dt_redraw(b: DTBoard, mut scene: ui.Scene<Msg>) {
     scene.invalidate()
     let sh = ui.Window.headless(.Dark)
     let _ = scene.step_with(b, mut sh, ui.OutlineText {}, dt_draw)
+}
+
+priv fn wheel_settings_scroll(mut b: DTBoard, mut scene: ui.Scene<Msg>, cards: ui.Id, dy: f32) {
+    let .Some(cr) = scene.rect_of(cards) else { return }
+    scene.input_with(mut b, .Wheel { x: cr.x + 30.0, y: cr.y + 40.0, dy }, dt_draw, dt_hear)
+    dt_redraw(b, mut scene)
 }
 
 priv fn dt_center(scene: ui.Scene<Msg>, id: ui.Id) -> Option<(f32, f32)> {
@@ -1103,25 +1118,37 @@ test "window margins hold at minimum size and panels fit" {
             let .Some(r) = scene.rect_of(id) else { assert false; return }
             assert r.x >= qr.x && r.x + r.w <= qr.x + qr.w + 0.5
         }
-        // Every TV check box fits inside the panel.
-        let tv = modal.child("settings_cards").child("settings_tv").child("frame").child("tv_groups")
+        // TV check boxes never leave the panel sideways; in a tall window they all fit, and in a
+        // short one the scrolling cards bring the last ones into sight.
+        let cards = modal.child("settings_cards")
+        let tv = cards.child("settings_tv").child("frame").child("tv_groups")
         let vcodes = tv_video_codes()
         for i in 0..vcodes.len() {
             let id = tv.child("tv_video").child("grid").child("row${i / 4u64}").child("tv-video-${vcodes[i]}")
             let .Some(r) = scene.rect_of(id) else { assert false; return }
-            assert r.x >= qr.x && r.x + r.w <= qr.x + qr.w + 0.5 && r.y >= qr.y && r.y + r.h <= qr.y + qr.h + 0.5
+            assert r.x >= qr.x && r.x + r.w <= qr.x + qr.w + 0.5
+            if h >= 780.0 { assert r.y >= qr.y && r.y + r.h <= qr.y + qr.h + 0.5 }
         }
         let acodes = tv_audio_codes()
         for i in 0..acodes.len() {
             let id = tv.child("tv_audio").child("grid").child("row${i / 5u64}").child("tv-audio-${acodes[i]}")
             let .Some(r) = scene.rect_of(id) else { assert false; return }
-            assert r.x >= qr.x && r.x + r.w <= qr.x + qr.w + 0.5 && r.y >= qr.y && r.y + r.h <= qr.y + qr.h + 0.5
+            assert r.x >= qr.x && r.x + r.w <= qr.x + qr.w + 0.5
+            if h >= 780.0 { assert r.y >= qr.y && r.y + r.h <= qr.y + qr.h + 0.5 }
         }
         let scodes = tv_sub_codes()
         for i in 0..scodes.len() {
             let id = tv.child("tv_subs").child("grid").child("row${i / 4u64}").child("tv-subs-${scodes[i]}")
             let .Some(r) = scene.rect_of(id) else { assert false; return }
-            assert r.x >= qr.x && r.x + r.w <= qr.x + qr.w + 0.5 && r.y >= qr.y && r.y + r.h <= qr.y + qr.h + 0.5
+            assert r.x >= qr.x && r.x + r.w <= qr.x + qr.w + 0.5
+            if h >= 780.0 { assert r.y >= qr.y && r.y + r.h <= qr.y + qr.h + 0.5 }
+        }
+        if h < 780.0 {
+            wheel_settings_scroll(mut b, mut scene, cards, 2000.0)
+            let last = tv.child("tv_subs").child("grid").child("row${(scodes.len() - 1u64) / 4u64}").child("tv-subs-${scodes[scodes.len() - 1u64]}")
+            let .Some(lr) = scene.rect_of(last) else { assert false; return }
+            let .Some(cr) = scene.rect_of(cards) else { assert false; return }
+            assert lr.y >= cr.y - 0.5 && lr.y + lr.h <= cr.y + cr.h + 0.5
         }
         // Alert panel fits.
         let al = dt_state()
@@ -1215,11 +1242,13 @@ test "convert page draws both groups, the extract note and the choose-something 
     dt_click(mut bn, mut scene, px, py)
     assert dt_action_count(bn) == 0u64
 
-    // A one-file list keeps the simple layout: no queue table, and Add is there for more files.
+    // One file already has the list, with one row and the queue actions, and Add for more files.
     let one = dt_one_clean()
     let bone = DTBoard { s: one }
     dt_redraw(bone, mut scene)
-    assert !rect_known(scene, idf("queue"))
+    assert rect_known(scene, idf("queue"))
+    assert rect_known(scene, idf("files_label").child("clear"))
+    assert !rect_known(scene, idf("files_label").child("retry"))
     assert rect_known(scene, idf("file_bar").child("add"))
 }
 
@@ -1288,6 +1317,237 @@ test "both groups of the Convert page are in sight at the smallest window" {
     assert std.f32.abs(au.y - su.y) < 0.5 && au.x + au.w <= su.x && std.f32.abs(au.w - su.w) < 0.5
     let .Some(first) = scene.rect_of(groups.child("sub_group").child("frame").child("rows").child("both-sub-1")) else { assert false; return }
     assert first.y + first.h <= page.y + page.h
+}
+
+test "one file queue and the first three choices of both Convert groups fit at 700x650" {
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    let one = dt_one_clean()
+    let b = DTBoard { s: one }
+    dt_redraw(b, mut scene)
+    let .Some(qr) = scene.rect_of(idf("queue")) else { assert false; return }
+    assert qr.h <= TABLE_HEAD + TABLE_ROW + 0.5
+    assert rect_known(scene, idf("files_label"))
+    assert rect_known(scene, idf("files_label").child("clear"))
+    assert !rect_known(scene, idf("files_label").child("retry"))
+    assert !rect_known(scene, idf("files_label").child("open_folder"))
+    let .Some(page) = scene.rect_of(idf("page")) else { assert false; return }
+    let groups = idf("page").child("groups")
+    let aids = groups.child("audio_group")
+    let sids = groups.child("sub_group")
+    for id in [
+        aids.child("title"), sids.child("title"),
+        aids.child("frame").child("rows").child("both-audio-1"),
+        aids.child("frame").child("rows").child("both-audio-2"),
+        aids.child("frame").child("rows").child("both-audio-3"),
+        sids.child("frame").child("rows").child("both-sub-1"),
+        sids.child("frame").child("rows").child("both-sub-2"),
+        sids.child("frame").child("rows").child("both-sub-3"),
+    ] {
+        let .Some(r) = scene.rect_of(id) else {
+            assert false
+            return
+        }
+        assert r.y >= page.y - 0.5 && r.y + r.h <= page.y + page.h + 0.5
+        assert r.x >= 0.0 && r.x + r.w <= 700.5
+    }
+}
+
+test "queue rows show full paths and reasons, track notes, and the action buttons send messages" {
+    let scene = ui.Scene.open<Msg>(4096, 1000.0, 1000.0)
+    scene.prefer(.Instant)
+    let s = dt_three()
+    s.details_open = false
+    let o0 = Vec.new<str>(); o0.push("D:\\Out\\日本語のアニメ第01話.fixed.mkv")
+    let o1 = Vec.new<str>(); o1.push("D:\\Out\\episode-two-café.fixed.mkv")
+    let o2 = Vec.new<str>(); o2.push("D:\\Out\\第三話.fixed.mkv")
+    s.jobs = [
+        media.Job { path: DT_PATH_LONG, state: .Completed, tracks: "1:02:05  A:2 S:2", output: "日本語のアニメ第01話.fixed.mkv", outs: o0 },
+        media.Job { path: DT_PATH_B, state: .Failed, reason: "Output is incomplete: 0:43:10 instead of 1:02:05", tracks: "0:02:00  A:2 S:0", output: "episode-two-café.fixed.mkv", outs: o1, audio_track: .Some(3) },
+        media.Job { path: DT_PATH_C, state: .Skipped, reason: "Not run", tracks: "0:03:00  A:1 S:1", output: "第三話.fixed.mkv", outs: o2 },
+    ]
+    s.selected = .Some(1u64)
+    s.ran = .Some(media.Options {
+        tab: .Audio,
+        audio: media.AudioChoice { action: .KeepOne, track: .Some(0) },
+        sub: media.SubChoice { action: .Copy, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" },
+        both_audio: media.AudioChoice { action: .Add, track: Option<u64>.None },
+        both_sub: media.SubChoice { action: .Copy, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" },
+    })
+    assert job_output_text(s.jobs[0]) == "D:\\Out\\日本語のアニメ第01話.fixed.mkv"
+    assert queue_cell(s, 0u64, 2u64) == "D:\\Out\\日本語のアニメ第01話.fixed.mkv"
+    assert queue_cell(s, 1u64, 1u64).contains("track 3")
+    assert job_track_note(s, s.jobs[0]) == ""
+    let tip = queue_row_tip(s, 1u64)
+    assert tip.contains(DT_PATH_B) && tip.contains("D:\\Out\\episode-two-café.fixed.mkv")
+    assert tip.contains("Output is incomplete: 0:43:10 instead of 1:02:05")
+    let saved_jobs = s.jobs.clone()
+    let saved_ran = s.ran.clone()
+    // The selected failed row's detail line carries the full reason and tip.
+    let b = DTBoard { s }
+    dt_redraw(b, mut scene)
+    let .Some(det) = scene.rect_of(idf("queue_detail")) else { assert false; return }
+    dt_clear(mut b)
+    scene.input_with(mut b, .Move { x: det.x + 4.0, y: det.y + det.h / 2.0 }, dt_draw, dt_hear)
+    let detail_tip = false
+    for m in b.said {
+        if dt_msg_tag(m).contains("Output is incomplete: 0:43:10 instead of 1:02:05") { detail_tip = true }
+    }
+    assert detail_tip
+    // The row itself has the full reason in its tip.
+    let .Some(qr) = scene.rect_of(idf("queue")) else { assert false; return }
+    dt_clear(mut b)
+    scene.input_with(mut b, .Move { x: qr.x + 60.0, y: qr.y + TABLE_HEAD + TABLE_ROW + TABLE_ROW / 2.0 }, dt_draw, dt_hear)
+    let row_tip = false
+    for m in b.said {
+        if dt_msg_tag(m).contains("Output is incomplete: 0:43:10 instead of 1:02:05") { row_tip = true }
+    }
+    assert row_tip
+
+    // The three buttons and the per-row remove all send their message while idle.
+    assert press_id(mut b, mut scene, idf("files_label").child("clear"), "clear-queue")
+    assert press_id(mut b, mut scene, idf("files_label").child("retry"), "retry-failed")
+    assert press_id(mut b, mut scene, idf("files_label").child("open_folder"), "open-folder")
+    let .Some(qr2) = scene.rect_of(idf("queue")) else { assert false; return }
+    dt_clear(mut b)
+    dt_click(mut b, mut scene, qr2.x + qr2.w - 11.0, qr2.y + TABLE_HEAD + TABLE_ROW / 2.0)
+    assert dt_last_action(b) == "remove-job:0"
+    dt_redraw(b, mut scene)
+    // Clicking the flag cell picks the row.
+    dt_clear(mut b)
+    dt_click(mut b, mut scene, qr2.x + 50.0, qr2.y + TABLE_HEAD + TABLE_ROW / 2.0)
+    assert dt_last_action(b) == "select-job:0"
+
+    // During a run the queue actions are off and their tips say why.
+    let run = dt_three()
+    run.jobs = saved_jobs
+    run.ran = saved_ran
+    run.details_open = false
+    run.selected = .Some(1u64)
+    run.busy = .Running
+    let rb = DTBoard { s: run }
+    dt_redraw(rb, mut scene)
+    let .Some((cx, cy)) = dt_center(scene, idf("files_label").child("clear")) else { assert false; return }
+    dt_clear(mut rb)
+    dt_click(mut rb, mut scene, cx, cy)
+    assert dt_action_count(rb) == 0u64
+    dt_redraw(rb, mut scene)
+    dt_clear(mut rb)
+    scene.input_with(mut rb, .Move { x: cx, y: cy }, dt_draw, dt_hear)
+    let off_tip = false
+    for m in rb.said {
+        if dt_msg_tag(m) == "tell:Cannot change the queue while a run is in progress" { off_tip = true }
+    }
+    assert off_tip
+    let .Some(rqr) = scene.rect_of(idf("queue")) else { assert false; return }
+    dt_clear(mut rb)
+    dt_click(mut rb, mut scene, rqr.x + rqr.w - 11.0, rqr.y + TABLE_HEAD + TABLE_ROW / 2.0)
+    assert dt_action_count(rb) == 0u64
+    let removed = false
+    for m in rb.said { if dt_msg_tag(m) == "remove-job:0" { removed = true } }
+    assert !removed
+    dt_clear(mut rb)
+    scene.input_with(mut rb, .Move { x: rqr.x + rqr.w - 11.0, y: rqr.y + TABLE_HEAD + TABLE_ROW / 2.0 }, dt_draw, dt_hear)
+    let removed_tip = false
+    for m in rb.said {
+        if dt_msg_tag(m) == "tell:Cannot change the queue while a run is in progress" { removed_tip = true }
+    }
+    assert removed_tip
+}
+
+test "Settings output card controls work and the fixed card order keeps all fields in sight at 700x650" {
+    // All controls send their messages.
+    let big = ui.Scene.open<Msg>(4096, 1000.0, 1000.0)
+    big.prefer(.Instant)
+    let st = dt_one_clean()
+    st.modal = .Settings
+    let b = DTBoard { s: st }
+    dt_redraw(b, mut big)
+    let q = ui.key("root").child("question").child("place").child("panel")
+    let modal = q.child("modal")
+    let out_card = modal.child("settings_cards").child("settings_output").child("frame")
+    assert press_id(mut b, mut big, out_card.child("out-beside"), "output-mode-beside")
+    assert press_id(mut b, mut big, out_card.child("out-folder-mode"), "output-mode-folder")
+    assert press_id(mut b, mut big, out_card.child("out_folder_row").child("browse_folder"), "browse-folder")
+    assert dt_edit_field(mut b, mut big, out_card.child("out_folder_row").child("settings_out_folder"), "D:\\Converted", "edit-out-folder")
+    assert press_id(mut b, mut big, out_card.child("out_exists_row").child("out-skip"), "output-skip")
+    assert press_id(mut b, mut big, out_card.child("out_exists_row").child("out-numbered"), "output-numbered")
+
+    // At 700x650 at the top all three fields and the Output choices are inside the scroll area.
+    let small = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    small.prefer(.Instant)
+    let s2 = dt_one_clean()
+    s2.modal = .Settings
+    let b2 = DTBoard { s: s2 }
+    dt_redraw(b2, mut small)
+    let q2 = ui.key("root").child("question").child("place").child("panel")
+    let modal2 = q2.child("modal")
+    let cards = modal2.child("settings_cards")
+    let .Some(cr) = small.rect_of(cards) else { assert false; return }
+    assert small.scroll_of(cards) == 0.0
+    let paths = cards.child("settings_paths").child("frame")
+    let out = cards.child("settings_output").child("frame")
+    let tv = cards.child("settings_tv")
+    for id in [
+        paths.child("ffmpeg_row").child("settings_ffmpeg"),
+        paths.child("ffprobe_row").child("settings_ffprobe"),
+        out.child("out_folder_row").child("settings_out_folder"),
+        out.child("out-beside"),
+        out.child("out-folder-mode"),
+        out.child("out_folder_row").child("browse_folder"),
+        out.child("out_exists_row").child("out-skip"),
+        out.child("out_exists_row").child("out-numbered"),
+    ] {
+        let .Some(r) = small.rect_of(id) else { assert false; return }
+        assert r.y >= cr.y - 0.5 && r.y + r.h <= cr.y + cr.h + 0.5
+        assert r.x >= cr.x - 0.5 && r.x + r.w <= cr.x + cr.w + 0.5
+    }
+    // The card order is Tool Paths, Output, TV Formats and never changes on focus.
+    let .Some(pr0) = small.rect_of(paths) else { assert false; return }
+    let .Some(or0) = small.rect_of(out) else { assert false; return }
+    let .Some(tr0) = small.rect_of(tv) else { assert false; return }
+    assert pr0.y < or0.y && or0.y < tr0.y
+    for want in [
+        paths.child("ffmpeg_row").child("settings_ffmpeg").child("text"),
+        paths.child("ffprobe_row").child("settings_ffprobe").child("text"),
+        out.child("out_folder_row").child("settings_out_folder").child("text"),
+    ] {
+        let .Some(r) = small.rect_of(want) else { assert false; return }
+        dt_click(mut b2, mut small, r.x + r.w / 2.0, r.y + r.h / 2.0)
+        dt_redraw(b2, mut small)
+        let .Some(pr1) = small.rect_of(paths) else { assert false; return }
+        let .Some(or1) = small.rect_of(out) else { assert false; return }
+        let .Some(tr1) = small.rect_of(tv) else { assert false; return }
+        assert pr1.y < or1.y && or1.y < tr1.y
+        assert std.f32.abs(pr1.y - pr0.y) < 0.5 && std.f32.abs(or1.y - or0.y) < 0.5
+    }
+    // The cards scroll to their end with the wheel, while the fixed buttons stay put.
+    small.input_with(mut b2, .Wheel { x: cr.x + 30.0, y: cr.y + 40.0, dy: 600.0 }, dt_draw, dt_hear)
+    assert small.scroll_of(cards) > 0.0
+    dt_redraw(b2, mut small)
+    let .Some(save) = small.rect_of(modal2.child("settings_buttons").child("save_settings")) else { assert false; return }
+    let .Some(pr) = small.rect_of(q2) else { assert false; return }
+    let .Some(cr2) = small.rect_of(cards) else { assert false; return }
+    assert save.y >= cr2.y + cr2.h && save.y + save.h <= pr.y + pr.h + 0.5
+}
+
+test "progress keeps a fixed label and bar width when pace appears" {
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    let plain = dt_running()
+    let b1 = DTBoard { s: plain }
+    dt_redraw(b1, mut scene)
+    let .Some(bar1) = scene.rect_of(idf("progress").child("bar")) else { assert false; return }
+    let .Some(lbl1) = scene.rect_of(idf("progress").child("progress_label")) else { assert false; return }
+    let paced = dt_running()
+    paced.pace_left = .Some(720.0)
+    paced.pace_speed = .Some(3.4)
+    let b2 = DTBoard { s: paced }
+    dt_redraw(b2, mut scene)
+    let .Some(bar2) = scene.rect_of(idf("progress").child("bar")) else { assert false; return }
+    let .Some(lbl2) = scene.rect_of(idf("progress").child("progress_label")) else { assert false; return }
+    assert std.f32.abs(bar1.w - bar2.w) < 0.5 && std.f32.abs(lbl1.w - lbl2.w) < 0.5
+    assert progress_label(b2.s).contains("12 min left · 3.4×")
 }
 
 test "everything under the header keeps the same edge" {

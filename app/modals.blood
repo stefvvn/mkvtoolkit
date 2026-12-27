@@ -38,6 +38,34 @@ priv fn settings_paths_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
     settings_path_row(s, mut v, card_w, true)
 }
 
+priv fn settings_output_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
+    app.radio_row(mut v, "out-beside", "Beside the source", !s.form.out_use_folder,
+        .PickOutputMode { folder: false }, true, card_w)
+    tell_tip(mut v, "Write each output beside its source file")
+    app.radio_row(mut v, "out-folder-mode", "This folder:", s.form.out_use_folder,
+        .PickOutputMode { folder: true }, true, card_w)
+    tell_tip(mut v, "Write all outputs to this folder")
+    let browse_w = app.button_width(mut v, "Browse…")
+    let field_w = std.num.max(card_w - browse_w - 8.0, 80.0)
+    v.row("out_folder_row", ui.Box { w: .Fixed(card_w), h: .Fixed(30.0), gap: 8.0, align: .Center }) { mut v =>
+        app.typing(mut v, "settings_out_folder", "Folder path", s.form.out_folder, .Fixed(field_w), 28.0,
+            { move c => .EditOutFolder { change: c } })
+        app.wide_button(mut v, "browse_folder", "Browse…", .Glass, browse_w, .BrowseFolder)
+        tell_tip(mut v, "Choose the folder where outputs are written")
+    }
+    v.row("out_exists_row", ui.Box { w: .Fixed(card_w), h: .Fixed(28.0), gap: 8.0, align: .Center }) { mut v =>
+        v.text("exists_lbl", "If the output exists:", v.style(text_style(12.0, ui.FACE_REGULAR, text_ink())))
+        let skip_w = std.num.max(app.button_width(mut v, "Skip") + 18.0, 84.0)
+        let num_w = std.num.max(app.button_width(mut v, "Add a number") + 18.0, 140.0)
+        app.radio_row(mut v, "out-skip", "Skip", !s.form.out_numbered,
+            .PickNumbered { numbered: false }, true, skip_w)
+        tell_tip(mut v, "Skip a file when its output already exists")
+        app.radio_row(mut v, "out-numbered", "Add a number", s.form.out_numbered,
+            .PickNumbered { numbered: true }, true, num_w)
+        tell_tip(mut v, "Add the first free number, as in Film.fixed (2).mkv")
+    }
+}
+
 priv fn tv_group(
     s: State, mut v: ui.View<Msg>, key: str, title: str, group: TvGroup,
     codes: [str], labels: [str], cols: u64, total_w: f32,
@@ -88,16 +116,19 @@ priv fn settings_tv_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
 }
 
 /// The title, the note and the buttons around the scrolling part, and the window's margin.
-priv const SETTINGS_FRAME_H: f32 = 190.0
+priv const SETTINGS_FRAME_H: f32 = 180.0
 /// The height the cards need; a lower window scrolls them.
-priv const SETTINGS_CARDS_H: f32 = 420.0
+priv const SETTINGS_CARDS_H: f32 = 620.0
 
 priv fn settings_cards(s: State, mut v: ui.View<Msg>, inner_w: f32) {
     let card_w = std.num.max(inner_w - 2.0 * CARD_PAD, 60.0)
-    v.text("settings_desc", "Configure tool paths and what your TV can play. Changes are saved with Save & Apply.",
+    v.text("settings_desc", "Configure tool paths, the output folder and what your TV can play. Changes are saved with Save & Apply.",
         v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
     app.card(mut v, "settings_paths", "Tool Paths", inner_w, { mut v =>
         settings_paths_body(s, mut v, card_w)
+    })
+    app.card(mut v, "settings_output", "Output", inner_w, { mut v =>
+        settings_output_body(s, mut v, card_w)
     })
     app.card(mut v, "settings_tv", "TV Formats", inner_w, { mut v =>
         settings_tv_body(s, mut v, card_w)
@@ -115,7 +146,9 @@ priv fn settings_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
         }) { mut v => settings_cards(s, mut v, inner_w) }
         let note_text = s.form.note.clone()
         if note_text.len() > 0u64 {
-            v.text("settings_note", note_text, v.style(text_style(12.0, ui.FACE_REGULAR, tone_color(s.form.tone))))
+            let shown = fit_text(mut v, note_text, ui.Font.sized(12.0, ui.FACE_REGULAR), inner_w)
+            v.text("settings_note", shown, v.style(text_style(12.0, ui.FACE_REGULAR, tone_color(s.form.tone))))
+            if shown != note_text { tell_tip(mut v, note_text) }
         } else {
             v.spacer("settings_note_gap", .Fixed(1.0), .Fixed(16.0))
         }
@@ -159,8 +192,16 @@ priv fn review_cell(mut v: ui.View<Msg>, key: str, text: str, cell_w: f32, gap_a
 }
 
 /// The files Crop leaves alone are no jobs, and the original does not list them here.
+/// A retry review shows only the rows that are being checked again.
 priv fn review_jobs(s: State) -> Vec<media.Job> {
     let out = Vec.new<media.Job>()
+    if s.review_rows.len() > 0u64 {
+        for i in 0..s.review_rows.len() {
+            let row = s.review_rows[i]
+            if row < s.jobs.len() { out.push(s.jobs[row].clone()) }
+        }
+        return out
+    }
     for j in s.jobs { if j.state != .NotInCrop { out.push(j.clone()) } }
     out
 }
@@ -222,7 +263,7 @@ priv fn review_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
                         for r in 0..total {
                             let j = jobs[r]
                             let src = media.file_name(j.path)
-                            let out = j.output.clone()
+                            let out = job_output_text(j)
                             let detail = review_detail(j)
                             v.row_at("review_row", r, ui.Box { w: .Fill, h: .Fixed(row_h), gap: 0.0, align: .Center }) { mut v =>
                                 review_cell(mut v, "c0", src, col0, 8.0, true)

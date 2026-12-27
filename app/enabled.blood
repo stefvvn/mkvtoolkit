@@ -42,10 +42,77 @@ priv fn process_label(s: State) -> str {
 /// `py:1652`, `py:3046`
 priv fn copy_label(s: State) -> str { if s.flash == .Copied { "✅  Copied!" } else { "📋  Copy Command" } }
 
-/// `py:2741`: "2/5 · 40 %", shown only while `running`. Files that Crop leaves alone are no jobs.
+priv fn pace_left_text(left: Option<f64>) -> str {
+    let .Some(seconds) = left else { return "" }
+    if !std.f64.is_finite(seconds) || seconds < 0.0 { return "" }
+    if seconds < 60.0 { return "less than a minute left" }
+    let minutes = std.f64.floor(seconds / 60.0).to_u64()
+    if minutes < 60u64 { return "${minutes} min left" }
+    let hours = minutes / 60u64
+    let rest = minutes % 60u64
+    if rest == 0u64 { "${hours} h left" } else { "${hours} h ${rest} min left" }
+}
+
+priv fn pace_speed_text(speed: Option<f64>) -> str {
+    let .Some(value) = speed else { return "" }
+    if !std.f64.is_finite(value) || value <= 0.0 { return "" }
+    "${std.text.fmt_f64_fixed_ties_even(value, 1)}×"
+}
+
+/// F2.1: `i/n · pct % · 12 min left · 3.4×`; pace parts appear only when known.
+/// Files that Crop leaves alone are no jobs.
 priv fn progress_label(s: State) -> str {
     let done = std.num.clamp(s.percent, 0.0, 100.0)
     let count: u64 = 0
-    for job in s.jobs { if job.state != .NotInCrop { count += 1 } }
-    "${s.active + 1}/$count · ${std.text.fmt_f64_fixed_ties_even(done, 0)} %"
+    if s.run_rows.len() > 0u64 {
+        count = s.run_rows.len()
+    } else {
+        for job in s.jobs { if job.state != .NotInCrop { count += 1 } }
+    }
+    let out = "${s.active + 1}/$count · ${std.text.fmt_f64_fixed_ties_even(done, 0)} %"
+    let left = pace_left_text(s.pace_left)
+    if left.len() > 0u64 {
+        out.push(" · ")
+        out.push(left)
+    }
+    let speed = pace_speed_text(s.pace_speed)
+    if speed.len() > 0u64 {
+        out.push(" · ")
+        out.push(speed)
+    }
+    out
 }
+
+/// F10: the queue may only be changed while no check or run is in progress.
+priv fn can_queue(s: State) -> bool { s.busy == .Idle || s.busy == .Probing }
+
+/// F10: Failed, Cancelled, or waiting jobs left "Not run" by a cancelled or failed run.
+priv fn retry_rows(s: State) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for i in 0..s.jobs.len() {
+        let st = s.jobs[i].state
+        let retry = st == .Failed || st == .Cancelled ||
+            (st == .Skipped && s.jobs[i].reason == "Not run")
+        if retry { out.push(i) }
+    }
+    out
+}
+
+priv fn retry_count(s: State) -> u64 { retry_rows(s).len() }
+
+/// F10: the output of the selected Completed job, else of the last Completed one.
+priv fn open_folder_path(s: State) -> Option<str> {
+    if s.selected is .Some(sel) && sel < s.jobs.len() {
+        let j = s.jobs[sel]
+        if j.state == .Completed && j.outs.len() > 0u64 { return .Some(j.outs[0].clone()) }
+    }
+    let i = s.jobs.len()
+    while i > 0u64 {
+        i -= 1u64
+        let j = s.jobs[i]
+        if j.state == .Completed && j.outs.len() > 0u64 { return .Some(j.outs[0].clone()) }
+    }
+    .None
+}
+
+priv fn has_completed_output(s: State) -> bool { open_folder_path(s) is .Some(_) }

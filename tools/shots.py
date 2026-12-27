@@ -16,6 +16,7 @@ PARTS = ["main", "question", "tip"]
 WINDOWS = [
     "convert-empty", "convert-file", "convert-audio-picker", "convert-sub-picker",
     "convert-burn", "convert-extract", "crop", "settings",
+    "queue-one", "queue-mixed", "running-pace", "settings-scrolled",
 ]
 SHOTS = [f"{base}-{scale}.png" for base in PARTS for scale in ("1x", "2x")]
 for _name in WINDOWS:

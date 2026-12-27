@@ -63,11 +63,18 @@ pub enum Event {
 @derive(Copy, Eq) pub enum Tone { Plain, Good, Warn, Bad }
 pub enum Modal { Closed, Settings, Review, Alert { title: str, text: str } }
 
+/// F4.1: what the config's `output` key holds; each value has its own fallback.
+pub struct OutputSettings { pub folder: str = "", pub numbered: bool = false }
+
+/// F10: what the taskbar button shows, independent of the Win32 type in `win`.
+@derive(Copy, Eq) pub enum TaskProgress { Off, Value { done: u64, total: u64 }, Error }
+
 /// The two handles of the timeline, in seconds.
 @derive(Copy) pub struct Range { pub total: f64 = 0.0, pub start: f64 = 0.0, pub end: f64 = 0.0 }
 
 pub struct SettingsForm {
     pub ffmpeg: ui.TextField, pub ffprobe: ui.TextField, pub tv: media.TvFormats = media.TvFormats {}
+    pub out_use_folder: bool = false, pub out_folder: ui.TextField = ui.TextField {}, pub out_numbered: bool = false
     pub note: str = "", pub tone: Tone = .Plain
 }
 
@@ -101,8 +108,23 @@ pub struct State {
     pub cq: ui.TextField = ui.TextField { value: "15" }
     pub range: Range = Range {}
     pub busy: Busy = .Idle
+    /// Index of the job at work in the run, counted among the jobs sent to the worker.
     pub active: u64 = 0
+    /// The row in `jobs` that the active run job belongs to.
+    pub active_row: u64 = 0
     pub percent: f64 = 0.0
+    /// F2: the currently shown pace reading, reset on every new job and at the end.
+    pub pace_left: Option<f64> = .None
+    pub pace_speed: Option<f64> = .None
+    /// Worker job index -> row in `jobs` for the run in progress; empty means the same index.
+    pub run_rows: Vec<u64> = []
+    /// Rows shown in Review and sent in Confirm; empty means all jobs that are not NotInCrop.
+    pub review_rows: Vec<u64> = []
+    /// Failed rows being checked again; empty for a normal Prepare.
+    pub prep_retry_rows: Vec<u64> = []
+    pub run_dry: bool = false
+    pub taskbar_on: bool = false
+    pub taskbar_error: bool = false
     pub summary: Vec<str> = []
     pub status: str = "Ready"
     pub log: Vec<str> = []
@@ -139,6 +161,11 @@ pub enum Msg {
     ToggleStream { index: u64 }
     ToggleDry
     SelectJob { job: u64 }
+    /// F10: remove one row from the queue.
+    RemoveJob { job: u64 }
+    ClearQueue
+    RetryFailed
+    OpenFolder
     /// The wheel or a key over the list or the console: how far, and how far one can go at most. State
     /// answers with `table_scroll` and `console_scrolled`.
     ScrollList { dy: f32, most: f32 }
@@ -153,6 +180,11 @@ pub enum Msg {
     OpenSettings
     EditFfmpeg { change: ui.FieldChange }
     EditFfprobe { change: ui.FieldChange }
+    EditOutFolder { change: ui.FieldChange }
+    PickOutputMode { folder: bool }
+    PickNumbered { numbered: bool }
+    BrowseFolder
+    ChosenFolder { path: str }
     ToggleTv { group: TvGroup, codec: str }
     BrowseExe { probe: bool }
     ChosenExe { probe: bool, path: str }
@@ -169,10 +201,15 @@ pub enum Msg {
 pub enum Effect {
     PickFiles { add: bool }
     PickExe { probe: bool }
+    PickFolder
     Tell { ask: Ask }
     /// Kills the running ffmpeg. Not an `Ask`: the worker is busy and would only read it afterwards.
     Kill
     Copy { text: str }
+    OpenFolder { path: str }
+    Taskbar { progress: TaskProgress }
+    /// F10: a run that was not dry and not cancelled ended; `app.main` decides about the notification.
+    RunEnded { completed: u64, failed: u64 }
     /// Sends `FlashOver` after so many milliseconds.
     Later { ms: u64, flash: Flash }
 }

@@ -15,9 +15,21 @@ group is greyed out. **Crop** cuts a time range without re-encoding the video. T
 details card marks each track your TV does not play.
 
 **Browse Files**, dropping video files or folders, and **Add** gather any number of
-files. The first is probed, and at most 2000 files are added at a time. A list of one
-file looks as simple as before; adding files to a list that has already been run
-removes the completed ones.
+files. The first is probed, and at most 2000 files are added at a time. The queue shows
+from the first file on: each row can be removed with its ✕, **Clear** empties the list,
+**Retry** checks and runs only the failed, cancelled or never-run files again, and
+**Open folder** shows the selected or last completed output in Explorer. These controls
+are off while a check or run is in progress.
+
+While a run proceeds the progress reads the job count, percentage, time left and speed,
+and the taskbar button shows the same progress. When a run ends while the window is
+not in front, the button flashes and a notification says how many files completed and
+failed (not for a cancelled or dry run); clicking it brings the window back.
+
+In Settings, outputs go beside the source by default, or into a chosen folder. If an
+output already exists, the job is skipped or gets the next free number such as
+`Film.fixed (2).mkv`; overwriting is never offered. RESULT, Review, the queue and the
+log show the real output path, and a missing folder is only a warning on Save.
 
 ## What it needs
 
@@ -116,10 +128,11 @@ Use `-h` or `--help` on the program or either command.
 ## Where the settings are
 
 `.mkvtoolkit_config.json` lives beside `mkvtoolkit.exe` and holds the FFmpeg and
-FFprobe paths and, under the key `tv`, the video, audio and subtitle formats your TV
-plays. The window's Settings panel edits and saves that file: tick what your TV can
-play (E-AC-3 is always on because that is what the app makes). Unknown or damaged
-`tv` values fall back on their own to the starting set (an LG C5 with the Plex
-client). A file written by the original is still read, and the original ignores the
-`tv` key. The command line reads the same file. The program never writes anywhere
-else.
+FFprobe paths, under the key `tv` the video, audio and subtitle formats your TV
+plays, and under `output` the output folder and whether taken names get a number. The
+window's Settings panel edits and saves that file: tick what your TV can play (E-AC-3
+is always on because that is what the app makes). Unknown or damaged `tv` and
+`output` values fall back on their own (the TV formats to the starting set, an LG C5
+with the Plex client). A file written by the original is still read, and the
+original ignores the `tv` and `output` keys. The command line reads the same file.
+The program never writes anywhere else.
