@@ -1,0 +1,165 @@
+namespace app
+
+const PYTHON_FOR_TESTS: str = r#"C:\Users\Stefan\AppData\Local\Python\pythoncore-3.14-64\python.exe"#
+
+priv fn defaults() -> Config {
+    Config { ffmpeg: DEFAULT_FFMPEG, ffprobe: DEFAULT_FFPROBE }
+}
+
+priv fn config_matches(c: Config, ffmpeg: str, ffprobe: str) -> bool {
+    c.ffmpeg == ffmpeg && c.ffprobe == ffprobe
+}
+
+priv fn write_bytes(path: str, bytes: [u8]) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let v = Vec<u8>.new()
+    for b in bytes { v.push(b) }
+    std.sys.Fs.write(path, v)?
+}
+
+test "config missing file gives defaults" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("cfg")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("absent.json")?
+        let c = load_config_impl(path)
+        assert c.ffmpeg == DEFAULT_FFMPEG
+        assert c.ffprobe == DEFAULT_FFPROBE
+    }
+}
+
+test "config bad json, bad utf8 and non-object give defaults" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("cfg")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("cfg.json")?
+        for text in ["", "{", "[]", "\"x\"", "{\"ffmpeg\": }", "null", "{\"ffmpeg\":\"a\"} x", "{\"ffmpeg\":\"a\"}{\"ffprobe\":\"b\"}"] {
+            std.sys.write_text(path, text)?
+            let c = load_config_impl(path)
+            assert config_matches(c, DEFAULT_FFMPEG, DEFAULT_FFPROBE)
+        }
+        write_bytes(path, [0x7b, 0x22, 0xff, 0x22, 0x3a, 0x31, 0x7d])?
+        let c = load_config_impl(path)
+        assert config_matches(c, DEFAULT_FFMPEG, DEFAULT_FFPROBE)
+    }
+}
+
+test "config missing, empty and odd keys fall back separately and unknown keys are ignored" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("cfg")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("cfg.json")?
+        std.sys.write_text(path, r#"{"ffmpeg":"C:\\Tools\\my ffmpeg.exe","ffprobe":"","extra":{"a":[1,2,3]},"more":null}"#)?
+        let c = load_config_impl(path)
+        assert c.ffmpeg == r#"C:\Tools\my ffmpeg.exe"#
+        assert c.ffprobe == DEFAULT_FFPROBE
+
+        std.sys.write_text(path, r#"{"ffmpeg":null,"ffprobe":42,"unknown":[true,false]}"#)?
+        let c2 = load_config_impl(path)
+        assert config_matches(c2, DEFAULT_FFMPEG, DEFAULT_FFPROBE)
+
+        std.sys.write_text(path, r#"{"ffprobe":"D:\\Other\\ffprobe.exe"}"#)?
+        let c3 = load_config_impl(path)
+        assert c3.ffmpeg == DEFAULT_FFMPEG
+        assert c3.ffprobe == r#"D:\Other\ffprobe.exe"#
+    }
+}
+
+test "config utf8 bom is skipped" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("cfg")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("boot.json")?
+        let body = r#"{"ffmpeg":"C:\\A\\b.exe","ffprobe":"C:\\A\\p.exe"}"#
+        let buf = std.bytes.of_str(body)
+        let raw: [u8] = [0xef, 0xbb, 0xbf]
+        // Build BOM + body in a fresh buffer.
+        let all = Vec<u8>.new()
+        for b in raw { all.push(b) }
+        for b in buf { all.push(b) }
+        std.sys.Fs.write(path, all)?
+        let c = load_config_impl(path)
+        assert c.ffmpeg == r#"C:\A\b.exe"#
+        assert c.ffprobe == r#"C:\A\p.exe"#
+    }
+}
+
+test "config save matches python json dump and reads back" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("cfg")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("save.json")?
+        let cfg = Config {
+            ffmpeg: "C:\\Temp\\café 日本 😀 \"q\" \\x.exe",
+            ffprobe: "E:\\DoVi Scripts\\tools\\ffprobe.exe",
+        }
+        save_config_impl(path, cfg)
+        let text = std.sys.Fs.read_text(path)?
+        let expected = "{\r\n  \"ffmpeg\": \"C:\\\\Temp\\\\caf\\u00e9 \\u65e5\\u672c \\ud83d\\ude00 \\\"q\\\" \\\\x.exe\",\r\n  \"ffprobe\": \"E:\\\\DoVi Scripts\\\\tools\\\\ffprobe.exe\"\r\n}"
+        assert text == expected
+        let back = load_config_impl(path)
+        assert back.ffmpeg == cfg.ffmpeg
+        assert back.ffprobe == cfg.ffprobe
+    }
+}
+
+test "config failed write is ignored" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("cfg")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let bad = t.join("missing\\sub\\cfg.json")?
+        let cfg = Config { ffmpeg: "a", ffprobe: "b" }
+        save_config_impl(bad, cfg)
+        assert !std.sys.Fs.exists(bad)?
+        save_config_impl(t.path(), cfg)
+    }
+}
+
+const ORIGINAL_CONFIG_SCRIPT: str = r#"
+import sys
+src_path, cfg_path, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+src = open(src_path, encoding="utf-8").read()
+ns = {"__name__": "mkvtoolkit_reference", "__file__": cfg_path}
+exec(compile(src, src_path, "exec"), ns)
+import pathlib
+ns["_CONFIG_PATH"] = pathlib.Path(cfg_path)
+if mode == "write_original":
+    ns["_save_config"]({"ffmpeg": "C:\\Temp\\café 日本's.exe", "ffprobe": "D:\\Tools\\ffprobe.exe"})
+    open(sys.argv[4], "w", encoding="utf-8").write("ok")
+else:
+    got = ns["_load_config"]()
+    open(sys.argv[4], "w", encoding="utf-8", newline="\n").write(got["ffmpeg"] + "\n" + got["ffprobe"])
+"#
+
+test "config round trip with the original _save_config and _load_config" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("cfg")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let script = t.join("check_config.py")?
+        std.sys.write_text(script, ORIGINAL_CONFIG_SCRIPT)?
+        let cfg_path = t.join(".mkvtoolkit_config.json")?
+        let marker = t.join("marker.txt")?
+        let reference = "reference/mkvtoolkit.py"
+
+        let args1: [str] = [PYTHON_FOR_TESTS.clone(), script.clone(), reference.clone(), cfg_path.clone(), "write_original", marker.clone()]
+        let outcome1 = run_command_impl(args1, Option<f64>.None, 0, { _ => () }, { _job, _pct => () }, { => false }, { _line => Option<f64>.None })
+        assert outcome1 is .Done
+        let from_original = load_config_impl(cfg_path)
+        assert from_original.ffmpeg == "C:\\Temp\\café 日本's.exe"
+        assert from_original.ffprobe == "D:\\Tools\\ffprobe.exe"
+
+        let ours = Config {
+            ffmpeg: "C:\\For The\\日本 'café' \"x\".exe",
+            ffprobe: "E:\\DoVi Scripts\\tools\\ffprobe.exe",
+        }
+        save_config_impl(cfg_path, ours)
+        let args2: [str] = [PYTHON_FOR_TESTS.clone(), script.clone(), reference.clone(), cfg_path.clone(), "read_original", marker.clone()]
+        let outcome2 = run_command_impl(args2, Option<f64>.None, 0, { _ => () }, { _job, _pct => () }, { => false }, { _line => Option<f64>.None })
+        assert outcome2 is .Done
+        let seen = std.sys.Fs.read_text(marker)?
+        let want = ""
+        want.push(ours.ffmpeg)
+        want.push("\n")
+        want.push(ours.ffprobe)
+        assert seen == want
+    }
+}

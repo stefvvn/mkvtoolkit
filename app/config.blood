@@ -1,0 +1,142 @@
+namespace app
+
+/// The default programs, matching the original's `_DEFAULT_FFMPEG` and `_DEFAULT_FFPROBE`.
+pub const DEFAULT_FFMPEG: str = r#"E:\DoVi Scripts\tools\ffmpeg.exe"#
+pub const DEFAULT_FFPROBE: str = r#"E:\DoVi Scripts\tools\ffprobe.exe"#
+
+/// Reads the settings file. A missing file, unreadable JSON, or an empty or missing key
+/// falls back to the default for that key; unknown keys are ignored and a BOM is skipped.
+pub fn load_config(path: str) -> Config needs { std.sys.Fs } {
+    load_config_impl(path)
+}
+
+priv fn load_config_impl(path: str) -> Config needs { std.sys.Fs } {
+    let fallback = Config { ffmpeg: DEFAULT_FFMPEG, ffprobe: DEFAULT_FFPROBE }
+    let raw = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => { return fallback }
+    }
+    let start: u64 = 0
+    if raw.len() >= 3 && raw[0] == 0xef && raw[1] == 0xbb && raw[2] == 0xbf {
+        start = 3
+    }
+    let bytes = raw.view_of()
+    let text = try {
+        std.text.from_utf8_slice(bytes[start..raw.len()])?
+    } catch {
+        std.Malformed { .. } => { return fallback }
+    }
+    let source = std.bytes.of_str(text)
+    let parsed: Option<Config> = try {
+        parse_config(source)?
+    } catch {
+        std.json.Bad { .. } => Option<Config>.None
+    }
+    match parsed {
+        .Some(cfg) => cfg,
+        .None => fallback,
+    }
+}
+
+/// Writes the settings file in the original's format: UTF-8, two-space indent, ASCII escapes.
+/// A failed write is ignored.
+pub fn save_config(path: str, cfg: Config) needs { std.sys.Fs } {
+    save_config_impl(path, cfg)
+}
+
+priv fn save_config_impl(path: str, cfg: Config) needs { std.sys.Fs } {
+    let out = ""
+    out.push("{\r\n  \"ffmpeg\": ")
+    push_json_string(mut out, cfg.ffmpeg)
+    out.push(",\r\n  \"ffprobe\": ")
+    push_json_string(mut out, cfg.ffprobe)
+    out.push("\r\n}")
+    let _saved = try {
+        std.sys.write_text(path, out)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn parse_config(src: [u8]) -> Option<Config> fails { std.json.Bad } {
+    let p = std.json.Pull.new(src)
+    p.enter_object()?
+    let ffmpeg: Option<str> = .None
+    let ffprobe: Option<str> = .None
+    loop {
+        let .Some(key) = p.next_field_key()? else { break }
+        if std.json.key_eq(key, "ffmpeg") {
+            ffmpeg = read_path(mut p)?
+        } else if std.json.key_eq(key, "ffprobe") {
+            ffprobe = read_path(mut p)?
+        } else {
+            p.skip_value()?
+        }
+    }
+    if !p.at_end() {
+        return .None
+    }
+    let fc = match ffmpeg {
+        .Some(v) => v,
+        .None => DEFAULT_FFMPEG.clone(),
+    }
+    let pf = match ffprobe {
+        .Some(v) => v,
+        .None => DEFAULT_FFPROBE.clone(),
+    }
+    .Some(Config { ffmpeg: fc, ffprobe: pf })
+}
+
+/// Reads one object value: a non-empty string wins, anything else means "use the default".
+priv fn read_path(mut p: std.json.Pull) -> Option<str> fails { std.json.Bad } {
+    if p.peek_kind()? is .Str {
+        let v = p.read_str()?
+        if v.len() > 0 { .Some(v) } else { .None }
+    } else {
+        p.skip_value()?
+        .None
+    }
+}
+
+priv fn push_json_string(mut out: str, s: str) {
+    out.push("\"")
+    for c in s.chars() {
+        if c == 0x22 {
+            out.push("\\\"")
+        } else if c == 0x5c {
+            out.push("\\\\")
+        } else if c == 0x08 {
+            out.push("\\b")
+        } else if c == 0x0c {
+            out.push("\\f")
+        } else if c == 0x0a {
+            out.push("\\n")
+        } else if c == 0x0d {
+            out.push("\\r")
+        } else if c == 0x09 {
+            out.push("\\t")
+        } else if c < 0x20 || c >= 0x7f {
+            if c > 0xffff {
+                let v = c - 0x10000
+                push_hex4(mut out, 0xd800 + (v >> 10))
+                push_hex4(mut out, 0xdc00 + (v & 0x3ff))
+            } else {
+                push_hex4(mut out, c)
+            }
+        } else {
+            out.push_scalar(c)
+        }
+    }
+    out.push("\"")
+}
+
+priv fn push_hex4(mut out: str, v: u32) {
+    let digits = "0123456789abcdef"
+    out.push("\\u")
+    out.push_scalar(digits.byte(((v >> 12) & 0xf).to_u64()).to_u32())
+    out.push_scalar(digits.byte(((v >> 8) & 0xf).to_u64()).to_u32())
+    out.push_scalar(digits.byte(((v >> 4) & 0xf).to_u64()).to_u32())
+    out.push_scalar(digits.byte((v & 0xf).to_u64()).to_u32())
+}
