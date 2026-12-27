@@ -242,12 +242,13 @@ pub fn table_scroll(scroll: f32, delta: f32, most: f32) -> f32 {
 /// text is fitted to its column and ends in "…". `ink_of(row)` colours the row; `picked` gives
 /// the picked row its selected ground. Click, Space or Enter picks a row (`on_pick(row)`); Up and
 /// Down move the pick, Home and End jump to the ends; Tab reaches the table and its visible rows;
-/// a wheel over the table sends `on_wheel(dy)` when it returns a message. `enabled` false is off
+/// a wheel over the table sends `on_wheel(dy, most)`, how far and what `table_scroll` needs beside
+/// it, when that returns a message. `enabled` false is off
 /// and sends nothing. The column weights divide `width`.
 pub fn table<M>(
     mut v: ui.View<M>, bar_key: str, width: f32, height: f32, columns: [TableCol], rows: u64,
     cell: |u64, u64| -> str, ink_of: |u64| -> Ink, picked: Option<u64>, scroll: f32,
-    on_pick: |u64| -> M, on_wheel: |f32| -> Option<M>, enabled: bool = true,
+    on_pick: |u64| -> M, on_wheel: |f32, f32| -> Option<M>, enabled: bool = true,
 ) -> TableSeen {
     let w = std.num.max(width, 60.0)
     let h = std.num.max(height, TABLE_HEADER_H + TABLE_ROW_H)
@@ -345,7 +346,7 @@ pub fn table<M>(
         let first_row = seen.first
         let has_rows = rows > 0u64
         v.on_input({ move e => match e.kind {
-            .Wheel { dy, .. } => match on_wheel(dy) {
+            .Wheel { dy, .. } => match on_wheel(dy, seen.most) {
                 .Some(m) => .Send(m)
                 .None => .Take
             }
@@ -430,11 +431,11 @@ pub fn console_seen(state: ConsoleState, rows: u64, height: f32) -> ConsoleSeen 
 /// A console panel `width` by `height` showing `lines` in a monospaced face. Lines wrap to the
 /// panel, only the wrapped rows on show are declared, and the newest line stays at the bottom
 /// while `state.follow` is true; after the reader scrolls up the view stays where it is. Wheel
-/// sends `on_wheel(dy)` when it returns a message; Up/Down move one row and PageUp/PageDown,
+/// sends `on_wheel(dy, most)`, for `console_scrolled`, when that returns a message; Up/Down move one row and PageUp/PageDown,
 /// Home and End move further when the panel has focus. `enabled` false is off and sends nothing.
 pub fn console<M>(
     mut v: ui.View<M>, panel_key: str, width: f32, height: f32, lines: [str], state: ConsoleState,
-    on_wheel: |f32| -> Option<M>, enabled: bool = true,
+    on_wheel: |f32, f32| -> Option<M>, enabled: bool = true,
 ) -> ConsoleSeen {
     let w = std.num.max(width, 24.0)
     let h = std.num.max(height, 2.0 * CONSOLE_PAD_Y + CONSOLE_ROW_H)
@@ -443,12 +444,17 @@ pub fn console<M>(
 
     // How many wrapped rows each input line takes. Only overflowing lines are wrapped here; the
     // text of rows on show is made again below, so the whole 5,000-line log is never turned into
-    // 5,000 nodes.
+    // 5,000 nodes. In this face no character is wider than its bytes in UTF-8 times one digit, so a
+    // line that is short by that count is not measured: with 50,000 lines that took 0.3 s a drawing.
+    // Longer ones are counted instead, as far as they are plain ASCII.
+    let sure = (content_w / std.num.max(v.measure_text("0000000000", font) / 10.0, 1.0)).to_u64()
     let counts: Vec<u64> = []
     let total_rows: u64 = 0u64
     for line in lines {
-        let n: u64 = if line.len() == 0 {
+        let n: u64 = if line.len() <= sure {
             1u64
+        } else if ascii_rows(line, sure) is .Some(rows) {
+            rows
         } else if v.measure_text(line, font) <= content_w {
             1u64
         } else {
@@ -521,7 +527,7 @@ pub fn console<M>(
     }
     if enabled {
         v.on_input({ move e => match e.kind {
-            .Wheel { dy, .. } => match on_wheel(dy) {
+            .Wheel { dy, .. } => match on_wheel(dy, seen.most) {
                 .Some(m) => .Send(m)
                 .None => .Take
             }
@@ -535,7 +541,7 @@ pub fn console<M>(
                     .End => 1.0e9
                     _ => 0.0
                 }
-                if delta == 0.0 { .Pass } else { match on_wheel(delta) {
+                if delta == 0.0 { .Pass } else { match on_wheel(delta, seen.most) {
                     .Some(m) => .Send(m)
                     .None => .Take
                 } }
@@ -544,6 +550,35 @@ pub fn console<M>(
         } })
     }
     seen
+}
+
+/// How many rows `wrap_text` makes of a line in a face where every character is equally wide and `fit`
+/// of them fill a row. Nothing for a line with other characters than printable ASCII.
+priv fn ascii_rows(line: str, fit: u64) -> Option<u64> {
+    let room = std.num.max(fit, 1u64)
+    let rows: u64 = 1
+    let used: u64 = 0
+    let word: u64 = 0
+    for b in std.bytes.of_str(line) {
+        if b < 0x20 || b > 0x7e { return .None }
+        if b != 0x20 { word += 1; continue }
+        let (r, u) = after_word(rows, used, word, room)
+        rows = r
+        used = u
+        word = 0
+    }
+    let (r, _u) = after_word(rows, used, word, room)
+    .Some(r)
+}
+
+/// The rows, and the characters on the last of them, once a word is added.
+priv fn after_word(rows: u64, used: u64, word: u64, room: u64) -> (u64, u64) {
+    if word == 0 { return (rows, used) }
+    if used > 0 && used + 1 + word <= room { return (rows, used + 1 + word) }
+    let start = if used > 0 { rows + 1 } else { rows }
+    // A word longer than a row is cut into full rows and a rest.
+    let more = (word - 1) / room
+    (start + more, word - more * room)
 }
 
 priv fn first_line_for(counts: [u64], row: u64) -> u64 {

@@ -165,9 +165,9 @@ priv fn gallery_main(s: GalleryState, mut v: ui.View<GalleryMsg>) {
                 }
                 v.col("right", ui.Box { w: .Fixed(480.0), gap: 10.0 }) { mut v =>
                     gallery_label(mut v, "lbl-table", "TABLE  ·  5,000 ROWS, ONLY THE VISIBLE ONES DRAWN")
-                    let _ = app.table(mut v, "g-table", 480.0, 180.0, gallery_cols(), 5000u64, gallery_cell, gallery_ink, .Some(1u64), s.table_scroll, { r => .Pick(r) }, { dy => .Some(.ScrollTable(dy)) })
+                    let _ = app.table(mut v, "g-table", 480.0, 180.0, gallery_cols(), 5000u64, gallery_cell, gallery_ink, .Some(1u64), s.table_scroll, { r => .Pick(r) }, { dy, _most => .Some(.ScrollTable(dy)) })
                     gallery_label(mut v, "lbl-console", "CONSOLE  ·  WRAPS AND STAYS AT THE END")
-                    let _ = app.console(mut v, "g-console", 480.0, 220.0, s.lines.view_of(), s.console_state, { dy => .Some(.ScrollConsole(dy)) })
+                    let _ = app.console(mut v, "g-console", 480.0, 220.0, s.lines.view_of(), s.console_state, { dy, _most => .Some(.ScrollConsole(dy)) })
                     gallery_label(mut v, "lbl-timeline", "TIMELINE  ·  HANDLES, TICKS AND LABELS")
                     app.timeline(mut v, "g-timeline", s.range, 480.0, { end, seconds => .Timeline { end, seconds } })
                     gallery_label(mut v, "lbl-timeline-off", "TIMELINE  ·  OFF")
@@ -194,7 +194,7 @@ priv fn gallery_question(_s: GalleryState, mut v: ui.View<GalleryMsg>) {
             v.text("title", "MKV Toolkit", v.style(app.text_style(20.0, ui.FACE_SEMIBOLD, app.text_ink())))
             v.text("sub", "The page waits under the sheet.", v.style(app.text_style(12.0, ui.FACE_REGULAR, app.muted())))
         }
-        app.question(mut v, "Run 3 file(s)?", .NoOp, |mut v| {
+        app.question(mut v, "Run 3 file(s)?", app.QUESTION_W, .NoOp, |mut v| {
             v.text("lead", "Dry Run is off, so ffmpeg will write three outputs beside their sources.", v.style(app.text_style(13.0, ui.FACE_REGULAR, app.text_ink())))
             v.col("jobs", ui.Box { gap: 4.0 }) { mut v =>
                 v.row("j1", ui.Box { gap: 8.0, align: .Center }) { mut v =>

@@ -461,13 +461,14 @@ pub fn typing<M>(
 
 // ---- Questions --------------------------------------------------------------------------------
 
+/// The width that suits a short question.
 pub const QUESTION_W: f32 = 420.0
 
 /// Asks something over the page, which waits: a scrim, a sheet with `title`, and `body` inside.
 /// A click outside, Escape, or whatever sends `no` closes it. Tab reaches the controls in `body`;
-/// the title ends in "…" if it is too long for the sheet.
+/// the title ends in "…" if it is too long for the sheet, which is `width` wide.
 pub fn question<Msg: std.Clone>(
-    mut v: ui.View<Msg>, title: str, no: Msg, body: |mut ui.View<Msg>| -> (),
+    mut v: ui.View<Msg>, title: str, width: f32, no: Msg, body: |mut ui.View<Msg>| -> (),
 ) {
     let t = look()
     v.stack("question", ui.Box { h: .Fill, style: v.style(ui.Style {
@@ -477,11 +478,11 @@ pub fn question<Msg: std.Clone>(
         v.on_click(no.clone())
         v.decorative()
         v.col("place", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.col("panel", ui.Box { w: .Fixed(QUESTION_W), h: .Hug, gap: 14.0, style: v.style(ui.Style { pad: ui.Insets.all(22.0), ..sheet(14.0) }) }) { mut v =>
+            v.col("panel", ui.Box { w: .Fixed(width), h: .Hug, gap: 14.0, style: v.style(ui.Style { pad: ui.Insets.all(22.0), ..sheet(14.0) }) }) { mut v =>
                 v.describe_dialog()
-                edge(mut v, QUESTION_W)
+                edge(mut v, width)
                 v.key(.Escape, ui.Mods {}, no.clone())
-                let fitted = fit_text(mut v, title, ui.Font.sized(16.0, ui.FACE_SEMIBOLD), QUESTION_W - 44.0)
+                let fitted = fit_text(mut v, title, ui.Font.sized(16.0, ui.FACE_SEMIBOLD), width - 44.0)
                 v.text("title", fitted, v.style(text_style(16.0, ui.FACE_SEMIBOLD, t.text)))
                 body(mut v)
             }

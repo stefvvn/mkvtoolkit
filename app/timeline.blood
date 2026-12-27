@@ -14,7 +14,6 @@ pub const TICK_H: f32 = 8.0
 pub const CANVAS_H: f32 = 90.0
 pub const BAR_TOP: f32 = 30.0
 pub const BAR_BOTTOM: f32 = BAR_TOP + BAR_H
-pub const HIT_THRESHOLD: f32 = 14.0
 
 @derive(Copy, Eq) pub enum Handle { Start, End }
 
@@ -45,23 +44,21 @@ pub fn x_to_sec(range: Range, width: f32, x: f32) -> f64 {
     frac * range.total
 }
 
-/// `py:1197-1211`: which handle a press at `x` takes (ties go to the end handle).
-pub fn hit_test(range: Range, width: f32, x: f32) -> Handle {
-    let sx = x_at(range, width, range.start)
-    let ex = x_at(range, width, range.end)
-    let xf = x.to_f64()
-    let d_start = std.f64.abs(xf - sx)
-    let d_end = std.f64.abs(xf - ex)
-    let th = HIT_THRESHOLD.to_f64()
-    if d_start <= th && d_start <= d_end { return .Start }
-    if d_end <= th { return .End }
-    if d_start < d_end { .Start } else { .End }
+/// Where the start handle's side ends and the end handle's begins, so that a press takes the nearer
+/// handle (`py:1197-1211`).
+pub fn split_x(range: Range, width: f32) -> f32 {
+    std.num.clamp(((x_at(range, width, range.start) + x_at(range, width, range.end)) / 2.0).to_f32(), 1.0, std.num.max(width - 1.0, 1.0))
 }
 
-/// `py:1213-1217`: no handle is taken while there is no track.
-pub fn press(range: Range, width: f32, x: f32) -> Option<Handle> {
-    if range.total <= 0.0 { return .None }
-    .Some(hit_test(range, width, x))
+/// Left edges of the two time labels: under their handles, inside the bar, and side by side when the
+/// handles are close.
+pub fn handle_label_places(sx: f32, ex: f32, start_w: f32, end_w: f32, width: f32, gap: f32) -> (f32, f32) {
+    let s = std.num.clamp(sx - start_w / 2.0, 0.0, std.num.max(width - start_w, 0.0))
+    let e = std.num.clamp(ex - end_w / 2.0, 0.0, std.num.max(width - end_w, 0.0))
+    if s + start_w + gap <= e { return (s, e) }
+    let both = start_w + gap + end_w
+    let left = std.num.clamp((sx + ex - both) / 2.0, 0.0, std.num.max(width - both, 0.0))
+    (left, left + start_w + gap)
 }
 
 /// `py:1226-1235`: the new value of `handle` when dragged to `sec`, with the original's order of
@@ -168,18 +165,18 @@ pub fn timeline<M>(
     let total_str = seconds_label(range.total)
     let start_str = seconds_label(range.start)
     let end_str = seconds_label(range.end)
-    let mono_small = ui.Font.sized(8.0, ui.FACE_MONO)
-    let mono_tick = ui.Font.sized(7.0, ui.FACE_MONO)
-    let mono_handle = ui.Font.sized(9.0, ui.FACE_MONO)
-    let label_font = ui.Font.sized(8.0, ui.FACE_SEMIBOLD)
+    let mono_small = ui.Font.sized(10.5, ui.FACE_MONO)
+    let mono_tick = ui.Font.sized(9.5, ui.FACE_MONO)
+    let mono_handle = ui.Font.sized(11.0, ui.FACE_MONO)
+    let label_font = ui.Font.sized(10.5, ui.FACE_SEMIBOLD)
 
     v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(CANVAS_H), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         if range.total <= 0.0 {
             let hint = "Load a file to see the timeline"
-            let fw = v.measure_text(hint, ui.Font.sized(9.0, ui.FACE_REGULAR))
+            let fw = v.measure_text(hint, ui.Font.sized(12.0, ui.FACE_REGULAR))
             let _ = v.paint_text(hint, ui.PaintText {
-                at: ui.Rect.new(std.num.max((width - fw) / 2.0, 0.0), CANVAS_H / 2.0 - 6.0, fw, 12.0),
-                color: label_ink, font: ui.Font.sized(9.0, ui.FACE_REGULAR)
+                at: ui.Rect.new(std.num.max((width - fw) / 2.0, 0.0), CANVAS_H / 2.0 - 8.0, fw, 16.0),
+                color: label_ink, font: ui.Font.sized(12.0, ui.FACE_REGULAR)
             })
             v.describe(ui.DISABLED, "Timeline, no file")
         } else {
@@ -195,9 +192,9 @@ pub fn timeline<M>(
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(sel_left, BAR_TOP + 1.0, sel_w, BAR_H - 2.0), radius: 5.0, fill: select_ink })
             }
             // Top labels.
-            let _ = v.paint_text("Timeline", ui.PaintText { at: ui.Rect.new(bar_left(), 6.0, v.measure_text("Timeline", label_font), 12.0), color: label_ink, font: label_font })
+            let _ = v.paint_text("Timeline", ui.PaintText { at: ui.Rect.new(bar_left(), 3.0, v.measure_text("Timeline", label_font), 14.0), color: label_ink, font: label_font })
             let tw = v.measure_text(total_str, mono_small)
-            let _ = v.paint_text(total_str, ui.PaintText { at: ui.Rect.new(bar_right(width) - tw, 6.0, tw, 12.0), color: label_ink, font: mono_small })
+            let _ = v.paint_text(total_str, ui.PaintText { at: ui.Rect.new(bar_right(width) - tw, 3.0, tw, 14.0), color: label_ink, font: mono_small })
             // Tick labels whose measured width leaves them apart.
             let widths: Vec<f32> = []
             for tsec in tick_times(range.total) {
@@ -207,15 +204,14 @@ pub fn timeline<M>(
             for i in 0..places.len() {
                 let (x, label) = places[i]
                 let lw = v.measure_text(label, mono_tick)
-                let _ = v.paint_text(label, ui.PaintText { at: ui.Rect.new(x - lw / 2.0, BAR_BOTTOM + TICK_H + 1.0, lw, 9.0), color: tick_ink, font: mono_tick })
+                let _ = v.paint_text(label, ui.PaintText { at: ui.Rect.new(x - lw / 2.0, BAR_BOTTOM + TICK_H, lw, 11.0), color: tick_ink, font: mono_tick })
             }
             // Handle time labels on the line below the tick labels, kept inside the bar.
             let sw = v.measure_text(start_str, mono_handle)
-            let slx = std.num.clamp(sx - sw / 2.0, 0.0, std.num.max(width - sw, 0.0))
-            let _ = v.paint_text(start_str, ui.PaintText { at: ui.Rect.new(slx, BAR_BOTTOM + TICK_H + 11.0, sw, 11.0), color: start_ink, font: mono_handle })
             let ew = v.measure_text(end_str, mono_handle)
-            let elx = std.num.clamp(ex - ew / 2.0, 0.0, std.num.max(width - ew, 0.0))
-            let _ = v.paint_text(end_str, ui.PaintText { at: ui.Rect.new(elx, BAR_BOTTOM + TICK_H + 11.0, ew, 11.0), color: end_ink, font: mono_handle })
+            let (slx, elx) = handle_label_places(sx, ex, sw, ew, width, 8.0)
+            let _ = v.paint_text(start_str, ui.PaintText { at: ui.Rect.new(slx, BAR_BOTTOM + TICK_H + 11.0, sw, 13.0), color: start_ink, font: mono_handle })
+            let _ = v.paint_text(end_str, ui.PaintText { at: ui.Rect.new(elx, BAR_BOTTOM + TICK_H + 11.0, ew, 13.0), color: end_ink, font: mono_handle })
             // Ticks and handles drawn over the bar with a canvas.
             v.canvas_static("marks", ui.Size { w: width, h: CANVAS_H }) { mut c =>
                 for tsec in tick_times(range.total) {
@@ -231,49 +227,35 @@ pub fn timeline<M>(
                 }
             }
 
-            // Keyboard handles: small focusable boxes over the handles, with arrow keys.
+            // One control for each handle, meeting halfway between them, for the pointer and the arrow keys.
+            // A single one would have to work out on every move which handle was taken, and the answer
+            // changes as the handle moves.
             if enabled {
-                for i in 0..2u64 {
-                    let is_end = i == 1
-                    let h = if is_end { Handle.End } else { Handle.Start }
-                    let hx = if is_end { ex } else { sx }
-                    let left_x = std.num.clamp(hx - 10.0, 0.0, std.num.max(width - 20.0, 0.0))
-                    let row_key = if is_end { "end_row" } else { "start_row" }
-                    let box_key = if is_end { "end_handle" } else { "start_handle" }
-                    v.row(row_key, ui.Box { w: .Fixed(width), h: .Fixed(CANVAS_H), pad: ui.Insets { left: 0.0, top: 20.0, right: 0.0, bottom: 28.0 } }) { mut v =>
-                        v.spacer("before", .Fixed(left_x), .Fill)
-                        v.stack(box_key, ui.Box { w: .Fixed(20.0), h: .Fill }) { mut v =>
-                            let hit = v.style(ui.Style {
-                                font: ui.Font.sized(0.0, 0u8), radius: 5.0, bg: .Some(ui.Color.clear())
-                                hover_bg: .Some(if is_end { rgb(0xff8078, 0.14) } else { rgb(0x7ed6a5, 0.14) })
-                                pressed_bg: .Some(rgb(0xffffff, 0.10))
-                            })
-                            let cur = if is_end { range.end } else { range.start }
-                            v.button_box("hit", if is_end { "End of timeline" } else { "Start of timeline" }, .Fill, .Fill, hit, make(is_end, cur))
-                            v.on_key(.Left, ui.Mods {}, make(is_end, nudge(range, h, -1.0)))
-                            v.on_key(.Left, ui.Mods { shift: true }, make(is_end, nudge(range, h, -10.0)))
-                            v.on_key(.Right, ui.Mods {}, make(is_end, nudge(range, h, 1.0)))
-                            v.on_key(.Right, ui.Mods { shift: true }, make(is_end, nudge(range, h, 10.0)))
-                        }
+                let middle = split_x(range, width)
+                v.row("surface", ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
+                    for i in 0..2u64 {
+                        let is_end = i == 1
+                        let h = if is_end { Handle.End } else { Handle.Start }
+                        let hit = v.style(ui.Style {
+                            font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear())
+                            hover_bg: .Some(rgb(0x9ec4ff, 0.04)), pressed_bg: .Some(rgb(0x000000, 0.16))
+                        })
+                        let cur = if is_end { range.end } else { range.start }
+                        v.button_box(if is_end { "end" } else { "start" }, if is_end { "End of timeline" } else { "Start of timeline" },
+                            .Fixed(if is_end { width - middle } else { middle }), .Fill, hit, make(is_end, cur))
+                        v.on_drag({ e => match e.kind {
+                            .Start | .Move => {
+                                // The rect is that of the press, so the edge that does not move gives the bar's left end.
+                                let left = if is_end { e.rect.x + e.rect.w - width } else { e.rect.x }
+                                .Some(make(is_end, drag(range, width, h, e.x - left)))
+                            }
+                            _ => .None
+                        } })
+                        v.on_key(.Left, ui.Mods {}, make(is_end, nudge(range, h, -1.0)))
+                        v.on_key(.Left, ui.Mods { shift: true }, make(is_end, nudge(range, h, -10.0)))
+                        v.on_key(.Right, ui.Mods {}, make(is_end, nudge(range, h, 1.0)))
+                        v.on_key(.Right, ui.Mods { shift: true }, make(is_end, nudge(range, h, 10.0)))
                     }
-                }
-            }
-            // Pointer surface on top: press takes the nearest handle and drags it; wheel is ignored.
-            if enabled {
-                v.stack("surface", ui.Box { h: .Fill }) { mut v =>
-                    v.rect("face", ui.Box { h: .Fill, style: v.style(ui.Style {
-                        radius: 6.0, bg: .Some(ui.Color.clear())
-                        hover_bg: .Some(rgb(0x9ec4ff, 0.04)), pressed_bg: .Some(rgb(0x000000, 0.16))
-                    }) })
-                    v.on_drag({ e => match e.kind {
-                        .Start | .Move => {
-                            let local_start = e.start_x - e.rect.x
-                            let local_now = e.x - e.rect.x
-                            let .Some(h) = press(range, width, local_start) else { return .None }
-                            .Some(make(h == .End, drag(range, width, h, local_now)))
-                        }
-                        _ => .None
-                    } })
                 }
             } else {
                 v.rect("off", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })

@@ -252,7 +252,7 @@ struct PTQBoard { said: Vec<PTMsg> = [] }
 
 priv fn q_draw(_b: PTQBoard, mut v: ui.View<PTMsg>) {
     v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
-        question(mut v, PT_LONG, .QNo, |mut v| {
+        question(mut v, PT_LONG, QUESTION_W, .QNo, |mut v| {
             v.text("body", "This cannot be undone.", v.style(text_style(13.0, ui.FACE_REGULAR, muted())))
             v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 v.space()
@@ -343,8 +343,8 @@ priv fn pt_big_cols() -> [TableCol; 4] {
 
 priv fn big_draw(b: PTBigBoard, mut v: ui.View<PTMsg>) {
     v.col("root", ui.Box { h: .Fill, w: .Fill, gap: 10.0, pad: ui.Insets.all(12.0), style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
-        let _ = table(mut v, "table", 520.0, 200.0, pt_big_cols(), 5000u64, pt_big_cell, pt_big_ink, b.picked, b.scroll, { r => .Pick(r) }, { dy => .Some(.TableWheel(dy)) })
-        let _ = console(mut v, "console", 520.0, 180.0, b.lines.view_of(), b.console, { dy => .Some(.ConsoleWheel(dy)) })
+        let _ = table(mut v, "table", 520.0, 200.0, pt_big_cols(), 5000u64, pt_big_cell, pt_big_ink, b.picked, b.scroll, { r => .Pick(r) }, { dy, _most => .Some(.TableWheel(dy)) })
+        let _ = console(mut v, "console", 520.0, 180.0, b.lines.view_of(), b.console, { dy, _most => .Some(.ConsoleWheel(dy)) })
     }
 }
 
@@ -444,7 +444,7 @@ test "table and console geometry keep only visible rows and follow only while at
 
 priv fn console_only_draw(b: PTBigBoard, mut v: ui.View<PTMsg>) {
     v.col("root", ui.Box { h: .Fill, w: .Fill, pad: ui.Insets.all(12.0), style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
-        let _ = console(mut v, "log", 480.0, 160.0, b.lines.view_of(), b.console, { dy => .Some(.ConsoleWheel(dy)) })
+        let _ = console(mut v, "log", 480.0, 160.0, b.lines.view_of(), b.console, { dy, _most => .Some(.ConsoleWheel(dy)) })
     }
 }
 
@@ -497,4 +497,41 @@ test "a scrolling page scrolls with the wheel and clips its content" {
     // Content is clipped to the page, not drawn over the window's foot.
     let .Some(last) = scene.rect_of(ui.key("root").child("page").child("line0")) else { return }
     assert last.y < 260.0
+}
+
+@derive(Copy) enum RowsMsg { No }
+struct RowsBoard { lines: Vec<str>, wrong: u64 = 0 }
+
+test "counted console rows agree with measured ones" {
+    let seed: u64 = 7
+    let lines: Vec<str> = []
+    for i in 0..300u64 {
+        let s = ""
+        let words = 1 + i % 17
+        for k in 0..words {
+            if k > 0 || i % 11 == 0 { s.push(if (i + k) % 13 == 0 { "  " } else { " " }) }
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            let long = if seed % 9 == 0 { 40 + seed % 90 } else { 1 + seed % 14 }
+            for c in 0..long { s.push(if c % 3 == 0 { "W" } else if c % 3 == 1 { "i" } else { "." }) }
+        }
+        lines.push(s)
+    }
+    let board = RowsBoard { lines }
+    let scene = ui.Scene.open<RowsMsg>(4096, 400.0, 100.0)
+    let sh = ui.Window.headless(.Dark)
+    let checked: u64 = 0
+    let _ = scene.step_with(board, mut sh, ui.OutlineText {}, { b, mut v =>
+        let font = ui.Font.sized(12.0, ui.FACE_MONO)
+        let room: f32 = 300.0
+        let fit = (room / (v.measure_text("0000000000", font) / 10.0)).to_u64()
+        for l in b.lines {
+            let want = std.num.max(wrap_text(mut v, l, font, room).len(), 1u64)
+            let .Some(got) = ascii_rows(l, fit) else { assert false; return }
+            assert got == want
+            checked += 1
+        }
+        v.text("t", "x", v.style(ui.Style {}))
+    })
+    assert checked == 300
+    assert ascii_rows("caf\u{e9}", 10).is_none()
 }
