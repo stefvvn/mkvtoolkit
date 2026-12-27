@@ -196,12 +196,20 @@ delete a user's file.
    (`library/mouse.blood`); `WM_DROPFILES` goes the same way.
 8. A window holds 256 nodes unless `WindowSpec.capacity` says more. Set 4096.
 9. Package names may not be Windows device names (`con`, `aux`, …).
+10. While the window is moved, resized or its menu is open, Windows runs a loop of its own, and the toolkit draws nothing
+    until that ends. Progress and log would stand still (R9). Phial hands such messages to Windows between two turns of its
+    loop and draws from a timer meanwhile: `library/drag.blood`.
+11. The toolkit also calls `draw` only to look what is under the pointer, and passes over most of it. What `draw` notes
+    (sizes, what is on show) counts only from a whole call: `Seen.free` in Phial.
+12. Phial encodes with Media Foundation, not ffmpeg, and starts no child processes: nothing to take over for T2, T4 or T10.
+    Its trim timeline (`library/view.blood`, `timeline`), long list (`library/grid.blood`) and jobs with progress and cancel
+    (`library/worker.blood`) do match ours.
 
 **The original**
 
-10. Its window logic runs without a window: `spec/harness.py` calls `_result_summary`, `_prepare_jobs` and `_run_audio` on
+13. Its window logic runs without a window: `spec/harness.py` calls `_result_summary`, `_prepare_jobs` and `_run_audio` on
     a stand-in object and prints what they say.
-11. `py:116` and `py:165` decode with cp1252 here. That is D4.
+14. `py:116` and `py:165` decode with cp1252 here. That is D4.
 
 **Burning, run with the original's own commands on 2 s samples**
 
@@ -465,7 +473,7 @@ Two agents, one after the other. The second must not have written any of the cod
 **T11a. Together.** Needs T3, T7, T8, T9. Owns `app/main.blood`, `app/cli.blood`, `tools/finish.py`, `README.md`.
 1. `main`: arguments decide between window and command line. The loop is Phial's (`library/main.blood`): messages are collected in
    `r.next` and handled after it, then effects, then events of the worker; 33 ms between looks while busy, long waits
-   while idle. The worker is a forked task. Closing kills ffmpeg (D15).
+   while idle. The worker is a forked task. Closing kills ffmpeg (D15). Progress goes on while the window is dragged (fact 10).
 2. `cli`: L1-L5, D12.
 3. `tools/finish.py`: from Phial's, but the program stays a console program; manifest of fact 6 with PerMonitorV2; version; an icon
    made for this app, not Phial's.
