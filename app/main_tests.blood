@@ -1,0 +1,192 @@
+namespace app
+
+// ---- Ordinary tests: config path, dialogs, timers and effects --------------------------------
+
+test "config lives beside the program, from its own path" {
+    assert config_path_for("C:\\Tools\\mkvtoolkit.exe") == "C:\\Tools\\.mkvtoolkit_config.json"
+    assert config_path_for("C:\\Tools\\MKV Toolkit\\mkvtoolkit.exe") == "C:\\Tools\\MKV Toolkit\\.mkvtoolkit_config.json"
+    assert config_path_for("C:\\mkvtoolkit.exe") == "C:\\.mkvtoolkit_config.json"
+    assert config_path_for("C:/Tools/mkvtoolkit.exe") == "C:\\Tools\\.mkvtoolkit_config.json"
+    assert config_path_for("mkvtoolkit.exe") == ".mkvtoolkit_config.json"
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("mkvcfg")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let bin = t.join("bin")?
+        std.sys.Fs.make_dir_all(bin)?
+        let exe = t.join("bin\\mkvtoolkit.exe")?
+        let cfg_path = config_path_for(exe)
+        assert cfg_path == t.join("bin\\.mkvtoolkit_config.json")?
+        std.sys.write_text(cfg_path, "{\"ffmpeg\":\"C:\\\\X\\\\ffmpeg.exe\",\"ffprobe\":\"C:\\\\X\\\\ffprobe.exe\"}")?
+        let cfg = load_config(cfg_path)
+        assert cfg.ffmpeg == "C:\\X\\ffmpeg.exe"
+        assert cfg.ffprobe == "C:\\X\\ffprobe.exe"
+    }
+}
+
+test "file and executable dialogs use the original titles and filters" {
+    assert files_title() == "Select one or more video files"
+    assert files_kinds() == [("MKV files", "*.mkv"), ("All video", "*.mkv;*.mp4;*.avi;*.ts")]
+    assert exe_title() == "Select executable"
+    assert exe_kinds() == [("Executable", "*.exe"), ("All files", "*.*")]
+    let sp = window_spec(false)
+    match sp.kind {
+        .Standard { initial_size, min, visible, .. } => {
+            assert initial_size.w == 820.0 && initial_size.h == 780.0
+            assert !visible
+            if min is .Some(m) {
+                assert m.w == 700.0 && m.h == 650.0
+            } else { assert false }
+        }
+        _ => assert false,
+    }
+    assert sp.capacity == 4096u64
+    assert window_spec(true).kind is .Standard { visible: true, .. }
+}
+
+test "later timers wait together and due ones go" {
+    let now = 1_000_000_000u64
+    assert later_due(now, 1500u64) == now + 1_500_000_000u64
+    assert later_due(now, 2000u64) == now + 2_000_000_000u64
+    assert later_due(now, 0u64) == now
+    assert later_due(u64.MAX, 5u64) == u64.MAX
+    assert later_due(u64.MAX - 100u64, 5u64) == u64.MAX
+    assert later_due(now, u64.MAX) == u64.MAX
+
+    let timers = Vec.new<LaterTimer>()
+    timers.push(LaterTimer { due_ns: now + 1_500_000_000u64, flash: .Copied })
+    timers.push(LaterTimer { due_ns: now + 500_000_000u64, flash: .Done })
+    timers.push(LaterTimer { due_ns: now + 2_000_000_000u64, flash: .Copied })
+    let first = due_flashes(mut timers, now + 500_000_000u64)
+    assert first.len() == 1u64 && first[0] == .Done
+    assert timers.len() == 2u64
+    let none = due_flashes(mut timers, now + 600_000_000u64)
+    assert none.len() == 0u64 && timers.len() == 2u64
+    let rest = due_flashes(mut timers, now + 2_000_000_000u64)
+    assert rest.len() == 2u64 && rest[0] == .Copied && rest[1] == .Copied
+    assert timers.len() == 0u64
+}
+
+test "wait time is 33 ms while busy, long while idle, sooner for timers and tips" {
+    let now = 1_000_000_000u64
+    let no_timers: [LaterTimer] = []
+    let no_hint = Hint {}
+    assert wait_ms(.Idle, no_timers, no_hint, now) == 60_000u64
+    assert wait_ms(.Probing, no_timers, no_hint, now) == 33u64
+    assert wait_ms(.Preparing, no_timers, no_hint, now) == 33u64
+    assert wait_ms(.Running, no_timers, no_hint, now) == 33u64
+    assert wait_ms(.Cancelling, no_timers, no_hint, now) == 33u64
+
+    let timers = Vec.new<LaterTimer>()
+    timers.push(LaterTimer { due_ns: now + 2_000_000_000u64, flash: .Copied })
+    timers.push(LaterTimer { due_ns: now + 1_500_000_000u64, flash: .Done })
+    assert wait_ms(.Idle, timers.view_of(), no_hint, now) == 1500u64
+    assert wait_ms(.Running, timers.view_of(), no_hint, now) == 33u64
+    assert wait_ms(.Idle, timers.view_of(), no_hint, now + 1_500_000_000u64) == 0u64
+    assert wait_ms(.Idle, timers.view_of(), no_hint, now + 1_499_999_001u64) == 1u64
+
+    let tip = Tip { said: "Copy the last FFmpeg command", at: [0.0, 0.0, 10.0, 10.0] }
+    let fresh = Hint { tip: .Some(tip.clone()), since_ns: now, hushed: false, shown: false }
+    assert wait_ms(.Idle, no_timers, fresh, now) == 450u64
+    let almost = Hint { tip: .Some(tip.clone()), since_ns: now, hushed: false, shown: false }
+    assert wait_ms(.Idle, no_timers, almost, now + 100_000_000u64) == 350u64
+    let due = Hint { tip: .Some(tip.clone()), since_ns: now, hushed: false, shown: false }
+    assert wait_ms(.Idle, no_timers, due, now + 500_000_000u64) == 0u64
+    let unstamped = Hint { tip: .Some(tip.clone()), since_ns: u64.MAX, hushed: false, shown: false }
+    assert wait_ms(.Idle, no_timers, unstamped, now) == 0u64
+    let hushed = Hint { tip: .Some(tip.clone()), since_ns: now, hushed: true, shown: false }
+    assert wait_ms(.Idle, no_timers, hushed, now) == 60_000u64
+    let shown = Hint { tip: .Some(tip.clone()), since_ns: now, hushed: false, shown: true }
+    assert wait_ms(.Idle, no_timers, shown, now) == 60_000u64
+    assert wait_ms(.Running, no_timers, fresh, now) == 33u64
+    let none_tip: Option<Tip> = .None
+    let empty = Hint { tip: none_tip, since_ns: u64.MAX, hushed: false, shown: false }
+    assert wait_ms(.Idle, no_timers, empty, now) == 60_000u64
+}
+
+test "every effect becomes the action main carries out" {
+    let now = 5_000_000_000u64
+    let a = action_of(.PickFiles, now)
+    assert a is .PickFiles
+    let b = action_of(.PickExe { probe: true }, now)
+    if b is .PickExe { probe } { assert probe } else { assert false }
+    let c = action_of(.PickExe { probe: false }, now)
+    if c is .PickExe { probe } { assert !probe } else { assert false }
+    let d = action_of(.Kill, now)
+    assert d is .Kill
+    let e = action_of(.Tell { ask: .Quit }, now)
+    if e is .Tell { ask } {
+        assert ask is .Quit
+    } else { assert false }
+    let f = action_of(.Copy { text: "ffmpeg -i a" }, now)
+    if f is .Copy { text } { assert text == "ffmpeg -i a" } else { assert false }
+    let g = action_of(.Later { ms: 1500u64, flash: .Copied }, now)
+    if g is .Later { due_ns, flash } {
+        assert due_ns == now + 1_500_000_000u64
+        assert flash == .Copied
+    } else { assert false }
+    let h = action_of(.Later { ms: 2000u64, flash: .Done }, now)
+    if h is .Later { due_ns, flash } {
+        assert due_ns == now + 2_000_000_000u64
+        assert flash == .Done
+    } else { assert false }
+}
+
+// ---- Real hidden window: dry run, real audio, cancel, close ---------------------------------
+
+priv fn mt_ffmpeg(args: Vec<str>) -> Outcome needs { std.sys.Process } {
+    run_command_impl(args.view_of(), Option<f64>.None, 0, { _ => () }, { _j, _p => () }, { => false }, media.ffmpeg_time)
+}
+
+priv fn mt_run_ffmpeg(parts: [str], out: str) -> bool needs { std.sys.Process } {
+    let args = Vec.new<str>()
+    args.push(DEFAULT_FFMPEG.clone())
+    for p in parts { args.push(p.clone()) }
+    args.push(out.clone())
+    mt_ffmpeg(args) is .Done
+}
+
+test "hidden window runs a dry run, a real audio job, a cancel and a close" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, win.WindowProc, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+        let t = std.r#test.TempDir.with_prefix("mkvhidden")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let short = t.join("short.mkv")?
+        let long = t.join("long.mkv")?
+        let first = mt_run_ffmpeg(
+            ["-y", "-hide_banner", "-loglevel", "error",
+             "-f", "lavfi", "-i", "color=c=black:s=320x240:r=24:d=1",
+             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "flac", "-ac", "2"], short)
+        assert first
+        let second = mt_run_ffmpeg(
+            ["-y", "-hide_banner", "-loglevel", "error",
+             "-stream_loop", "1199", "-i", short.clone(), "-c", "copy"], long)
+        assert second
+        let cfg = Config { ffmpeg: DEFAULT_FFMPEG.clone(), ffprobe: DEFAULT_FFPROBE.clone() }
+        let cfg_path = t.join(".mkvtoolkit_config.json")?
+        let d = Desk.new()
+        let code = 99u8
+        scope(max_concurrency = 4) {
+            let worker = fork { work(d) }
+            code = hidden_run(d, cfg, cfg_path, short, long)
+            d.quit()
+            worker.join_ok()
+        }
+        d.close()
+        assert code == 0u8
+        let out = media.beside(short, ".fixed.mkv")
+        assert hidden_file_exists(out)
+        assert !hidden_file_exists(media.beside(long, ".fixed.mkv"))
+        // The real audio job made a new E-AC-3 track beside the copied FLAC one.
+        let json = app.probe_file(DEFAULT_FFPROBE.clone(), out, { => false })?
+        let probe = media.parse_probe(json)?
+        let auds = media.of_kind(probe, "audio")
+        assert auds.len() == 2u64
+        let has_eac3 = for i in 0..auds.len() {
+            let c = auds[i].codec
+            if c is .Some(name) {
+                if name == "eac3" { break true }
+            }
+        } else { false }
+        assert has_eac3
+    } }
+}
