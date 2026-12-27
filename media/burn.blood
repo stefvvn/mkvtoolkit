@@ -1,6 +1,6 @@
 namespace media
 
-// M5: burning a subtitle track with NVENC. T10 replaces the filter chain in one place.
+// M5 with D1 repaired: burning a subtitle track with NVENC.
 
 pub fn cq_of(text: str) -> u32 {
     let t = text.trim()
@@ -28,75 +28,158 @@ pub fn cq_of(text: str) -> u32 {
     acc.to_u32()
 }
 
-priv fn parse_float_token(text: str) -> Option<f64> {
-    let t = text.trim()
-    if t.is_empty() { return .None }
-    let r: Result<f64, std.Malformed> = try { std.num.parse_f64(t)? }
-    match r {
-        .Ok(v) => .Some(v),
-        .Err(_) => .None,
+// ffprobe's pix_fmt string is all the probe model has; keep 4:2:2/4:4:4 and
+// 10+ bit depth visible to the chain choice, and fall back to 8-bit 4:2:0
+// when a probe has no usable pix_fmt.
+priv fn burn_depth(low: str) -> u64 {
+    if low == "nv12" || low == "nv21" { return 8 }
+    if low.contains("16") { return 16 }
+    if low.contains("14") { return 14 }
+    if low.contains("12") { return 12 }
+    if low.contains("10") { return 10 }
+    if low.contains("9") { return 9 }
+    8
+}
+
+priv fn burn_chroma(low: str) -> str {
+    if low.contains("444") { return "444" }
+    if low.contains("422") { return "422" }
+    if low.contains("411") { return "411" }
+    if low.contains("420") { return "420" }
+    if low == "nv12" || low == "nv21" || low == "p010le" || low == "p016le" { return "420" }
+    if low.contains("gray") { return "gray" }
+    if low.contains("rgb") || low.contains("bgr") || low.contains("gbrp") { return "rgb" }
+    ""
+}
+
+priv struct BurnPix {
+    target: str,
+    base: str,
+    overlay: str,
+}
+
+priv fn burn_pix(video: Stream) -> BurnPix {
+    let low = std.text.lower(video.pix_fmt)
+    let depth = burn_depth(low)
+    let chroma = burn_chroma(low)
+    // hevc_nvenc has no 4:2:2 encoder; upsampling to 4:4:4 keeps the extra
+    // chroma columns where libass and overlay can still work at 8 or 10 bit.
+    let wide = chroma == "444" || chroma == "422" || chroma == "411"
+    if wide {
+        if depth >= 10 {
+            return BurnPix { target: "yuv444p10le", base: "yuv444p10le", overlay: "yuv444p10" }
+        }
+        return BurnPix { target: "yuv444p", base: "yuv444p", overlay: "yuv444" }
     }
-}
-
-priv fn coord_of(value: str) -> Option<f64> {
-    let t = value.trim()
-    if t.is_empty() { return .None }
-    if t.contains("/") {
-        let parts = t.split("/")
-        if parts.len() != 2 { return .None }
-        let .Some(n) = parse_float_token(parts[0]) else { return .None }
-        let .Some(d) = parse_float_token(parts[1]) else { return .None }
-        if d == 0.0 { return .None }
-        return .Some(n / d)
+    // NVENC accepts p010le for 10-bit and above 4:2:0, not 12-bit or planar
+    // yuv420p10le; libass and overlay draw in the planar format and the
+    // pack to p010le is lossless in value (tested by raw frame compare).
+    if depth >= 10 {
+        return BurnPix { target: "p010le", base: "yuv420p10le", overlay: "yuv420p10" }
     }
-    parse_float_token(t)
+    BurnPix { target: "yuv420p", base: "yuv420p", overlay: "yuv420" }
 }
 
-priv fn side_field(sd: SideData, key: str) -> Option<str> {
-    sd.fields.lookup(key)
-}
-
-priv fn scaled_int(sd: SideData, key: str, scale: f64) -> Option<i64> {
-    let .Some(text) = side_field(sd, key) else { return .None }
-    let .Some(v) = coord_of(text) else { return .None }
-    let r = std.f64.round_ties_even(v * scale)
-    if !std.f64.is_finite(r) { return .None }
-    .Some(r.to_i64())
-}
-
-priv fn master_display_entry(sd: SideData) -> Option<str> {
-    let .Some(gx) = scaled_int(sd, "green_x", 50000.0) else { return .None }
-    let .Some(gy) = scaled_int(sd, "green_y", 50000.0) else { return .None }
-    let .Some(bx) = scaled_int(sd, "blue_x", 50000.0) else { return .None }
-    let .Some(by) = scaled_int(sd, "blue_y", 50000.0) else { return .None }
-    let .Some(rx) = scaled_int(sd, "red_x", 50000.0) else { return .None }
-    let .Some(ry) = scaled_int(sd, "red_y", 50000.0) else { return .None }
-    let .Some(wx) = scaled_int(sd, "white_point_x", 50000.0) else { return .None }
-    let .Some(wy) = scaled_int(sd, "white_point_y", 50000.0) else { return .None }
-    let .Some(lx) = scaled_int(sd, "max_luminance", 10000.0) else { return .None }
-    let .Some(ln) = scaled_int(sd, "min_luminance", 10000.0) else { return .None }
-    .Some("master_display='G(${gx}|${gy})B(${bx}|${by})R(${rx}|${ry})WP(${wx}|${wy})L(${lx}|${ln})'")
-}
-
-priv fn cll_entry(sd: SideData) -> Option<str> {
-    let max_cll: i64 = 0
-    let max_fall: i64 = 0
-    let mc = side_field(sd, "max_content")
-    if mc is .Some(t) {
-        let .Some(v) = parse_i64_loose(t) else { return .None }
-        max_cll = v
+// A path reaches the subtitles filter through two parses. The option parser
+// splits on ':' and treats '\' as an escape, so the path escapes ':' and '\''.
+// The filtergraph parser then treats '\', '\'', '[', ']', ',', ';' and spaces
+// as syntax, so every backslash made by the option escape is doubled and the
+// graph characters are escaped once more. Other characters (drive letter
+// slash, '%', '=', accents, Japanese) are literal at both levels.
+priv fn escape_subtitle_path(path: str) -> str {
+    let p = path.replace("\\", "/")
+    let out = std.bytes.Bytes.new()
+    for i in 0..p.len() {
+        let b = p.byte(i)
+        if b == ':' {
+            // option: \:   graph: \\:
+            out.push_byte('\\')
+            out.push_byte('\\')
+            out.push_byte(':')
+        } else if b == 39 {
+            // option: \'   graph: \\\'
+            out.push_byte('\\')
+            out.push_byte('\\')
+            out.push_byte('\\')
+            out.push_byte(39)
+        } else if b == '[' || b == ']' || b == ',' || b == ';' || b == ' ' || b == '\\' {
+            out.push_byte('\\')
+            out.push_byte(b)
+        } else {
+            out.push_byte(b)
+        }
     }
-    let ma = side_field(sd, "max_average")
-    if ma is .Some(t) {
-        let .Some(v) = parse_i64_loose(t) else { return .None }
-        max_fall = v
-    }
-    if max_cll != 0 || max_fall != 0 {
-        return .Some("max_cll='${max_cll}|${max_fall}'")
-    }
-    .None
+    std.text.from_utf8_lossy(out.view_of())
 }
 
+priv fn is_image_codec(codec: str) -> bool {
+    codec == "hdmv_pgs_subtitle" || codec == "dvb_subtitle" || codec == "dvd_subtitle"
+}
+
+priv fn burn_text_filter(path: str, track: u64, video: Stream) -> str {
+    let pix = burn_pix(video)
+    let escaped = escape_subtitle_path(path)
+    let base = pix.base
+    "format=${base},subtitles=${escaped}:si=${track}"
+}
+
+priv fn burn_image_filter(track: u64, video: Stream) -> str {
+    let pix = burn_pix(video)
+    let base = pix.base
+    let overlay = pix.overlay
+    // PGS/DVB/DVD canvases can differ from the video (1920x1080 PGS on a
+    // 3840x2160 film is common); scale the bitmap to the video frame first.
+    let scale = ""
+    if video.width is .Some(w) {
+        if video.height is .Some(h) {
+            if w > 0 && h > 0 { scale = "scale=${w}:${h}" }
+        }
+    }
+    let sub_chain = if scale.is_empty() { "format=bgra" } else { "format=bgra,${scale}" }
+    "[0:v]format=${base}[base];[0:s:${track}]${sub_chain}[sub];[base][sub]overlay=shortest=1:format=${overlay}[v]"
+}
+
+// Both builders add the same decode/filter/upload part here.
+priv fn append_burn_filter(mut cmd: Vec<str>, path: str, track: u64, sub_codec: str, video: Stream) {
+    let pix = burn_pix(video)
+    if is_image_codec(sub_codec) {
+        cmd.push("-filter_complex")
+        cmd.push(burn_image_filter(track, video))
+        cmd.push("-map")
+        cmd.push("[v]")
+    } else {
+        cmd.push("-vf")
+        cmd.push(burn_text_filter(path, track, video))
+        cmd.push("-map")
+        cmd.push("0:v")
+    }
+    cmd.push("-pix_fmt")
+    cmd.push(pix.target)
+}
+
+priv fn append_encode_flags(mut cmd: Vec<str>, cq: u32, video: Stream) {
+    cmd.push("-c:v")
+    cmd.push("hevc_nvenc")
+    cmd.push("-rc")
+    cmd.push("vbr")
+    cmd.push("-cq")
+    cmd.push("${cq}")
+    cmd.push("-preset")
+    cmd.push("p7")
+    cmd.push("-spatial_aq")
+    cmd.push("1")
+    cmd.push("-temporal_aq")
+    cmd.push("1")
+    let (nvenc_flags, color_flags) = parse_nvenc_hdr(video)
+    for i in 0..nvenc_flags.len() { cmd.push(nvenc_flags[i].clone()) }
+    for i in 0..color_flags.len() { cmd.push(color_flags[i].clone()) }
+}
+
+// hevc_nvenc cannot write mastering-display/light-level SEI itself and this
+// ffmpeg's hevc_metadata has no options for them, so the HDR bitstream filter
+// only carries the colour tags. With the simple filtergraph FFmpeg copies the
+// input stream's mastering/light side data to the output MKV; the image path
+// needs -filter_complex, which does not make that copy.
 priv fn parse_nvenc_hdr(video: Stream) -> (Vec<str>, Vec<str>) {
     let nvenc_flags = Vec.new<str>()
     let color_flags = Vec.new<str>()
@@ -126,16 +209,6 @@ priv fn parse_nvenc_hdr(video: Stream) -> (Vec<str>, Vec<str>) {
         bsf.push("transfer_characteristics=16")
         if primaries == "bt2020" { bsf.push("colour_primaries=9") }
         if colorspace == "bt2020nc" { bsf.push("matrix_coefficients=9") }
-        for sd in video.side_data {
-            let sdt = std.text.lower(sd.kind)
-            if sdt.contains("mastering display") {
-                let entry = master_display_entry(sd)
-                if entry is .Some(text) { bsf.push(text) }
-            } else if sdt.contains("content light level") {
-                let entry = cll_entry(sd)
-                if entry is .Some(text) { bsf.push(text) }
-            }
-        }
         if bsf.len() > 0 {
             let opts = std.text.join(bsf, ":")
             nvenc_flags.push("-bsf:v")
@@ -145,67 +218,13 @@ priv fn parse_nvenc_hdr(video: Stream) -> (Vec<str>, Vec<str>) {
     (nvenc_flags, color_flags)
 }
 
-priv fn escape_subtitle_path(path: str) -> str {
-    let p = path.replace("\\", "/")
-    if p.len() >= 2 && p.byte(1) == ':' {
-        let q = ""
-        q.push(p[0..1])
-        q.push("\\:")
-        q.push(p[2..])
-        p = q
-    }
-    p = p.replace("'", "\\'")
-    p = p.replace("[", "\\[")
-    p = p.replace("]", "\\]")
-    p = p.replace(",", "\\,")
-    p = p.replace(";", "\\;")
-    p
-}
-
-priv fn is_image_codec(codec: str) -> bool {
-    codec == "hdmv_pgs_subtitle" || codec == "dvb_subtitle" || codec == "dvd_subtitle"
-}
-
-// Both burn builders add the same decode/filter/upload part here; T10 reworks it once.
-priv fn append_burn_filter(mut cmd: Vec<str>, path: str, track: u64, sub_codec: str) {
-    if is_image_codec(sub_codec) {
-        cmd.push("-filter_complex")
-        cmd.push("[0:v][0:s:${track}]overlay_cuda=shortest=1[v]")
-        cmd.push("-map")
-        cmd.push("[v]")
-    } else {
-        let escaped = escape_subtitle_path(path)
-        cmd.push("-vf")
-        cmd.push("hwdownload,format=p010,scale=in_color_matrix=bt2020:out_color_matrix=bt2020:in_range=tv:out_range=tv,subtitles='${escaped}':si=${track},scale=in_color_matrix=bt2020:out_color_matrix=bt2020:in_range=tv:out_range=tv,hwupload_cuda")
-        cmd.push("-map")
-        cmd.push("0:v")
-    }
-}
-
-priv fn append_encode_flags(mut cmd: Vec<str>, cq: u32, video: Stream) {
-    cmd.push("-c:v")
-    cmd.push("hevc_nvenc")
-    cmd.push("-rc")
-    cmd.push("vbr")
-    cmd.push("-cq")
-    cmd.push("${cq}")
-    cmd.push("-preset")
-    cmd.push("p7")
-    cmd.push("-spatial_aq")
-    cmd.push("1")
-    cmd.push("-temporal_aq")
-    cmd.push("1")
-    let (nvenc_flags, color_flags) = parse_nvenc_hdr(video)
-    for i in 0..nvenc_flags.len() { cmd.push(nvenc_flags[i].clone()) }
-    for i in 0..color_flags.len() { cmd.push(color_flags[i].clone()) }
-}
-
+// -hwaccel cuda requests NVDEC where the codec is supported but leaves frames
+// in normal memory: a hardware-frame chain breaks both the CPU subtitle filters
+// and the automatic software fallback (10-bit H.264, 4:2:2/4:4:4, 12-bit).
 priv fn burn_head(ffmpeg: str, path: str) -> Vec<str> {
     let cmd = Vec.new<str>()
     cmd.push(ffmpeg.clone())
     cmd.push("-hwaccel")
-    cmd.push("cuda")
-    cmd.push("-hwaccel_output_format")
     cmd.push("cuda")
     cmd.push("-i")
     cmd.push(path.clone())
@@ -215,7 +234,7 @@ priv fn burn_head(ffmpeg: str, path: str) -> Vec<str> {
 pub fn burn_command(ffmpeg: str, path: str, out: str, track: u64, sub: Stream, video: Stream, cq: u32) -> Vec<str> {
     let sub_codec = codec_text(sub)
     let cmd = burn_head(ffmpeg, path)
-    append_burn_filter(mut cmd, path, track, sub_codec)
+    append_burn_filter(mut cmd, path, track, sub_codec, video)
     append_encode_flags(mut cmd, cq, video)
     cmd.push("-map")
     cmd.push("0:a")
@@ -233,7 +252,7 @@ pub fn burn_command(ffmpeg: str, path: str, out: str, track: u64, sub: Stream, v
 pub fn both_burn_command(ffmpeg: str, path: str, out: str, plan: [AudioPlan], track: u64, sub: Stream, video: Stream, cq: u32) -> Vec<str> {
     let sub_codec = codec_text(sub)
     let cmd = burn_head(ffmpeg, path)
-    append_burn_filter(mut cmd, path, track, sub_codec)
+    append_burn_filter(mut cmd, path, track, sub_codec, video)
     append_encode_flags(mut cmd, cq, video)
     push_audio_args(mut cmd, plan)
     cmd.push("-sn")
