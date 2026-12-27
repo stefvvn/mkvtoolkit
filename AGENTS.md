@@ -125,7 +125,8 @@ large for the compiler; `blood check` and `blood test` compile them in seconds.
 - **D cases**: a case touched by a departure has `"d"` set to a string such as
   `"D3"`, or an array `["D1","D5"]` when two departures touch it, plus a
   `"wanted"` field holding the port's expected result. Cases without `d` have no
-  `wanted` field. The D ids used in golden data are D1, D3, D5, D11, D13:
+  `wanted` field. The D ids used in golden data are D1, D3, D5, D11, D13, D19,
+  D20:
   - `D3` (only in `transcript`): `result` is the original event list (no size
     line, because the original passes paths to `size_diff_str`); `wanted` is the
     original `_run_*` run with `size_diff_str` given the integers from the
@@ -165,6 +166,23 @@ large for the compiler; `blood check` and `blood test` compile them in seconds.
     `wanted` is the original run with `parse_time_to_seconds` wrapped to reject
     non-finite values and `_`; the output path keeps the field text (for example
     `Plain.crop_1_0_00-00-20.mkv`).
+  - `D19` (subtitle extraction): DVD and DVB subtitles are extracted as `.mks`
+    with `-f matroska` (argument order `... -c:s copy -f matroska <out>`); PGS
+    stays `.sup` and other codecs keep the original `.<codec>` name. `wanted` is
+    the original `build_subtitle_extract_commands` with only that change. It
+    can touch `command` (extract), `outputs`, `jobs` and `summary` (the current
+    cases change in all but `jobs`); where a case already had `d`/`wanted` (D5,
+    D11) the wanted value holds both departures.
+  - `D20` (E-AC3 title): a converted track whose source has more than 6 channels
+    is named `EAC3 5.1` (from `smart_title`), not `EAC3 7.1`; copied tracks and
+    sources with 6 channels or fewer keep the original title. `wanted` is the
+    original run with `smart_title` given the source channel count 6. It touches
+    `text` (`smart_title`), `plan` (audio), `command` (audio/combined),
+    `burn` (combined) and `transcript` (audio/combined); in the command/burn
+    cases the stored `plan`/`audio_plan` input is the D20 plan and `wanted` is
+    the original builder run on it, while `result` stays the old builder output.
+    Where a case already had `d`/`wanted` (D1, D3, D5) the wanted value holds
+    both departures.
 
 ### Probe fixtures (`GOLDEN_PROBES`)
 
@@ -270,6 +288,11 @@ or for extract an array of strings aligned with `result`. For D11 extract,
 `[]`); kept commands still use their original `0:s:i` and `.i.` name.
 `has_subs` replaces the truthiness of the original subtitle-stream list;
 combined `subtitle_plan=null` replaces `None`, `[]` replaces `[]`.
+For D20 non-extract cases `wanted` has `args`, `logged` and `copied` of the
+new command, and the stored `plan`/`audio_plan` is the D20 plan. For D19
+extract cases `wanted` has `{"extract":[new entries],"copied":[new quoted
+commands]}` (D5+D19) or is the D11 entry list with `.mks` names and `-f matroska`
+(D11+D19).
 
 **`burn` (M5).**
 - `kind:"cq"`: `text` str -> `result` int (original `_run_subtitle` burn CQ
@@ -281,7 +304,11 @@ combined `subtitle_plan=null` replaces `None`, `[]` replaces `[]`.
 - `kind:"combined"`: same plus `audio_plan` (array of audio plan entries).
 
 Result is `{args,logged,copied}` as in `command`; `d` is `"D5"` or
-`["D1","D5"]` with `wanted.copied` as above (see D notes).
+`["D1","D5"]` (plus `"D20"` for a combined case whose audio plan changes) with
+`wanted.copied` as above (see D notes). For a D20 combined case the stored
+`audio_plan` is the D20 plan and `wanted` also has the original's `args` and
+`logged` for that plan; the burn test masks D1's chain changes before comparing
+`args`.
 
 **`outputs` (M6).** `path` str, `probe` fixture name, `options` flat object.
 `result`: array of full output path strings (original `_result_outputs`), or an
@@ -369,7 +396,9 @@ mixed probe the kept stream's extraction line and output appear.
   `i`). When the D11 wanted prepared jobs differ from the original `jobs`
   (`ts_subtitle_d11_extract_mixed_dry`, `ts_subtitle_d11_extract_none_dry`), the
   case also has `wanted_jobs` holding the port's prepared jobs (old result/jobs
-  versus wanted events/jobs).
+  versus wanted events/jobs). D20 adds command logs with `EAC3 5.1` (dry and
+  not, audio/combined; combined with D3 has `["D3","D20"]`); D19 adds `.mks`
+  extract commands and names in subtitle extract traces.
 
 **`argv` (L3).** `args`: array of strings *without* the program name.
 `result`:

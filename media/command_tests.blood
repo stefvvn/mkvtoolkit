@@ -112,8 +112,12 @@ test "golden command cases all match" {
                     t2_cmd_check_extract("command $name extract", got, want)
                 } else {
                     let res = elem.field("result")?
-                    let want = t2_cmd_parse_extract(res)?
-                    t2_cmd_check_extract("command $name extract", got, want)
+                    let want_entries = if w.opt_field("extract")? is .Some(we) {
+                        t2_cmd_parse_extract(we)?
+                    } else {
+                        t2_cmd_parse_extract(res)?
+                    }
+                    t2_cmd_check_extract("command $name extract", got, want_entries)
                     let copied = t2_cmd_args(w.field("copied")?)?
                     std.test.assert_eq_str("command $name copied len got=${got.len()} want=${copied.len()}", "${got.len()}", "${copied.len()}")
                     if got.len() == copied.len() {
@@ -167,12 +171,29 @@ test "golden command cases all match" {
                 empty
             }
             let res = elem.field("result")?
-            let want_args = t2_cmd_args(res.field("args")?)?
+            let wanted_opt = elem.opt_field("wanted")?
+            let want_args = if wanted_opt is .Some(w) {
+                if w.opt_field("args")? is .Some(wa) {
+                    t2_cmd_args(wa)?
+                } else {
+                    t2_cmd_args(res.field("args")?)?
+                }
+            } else {
+                t2_cmd_args(res.field("args")?)?
+            }
             t2_cmd_check_args("command $name args", got, want_args)
             let got_logged = as_logged(got)
-            let want_logged = res.field("logged")?.as_str()?
+            let want_logged = if wanted_opt is .Some(w) {
+                if w.opt_field("logged")? is .Some(wl) {
+                    wl.as_str()?
+                } else {
+                    res.field("logged")?.as_str()?
+                }
+            } else {
+                res.field("logged")?.as_str()?
+            }
             std.test.assert_eq_str("command $name logged got=$got_logged want=$want_logged", got_logged, want_logged)
-            let want_copied = if elem.opt_field("wanted")? is .Some(w) {
+            let want_copied = if wanted_opt is .Some(w) {
                 w.field("copied")?.as_str()?
             } else {
                 res.field("copied")?.as_str()?

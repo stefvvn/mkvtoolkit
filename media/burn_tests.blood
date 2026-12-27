@@ -144,7 +144,16 @@ test "golden burn cases all match after D1 repairs" {
                 burn_command(ffmpeg, path, out, track, sub, video, cq_u64.to_u32())
             }
             let res = elem.field("result")?
-            let want_args = t2_burn_args(res.field("args")?)?
+            let wanted_opt = elem.opt_field("wanted")?
+            let want_args = if wanted_opt is .Some(w) {
+                if w.opt_field("args")? is .Some(wa) {
+                    t2_burn_args(wa)?
+                } else {
+                    t2_burn_args(res.field("args")?)?
+                }
+            } else {
+                t2_burn_args(res.field("args")?)?
+            }
             let got_masked = t10_mask_args(got)
             let want_masked = t10_mask_args(want_args)
             t2_burn_check_args("burn $name D1 args", got_masked, want_masked)

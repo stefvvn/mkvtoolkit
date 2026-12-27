@@ -147,21 +147,20 @@ pub fn extract_commands(ffmpeg: str, path: str, subs: [Stream]) -> Vec<Extract> 
         let codec_opt = s.codec
         if codec_opt is .None { continue }
         let .Some(codec) = codec_opt else { continue }
-        let ext = if codec == "hdmv_pgs_subtitle" || codec == "dvb_subtitle" || codec == "dvd_subtitle" {
+        // ffmpeg cannot write a raw DVD/DVB subtitle stream on its own; wrap it in Matroska.
+        let is_pgs = codec == "hdmv_pgs_subtitle"
+        let is_matroska = codec == "dvb_subtitle" || codec == "dvd_subtitle"
+        let ext = if is_pgs {
             ".sup"
+        } else if is_matroska {
+            ".mks"
         } else if codec == "ass" || codec == "ssa" || codec == "subrip" || codec == "srt" ||
                   codec == "webvtt" || codec == "mov_text" || codec == "text" {
             ".srt"
         } else {
             ".$codec"
         }
-        let out_codec = if ext == ".sup" {
-            "copy"
-        } else if ext == ".srt" {
-            "subrip"
-        } else {
-            "copy"
-        }
+        let out_codec = if ext == ".srt" { "subrip" } else { "copy" }
         let lang_part = if s.language == "und" { "track$i" } else { s.language.clone() }
         let out_file = beside(path, ".${lang_part}.${i}${ext}")
         let args = Vec.new<str>()
@@ -171,7 +170,11 @@ pub fn extract_commands(ffmpeg: str, path: str, subs: [Stream]) -> Vec<Extract> 
         args.push("-map")
         args.push("0:s:$i")
         args.push("-c:s")
-        args.push(out_codec.clone())
+        args.push(out_codec)
+        if is_matroska {
+            args.push("-f")
+            args.push("matroska")
+        }
         args.push(out_file.clone())
         commands.push(Extract { args, out: out_file })
     }

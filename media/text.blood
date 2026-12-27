@@ -286,7 +286,9 @@ pub fn smart_title(stream: Stream, target_codec: str) -> str {
     let ch = layout_of(stream)
     if !orig.is_empty() && is_commentary(orig) { return orig }
     if target_codec != "eac3" { return orig }
-    let new_codec = if ch.is_empty() { "EAC3" } else { "EAC3 $ch" }
+    // -ac 6 makes every converted track 5.1, so a wider source is not named after its old layout.
+    let label = if stream.channels is .Some(n) && n > 6 { "5.1" } else { ch }
+    let new_codec = if label.is_empty() { "EAC3" } else { "EAC3 $label" }
     let cleaned = raw_smart_clean(orig)
     if cleaned.is_empty() { new_codec } else { "$cleaned $new_codec" }
 }

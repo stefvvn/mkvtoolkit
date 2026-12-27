@@ -575,12 +575,16 @@ def _has_no_codec(s):
     return "codec_name" not in s or s.get("codec_name") is None
 
 
-def _d11_extract_builder(mkv, subtitle_streams):
-    """D11 Extract wanted: replace a missing codec with '?' for the original,
-    then drop the entries belonging to those streams.  Kept streams keep their
-    original enumerate index i (0:s:i and file name)."""
+def _d19_codec(codec):
+    return codec in ("dvd_subtitle", "dvb_subtitle")
+
+
+def _dep_extract_entries(mkv, subtitle_streams, drop_missing=False, d19=False):
+    """Extract commands with departures applied on top of the original:
+    D11 drops streams without a codec (after filling '?' so the original runs);
+    D19 writes DVD/DVB subtitles as .mks with `-f matroska` (PGS stays .sup)."""
     missing = [i for i, s in enumerate(subtitle_streams) if _has_no_codec(s)]
-    if not missing:
+    if not missing and not d19:
         return _ORIG_BUILD_EXTRACT(mkv, subtitle_streams)
     norm = []
     for s in subtitle_streams:
@@ -589,17 +593,88 @@ def _d11_extract_builder(mkv, subtitle_streams):
             t["codec_name"] = "?"
         norm.append(t)
     full = _ORIG_BUILD_EXTRACT(mkv, norm)
-    return [entry for i, entry in enumerate(full) if i not in missing]
+    out = []
+    for i, (cmd, out_file) in enumerate(full):
+        if drop_missing and i in missing:
+            continue
+        codec = norm[i].get("codec_name")
+        if d19 and _d19_codec(codec):
+            new_out = out_file.with_suffix(".mks")
+            args = [str(x) for x in cmd]
+            assert args[-1] == str(out_file)
+            args = args[:-1] + ["-f", "matroska", str(new_out)]
+            out.append((args, new_out))
+        else:
+            out.append((cmd, out_file))
+    return out
+
+
+def _d11_extract_builder(mkv, subtitle_streams):
+    return [entry for entry in _dep_extract_entries(mkv, subtitle_streams, True, False)]
 
 
 @contextmanager
-def d11_extract_patch():
+def extract_dep_patch(drop_missing=False, d19=False):
     saved = o.build_subtitle_extract_commands
-    o.build_subtitle_extract_commands = _d11_extract_builder
+    if drop_missing or d19:
+        o.build_subtitle_extract_commands = (
+            lambda mkv, subs: _dep_extract_entries(mkv, subs, drop_missing, d19))
     try:
         yield
     finally:
         o.build_subtitle_extract_commands = saved
+
+
+@contextmanager
+def d11_extract_patch():
+    with extract_dep_patch(True, False):
+        yield
+
+
+_ORIG_SMART_TITLE = o.smart_title
+
+
+def _d20_smart_title(stream, target_codec):
+    """D20 wanted: a converted source with more than 6 channels gets the
+    '5.1' label, since `-ac 6` makes the new track 5.1.  Run the original with
+    the channel count temporarily 6; commentary titles and other codecs are
+    unchanged by that and stay exactly as the original makes them."""
+    ch = stream.get("channels")
+    if target_codec == "eac3" and isinstance(ch, int) and not isinstance(ch, bool) and ch > 6:
+        q = copy.deepcopy(stream)
+        q["channels"] = 6
+        return _ORIG_SMART_TITLE(q, target_codec)
+    return _ORIG_SMART_TITLE(stream, target_codec)
+
+
+@contextmanager
+def d20_patch():
+    saved = o.smart_title
+    o.smart_title = _d20_smart_title
+    try:
+        yield
+    finally:
+        o.smart_title = saved
+
+
+def add_d(existing, new):
+    if existing is None:
+        return new
+    if isinstance(existing, list):
+        if new in existing:
+            return existing
+        return existing + [new]
+    if existing == new:
+        return existing
+    return [existing, new]
+
+
+def plan_audio_with(p, action, track, d11=False, d20=False):
+    p2 = d11_normalize(p) if d11 else p
+    if d20:
+        with d20_patch():
+            return plan_audio_for(p2, action, track)
+    return plan_audio_for(p2, action, track)
 
 
 # ---- Stand-ins for the original's widgets ----
@@ -986,8 +1061,10 @@ def build_text():
         ("smart_quotes", {"tags": {"title": "«Sound» $x DTS"}, "channels": 2}, "eac3"),
     ]
     for name, stream, target in smart_cases:
-        add(name, "smart_title", {"stream": stream, "target_codec": target},
-            o.smart_title(stream, target))
+        old = o.smart_title(stream, target)
+        new = _d20_smart_title(stream, target)
+        add(name, "smart_title", {"stream": stream, "target_codec": target}, old,
+            d=("D20" if new != old else None), wanted=(new if new != old else None))
 
     # _seconds_to_hms -- port hms(f64)
     for name, sec in [
@@ -1043,8 +1120,17 @@ def build_plan():
         c = {"name": name, "kind": "audio", "probe": probe_name,
              "choice": {"action": action, "track": track}, "result": res}
         if d is not None:
+            base = wanted if wanted is not None else attempt(lambda: plan_audio_for(d11_normalize(p) if d == "D11" else p, action, track))
+        else:
+            base = res
+        # D20 recomputes the converted title when the source has more than 6 channels.
+        all_wanted = attempt(lambda: plan_audio_with(p, action, track, d11=(d == "D11"), d20=True))
+        if all_wanted != base:
+            c["d"] = add_d(d, "D20")
+            c["wanted"] = all_wanted
+        elif d is not None:
             c["d"] = d
-            c["wanted"] = wanted if wanted is not None else attempt(lambda: plan_audio_for(d11_normalize(p) if d == "D11" else p, action, track))
+            c["wanted"] = base
         C.append(c)
 
     # All seven actions on rich probes.
@@ -1123,14 +1209,24 @@ def build_plan():
 def build_outputs():
     C = []
 
+    def outputs_with(path, opts, p, subs, drop_missing=False, d19=False):
+        with_existing([])
+        a, _, _ = make_app(p, opts["tab"], [path], opts, events=[])
+        with extract_dep_patch(drop_missing, d19):
+            return attempt(lambda: [str(x) for x in a._result_outputs(pathlib.Path(path), opts["tab"], subs)])
+
     def add(name, path, opts, probe_name):
         p = probe_copy(probe_name)
         opts = norm_options(opts, p)
-        files = [path]
-        with_existing([])
-        a, _, _ = make_app(p, opts["tab"], files, opts, events=[])
-        res = attempt(lambda: [str(x) for x in a._result_outputs(pathlib.Path(path), opts["tab"], o._as_subs(p))])
-        C.append({"name": name, "path": path, "options": opts, "probe": probe_name, "result": res})
+        subs = [s for s in p["streams"] if s["codec_type"] == "subtitle"]
+        res = outputs_with(path, opts, p, subs)
+        c = {"name": name, "path": path, "options": opts, "probe": probe_name, "result": res}
+        if opts["tab"] == 2 and opts["subtitle_action"] == "extract":
+            new = outputs_with(path, opts, p, subs, d19=True)
+            if new != res:
+                c["d"] = "D19"
+                c["wanted"] = new
+        C.append(c)
 
     # _result_outputs helper used by original: subtitle streams list
     o._as_subs = lambda p: [s for s in p["streams"] if s["codec_type"] == "subtitle"]
@@ -1173,10 +1269,14 @@ def build_outputs():
         subs = [s for s in p2["streams"] if s["codec_type"] == "subtitle"]
         a, _, _ = make_app(p2, 2, [paths[0]], c["options"], events=[])
         c["result"] = attempt(lambda: [str(x) for x in a._result_outputs(pathlib.Path(paths[0]), 2, subs)])
-        c["d"] = "D11"
-        with d11_extract_patch():
-            a2, _, _ = make_app(p2, 2, [paths[0]], c["options"], events=[])
-            c["wanted"] = attempt(lambda: [str(x) for x in a2._result_outputs(pathlib.Path(paths[0]), 2, subs)])
+        base = outputs_with(paths[0], c["options"], p2, subs, drop_missing=True)
+        all_w = outputs_with(paths[0], c["options"], p2, subs, drop_missing=True, d19=True)
+        if all_w != base:
+            c["d"] = ["D11", "D19"]
+            c["wanted"] = all_w
+        else:
+            c["d"] = "D11"
+            c["wanted"] = base
         C.append(c)
     return C
 
@@ -1208,16 +1308,30 @@ def contains_space_quote_ish(args):
     return subprocess.list2cmdline(args) != " ".join(args)
 
 
+def full_wanted(args):
+    args = [str(x) for x in args]
+    return {"args": args, "logged": " ".join(args), "copied": subprocess.list2cmdline(args)}
+
+
+def extract_entries_json(entries):
+    return [{"args": [str(x) for x in cmd], "out": str(out)} for cmd, out in entries]
+
+
 def build_command():
     C = []
-    def add(name, fields, res_args):
+    def add(name, fields, res_args, d=None, wanted=None, wanted_args=None):
         res = command_result(res_args)
         c = {"name": name, "ffmpeg": FFMPEG}
         c.update(fields)
         c["result"] = res
         # Every command includes the default ffmpeg path with a space, so D5 always changes copied.
-        c["d"] = "D5"
-        c["wanted"] = d5_wanted(res)
+        c["d"] = d if d is not None else "D5"
+        if wanted_args is not None:
+            c["wanted"] = full_wanted(wanted_args)
+        elif wanted is not None:
+            c["wanted"] = wanted
+        else:
+            c["wanted"] = d5_wanted(res)
         C.append(c)
 
     PO = r"C:\Videos\Plain.mkv"
@@ -1246,8 +1360,14 @@ def build_command():
         # What the original goes by is whether the list is empty, so that is what the case says.
         has_subs = has_subs and bool(subs)
         res = o.build_audio_command(path, out, plan, subs if has_subs else [])
-        add(name, {"kind": "audio", "path": path, "out": out, "plan": plan,
-                   "has_subs": has_subs}, res)
+        plan_new = plan_audio_with(p, action, track, d20=True)
+        new_args = o.build_audio_command(path, out, plan_new, subs if has_subs else [])
+        if [str(x) for x in new_args] != [str(x) for x in res]:
+            add(name, {"kind": "audio", "path": path, "out": out, "plan": plan_new,
+                       "has_subs": has_subs}, res, d=["D5", "D20"], wanted_args=new_args)
+        else:
+            add(name, {"kind": "audio", "path": path, "out": out, "plan": plan,
+                       "has_subs": has_subs}, res)
 
     # combined_command: subtitle_plan None / [] / list
     comb_cases = [
@@ -1269,8 +1389,15 @@ def build_command():
         else:
             sp = plan_subs_for(p, sact, strack)
         res = o.build_combined_command(path, out, ap, sp)
-        add(name, {"kind": "combined", "path": path, "out": out,
-                   "audio_plan": ap, "subtitle_plan": sp}, res)
+        ap_new = plan_audio_with(p, aact, atrack, d20=True)
+        new_args = o.build_combined_command(path, out, ap_new, sp)
+        if [str(x) for x in new_args] != [str(x) for x in res]:
+            add(name, {"kind": "combined", "path": path, "out": out,
+                       "audio_plan": ap_new, "subtitle_plan": sp}, res,
+                d=["D5", "D20"], wanted_args=new_args)
+        else:
+            add(name, {"kind": "combined", "path": path, "out": out,
+                       "audio_plan": ap, "subtitle_plan": sp}, res)
 
     # subtitle_command / remove_command
     sub_cases = [
@@ -1301,14 +1428,19 @@ def build_command():
     ]:
         p = probe_copy(pn)
         subs = [s for s in p["streams"] if s["codec_type"] == "subtitle"]
-        res = attempt(lambda: [{"args": [str(x) for x in cmd], "out": str(out)}
-                               for cmd, out in o.build_subtitle_extract_commands(path, subs)])
+        res = attempt(lambda: extract_entries_json(o.build_subtitle_extract_commands(path, subs)))
         c = {"name": name, "ffmpeg": FFMPEG, "kind": "extract", "path": path,
              "probe": pn, "result": res}
         # extract result has pairs; D5 applies to each args
         if "error" not in res:
-            c["d"] = "D5"
-            c["wanted"] = {"copied": [subprocess.list2cmdline(x["args"]) for x in res]}
+            new = extract_entries_json(_dep_extract_entries(path, subs, False, True))
+            if new != res:
+                c["d"] = ["D5", "D19"]
+                c["wanted"] = {"extract": new,
+                               "copied": [subprocess.list2cmdline(x["args"]) for x in new]}
+            else:
+                c["d"] = "D5"
+                c["wanted"] = {"copied": [subprocess.list2cmdline(x["args"]) for x in res]}
         C.append(c)
     # D11 extract: streams without codec_name are dropped; kept streams keep i.
     for name, pn, path in [
@@ -1319,12 +1451,16 @@ def build_command():
     ]:
         p = probe_copy(pn)
         subs = [s for s in p["streams"] if s["codec_type"] == "subtitle"]
-        res = attempt(lambda: [{"args": [str(x) for x in cmd], "out": str(out)}
-                               for cmd, out in o.build_subtitle_extract_commands(path, subs)])
-        wanted = attempt(lambda: [{"args": [str(x) for x in cmd], "out": str(out)}
-                                  for cmd, out in _d11_extract_builder(path, subs)])
+        res = attempt(lambda: extract_entries_json(o.build_subtitle_extract_commands(path, subs)))
+        base = attempt(lambda: extract_entries_json(_dep_extract_entries(path, subs, True, False)))
+        wanted = attempt(lambda: extract_entries_json(_dep_extract_entries(path, subs, True, True)))
+        d = "D11"
+        if wanted != base:
+            d = ["D11", "D19"]
+        else:
+            wanted = base
         c = {"name": name, "ffmpeg": FFMPEG, "kind": "extract", "path": path,
-             "probe": pn, "result": res, "d": "D11", "wanted": wanted}
+             "probe": pn, "result": res, "d": d, "wanted": wanted}
         C.append(c)
 
     # crop_command: selected streams empty vs non-empty
@@ -1346,7 +1482,7 @@ def build_command():
 def build_burn():
     C = []
 
-    def add(name, fields, res_args):
+    def add(name, fields, res_args, d_extra=None, wanted_args=None):
         res = command_result(res_args)
         c = {"name": name, "ffmpeg": FFMPEG}
         c.update(fields)
@@ -1361,10 +1497,17 @@ def build_burn():
             or fields["sub_codec"] in ("hdmv_pgs_subtitle", "dvb_subtitle", "dvd_subtitle")
             or "'" in fields["path"]
         )
-        c["d"] = ["D1", "D5"] if d1 else "D5"
+        d = ["D1", "D5"] if d1 else "D5"
+        if d_extra is not None:
+            d = add_d(d, d_extra)
+        c["d"] = d
         # The D5 quoting is known for every command; D1's repaired filter chain
-        # is chosen by T10, so this wanted holds only the D5 copied value.
-        c["wanted"] = {"copied": subprocess.list2cmdline(args)}
+        # is chosen by T10, so this wanted holds only the D5 copied value unless
+        # D20 changes the audio plan, then it carries the original's new args.
+        if wanted_args is not None:
+            c["wanted"] = full_wanted(wanted_args)
+        else:
+            c["wanted"] = {"copied": subprocess.list2cmdline(args)}
         C.append(c)
 
     PO = r"C:\Videos\Plain.mkv"
@@ -1418,8 +1561,16 @@ def build_burn():
                       "sub_codec": codec, "video": vpn, "cq": cq}
         else:
             apn, aact = ainfo
-            ap = plan_audio_for(probe_copy(apn), aact, None)
+            ap_probe = probe_copy(apn)
+            ap = plan_audio_for(ap_probe, aact, None)
             res = o.build_combined_burn_command(path, out, ap, track, codec, vs, cq)
+            ap_new = plan_audio_with(ap_probe, aact, None, d20=True)
+            new_res = o.build_combined_burn_command(path, out, ap_new, track, codec, vs, cq)
+            if [str(x) for x in new_res] != [str(x) for x in res]:
+                fields = {"kind": "combined", "path": path, "out": out, "track": track,
+                          "sub_codec": codec, "video": vpn, "audio_plan": ap_new, "cq": cq}
+                add(name, fields, res, d_extra="D20", wanted_args=new_res)
+                continue
             fields = {"kind": "combined", "path": path, "out": out, "track": track,
                       "sub_codec": codec, "video": vpn, "audio_plan": ap, "cq": cq}
         add(name, fields, res)
@@ -1603,7 +1754,7 @@ def build_jobs():
     FIRST = r"C:\Videos\First.mkv"
 
     def run_prepare_once(path, probe_name, first_name, opts_n, existing,
-                         probe_error=None, transform=None, extract_patch=False):
+                         probe_error=None, transform=None, extract_flags=None):
         p = probe_copy(probe_name) if probe_name else None
         f = probe_copy(first_name)
         if transform:
@@ -1631,7 +1782,7 @@ def build_jobs():
                 return probe_copy(probe_name) if not transform else transform(probe_copy(probe_name))
             raise RuntimeError("unexpected probe " + str(pth))
         o.probe_mkv = probe_fn
-        ctx = d11_extract_patch() if extract_patch else nullcontext()
+        ctx = extract_dep_patch(*extract_flags) if extract_flags else nullcontext()
         with ctx:
             res = attempt(lambda: a._prepare_jobs(opts_n["tab"]))
         if isinstance(res, dict) and "error" in res:
@@ -1651,18 +1802,34 @@ def build_jobs():
              "options": opts_n, "existing": list(existing), "result": jobres}
         if probe_error is not None:
             c["probe_error"] = probe_error
+        extract_case = opts_n["tab"] == 2 and opts_n["subtitle_action"] == "extract"
         if d is not None:
             c["d"] = d
             if d == "D11" and wanted_override is None:
-                if opts_n["tab"] == 2 and opts_n["subtitle_action"] == "extract":
-                    wanted_override = run_prepare_once(
+                if extract_case:
+                    base = run_prepare_once(
                         path, probe_name, first_name, opts_n, existing,
-                        probe_error=probe_error, extract_patch=True)
+                        probe_error=probe_error, extract_flags=(True, False))
+                    all_w = run_prepare_once(
+                        path, probe_name, first_name, opts_n, existing,
+                        probe_error=probe_error, extract_flags=(True, True))
+                    if all_w != base:
+                        c["d"] = add_d("D11", "D19")
+                        wanted_override = all_w
+                    else:
+                        wanted_override = base
                 else:
                     wanted_override = run_prepare_once(
                         path, probe_name, first_name, opts_n, existing,
                         probe_error=probe_error, transform=d11_normalize)
             c["wanted"] = wanted_override
+        elif extract_case and probe_error is None:
+            new = run_prepare_once(
+                path, probe_name, first_name, opts_n, existing,
+                probe_error=probe_error, extract_flags=(False, True))
+            if new != jobres:
+                c["d"] = "D19"
+                c["wanted"] = new
         C.append(c)
 
     # helper to get outputs for existing
@@ -1886,7 +2053,7 @@ def build_summary():
     SP = r"C:\Videos\My Movie's [Test], Part; 1.mkv"
     JP = r"D:\日本語 folder\Épisode 2.mkv"
 
-    def summary_of(path, probe_name, opts, existing):
+    def summary_of(path, probe_name, opts, existing, extract_flags=None):
         if probe_name is None:
             info = None
         else:
@@ -1898,7 +2065,9 @@ def build_summary():
         a.current_info = info
         a.current_file = pathlib.Path(path) if path else None
         with_existing(existing)
-        res = attempt(lambda: a._result_summary())
+        ctx = extract_dep_patch(*extract_flags) if extract_flags else nullcontext()
+        with ctx:
+            res = attempt(lambda: a._result_summary())
         if isinstance(res, dict) and "error" in res:
             return opts_n, res
         return opts_n, {"text": res, "lines": res.split("\n")}
@@ -1911,6 +2080,11 @@ def build_summary():
              "existing": list(existing), "result": res}
         if d is not None:
             c["d"] = d
+        elif opts_n["tab"] == 2 and opts_n["subtitle_action"] == "extract":
+            _, new = summary_of(path, probe_name, opts, existing, extract_flags=(False, True))
+            if new != res:
+                c["d"] = "D19"
+                c["wanted"] = new
         C.append(c)
         return c
 
@@ -2049,11 +2223,19 @@ def build_summary():
         c = [x for x in C if x["name"] == cname][0]
         p2 = probe_copy(cpn)
         opts_n = norm_options({"tab": 2, "subtitle_action": "extract"}, p2)
-        with d11_extract_patch():
-            a, _, _ = make_app(p2, 2, [PO], opts_n, events=[])
-            with_existing([])
-            res = attempt(lambda: a._result_summary())
-        c["wanted"] = res if isinstance(res, dict) and "error" in res else {"text": res, "lines": res.split("\n")}
+        def d11_summary(d19):
+            with extract_dep_patch(True, d19):
+                a, _, _ = make_app(p2, 2, [PO], opts_n, events=[])
+                with_existing([])
+                res = attempt(lambda: a._result_summary())
+            return res if isinstance(res, dict) and "error" in res else {"text": res, "lines": res.split("\n")}
+        base = d11_summary(False)
+        all_w = d11_summary(True)
+        if all_w != base:
+            c["d"] = add_d("D11", "D19")
+            c["wanted"] = all_w
+        else:
+            c["wanted"] = base
 
     # Combined tab: six subtitle actions + seven audio actions
     for action in ["copy", "ass_to_srt", "text_to_srt", "keep_one", "burn", "remove_all"]:
@@ -2114,7 +2296,7 @@ def build_summary():
 # =====================================================================
 def execute_transcript(run, files, first_probe, probes, opts, outcomes, existing, sizes,
                        prepare_probes=None, transform=None, size_fix=False,
-                       extract_patch=False):
+                       extract_flags=None, d20=False):
     opts_n = norm_options(opts, resolve_probe_entry(first_probe, transform))
     events = []
     info = resolve_probe_entry(first_probe, transform)
@@ -2164,9 +2346,11 @@ def execute_transcript(run, files, first_probe, probes, opts, outcomes, existing
             raise RuntimeError("dry run started a program")
         return prepared
 
-    ctx = d11_extract_patch() if extract_patch else nullcontext()
-    with ctx:
-        prepared = body()
+    ctx_extract = extract_dep_patch(*extract_flags) if extract_flags else nullcontext()
+    ctx_d20 = d20_patch() if d20 else nullcontext()
+    with ctx_d20:
+        with ctx_extract:
+            prepared = body()
     return prepared, events
 
 
@@ -2210,13 +2394,46 @@ def build_transcript():
         if d is not None:
             c["d"] = d
             c["wanted"] = wanted_events
-        elif not opts_n["dry"]:
-            # See whether D3 (real sizes at the four py:3131/3205/3224/3268 places) changes the trace.
-            _, wanted = execute_transcript(
+        else:
+            # D3 is the original run with real sizes at the four size places.
+            _, base = execute_transcript(
                 run, files, first_probe, probes, opts_n, outcomes, existing, sizes,
                 prepare_probes=prepare_probes, transform=transform, size_fix=True)
-            if wanted != events:
-                c["d"] = "D3"
+            ids = [] if base == events else ["D3"]
+            has20 = False
+            has19 = False
+            w20 = base
+            w19 = base
+            if run in ("audio", "combined"):
+                _, w20 = execute_transcript(
+                    run, files, first_probe, probes, opts_n, outcomes, existing, sizes,
+                    prepare_probes=prepare_probes, transform=transform, size_fix=True, d20=True)
+                if w20 != base:
+                    has20 = True
+            if run == "subtitle" and opts_n["tab"] == 2 and opts_n["subtitle_action"] == "extract":
+                _, w19 = execute_transcript(
+                    run, files, first_probe, probes, opts_n, outcomes, existing, sizes,
+                    prepare_probes=prepare_probes, transform=transform, size_fix=True,
+                    extract_flags=(False, True))
+                if w19 != base:
+                    has19 = True
+            if has20:
+                ids = add_d(ids if ids else None, "D20")
+                if isinstance(ids, str): ids = [ids]
+            if has19:
+                ids = add_d(ids if ids else None, "D19")
+                if isinstance(ids, str): ids = [ids]
+            if ids:
+                if has20 and not has19:
+                    wanted = w20
+                elif has19 and not has20:
+                    wanted = w19
+                else:
+                    _, wanted = execute_transcript(
+                        run, files, first_probe, probes, opts_n, outcomes, existing, sizes,
+                        prepare_probes=prepare_probes, transform=transform, size_fix=True,
+                        extract_flags=(False, True) if has19 else None, d20=has20)
+                c["d"] = ids[0] if len(ids) == 1 else ids
                 c["wanted"] = wanted
         C.append(c)
         return c
@@ -2317,7 +2534,7 @@ def build_transcript():
                 d="D11", wanted_events=None)
         wp, w = execute_transcript(
             "subtitle", [PO], pn, [pn], opts, [], [], {},
-            extract_patch=True)
+            extract_flags=(True, False))
         c["wanted"] = w
         if wp != c["jobs"]:
             c["wanted_jobs"] = wp
