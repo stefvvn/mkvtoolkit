@@ -152,7 +152,7 @@ The owner confirmed **D1** and **D2** on 2026-12-27. The others are defaults tha
 | **D10** | List shows one row and scrolls | Up to four rows, then it scrolls | One row hides the queue |
 | **D11** | A stream without `codec_name` fails the whole file | It is shown as "?", and copied. Extract leaves it out, since no file can be written for it; if nothing is left: "No extractable subtitles" | Robustness |
 | **D12** | CLI: tracebacks for a failed ffmpeg or a bad track number; a track out of range makes a file without audio | One "❌ …" line, exit 1 | Robustness |
-| **D13** | Time fields take `nan`, `inf`, `1_0` | Not a time. A duration of `inf` in the file reads "N/A" | `inf` crashes the original |
+| **D13** | Time fields take `nan`, `inf`, `1_0` | Not a time. A duration of `inf`, or one beyond what Python can count, reads "N/A" | `inf` crashes the original |
 | **D14** | Colour emoji | The same symbols in one colour | The toolkit draws them so |
 | **D15** | Closing the window leaves ffmpeg running | It is killed | No stray processes |
 | **D16** | Paths with `/` from the file dialog | `\` everywhere | Native |
