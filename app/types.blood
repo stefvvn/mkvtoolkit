@@ -4,10 +4,11 @@ pub struct Config { pub ffmpeg: str, pub ffprobe: str }
 
 // ---- Between the window and the worker ----
 
+/// Each brings the config of its moment, since Settings can change the programs at any time.
 pub enum Ask {
-    Probe { path: str }
-    Prepare { files: Vec<str>, first: media.Probe, options: media.Options }
-    Run { jobs: Vec<media.Job>, options: media.Options }
+    Probe { path: str, config: Config }
+    Prepare { files: Vec<str>, first: media.Probe, options: media.Options, config: Config }
+    Run { jobs: Vec<media.Job>, options: media.Options, config: Config }
     Quit
 }
 

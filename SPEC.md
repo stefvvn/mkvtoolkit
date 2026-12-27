@@ -280,8 +280,11 @@ start_console() -> Option<CodePages>                  end_console(before)       
 leave_console()                                       set_title_colour(hwnd: u64, colour: u32)
 // app/config.blood, run.blood, work.blood
 load_config(path) -> Config                           save_config(path, Config)
-run_command(args, total: Option<f64>, desk, job: u64) -> Outcome      // Done, Failed { code }, Cancelled, NotStarted { why }
+run_command(args, total: Option<f64>, job, on_line, on_pct, is_cancelled, parse_time) -> Outcome
+                                                      // Done, Failed { code }, Cancelled, NotStarted { why }
+probe_file(ffprobe, path, is_cancelled) -> str        // the JSON; fails ProbeError { why }, also when cancelled
 work(desk)                                            // the task; Desk.add(Ask), Desk.take() -> Vec<Event>, Desk.kill()
+                                                      // kill ends every Ask added before it, and none added after it
 // app/state.blood, view.blood
 State.on(mut s, msg) -> Vec<Effect>  needs { std.sys.Fs }
 State.wait_to_tell(mut s, now_ns)                     // tips

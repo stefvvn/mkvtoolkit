@@ -5,6 +5,6 @@ test "the contract can be made and passed on" {
     let e: Event = .Finished { why: .None }
     let m: Msg = .From { event: e }
     assert m is .From { .. }
-    let f: Effect = .Tell { ask: .Run { jobs: [media.Job { path: "x" }], options: s.options.clone() } }
+    let f: Effect = .Tell { ask: .Run { jobs: [media.Job { path: "x" }], options: s.options.clone(), config: s.config.clone() } }
     assert f is .Tell { .. }
 }
