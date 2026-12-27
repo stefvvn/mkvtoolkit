@@ -1,0 +1,44 @@
+/// What can be pressed at the moment, and what the buttons say. The view asks here, and so does
+/// `State.on`, so that a press that comes too late does nothing.
+namespace app
+
+/// A run is on, also while it is being cancelled. `py:2938-2956`
+priv fn running(s: State) -> bool { s.busy == .Running || s.busy == .Cancelling }
+
+/// Other files may be chosen while one is still being read, but not while the queue is at work.
+priv fn can_browse(s: State) -> bool { s.busy == .Idle || s.busy == .Probing }
+
+/// Also on without a file: the original answers with the alert "No file".
+priv fn can_process(s: State) -> bool { s.busy == .Idle }
+
+priv fn can_cancel(s: State) -> bool { s.busy == .Preparing || s.busy == .Running }
+
+/// From the first command of a run on, also during the run. `py:3053`
+priv fn can_copy(s: State) -> bool { s.command.len() > 0 }
+
+priv fn can_copy_log(s: State) -> bool { s.log.len() > 0 }
+
+/// `py:1702-1706`, `py:2946`, `py:3025`
+priv fn process_label(s: State) -> str {
+    match s.busy {
+        .Preparing => "⏳  Checking…"
+        .Running | .Cancelling => "⏳  Processing…"
+        _ => if s.flash == .Done { "✅  Done!" } else {
+            match s.options.tab {
+                .Audio => "▶  Convert audio"
+                .Crop => "▶  Crop file"
+                .Subtitle => "▶  Convert subtitles"
+                .Combined => "▶  Process combined"
+            }
+        }
+    }
+}
+
+/// `py:1652`, `py:3046`
+priv fn copy_label(s: State) -> str { if s.flash == .Copied { "✅  Copied!" } else { "📋  Copy Command" } }
+
+/// `py:2741`: "2/5 · 40 %", shown only while `running`.
+priv fn progress_label(s: State) -> str {
+    let done = std.num.clamp(s.percent, 0.0, 100.0)
+    "${s.active + 1}/${s.jobs.len()} · ${std.text.fmt_f64_fixed_ties_even(done, 0)} %"
+}

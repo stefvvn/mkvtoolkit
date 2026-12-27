@@ -310,6 +310,9 @@ work(desk)                                            // the task; Desk.add(Ask)
                                                       // kill ends every Ask added before it, and none added after it
 // app/mastering.blood
 keep_mastering(config, path, out, video: Stream, image: bool) -> Option<str>    // after a burn; Some is a line for the log
+// app/enabled.blood: what can be pressed, and what the buttons say; for the state and the view
+running, can_browse, can_process, can_cancel, can_copy, can_copy_log (s) -> bool
+process_label, copy_label, progress_label (s) -> str
 // app/state.blood, view.blood
 State.on(mut s, msg) -> Vec<Effect>  needs { std.sys.Fs }
 State.wait_to_tell(mut s, now_ns)                     // tips
@@ -454,7 +457,7 @@ draw(s: State, mut v: ui.View<Msg>)
 2. Events that belong to a file no longer loaded are dropped.
 3. `ScrollList` and `ScrollLog` go through `table_scroll` and `console_scrolled`. A new list starts at its top; the console follows its end
    again when a run starts.
-4. What is enabled is a function each (`can_process`, `can_copy`, …) that the view asks.
+4. What is enabled is in `app/enabled.blood`, which is there already. A message for something that is off changes nothing.
 - **Accept when** tests cover every `Msg` and every row of this table:
 
 | When | Then |

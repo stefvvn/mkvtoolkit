@@ -1,0 +1,40 @@
+namespace app
+
+priv fn plain_state() -> State {
+    State { config: Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" }, config_path: "" }
+}
+
+test "buttons are on as in the original" {
+    let s = plain_state()
+    // Browse, Process, Cancel
+    for (busy, browse, process, cancel) in [
+        (Busy.Idle, true, true, false), (Busy.Probing, true, false, false), (Busy.Preparing, false, false, true),
+        (Busy.Running, false, false, true), (Busy.Cancelling, false, false, false),
+    ] {
+        s.busy = busy
+        assert can_browse(s) == browse && can_process(s) == process && can_cancel(s) == cancel
+    }
+    assert !can_copy(s) && !can_copy_log(s)
+    s.command = "ffmpeg -i a.mkv"
+    s.log.push("a line")
+    assert can_copy(s) && can_copy_log(s)
+}
+
+test "button and progress texts follow tab, run and flash" {
+    let s = plain_state()
+    assert process_label(s) == "▶  Convert audio" && copy_label(s) == "📋  Copy Command"
+    s.options.tab = .Combined
+    assert process_label(s) == "▶  Process combined"
+    s.flash = .Done
+    assert process_label(s) == "✅  Done!"
+    s.busy = .Running
+    assert process_label(s) == "⏳  Processing…"
+    s.flash = .Copied
+    assert copy_label(s) == "✅  Copied!"
+    s.jobs = [media.Job { path: "a" }, media.Job { path: "b" }]
+    s.active = 1
+    s.percent = 39.6
+    assert progress_label(s) == "2/2 · 40 %"
+    s.percent = 1.0e9
+    assert progress_label(s) == "2/2 · 100 %"
+}
