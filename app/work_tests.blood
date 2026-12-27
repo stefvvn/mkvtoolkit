@@ -1283,19 +1283,21 @@ priv fn work_file_is(path: str, expect: bool, tries: u64) -> bool needs { std.sy
     false
 }
 
-test "real cancel kills ffmpeg, removes its partial output and leaves the next job not run" {
+test "real cancel and quit stop ffmpeg, remove partial output and return work" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("workcancel")?
         defer std.r#test.TempDir.close_quiet(move t)
         let src = t.join("long café.mkv")?
         assert work_make_long_mkv(src.clone())
         let out = t.join("long café.fixed.mkv")?
-        let d = desk_new()
         let opts = media.Options { tab: .Audio, audio: media.AudioChoice { action: .AddDefault, track: Option<u64>.None } }
+
+        // Cancel mid-ffmpeg while a second job waits.
+        let d = desk_new()
         let jobs = Vec.new<media.Job>()
         jobs.push(media.Job { path: src.clone(), state: .Ready, tracks: "0:10:00  A:1 S:0", output: "long café.fixed.mkv" })
         jobs.push(media.Job { path: "C:\\Videos\\Waiting.mkv", state: .Ready, tracks: "0:01:00  A:1 S:0", output: "Waiting.fixed.mkv" })
-        desk_add(d, .Run { jobs, options: opts, config: work_test_config() })
+        desk_add(d, .Run { jobs, options: opts.clone(), config: work_test_config() })
         let events = Vec.new<Event>()
         scope(max_concurrency = 2) {
             let worker = fork { work_impl(d) }
@@ -1333,27 +1335,18 @@ test "real cancel kills ffmpeg, removes its partial output and leaves the next j
         assert work_terminal(events.view_of()) == "Cancelled"
         assert work_has_job(events.view_of(), 0, .Cancelled, "")
         assert work_has_job(events.view_of(), 1, .Skipped, "Not run")
-        assert !work_file_is(out, true, 1)
+        assert !work_file_is(out.clone(), true, 1)
         desk_close(d)
-    }
-}
 
-test "real quit kills ffmpeg at once, removes its partial output and makes work return" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let t = std.r#test.TempDir.with_prefix("workquit")?
-        defer std.r#test.TempDir.close_quiet(move t)
-        let src = t.join("long quit.mkv")?
-        assert work_make_long_mkv(src.clone())
-        let out = t.join("long quit.fixed.mkv")?
-        let d = desk_new()
-        let opts = media.Options { tab: .Audio, audio: media.AudioChoice { action: .AddDefault, track: Option<u64>.None } }
-        let jobs = work_one(media.Job { path: src.clone(), state: .Ready, tracks: "0:10:00  A:1 S:0", output: "long quit.fixed.mkv" })
-        desk_add(d, .Run { jobs, options: opts, config: work_test_config() })
+        // Quit mid-ffmpeg makes work return at once.
+        let d2 = desk_new()
+        let jobs2 = work_one(media.Job { path: src.clone(), state: .Ready, tracks: "0:10:00  A:1 S:0", output: "long café.fixed.mkv" })
+        desk_add(d2, .Run { jobs: jobs2, options: opts, config: work_test_config() })
         scope(max_concurrency = 2) {
-            let worker = fork { work_impl(d) }
+            let worker = fork { work_impl(d2) }
             let started = false
             for _ in 0..1200u32 {
-                let got = desk_take(d)
+                let got = desk_take(d2)
                 for e in got {
                     if e is .Command { .. } { started = true }
                 }
@@ -1363,15 +1356,15 @@ test "real quit kills ffmpeg at once, removes its partial output and makes work 
             assert started
             assert work_file_is(out.clone(), true, 1000)
             let t0 = std.perf.now_ns()
-            desk_quit(d)
+            desk_quit(d2)
             worker.join_ok()
             let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
             assert elapsed_ms < 1500
         }
         assert !work_file_is(out, true, 1)
-        let after = desk_take(d)
+        let after = desk_take(d2)
         assert work_terminal(after.view_of()) == "Cancelled"
-        desk_close(d)
+        desk_close(d2)
     }
 }
 
