@@ -1,0 +1,24 @@
+namespace win
+
+test "utf-16 text round trip keeps empty, Japanese and outside-BMP characters" {
+    let empty = wide("")
+    assert empty.len() == 1 && empty[0] == 0
+    assert narrow(empty.view_of()) == ""
+
+    let jp = wide("日本語")
+    assert narrow(jp.view_of()) == "日本語"
+    assert jp.len() == 4 && jp[3] == 0
+
+    let film = wide("🎬 café")
+    assert narrow(film.view_of()) == "🎬 café"
+    assert film.len() == 8 && film[7] == 0
+}
+
+test "narrow reads a missing end and stops at the first NUL" {
+    let no_end: [u16; 2] = [0x65, 0x66]
+    assert narrow(no_end) == "ef"
+    let ended: [u16; 4] = [0x65, 0, 0x66, 0]
+    assert narrow(ended) == "e"
+    let none: [u16; 0] = []
+    assert narrow(none) == ""
+}

@@ -1,1 +1,75 @@
+// Adapted from Phial (MIT); see LICENSE-THIRD-PARTY.md.
+/// The Win32 functions and vtable calls used by `win`. Pointers and handles are plain `u64`
+/// addresses; `@ptr [u16]` arguments are NUL-terminated UTF-16 (`win.wide`).
 namespace win
+
+@target(os: "windows")
+pub shareable extern service Api {
+    // memory
+    fn calloc(n: u64, size: u64) -> u64 = "calloc";
+    fn mem_free(p: u64) = "free";
+    fn copy_in(dst: u64, @ptr src: [u8], n: u64) -> u64 = "memcpy";
+    fn wcslen(p: u64) -> u64 = "wcslen";
+
+    // windows and messages
+    fn register_class(class: u64) -> u32 = "RegisterClassExW";
+    fn create_window(ex: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, instance: u64, param: u64) -> u64 = "CreateWindowExW";
+    fn destroy_window(hwnd: u64) -> i32 = "DestroyWindow";
+    fn def_window_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 = "DefWindowProcW";
+    fn post_message(hwnd: u64, msg: u32, w: u64, l: u64) -> i32 = "PostMessageW";
+    fn send_message(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 = "SendMessageW";
+    fn window_long(hwnd: u64, index: i32) -> u64 = "GetWindowLongPtrW";
+    fn set_window_long(hwnd: u64, index: i32, value: u64) -> u64 = "SetWindowLongPtrW";
+    fn call_window_proc(old: u64, hwnd: u64, msg: u32, w: u64, l: u64) -> u64 = "CallWindowProcW";
+    fn window_attribute(hwnd: u64, which: u32, mut value: u32, bytes: u32) -> i32 = "DwmSetWindowAttribute";
+    fn set_prop(hwnd: u64, @ptr name: [u16], value: u64) -> i32 = "SetPropW";
+    fn remove_prop(hwnd: u64, @ptr name: [u16]) -> u64 = "RemovePropW";
+    fn get_prop(hwnd: u64, @ptr name: [u16]) -> u64 = "GetPropW";
+    fn module_handle(name: u64) -> u64 = "GetModuleHandleW";
+
+    // drag and drop
+    fn drag_accept_files(hwnd: u64, accept: i32) = "DragAcceptFiles";
+    fn drag_query_file(drop: u64, index: u32, path: u64, len: u32) -> u32 = "DragQueryFileW";
+    fn drag_finish(drop: u64) = "DragFinish";
+
+    // clipboard, critical sections and console
+    fn clipboard_open(hwnd: u64) -> i32 = "OpenClipboard";
+    fn clipboard_empty() -> i32 = "EmptyClipboard";
+    fn clipboard_set(format: u32, memory: u64) -> u64 = "SetClipboardData";
+    fn clipboard_close() -> i32 = "CloseClipboard";
+    fn global_alloc(flags: u32, bytes: u64) -> u64 = "GlobalAlloc";
+    fn global_lock(memory: u64) -> u64 = "GlobalLock";
+    fn global_unlock(memory: u64) -> i32 = "GlobalUnlock";
+    fn global_free(memory: u64) -> u64 = "GlobalFree";
+    fn initialize_critical_section(section: u64) = "InitializeCriticalSection";
+    fn enter_critical_section(section: u64) = "EnterCriticalSection";
+    fn leave_critical_section(section: u64) = "LeaveCriticalSection";
+    fn delete_critical_section(section: u64) = "DeleteCriticalSection";
+    fn get_std_handle(which: i32) -> u64 = "GetStdHandle";
+    fn get_console_mode(handle: u64, mut mode: u32) -> i32 = "GetConsoleMode";
+    fn get_console_cp() -> u32 = "GetConsoleCP";
+    fn get_console_output_cp() -> u32 = "GetConsoleOutputCP";
+    fn set_console_cp(cp: u32) -> i32 = "SetConsoleCP";
+    fn set_console_output_cp(cp: u32) -> i32 = "SetConsoleOutputCP";
+    fn get_console_window() -> u64 = "GetConsoleWindow";
+    fn get_console_process_list(@ptr mut list: [u32], count: u32) -> u32 = "GetConsoleProcessList";
+    fn free_console() -> i32 = "FreeConsole";
+
+    // COM
+    fn co_initialize(reserved: u64, mode: u32) -> i32 = "CoInitializeEx";
+    fn co_create(@ptr clsid: [Guid], outer: u64, ctx: u32, @ptr iid: [Guid], mut out: u64) -> i32 = "CoCreateInstance";
+    fn co_free(p: u64) = "CoTaskMemFree";
+    fn co_task_alloc(bytes: u64) -> u64 = "CoTaskMemAlloc";
+}
+
+/// Calls through a function pointer: `fp` is the method's address and `me` its object. Integers
+/// of any width cross in 64-bit slots, as the Windows x64 calling convention allows.
+pub shareable extern service Call {
+    @indirect fn i0(fp: u64, me: u64) -> i32;
+    @indirect fn i1(fp: u64, me: u64, a: u64) -> i32;
+    @indirect fn i2(fp: u64, me: u64, a: u64, b: u64) -> i32;
+    @indirect fn out1(fp: u64, me: u64, mut out: u64) -> i32;
+    @indirect fn out2(fp: u64, me: u64, a: u64, mut out: u64) -> i32;
+}
+
+pub bundle Os = { Api, Call }

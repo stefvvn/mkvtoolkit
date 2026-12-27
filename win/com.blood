@@ -1,0 +1,63 @@
+// Adapted from Phial (MIT); see LICENSE-THIRD-PARTY.md.
+/// COM objects, raw memory and UTF-16 text.
+namespace win
+
+/// A failed Windows call: what was being done, and the HRESULT.
+pub struct Error { pub what: str, pub hr: u32 }
+
+pub fn Error.text(e: Error) -> str { "${e.what} failed (0x${std.text.fmt_hex_u64(e.hr.to_u64(), 8)})" }
+
+/// Fails with `what` when `hr` is a failure code.
+pub fn ok(hr: i32, what: str) fails { Error } {
+    if hr < 0 { fail Error { what: what.clone(), hr: hr.to_u32() } }
+}
+
+pub fn rd64(p: u64, off: u64) -> u64 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u64>(p + off).read() }
+pub fn rd32(p: u64, off: u64) -> u32 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u32>(p + off).read() }
+pub fn wr64(p: u64, off: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(p + off).write(v) }
+pub fn wr32(p: u64, off: u64, v: u32) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(p + off).write(v) }
+pub fn wr16(p: u64, off: u64, v: u16) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u16>(p + off).write(v) }
+
+/// Zeroed memory. Phial allocates these once per object, so they are rarely freed.
+pub fn zalloc(bytes: u64) -> u64 needs { Os } { Api.calloc(1, bytes) }
+
+/// The address of `obj`'s method in vtable `slot`.
+pub fn method(obj: u64, slot: u64) -> u64 needs { std.Unsafe } { rd64(rd64(obj, 0), slot * 8) }
+
+pub fn release(obj: u64) needs { Os, std.Unsafe } {
+    if obj != 0 { let _ = Call.i0(method(obj, 2), obj) }
+}
+
+pub fn wide(s: str) -> Vec<u16> {
+    let v = std.utf16.utf8_to_utf16(s)
+    v.push(0)
+    v
+}
+
+/// The text before the first NUL.
+pub fn narrow(units: [u16]) -> str {
+    let n: u64 = 0
+    while n < units.len() && units[n] != 0 { n += 1 }
+    std.utf16.utf16_to_utf8_lossy(units[0..n])
+}
+
+/// `len` UTF-16 code units at `p`, as UTF-8; a missing final NUL is fine because the caller passes
+/// the length it asked Windows for.
+pub fn utf16_at(p: u64, len: u64) -> str needs { std.Unsafe } {
+    if p == 0 || len == 0 { return "" }
+    let units = Vec.with_capacity<u16>(len)
+    for i in 0..len { units.push(std.ffi.Ptr.from_raw<u16>(p).read_at(i)) }
+    std.utf16.utf16_to_utf8_lossy(units.view_of())
+}
+
+/// The NUL-terminated UTF-16 text at `p`, with no fixed path limit.
+pub fn narrow_at(p: u64) -> str needs { Os, std.Unsafe } {
+    if p == 0 { return "" }
+    utf16_at(p, Api.wcslen(p))
+}
+
+pub fn create(clsid: Guid, iid: Guid, what: str) -> u64 needs { Os } fails { Error } {
+    let out: u64 = 0
+    ok(Api.co_create([clsid], 0, 0x17, [iid], mut out), what)?
+    out
+}

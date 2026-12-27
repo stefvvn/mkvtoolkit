@@ -1,2 +1,9 @@
-/// `win`: Win32 calls. Foreign functions live only here.
-Package { name: "win" }
+/// `win`: Win32, COM and WinRT from Blood. No C: COM methods are called through their vtable slots
+/// (`sdk.blood`, generated from the SDK headers).
+Package {
+    name: "win"
+    ffi: Ffi {
+        symbols: ["*", "@indirect"]
+        windows: Link { libs: ["user32", "shell32", "ole32", "kernel32", "dwmapi"] }
+    }
+}

@@ -1,0 +1,40 @@
+// Adapted from Phial (MIT); see LICENSE-THIRD-PARTY.md.
+/// The clipboard text block.
+namespace win
+
+/// UTF-16LE bytes with the NUL terminator that CF_UNICODETEXT needs.
+priv fn clipboard_text_bytes(text: str) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for unit in wide(text) {
+        bytes.push((unit & 0xff).to_u8())
+        bytes.push((unit >> 8).to_u8())
+    }
+    bytes
+}
+
+/// A movable global memory block holding `bytes`, or 0 when Windows will not make one.
+priv fn memory_block(bytes: [u8]) -> u64 needs { Os } {
+    let memory = Api.global_alloc(2, bytes.len())
+    if memory == 0 { return 0 }
+    let p = Api.global_lock(memory)
+    if p == 0 {
+        let _ = Api.global_free(memory)
+        return 0
+    }
+    let _ = Api.copy_in(p, bytes, bytes.len())
+    let _ = Api.global_unlock(memory)
+    memory
+}
+
+/// Puts words on the clipboard. False when Windows would not have them.
+pub fn copy_text(text: str) -> bool needs { Os } {
+    if Api.clipboard_open(0) == 0 { return false }
+    let _ = Api.clipboard_empty()
+    let bytes = clipboard_text_bytes(text)
+    let memory = memory_block(bytes.view_of())
+    // CF_UNICODETEXT. The clipboard owns the memory once it has taken it; until then it is ours.
+    let done = memory != 0 && Api.clipboard_set(13, memory) != 0
+    if !done && memory != 0 { let _ = Api.global_free(memory) }
+    let _ = Api.clipboard_close()
+    done
+}
