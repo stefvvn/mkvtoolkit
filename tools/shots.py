@@ -1,4 +1,4 @@
-"""Build the headless gallery and write its PNGs at 1x and 2x.
+"""Build the headless gallery, the real window pictures, and write their PNGs at 1x and 2x.
 
 Run:  python tools/shots.py [--out DIR]
 The pictures go to a temporary folder unless DIR says otherwise; the repository is left alone.
@@ -12,7 +12,20 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SHOTS = ["main-1x.png", "main-2x.png", "question-1x.png", "question-2x.png", "tip-1x.png", "tip-2x.png"]
+PARTS = ["main", "question", "tip"]
+WINDOWS = [
+    "empty", "one", "three", "audio-picker", "crop", "sub-picker", "sub-burn",
+    "both-audio-picker", "both-sub-picker", "both-burn", "running",
+    "failed-console", "settings", "review", "alert",
+]
+SHOTS = [f"{base}-{scale}.png" for base in PARTS for scale in ("1x", "2x")]
+for _name in WINDOWS:
+    SHOTS += [
+        f"win-{_name}-700x650.png",
+        f"win-{_name}-820x780.png",
+        f"win-{_name}-820x780-2x.png",
+        f"win-{_name}-1600x1000.png",
+    ]
 
 
 def png_size(path: pathlib.Path):
@@ -23,7 +36,7 @@ def png_size(path: pathlib.Path):
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build the parts gallery and take headless PNGs.")
+    parser = argparse.ArgumentParser(description="Build the gallery and the real window and take headless PNGs.")
     parser.add_argument("--out", help="folder for the PNGs (default: a new temporary folder)")
     args = parser.parse_args()
     out = pathlib.Path(args.out) if args.out else pathlib.Path(tempfile.mkdtemp(prefix="mkvtoolkit-shots-"))
@@ -55,13 +68,20 @@ def main() -> int:
             path = out / name
             sizes[name] = png_size(path)
             print(f"{path.resolve()}  {sizes[name][0]}x{sizes[name][1]}")
-        # The 2x pictures have twice the pixels of their 1x companions.
-        for base in ("main", "question", "tip"):
+        # Every 2x picture has twice the pixels of its 1x companion.
+        for base in PARTS:
             w1, h1 = sizes[f"{base}-1x.png"]
             w2, h2 = sizes[f"{base}-2x.png"]
             if (w2, h2) != (w1 * 2, h1 * 2):
                 sys.stderr.write(f"{base}: 2x is {w2}x{h2}, expected {w1 * 2}x{h1 * 2}\n")
                 return 1
+        for name in WINDOWS:
+            w1, h1 = sizes[f"win-{name}-820x780.png"]
+            w2, h2 = sizes[f"win-{name}-820x780-2x.png"]
+            if (w2, h2) != (w1 * 2, h1 * 2):
+                sys.stderr.write(f"win-{name}: 2x is {w2}x{h2}, expected {w1 * 2}x{h1 * 2}\n")
+                return 1
+        print(f"{len(SHOTS)} pictures in {out.resolve()}")
         return 0
     finally:
         shutil.rmtree(build_dir, ignore_errors=True)
