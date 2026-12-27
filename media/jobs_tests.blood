@@ -146,7 +146,7 @@ test "golden jobs cases all match" {
         let got = if elem.opt_field("probe_error")? is .Some(pe) {
             probe_error_cases += 1
             if !probe_error_names.is_empty() { probe_error_names.push(",") }
-            probe_error_names.push(name.clone())
+            probe_error_names.push(name)
             let kind = pe.field("kind")?.as_str()?
             let msg = if kind == "error" {
                 pe.field("message")?.as_str()?

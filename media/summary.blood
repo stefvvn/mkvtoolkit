@@ -18,29 +18,6 @@ priv fn summary_track_valid(track: Option<u64>, len: u64) -> bool {
     idx < len
 }
 
-priv fn summary_duration(probe: Probe) -> Option<f64> {
-    let d = probe.duration
-    let .Some(text) = d else { return .None }
-    if text.is_empty() { return .None }
-    let t = text.trim()
-    if t.is_empty() { return .None }
-    let low = std.text.lower(t)
-    if low == "inf" || low == "+inf" || low == "infinity" || low == "+infinity" {
-        return .Some(std.f64.INFINITY)
-    }
-    if low == "-inf" || low == "-infinity" {
-        return .Some(std.f64.NEG_INFINITY)
-    }
-    if low == "nan" || low == "+nan" || low == "-nan" {
-        return .Some(std.f64.NAN)
-    }
-    let r: Result<f64, std.Malformed> = try { std.num.parse_f64(t)? }
-    match r {
-        .Ok(v) => .Some(v),
-        .Err(_) => .None,
-    }
-}
-
 priv fn summary_audio_lines(audio: [Stream], choice: AudioChoice) -> Vec<str> {
     let plan = plan_audio(audio, choice)
     let keep = Vec.new<str>()
@@ -191,10 +168,9 @@ pub fn result_lines(path: Option<str>, probe: Option<Probe>, options: Options, e
         let removed = Vec.new<str>()
         for i in 0..streams.len() {
             let s = streams[i]
-            let is_kept = false
-            for j in 0..options.crop_streams.len() {
-                if options.crop_streams[j] == s.index { is_kept = true; break }
-            }
+            let is_kept = for j in 0..options.crop_streams.len() {
+                if options.crop_streams[j] == s.index { break true }
+            } else { false }
             let label = "${summary_kind_letter(s.kind)}${s.index} ${codec_label(s.codec)}"
             if is_kept { kept.push(label) } else { removed.push(label) }
         }
@@ -208,15 +184,14 @@ pub fn result_lines(path: Option<str>, probe: Option<Probe>, options: Options, e
         }
         let start_opt = parse_time(options.crop_start)
         let end_opt = parse_time(options.crop_end)
-        let duration = summary_duration(p)
+        let duration = python_float(p.duration ?? "")
         let valid_range = false
         if start_opt is .Some(start) && end_opt is .Some(end) {
             if end > start { valid_range = true }
         }
         let exceeds = false
-        if valid_range && duration is .Some(total) {
-            let .Some(end) = end_opt else { assert false; return lines }
-            if end > total { exceeds = true }
+        if valid_range && end_opt is .Some(end) && duration is .Some(total) {
+            exceeds = end > total
         }
         if exceeds {
             valid_range = false
@@ -269,10 +244,9 @@ pub fn result_lines(path: Option<str>, probe: Option<Probe>, options: Options, e
                 lines.push("Audio: select a track to keep")
             }
         } else if tab == .Audio && action != .KeepOne && action != .ConvertOne {
-            let eligible = false
-            for i in 0..audio.len() {
-                if is_convertible(audio[i]) { eligible = true; break }
-            }
+            let eligible = for i in 0..audio.len() {
+                if is_convertible(audio[i]) { break true }
+            } else { false }
             if !eligible {
                 lines.push("Audio: no eligible tracks; this file will be skipped")
             } else {
@@ -299,11 +273,10 @@ pub fn result_lines(path: Option<str>, probe: Option<Probe>, options: Options, e
         let sub_lines = summary_subtitle_lines(path_text, options, subtitles, sub_action, selected)
         for i in 0..sub_lines.len() { lines.push(sub_lines[i].clone()) }
         if sub_action == .Burn {
-            let dovi = false
-            for i in 0..streams.len() {
+            let dovi = for i in 0..streams.len() {
                 let s = streams[i]
-                if s.kind == "video" && has_dovi(s) { dovi = true; break }
-            }
+                if s.kind == "video" && has_dovi(s) { break true }
+            } else { false }
             if dovi { lines.push("Warning: Dolby Vision RPU will not be preserved") }
         }
     }

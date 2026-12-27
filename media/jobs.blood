@@ -4,37 +4,7 @@ namespace media
 // subtitles, then crop with separate `if` blocks, so a later reason replaces
 // an earlier one.
 
-priv fn job_py_repr(s: str) -> str {
-    let has_single = s.contains("'")
-    let has_double = s.contains("\"")
-    let quote = if has_single && !has_double { '"' } else { '\'' }
-    let out = std.bytes.Bytes.new()
-    out.push_byte(quote)
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if b == '\\' {
-            out.push_byte('\\')
-            out.push_byte('\\')
-        } else if b == quote {
-            out.push_byte('\\')
-            out.push_byte(quote)
-        } else if b == '\n' {
-            out.push_byte('\\')
-            out.push_byte('n')
-        } else if b == '\r' {
-            out.push_byte('\\')
-            out.push_byte('r')
-        } else if b == '\t' {
-            out.push_byte('\\')
-            out.push_byte('t')
-        } else {
-            out.push_byte(b)
-        }
-    }
-    out.push_byte(quote)
-    std.text.from_utf8_lossy(out.view_of())
-}
-
+/// The job of a file that ffprobe could not read; the worker makes it, as there is no probe.
 pub fn failed_probe(path: str, why: str) -> Job {
     Job {
         path: path.clone(),
@@ -67,33 +37,7 @@ priv fn job_has_text_sub(subs: [Stream]) -> bool {
     false
 }
 
-priv fn job_track_valid(track: Option<u64>, len: u64) -> bool {
-    let .Some(idx) = track else { return false }
-    idx < len
-}
-
-priv fn job_parse_duration(probe: Probe) -> (bool, f64, str) {
-    let d = probe.duration
-    let .Some(text) = d else { return (true, 0.0, "") }
-    if text.is_empty() { return (true, 0.0, "") }
-    let t = text.trim()
-    let low = std.text.lower(t)
-    if low == "inf" || low == "+inf" || low == "infinity" || low == "+infinity" {
-        return (true, std.f64.INFINITY, "")
-    }
-    if low == "-inf" || low == "-infinity" {
-        return (true, std.f64.NEG_INFINITY, "")
-    }
-    if low == "nan" || low == "+nan" || low == "-nan" {
-        return (true, std.f64.NAN, "")
-    }
-    let r: Result<f64, std.Malformed> = try { std.num.parse_f64(t)? }
-    match r {
-        .Ok(v) => (true, v, ""),
-        .Err(_) => (false, 0.0, "could not convert string to float: ${job_py_repr(text)}"),
-    }
-}
-
+/// Whether `path` can run with `options`, and why not. `first` is the probe the choices were made on.
 pub fn check_job(path: str, probe: Probe, first: Probe, options: Options, exists: str -> bool) -> Job {
     let tab = options.tab
     let streams = probe.streams
@@ -152,25 +96,25 @@ pub fn check_job(path: str, probe: Probe, first: Probe, options: Options, exists
                 if options.crop_streams[j] == idx { selected_count += 1; break }
             }
         }
-        if start_opt is .None || end_opt is .None {
+        let in_order = false
+        let end = 0.0
+        if start_opt is .Some(from) && end_opt is .Some(to) {
+            in_order = to > from
+            end = to
+        }
+        if !in_order {
             reason = "Choose a valid start and end time"
+        } else if selected_count == 0 {
+            reason = "Select at least one stream"
         } else {
-            let .Some(start) = start_opt else { assert false; return failed_probe(path, "unreachable") }
-            let .Some(end) = end_opt else { assert false; return failed_probe(path, "unreachable") }
-            if end <= start {
-                reason = "Choose a valid start and end time"
-            } else if selected_count == 0 {
-                reason = "Select at least one stream"
-            } else {
-                let (ok, dur, msg) = job_parse_duration(probe)
-                if !ok {
-                    return Job { path: path.clone(), state: .Skipped,
-                        reason: "Cannot inspect file: $msg", warning, tracks, output: "" }
-                }
-                if end > dur {
-                    reason = "End time exceeds file duration"
-                }
+            let text = probe.duration ?? ""
+            let total = if text.is_empty() { Option<f64>.Some(0.0) } else { python_float(text) }
+            let .Some(length) = total else {
+                let failed = failed_probe(path, "could not convert string to float: ${py_repr(text)}")
+                failed.tracks = tracks
+                return failed
             }
+            if end > length { reason = "End time exceeds file duration" }
         }
     }
 

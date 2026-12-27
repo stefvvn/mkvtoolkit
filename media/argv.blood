@@ -39,43 +39,12 @@ priv struct OptResult {
     pub added_extras: Vec<str>,
 }
 
-priv fn argv_py_repr(s: str) -> str {
-    let has_single = s.contains("'")
-    let has_double = s.contains("\"")
-    let quote = if has_single && !has_double { '"' } else { '\'' }
-    let out = std.bytes.Bytes.new()
-    out.push_byte(quote)
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if b == '\\' {
-            out.push_byte('\\')
-            out.push_byte('\\')
-        } else if b == quote {
-            out.push_byte('\\')
-            out.push_byte(quote)
-        } else if b == '\n' {
-            out.push_byte('\\')
-            out.push_byte('n')
-        } else if b == '\r' {
-            out.push_byte('\\')
-            out.push_byte('r')
-        } else if b == '\t' {
-            out.push_byte('\\')
-            out.push_byte('t')
-        } else {
-            out.push_byte(b)
-        }
-    }
-    out.push_byte(quote)
-    std.text.from_utf8_lossy(out.view_of())
-}
-
 priv fn argv_action_name(is_help: bool, is_dry: bool) -> str {
     if is_help { "-h/--help" } else if is_dry { "-n/--dry-run" } else { "" }
 }
 
 priv fn argv_ignored_error(is_help: bool, is_dry: bool, arg: str) -> str {
-    "argument ${argv_action_name(is_help, is_dry)}: ignored explicit argument ${argv_py_repr(arg)}"
+    "argument ${argv_action_name(is_help, is_dry)}: ignored explicit argument ${py_repr(arg)}"
 }
 
 priv fn argv_classify(token: str, allow_dry: bool) -> Tok {
@@ -92,10 +61,12 @@ priv fn argv_classify(token: str, allow_dry: bool) -> Tok {
     if token.len() == 1 { return .Pos }
 
     let eq_pos: u64 = 0
-    let has_eq = false
-    for i in 0..token.len() {
-        if token.byte(i) == '=' { eq_pos = i; has_eq = true; break }
-    }
+    let has_eq = for i in 0..token.len() {
+        if token.byte(i) == '=' {
+            eq_pos = i
+            break true
+        }
+    } else { false }
     let opt_part = ""
     if has_eq {
         let p: view str = token[0..eq_pos]
@@ -133,7 +104,6 @@ priv fn argv_classify(token: str, allow_dry: bool) -> Tok {
         if allow_dry && "--dry-run".starts_with(opt_part) {
             count += 1
             found = "--dry-run"
-            if !found_help { found_help = false }
             found_dry = true
         }
         if count == 1 {
@@ -153,19 +123,10 @@ priv fn argv_classify(token: str, allow_dry: bool) -> Tok {
             return .Ambiguous { token: token.clone(), matches }
         }
     } else {
-        let short_prefix = ""
-        {
-            let p: view str = token[0..2]
-            short_prefix = p.to_owned()
-        }
-        if short_prefix == "-h" || (allow_dry && short_prefix == "-n") {
-            let short_tail = ""
-            {
-                let p: view str = token[2..token.len()]
-                short_tail = p.to_owned()
-            }
-            let is_help = short_prefix == "-h"
-            return .Opt { help: is_help, dry: !is_help, option_string: short_prefix,
+        let is_help = token.starts_with("-h")
+        if is_help || (allow_dry && token.starts_with("-n")) {
+            let short_tail = token[2..token.len()].clone()
+            return .Opt { help: is_help, dry: !is_help, option_string: if is_help { "-h" } else { "-n" },
                 sep_eq: false, explicit_some: true, explicit_arg: short_tail }
         }
         let matches = Vec.new<str>()
@@ -445,7 +406,7 @@ priv fn argv_parse_command(sub_args: [str]) -> SubResult {
         for i in 1..sub_args.len() { rest.push(sub_args[i].clone()) }
         return argv_parse_sub(rest, cmd == "crop")
     }
-    let msg = "argument command: invalid choice: ${argv_py_repr(cmd)} (choose from audio, crop)"
+    let msg = "argument command: invalid choice: ${py_repr(cmd)} (choose from audio, crop)"
     .Wrong { text: "${TOP_USAGE}mkvtoolkit: error: ${msg}\n" }
 }
 

@@ -99,3 +99,8 @@ test "argv extra argparse behaviours" {
     let got_sub_help = t6_argv_cli_text(parse_args(a3))
     assert got_sub_help.starts_with("help|exit=0|text=usage: mkvtoolkit audio [-h]")
 }
+
+test "argv dash before a letter beyond ASCII is an unknown option" {
+    let got = t6_argv_one("audio", "x.mkv", "-日", 2)
+    assert got.ends_with("mkvtoolkit: error: unrecognized arguments: -日\n")
+}

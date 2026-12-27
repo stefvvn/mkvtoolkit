@@ -12,6 +12,52 @@ priv fn parse_finite_f64(text: str) -> Option<f64> {
     }
 }
 
+/// Python's `float(text)`, which also takes the words for infinity and "not a number".
+priv fn python_float(text: str) -> Option<f64> {
+    let low = std.text.lower(text.trim())
+    if low == "inf" || low == "+inf" || low == "infinity" || low == "+infinity" { return .Some(std.f64.INFINITY) }
+    if low == "-inf" || low == "-infinity" { return .Some(std.f64.NEG_INFINITY) }
+    if low == "nan" || low == "+nan" || low == "-nan" { return .Some(std.f64.NAN) }
+    if low.is_empty() { return .None }
+    let r: Result<f64, std.Malformed> = try { std.num.parse_f64(low)? }
+    match r {
+        .Ok(v) => .Some(v),
+        .Err(_) => .None,
+    }
+}
+
+/// A text as Python shows it inside an error message.
+priv fn py_repr(s: str) -> str {
+    let has_single = s.contains("'")
+    let has_double = s.contains("\"")
+    let quote = if has_single && !has_double { '"' } else { '\'' }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(quote)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '\\' {
+            out.push_byte('\\')
+            out.push_byte('\\')
+        } else if b == quote {
+            out.push_byte('\\')
+            out.push_byte(quote)
+        } else if b == '\n' {
+            out.push_byte('\\')
+            out.push_byte('n')
+        } else if b == '\r' {
+            out.push_byte('\\')
+            out.push_byte('r')
+        } else if b == '\t' {
+            out.push_byte('\\')
+            out.push_byte('t')
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte(quote)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
 priv fn parse_i64_loose(text: str) -> Option<i64> {
     let t = text.trim()
     if t.is_empty() { return .None }
