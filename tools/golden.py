@@ -1188,7 +1188,7 @@ def build_command():
         ("cmd_comb_remove_subs", "convert_all", "2", None, "remove_all", None, SP, "C:\\Videos\\b.av.mkv"),
         ("cmd_comb_ass_to_srt", "subtitle_codecs", "1", None, "ass_to_srt", None, PO, "C:\\Videos\\c.av.mkv"),
         ("cmd_comb_text_to_srt", "subtitle_codecs", "1", None, "text_to_srt", None, PO, "C:\\Videos\\d.av.mkv"),
-        ("cmd_comb_keep_one", "languages_titles", "1", None, "keep_one", 2, JP, "C:\\Videos\\e.av.mkv"),
+        ("cmd_comb_keep_one", "languages_titles", "1", None, "keep_one", 1, JP, "C:\\Videos\\e.av.mkv"),
         ("cmd_comb_burn_action_plan", "subtitle_codecs", "1", None, "burn", None, PO, "C:\\Videos\\f.av.mkv"),
         ("cmd_comb_empty_audio_plan", "all_non_convert", "6", None, "copy", None, PO, "C:\\Videos\\g.av.mkv"),
     ]
@@ -1209,7 +1209,7 @@ def build_command():
     sub_cases = [
         ("cmd_subs_ass", "subtitle_codecs", "ass_to_srt", None, PO, "C:\\Videos\\s.subsfix.mkv"),
         ("cmd_subs_text", "subtitle_text_only", "text_to_srt", None, SP, "C:\\Videos\\s.subsfix.mkv"),
-        ("cmd_subs_keep", "languages_titles", "keep_one", 2, JP, "C:\\Videos\\s.subsfix.mkv"),
+        ("cmd_subs_keep", "languages_titles", "keep_one", 1, JP, "C:\\Videos\\s.subsfix.mkv"),
         ("cmd_subs_copy", "subtitle_codecs", "copy", None, PO, "C:\\Videos\\s.subsfix.mkv"),
     ]
     for name, pn, action, track, path, out in sub_cases:
@@ -1331,6 +1331,7 @@ def build_burn():
         ("burn_sub_broken", "subtitle", "hdr10_broken", "ass", 0, PO, "C:\\Videos\\o.burned.mkv", 20, None),
         ("burn_sub_zero_denom", "subtitle", "hdr10_zero_denom", "ass", 0, PO, "C:\\Videos\\o.burned.mkv", 20, None),
         ("burn_sub_no_side_data", "subtitle", "hdr10_no_side_data", "ass", 0, PO, "C:\\Videos\\o.burned.mkv", 20, None),
+        ("burn_sub_relative_path", "subtitle", "hdr10_no_mastering", "ass", 0, "relative.mkv", "out.mkv", 20, None),
         ("burn_sub_cq_0", "subtitle", "hdr10_no_mastering", "ass", 0, PO, "C:\\Videos\\o.burned.mkv", 0, None),
         ("burn_sub_cq_51", "subtitle", "hdr10_no_mastering", "ass", 0, PO, "C:\\Videos\\o.burned.mkv", 51, None),
         ("burn_comb_copy", "combined", "hdr10_no_mastering", "ass", 0, PO, "C:\\Videos\\o.av.burned.mkv", 20, ("convert_all", "1")),
