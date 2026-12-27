@@ -1,9 +1,343 @@
-/// F1 and F3: what is looked up in a file without changing it. T16 fills these in.
+/// F1 and F3: what is looked up in a file without changing it.
 namespace app
 
+const LOOK_POLL_NS: u64 = 25_000_000
+
+priv enum LookCapture {
+    Done { out: str, err: str, code: i32 }
+    Cancelled
+    NotStarted { why: str }
+}
+
+priv fn look_start_failure(program: str, kind: std.sys.IoKind) -> str {
+    if kind is .NotFound {
+        "${program} was not found"
+    } else {
+        "Could not start ${program}"
+    }
+}
+
+priv fn look_code(exit: std.sys.Exit) -> i32 {
+    match exit {
+        .Code { code } => code.to_i32(),
+        .Signal { number } => -(number.to_i32()),
+        .Unknown => -1,
+    }
+}
+
+priv fn look_read_stdout(mut c: std.sys.IoChild, mut into: std.bytes.Bytes, timeout_ns: u64) -> Option<u64> {
+    try {
+        .Some(c.read_stdout_within(mut into, timeout_ns)?)
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is .TimedOut { .None } else { .Some(0) }
+    }
+}
+
+priv fn look_read_stderr(mut c: std.sys.IoChild, mut into: std.bytes.Bytes, timeout_ns: u64) -> Option<u64> {
+    try {
+        .Some(c.read_stderr_within(mut into, timeout_ns)?)
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is .TimedOut { .None } else { .Some(0) }
+    }
+}
+
+/// Runs a command with captured output, checking the kill flag between short reads.
+priv fn look_capture(args: [str], is_killed: () -> bool) -> LookCapture needs { std.sys.Process } {
+    if args.len() == 0 || args[0].is_empty() {
+        return .NotStarted { why: "No program to run" }
+    }
+    let program = args[0].clone()
+    let cmd = std.sys.command(program)
+    let i: u64 = 1
+    while i < args.len() {
+        cmd.args.push(args[i].clone())
+        i += 1
+    }
+    let c = try {
+        std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: .Null,
+            stdout: .Capture,
+            stderr: .Capture,
+            own_group: true,
+            reset_sigpipe: false,
+        })?
+    } catch {
+        std.sys.IoError { kind, .. } => return .NotStarted { why: look_start_failure(program, kind) }
+    }
+
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let scratch = std.bytes.Bytes.new()
+    let out_eof = false
+    let err_eof = false
+    let exit: Option<std.sys.Exit> = .None
+    loop {
+        if out_eof && err_eof && exit.is_some() { break }
+        if is_killed() {
+            c.abort()
+            return .Cancelled
+        }
+        let moved = false
+        if !out_eof {
+            scratch.clear()
+            match look_read_stdout(mut c, mut scratch, 0) {
+                .Some(0) => out_eof = true,
+                .Some(_) => { out.push_bytes(scratch.view_of()); moved = true }
+                .None => {}
+            }
+        }
+        if !err_eof {
+            scratch.clear()
+            match look_read_stderr(mut c, mut scratch, 0) {
+                .Some(0) => err_eof = true,
+                .Some(_) => { err.push_bytes(scratch.view_of()); moved = true }
+                .None => {}
+            }
+        }
+        if out_eof && err_eof {
+            if exit.is_none() {
+                let waited = try {
+                    c.wait_within(LOOK_POLL_NS)?
+                } catch {
+                    std.sys.IoError { .. } => Option<std.sys.Exit>.Some(.Unknown)
+                }
+                if waited is .Some(done) { exit = .Some(done) }
+            }
+            continue
+        }
+        if !moved {
+            if !out_eof {
+                scratch.clear()
+                match look_read_stdout(mut c, mut scratch, LOOK_POLL_NS) {
+                    .Some(0) => out_eof = true,
+                    .Some(_) => out.push_bytes(scratch.view_of()),
+                    .None => {}
+                }
+            } else if !err_eof {
+                scratch.clear()
+                match look_read_stderr(mut c, mut scratch, LOOK_POLL_NS) {
+                    .Some(0) => err_eof = true,
+                    .Some(_) => err.push_bytes(scratch.view_of()),
+                    .None => {}
+                }
+            }
+        }
+    }
+
+    let code = try {
+        look_code(c.wait()?)
+    } catch {
+        std.sys.IoError { .. } => -1
+    }
+    .Done { out: out.into_str_lossy(), err: err.into_str_lossy(), code }
+}
+
+priv fn look_first_line(text: str) -> str {
+    let lines = text.split("\n")
+    for line in lines {
+        let t = line.trim()
+        if !t.is_empty() { return t }
+    }
+    ""
+}
+
+/// One plain sentence for a failure, never more than one line.
+priv fn look_sentence(prefix: str, detail: str) -> str {
+    let line = look_first_line(detail)
+    if line.is_empty() { return "${prefix}." }
+    if line.ends_with(".") { return "${prefix}: ${line}" }
+    "${prefix}: ${line}."
+}
+
+priv fn look_as_sentence(text: str) -> str {
+    if text.is_empty() { return "The preview could not be made." }
+    if text.ends_with(".") { return text.clone() }
+    "${text}."
+}
+
+priv fn look_echo_var(variable: str) -> Option<str> needs { std.sys.Process } {
+    let args: [str] = ["cmd.exe", "/d", "/s", "/c", "echo ${variable}"]
+    match look_capture(args, { => false }) {
+        .Done { out, code, .. } => {
+            if code != 0 { return .None }
+            let t = out.trim()
+            if t.is_empty() || t.byte(0) == '%' { return .None }
+            .Some(t)
+        }
+        _ => .None,
+    }
+}
+
+/// The worker is a forked task and cannot reach std.sys.Env, so ask cmd.exe for
+/// the inherited TEMP/TMP/TMPDIR; without any of them use Windows' fallback.
+priv fn look_temp_dir() -> Option<str> needs { std.sys.Process } {
+    if look_echo_var("%TEMP%") is .Some(v) { return .Some(v) }
+    if look_echo_var("%TMP%") is .Some(v) { return .Some(v) }
+    if look_echo_var("%TMPDIR%") is .Some(v) { return .Some(v) }
+    .None
+}
+
+priv fn look_join(base: str, name: str) -> str {
+    if base.is_empty() { return name.clone() }
+    let last = base.byte(base.len() - 1)
+    if last == '\\' || last == '/' { "${base}${name}" } else { "${base}\\${name}" }
+}
+
+priv fn look_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn look_remove(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
 /// The keyframe at which a fast cut at `at` starts.
-priv fn look_keyframe(_path: str, _at: f64, _config: Config, _is_killed: () -> bool) -> Option<f64> needs { std.sys.Process } { .None }
+priv fn look_keyframe(path: str, at: f64, config: Config, is_killed: () -> bool) -> Option<f64> needs { std.sys.Process } {
+    if is_killed() { return .None }
+    let start_args = Vec.new<str>()
+    start_args.push(config.ffprobe.clone())
+    start_args.push("-v")
+    start_args.push("error")
+    start_args.push("-show_entries")
+    start_args.push("format=start_time")
+    start_args.push("-of")
+    start_args.push("default=nw=1:nk=1")
+    start_args.push(path.clone())
+    let start_out = match look_capture(start_args.view_of(), is_killed) {
+        .Done { out, code, .. } => if code == 0 { out } else { return .None },
+        .Cancelled => return .None,
+        .NotStarted { .. } => return .None,
+    }
+    if is_killed() { return .None }
+    let start_time = media.parse_format_start_time(start_out)
+    // ffmpeg's input -ss adds the file's start_time before seeking; ffprobe's
+    // -read_intervals does not, so ask it for the same absolute timestamp.
+    let target = media.keyframe_target(at, start_time)
+    let interval = "${std.text.fmt_f64_fixed(target, 6)}%+#1"
+    let args = Vec.new<str>()
+    args.push(config.ffprobe.clone())
+    args.push("-v")
+    args.push("error")
+    args.push("-select_streams")
+    args.push("v:0")
+    args.push("-show_entries")
+    args.push("packet=pts_time,flags")
+    args.push("-read_intervals")
+    args.push(interval)
+    args.push("-of")
+    args.push("csv=p=0")
+    args.push(path.clone())
+    let csv = match look_capture(args.view_of(), is_killed) {
+        .Done { out, code, .. } => if code == 0 { out } else { return .None },
+        .Cancelled => return .None,
+        .NotStarted { .. } => return .None,
+    }
+    if is_killed() { return .None }
+    let .Some(pts) = media.parse_keyframe_packet(csv) else { return .None }
+    .Some(media.keyframe_start(start_time, pts))
+}
 
 priv fn look_preview(
-    _path: str, _probe: media.Probe, _track: u64, _from: Option<f64>, _seek: Seek, _config: Config, _is_killed: () -> bool,
-) -> Event needs { std.sys.Process, std.sys.Fs } { .NoPreview { why: "Not available yet" } }
+    path: str, probe: media.Probe, track: u64, from: Option<f64>, seek: Seek, config: Config, is_killed: () -> bool,
+) -> Event needs { std.sys.Process, std.sys.Fs } {
+    if is_killed() { return .NoPreview { why: "Preview cancelled." } }
+    let subs = media.of_kind(probe, "subtitle")
+    if track >= subs.len() { return .NoPreview { why: "There is no subtitle track to preview." } }
+    let videos = media.of_kind(probe, "video")
+    if videos.len() == 0 { return .NoPreview { why: "There is no video to show." } }
+    let sub = subs[track]
+    let video = videos[0]
+    let pgs = match sub.codec {
+        .Some(codec) => codec == "hdmv_pgs_subtitle",
+        .None => false,
+    }
+
+    let probe_args = Vec.new<str>()
+    probe_args.push(config.ffprobe.clone())
+    probe_args.push("-v")
+    probe_args.push("error")
+    probe_args.push("-select_streams")
+    probe_args.push("s:${track}")
+    probe_args.push("-show_format")
+    probe_args.push("-show_packets")
+    if pgs { probe_args.push("-show_data") }
+    probe_args.push("-show_entries")
+    if pgs {
+        probe_args.push("packet=pts_time,size,data:format=start_time")
+    } else {
+        probe_args.push("packet=pts_time,size:format=start_time")
+    }
+    probe_args.push("-print_format")
+    probe_args.push("json")
+    probe_args.push(path.clone())
+
+    let scan = match look_capture(probe_args.view_of(), is_killed) {
+        .Done { out, err, code } => {
+            if is_killed() { return .NoPreview { why: "Preview cancelled." } }
+            if code != 0 { return .NoPreview { why: look_sentence("Could not read the subtitle times", err) } }
+            let parsed: Result<media.SubtitleScan, media.BadProbe> = try { media.parse_subtitle_packets(out, pgs)? }
+            match parsed {
+                .Ok(v) => v,
+                .Err(_) => return .NoPreview { why: "Could not understand the subtitle times." },
+            }
+        }
+        .Cancelled => return .NoPreview { why: "Preview cancelled." },
+        .NotStarted { why } => return .NoPreview { why: look_as_sentence(why) },
+    }
+
+    let step: media.LookStep = if seek == .Here {
+        .Here
+    } else if seek == .Earlier {
+        .Earlier
+    } else {
+        .Later
+    }
+    let total = media.seconds_of(probe)
+    let .Some(pick) = media.pick_subtitle(scan.times.view_of(), total, scan.start_time, from, step) else {
+        return .NoPreview { why: "No subtitles in this track." }
+    }
+    let .Some(temp) = look_temp_dir() else {
+        return .NoPreview { why: "Could not find a temporary folder." }
+    }
+    let pid = std.sys.Process.pid()
+    let stamp = std.perf.now_ns()
+    let image = look_join(temp, "mkvtoolkit_preview_${pid}_${stamp}.png")
+    let mapped = media.looks_hdr(video)
+    let cmd = media.preview_command(
+        config.ffmpeg, path, image, track, sub, video, pick.at, scan.start_time, mapped,
+    )
+    let killed_now = false
+    let failure = ""
+    match look_capture(cmd.view_of(), is_killed) {
+        .Done { err, code, .. } => {
+            if is_killed() {
+                killed_now = true
+            } else if code != 0 {
+                failure = look_sentence("Could not make the preview", err)
+            } else if !look_exists(image) || is_killed() {
+                killed_now = is_killed()
+                failure = "Could not make the preview."
+            }
+        }
+        .Cancelled => killed_now = true,
+        .NotStarted { why } => failure = look_as_sentence(why),
+    }
+    if killed_now {
+        if look_exists(image) { look_remove(image) }
+        return .NoPreview { why: "Preview cancelled." }
+    }
+    if !failure.is_empty() {
+        if look_exists(image) { look_remove(image) }
+        return .NoPreview { why: failure }
+    }
+    .PreviewIs { image, at: pick.at, mapped, first: pick.first, last: pick.last }
+}

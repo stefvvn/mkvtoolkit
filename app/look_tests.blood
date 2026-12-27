@@ -1,0 +1,158 @@
+namespace app
+
+const T16_FFMPEG: str = r#"E:\DoVi Scripts\tools\ffmpeg.exe"#
+const T16_FFPROBE: str = r#"E:\DoVi Scripts\tools\ffprobe.exe"#
+
+priv fn t16_cfg() -> Config {
+    Config { ffmpeg: T16_FFMPEG, ffprobe: T16_FFPROBE }
+}
+
+priv fn t16_run(args: [str]) -> Outcome needs { std.sys.Process } {
+    run_command(args, Option<f64>.None, 0, { _ => () }, { _j, _p => () }, { => false }, media.ffmpeg_time)
+}
+
+priv fn t16_probe(path: str) -> media.Probe needs { std.sys.Process } {
+    let json = try {
+        probe_file(T16_FFPROBE, path, { => false })?
+    } catch {
+        ProbeError { why } => {
+            let _ = why
+            ""
+        }
+    }
+    let parsed: Result<media.Probe, media.BadProbe> = try { media.parse_probe(json)? }
+    match parsed {
+        .Ok(p) => p,
+        .Err(_) => media.Probe { streams: Vec.new<media.Stream>() },
+    }
+}
+
+priv fn t16_width_of(png: str) -> Option<u64> needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read(png)? } catch { std.sys.IoError { .. } => { return .None } }
+    if raw.len() < 24 { return .None }
+    if raw[0] != 0x89 || raw[1] != 0x50 || raw[2] != 0x4e || raw[3] != 0x47 { return .None }
+    let w = (raw[16].to_u64() << 24) | (raw[17].to_u64() << 16) | (raw[18].to_u64() << 8) | raw[19].to_u64()
+    .Some(w)
+}
+
+test "look keyframe agrees with where a fast copy cut really starts" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t16kf")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cfg = t16_cfg()
+        let gop = t.join("gop.mkv")?
+        let make: [str] = [
+            T16_FFMPEG.clone(), "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=6",
+            "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-keyint_min", "48",
+            "-sc_threshold", "0", "-pix_fmt", "yuv420p", gop.clone(),
+        ]
+        assert t16_run(make) is .Done
+
+        let at0 = look_keyframe(gop.clone(), 0.0, cfg, { => false })
+        let z0 = at0 ?? -1.0
+        assert std.f64.abs(z0) < 1.0e-6
+        let before = look_keyframe(gop.clone(), 1.9, cfg, { => false }) ?? -1.0
+        assert std.f64.abs(before) < 1.0e-6
+        let on = look_keyframe(gop.clone(), 2.0, cfg, { => false }) ?? -1.0
+        assert std.f64.abs(on - 2.0) < 1.0e-6
+        let after = look_keyframe(gop.clone(), 2.1, cfg, { => false }) ?? -1.0
+        assert std.f64.abs(after - 2.0) < 1.0e-6
+        let end = look_keyframe(gop.clone(), 50.0, cfg, { => false }) ?? -1.0
+        assert std.f64.abs(end - 4.0) < 1.0e-6
+
+        // A file whose timestamps start at 5 s: film position is the keyframe minus the start offset.
+        let shifted = t.join("shifted.mkv")?
+        let make2: [str] = [
+            T16_FFMPEG.clone(), "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=3",
+            "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-keyint_min", "48",
+            "-sc_threshold", "0", "-pix_fmt", "yuv420p", "-output_ts_offset", "5", shifted.clone(),
+        ]
+        assert t16_run(make2) is .Done
+        let at_shift0 = look_keyframe(shifted.clone(), 0.0, cfg, { => false }) ?? -1.0
+        assert std.f64.abs(at_shift0) < 1.0e-6
+        let at_shift_before = look_keyframe(shifted.clone(), 1.9, cfg, { => false }) ?? -1.0
+        assert std.f64.abs(at_shift_before) < 1.0e-6
+        let at_shift_two = look_keyframe(shifted.clone(), 2.0, cfg, { => false }) ?? -1.0
+        assert std.f64.abs(at_shift_two - 2.0) < 1.0e-6
+
+        let silent = t.join("audio.mka")?
+        let make3: [str] = [
+            T16_FFMPEG.clone(), "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+            "-c:a", "pcm_s16le", silent.clone(),
+        ]
+        assert t16_run(make3) is .Done
+        assert look_keyframe(silent, 0.5, cfg, { => false }) is .None
+    }
+}
+
+test "look preview makes a small PNG for a subtitle and fails plainly" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t16pv")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cfg = t16_cfg()
+        let srt = t.join("cues.srt")?
+        std.sys.write_text(srt, "1\n00:00:00,500 --> 00:00:01,500\nHello\n")?
+        let film = t.join("film.mkv")?
+        let make: [str] = [
+            T16_FFMPEG.clone(), "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=2",
+            "-i", srt.clone(), "-map", "0:v", "-map", "1:s",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:s", "srt", film.clone(),
+        ]
+        assert t16_run(make) is .Done
+        let probe = t16_probe(film)
+        let ev = look_preview(film.clone(), probe, 0, Option<f64>.None, .Here, cfg, { => false })
+        match ev {
+            .PreviewIs { image, at, mapped, first, last } => {
+                assert !mapped
+                assert first && last
+                assert std.f64.abs(at - 0.5) < 0.05
+                let exists = try { std.sys.Fs.exists(image)? } catch { std.sys.IoError { .. } => false }
+                assert exists
+                let width = t16_width_of(image) ?? 0
+                assert width > 0 && width <= 1280
+                let _removed = try {
+                    std.sys.Fs.remove(image)?
+                    true
+                } catch {
+                    std.sys.IoError { .. } => false
+                }
+            }
+            .NoPreview { why } => {
+                let _ = why
+                assert false
+            }
+            _ => assert false,
+        }
+
+        let killed = look_preview(film.clone(), probe, 0, Option<f64>.None, .Here, cfg, { => true })
+        match killed {
+            .NoPreview { why } => {
+                assert why.len() > 0
+                assert !why.contains("\n")
+            }
+            _ => assert false,
+        }
+
+        let audio = t.join("only-audio.mka")?
+        let make_audio: [str] = [
+            T16_FFMPEG.clone(), "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+            "-c:a", "pcm_s16le", audio.clone(),
+        ]
+        assert t16_run(make_audio) is .Done
+        let empty = media.Probe { streams: Vec.new<media.Stream>() }
+        let bad = look_preview(audio, empty, 0, Option<f64>.None, .Here, cfg, { => false })
+        match bad {
+            .NoPreview { why } => {
+                assert why.len() > 0
+                assert !why.contains("\n")
+            }
+            _ => assert false,
+        }
+    }
+}

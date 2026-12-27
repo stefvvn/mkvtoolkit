@@ -1,0 +1,140 @@
+namespace media
+
+priv fn t16_has(args: [str], key: str) -> bool {
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == key { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn t16_find(args: [str], key: str) -> Option<str> {
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        if args[i] == key { return .Some(args[i + 1].clone()) }
+        i += 1
+    }
+    .None
+}
+
+priv fn t16_find_last(args: [str], key: str) -> Option<str> {
+    let found: Option<str> = .None
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        if args[i] == key { found = .Some(args[i + 1].clone()) }
+        i += 1
+    }
+    found
+}
+
+priv fn t16_hdr_video() -> Stream {
+    Stream {
+        index: 0,
+        kind: "video",
+        pix_fmt: "yuv420p10le",
+        color_transfer: "smpte2084",
+        color_primaries: "bt2020",
+        color_space: "bt2020nc",
+    }
+}
+
+priv fn t16_sdr_video() -> Stream {
+    Stream {
+        index: 0,
+        kind: "video",
+        pix_fmt: "yuv420p",
+        color_transfer: "bt709",
+        color_primaries: "bt709",
+        color_space: "bt709",
+    }
+}
+
+test "exact crop uses the burn's encode flags and copies everything else" {
+    let video = t16_hdr_video()
+    let cmd = exact_crop_command(
+        "ffmpeg.exe",
+        "C:\\Videos\\Plain.mkv",
+        "C:\\Videos\\exact.mkv",
+        "00:00:07",
+        "00:00:12",
+        [0, 1, 2],
+        video,
+        17,
+    )
+    assert cmd[0] == "ffmpeg.exe"
+    std.test.assert_eq_str("input start", t16_find(cmd, "-ss") ?? "", "00:00:07")
+    std.test.assert_eq_str("input end", t16_find(cmd, "-to") ?? "", "00:00:12")
+    std.test.assert_eq_str("input path", t16_find(cmd, "-i") ?? "", "C:\\Videos\\Plain.mkv")
+    std.test.assert_eq_str("output start trim", t16_find_last(cmd, "-ss") ?? "", "0")
+    std.test.assert_eq_str("output", cmd[cmd.len() - 1], "C:\\Videos\\exact.mkv")
+    std.test.assert_eq_str("copy default", t16_find(cmd, "-c") ?? "", "copy")
+    std.test.assert_eq_str("encoder", t16_find(cmd, "-c:v") ?? "", "hevc_nvenc")
+    std.test.assert_eq_str("cq", t16_find(cmd, "-cq") ?? "", "17")
+    std.test.assert_eq_str("preset", t16_find(cmd, "-preset") ?? "", "p7")
+    std.test.assert_eq_str("pixel format", t16_find(cmd, "-pix_fmt") ?? "", "p010le")
+    std.test.assert_eq_str("transfer", t16_find(cmd, "-color_trc") ?? "", "smpte2084")
+    std.test.assert_eq_str("primaries", t16_find(cmd, "-color_primaries") ?? "", "bt2020")
+    std.test.assert_eq_str("matrix", t16_find(cmd, "-colorspace") ?? "", "bt2020nc")
+    std.test.assert_eq_str(
+        "hdr bitstream",
+        t16_find(cmd, "-bsf:v") ?? "",
+        "hevc_metadata=transfer_characteristics=16:colour_primaries=9:matrix_coefficients=9",
+    )
+    assert t16_has(cmd, "-forced-idr") && t16_has(cmd, "-aud")
+    // The flags are the burn's list, not a second copy.
+    let flags = burn_encode_flags(17, video)
+    let at: u64 = 1000
+    let k: u64 = 0
+    while k < cmd.len() {
+        if cmd[k] == "-c:v" { at = k }
+        k += 1
+    }
+    assert at + flags.len() <= cmd.len()
+    for i in 0..flags.len() {
+        std.test.assert_eq_str("shared flag ${i}", cmd[at + i], flags[i])
+    }
+}
+
+test "exact crop 8 bit SDR uses the burn's yuv420p format and no HDR flags" {
+    let video = t16_sdr_video()
+    let cmd = exact_crop_command("ffmpeg.exe", "in.mkv", "out.mkv", "0", "5", [0], video, 20)
+    std.test.assert_eq_str("pix", t16_find(cmd, "-pix_fmt") ?? "", "yuv420p")
+    std.test.assert_eq_str("encode cq", t16_find(cmd, "-cq") ?? "", "20")
+    assert !t16_has(cmd, "-bsf:v")
+    assert !t16_has(cmd, "-forced-idr")
+    assert !t16_has(cmd, "-aud")
+    std.test.assert_eq_str("transfer tag", t16_find(cmd, "-color_trc") ?? "", "bt709")
+}
+
+test "exact crop maps only the chosen streams" {
+    let cmd = exact_crop_command("ffmpeg.exe", "in.mkv", "out.mkv", "0", "5", [2, 4], t16_sdr_video(), 15)
+    let i: u64 = 0
+    let maps = Vec.new<str>()
+    while i + 1 < cmd.len() {
+        if cmd[i] == "-map" { maps.push(cmd[i + 1].clone()) }
+        i += 1
+    }
+    assert maps.len() == 2
+    std.test.assert_eq_str("first map", maps[0], "0:2")
+    std.test.assert_eq_str("second map", maps[1], "0:4")
+}
+
+test "keyframe parse and time helpers follow ffmpeg's start offset" {
+    assert parse_format_start_time("5.000000\n") == 5.0
+    assert parse_format_start_time("-0.005000") == -0.005
+    assert parse_format_start_time("N/A") == 0.0
+    assert parse_format_start_time("") == 0.0
+    assert parse_format_start_time("nonsense") == 0.0
+    assert std.f64.abs(keyframe_target(2.0, -0.005) - 1.995) < 1.0e-9
+    assert std.f64.abs(keyframe_start(-0.005, 4.0) - 4.005) < 1.0e-9
+    let got = parse_keyframe_packet("4.000000,K__\n")
+    let .Some(v) = got else { assert false; return }
+    assert std.f64.abs(v - 4.0) < 1.0e-9
+    assert parse_keyframe_packet("4.000000,___\n") is .None
+    assert parse_keyframe_packet("") is .None
+    assert parse_keyframe_packet("garbage\n") is .None
+    let second = parse_keyframe_packet("1.000000,___\n2.000000,K__\n")
+    let .Some(v2) = second else { assert false; return }
+    assert v2 == 2.0
+}

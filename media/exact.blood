@@ -1,0 +1,96 @@
+namespace media
+
+// F1: where ffmpeg's fast copy cut really starts, and the exact re-encoding alternative.
+
+priv fn parse_finite_text(text: str) -> Option<f64> {
+    let t = text.trim()
+    if t.is_empty() { return .None }
+    let r: Result<f64, std.Malformed> = try { std.num.parse_f64(t)? }
+    match r {
+        .Ok(v) => if std.f64.is_finite(v) { .Some(v) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+/// Parses ffprobe's format start_time; a missing or odd value is zero.
+pub fn parse_format_start_time(text: str) -> f64 {
+    let got = parse_finite_text(text)
+    got ?? 0.0
+}
+
+/// The ffprobe timestamp that ffmpeg's input -ss seeks from: the asked time plus the file's start offset.
+pub fn keyframe_target(at: f64, start_time: f64) -> f64 {
+    at + start_time
+}
+
+/// A keyframe timestamp as a position in the film's own seconds.
+pub fn keyframe_start(start_time: f64, packet_pts: f64) -> f64 {
+    packet_pts - start_time
+}
+
+/// Reads the pts_time of the first keyframe packet in ffprobe's csv output.
+pub fn parse_keyframe_packet(csv: str) -> Option<f64> {
+    let lines = csv.split("\n")
+    for line in lines {
+        let t = line.trim()
+        if t.is_empty() { continue }
+        let parts = t.split(",")
+        if parts.len() < 2 { continue }
+        let flags = parts[1].trim()
+        if !flags.contains("K") { continue }
+        let got = parse_finite_text(parts[0])
+        if got is .Some(v) { return .Some(v) }
+    }
+    .None
+}
+
+/// F1: a frame-accurate crop that re-encodes only the video with the burn's NVENC settings.
+pub fn exact_crop_command(
+    ffmpeg: str,
+    path: str,
+    out: str,
+    start: str,
+    end: str,
+    streams: [u64],
+    video: Stream,
+    cq: u32,
+) -> Vec<str> {
+    let cmd = Vec.new<str>()
+    cmd.push(ffmpeg.clone())
+    cmd.push("-ss")
+    cmd.push(start.clone())
+    cmd.push("-to")
+    cmd.push(end.clone())
+    cmd.push("-i")
+    cmd.push(path.clone())
+    if streams.len() == 0 {
+        cmd.push("-map")
+        cmd.push("0")
+    } else {
+        for s in streams {
+            cmd.push("-map")
+            cmd.push("0:${s}")
+        }
+    }
+    // Copy everything by default, then override the video with the burn's encoder.
+    cmd.push("-c")
+    cmd.push("copy")
+    cmd.push("-pix_fmt")
+    cmd.push(burn_pixel_format(video))
+    let flags = burn_encode_flags(cq, video)
+    for i in 0..flags.len() {
+        cmd.push(flags[i].clone())
+    }
+    cmd.push("-map_metadata")
+    cmd.push("0")
+    cmd.push("-map_chapters")
+    cmd.push("0")
+    // An input -ss seeks to the keyframe before the time. With copied streams the
+    // extra segment stays and the timestamps are relative to that keyframe. An
+    // output -ss 0 trims the extra segment and rebases video, audio and subtitles
+    // together, so they start at the wanted time in step.
+    cmd.push("-ss")
+    cmd.push("0")
+    cmd.push(out.clone())
+    cmd
+}

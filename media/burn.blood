@@ -91,14 +91,16 @@ priv fn is_image_codec(codec: str) -> bool {
     codec == "hdmv_pgs_subtitle" || codec == "dvb_subtitle" || codec == "dvd_subtitle"
 }
 
-priv fn burn_text_filter(path: str, track: u64, video: Stream) -> str {
+/// Shared with the preview so its picture uses the burn's own filter chain.
+pub fn burn_text_filter(path: str, track: u64, video: Stream) -> str {
     let pix = burn_pix(video)
     let escaped = escape_subtitle_path(path)
     let base = pix.base
     "format=${base},subtitles=${escaped}:si=${track}"
 }
 
-priv fn burn_image_filter(track: u64, video: Stream) -> str {
+/// Shared with the preview so its picture uses the burn's own filter chain.
+pub fn burn_image_filter(track: u64, video: Stream) -> str {
     let pix = burn_pix(video)
     let base = pix.base
     let overlay = pix.overlay
@@ -131,6 +133,19 @@ priv fn append_burn_filter(mut cmd: Vec<str>, path: str, track: u64, sub_codec: 
     }
     cmd.push("-pix_fmt")
     cmd.push(pix.target)
+}
+
+/// The target pixel format for NVENC, from the same rule the burn filters use.
+pub fn burn_pixel_format(video: Stream) -> str {
+    let pix = burn_pix(video)
+    pix.target.clone()
+}
+
+/// The NVENC options, pixel depth rule and colour/HDR tags shared by burning and an exact crop.
+pub fn burn_encode_flags(cq: u32, video: Stream) -> Vec<str> {
+    let cmd = Vec.new<str>()
+    append_encode_flags(mut cmd, cq, video)
+    cmd
 }
 
 priv fn append_encode_flags(mut cmd: Vec<str>, cq: u32, video: Stream) {

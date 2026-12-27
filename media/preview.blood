@@ -1,0 +1,357 @@
+namespace media
+
+// F3: subtitle start times and the one-frame preview of a burn.
+
+/// One subtitle track's start times, as ffprobe's packet pts_time gives them, and the file's start offset.
+pub struct SubtitleScan {
+    pub times: Vec<f64>,
+    pub start_time: f64,
+}
+
+@derive(Copy, Eq) pub enum LookStep { Here, Earlier, Later }
+
+@derive(Copy) pub struct SubPick {
+    pub at: f64,
+    pub first: bool,
+    pub last: bool,
+}
+
+priv fn preview_text_f64(text: str) -> Option<f64> {
+    let t = text.trim()
+    if t.is_empty() { return .None }
+    let r: Result<f64, std.Malformed> = try { std.num.parse_f64(t)? }
+    match r {
+        .Ok(v) => if std.f64.is_finite(v) { .Some(v) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+priv fn preview_text_u64(text: str) -> Option<u64> {
+    let t = text.trim()
+    let n = t.len()
+    if n == 0 { return .None }
+    let acc: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b = t.byte(i)
+        if b < '0' || b > '9' { return .None }
+        let d = (b - '0').to_u64()
+        if acc > (u64.MAX - d) / 10 { return .None }
+        acc = acc * 10 + d
+        i += 1
+    }
+    .Some(acc)
+}
+
+priv fn preview_json_text(c: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(f) = c.get_field(key)? else { return .None }
+    let k = f.kind()?
+    if k == .Str { return .Some(f.as_str()?) }
+    if k == .Number { return .Some(std.text.from_utf8_lossy(f.raw()?)) }
+    .None
+}
+
+priv fn preview_hex_digit(c: u32) -> Option<u32> {
+    if c >= 48 && c <= 57 { return .Some(c - 48) }
+    if c >= 97 && c <= 102 { return .Some(c - 87) }
+    if c >= 65 && c <= 70 { return .Some(c - 55) }
+    .None
+}
+
+/// Reads ffprobe -show_data's hex dump, taking exactly the packet's `size` bytes.
+priv fn preview_hex_dump(text: str, size: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if size == 0 { return out }
+    let lines = text.split("\n")
+    for line in lines {
+        let after_colon = false
+        let hi: Option<u32> = .None
+        for c in line.chars() {
+            if !after_colon {
+                if c == ':' { after_colon = true }
+                continue
+            }
+            if out.len() >= size { break }
+            let d = preview_hex_digit(c)
+            if d is .Some(v) {
+                if hi is .Some(h) {
+                    out.push_byte(((h << 4) | v).to_u8())
+                    hi = .None
+                } else {
+                    hi = .Some(v)
+                }
+            }
+        }
+        if out.len() >= size { break }
+    }
+    out
+}
+
+/// PGS display sets with no composition object are only clears/ends.
+priv fn preview_pgs_has_objects(bytes: [u8]) -> bool {
+    let n = bytes.len()
+    let pos: u64 = 0
+    let saw_pcs = false
+    let saw_ods = false
+    while pos + 3 <= n {
+        let typ = bytes[pos].to_u64()
+        let plen = (bytes[pos + 1].to_u64() << 8) | bytes[pos + 2].to_u64()
+        if pos + 3 + plen > n { break }
+        if typ == 0x16 {
+            saw_pcs = true
+            if plen >= 11 {
+                let count = bytes[pos + 3 + 10].to_u64()
+                if count > 0 { return true }
+            }
+        } else if typ == 0x15 {
+            saw_ods = true
+        }
+        pos += 3 + plen
+    }
+    !saw_pcs && saw_ods
+}
+
+priv fn preview_sorted_unique(times: [f64]) -> Vec<f64> {
+    let v = Vec.new<f64>()
+    for i in 0..times.len() { v.push(times[i]) }
+    let n = v.len()
+    let i: u64 = 1
+    while i < n {
+        let value = v[i]
+        let j = i
+        while j > 0 && v[j - 1] > value {
+            v[j] = v[j - 1]
+            j -= 1
+        }
+        v[j] = value
+        i += 1
+    }
+    let out = Vec.new<f64>()
+    for x in v {
+        if out.len() == 0 || std.f64.abs(x - out[out.len() - 1]) > 1.0e-9 {
+            out.push(x)
+        }
+    }
+    out
+}
+
+priv fn scan_packets_json(json: str, pgs: bool) -> Option<SubtitleScan> fails { std.json.Bad } {
+    let src = std.bytes.of_str(json)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { return .None }
+    if root.kind()? != .Object { return .None }
+
+    let start_time = 0.0
+    if root.get_field("format")? is .Some(fmt) {
+        if fmt.kind()? == .Object {
+            if preview_json_text(fmt, "start_time")? is .Some(t) {
+                if preview_text_f64(t) is .Some(v) { start_time = v }
+            }
+        }
+    }
+
+    let times = Vec.new<f64>()
+    if root.get_field("packets")? is .Some(packets) {
+        if packets.kind()? == .Array {
+            let it = packets
+            while true {
+                let .Some(elem) = it.next_elem()? else { break }
+                if elem.kind()? != .Object { continue }
+                let .Some(pts_text) = preview_json_text(elem, "pts_time")? else { continue }
+                let .Some(pts) = preview_text_f64(pts_text) else { continue }
+                let size: Option<u64> = .None
+                if preview_json_text(elem, "size")? is .Some(st) {
+                    if preview_text_u64(st) is .Some(v) { size = .Some(v) }
+                }
+                if pgs {
+                    let .Some(sz) = size else { continue }
+                    if sz == 0 { continue }
+                    let .Some(data) = preview_json_text(elem, "data")? else { continue }
+                    let bytes = preview_hex_dump(data, sz)
+                    if !preview_pgs_has_objects(bytes.view_of()) { continue }
+                } else {
+                    if size is .Some(0) { continue }
+                }
+                times.push(pts)
+            }
+        }
+    }
+    .Some(SubtitleScan { times: preview_sorted_unique(times.view_of()), start_time })
+}
+
+/// F3: subtitle starts from ffprobe -show_packets; PGS clear/end packets are not starts.
+pub fn parse_subtitle_packets(json: str, pgs: bool) -> SubtitleScan fails { BadProbe } {
+    let parsed: Result<Option<SubtitleScan>, std.json.Bad> = try { scan_packets_json(json, pgs)? }
+    match parsed {
+        .Ok(.Some(v)) => v,
+        .Ok(.None) => fail BadProbe {},
+        .Err(_) => fail BadProbe {},
+    }
+}
+
+priv fn nearest_subtitle(times: [f64], target: f64) -> u64 {
+    let best: u64 = 0
+    let best_diff = std.f64.abs(times[0] - target)
+    let i: u64 = 1
+    while i < times.len() {
+        let d = std.f64.abs(times[i] - target)
+        if d < best_diff {
+            best = i
+            best_diff = d
+        }
+        i += 1
+    }
+    best
+}
+
+/// Chooses the first picture (nearest a tenth of the film), or moves before/after the last shown time.
+pub fn pick_subtitle(
+    times: [f64],
+    total: Option<f64>,
+    start_time: f64,
+    from: Option<f64>,
+    seek: LookStep,
+) -> Option<SubPick> {
+    if times.len() == 0 { return .None }
+    let base: u64 = match from {
+        .Some(t) => nearest_subtitle(times, t),
+        .None => {
+            let length = total ?? 0.0
+            let target = start_time + length * 0.1
+            nearest_subtitle(times, target)
+        }
+    }
+    let index: u64 = match seek {
+        .Here => base,
+        .Earlier => {
+            let target = match from {
+                .Some(t) => t,
+                .None => times[base],
+            }
+            let found: Option<u64> = .None
+            let i: u64 = 0
+            while i < times.len() {
+                if times[i] < target - 1.0e-9 { found = .Some(i) }
+                i += 1
+            }
+            found ?? 0
+        }
+        .Later => {
+            let target = match from {
+                .Some(t) => t,
+                .None => times[base],
+            }
+            let found: Option<u64> = .None
+            let i: u64 = 0
+            while i < times.len() {
+                if times[i] > target + 1.0e-9 {
+                    found = .Some(i)
+                    break
+                }
+                i += 1
+            }
+            found ?? (times.len() - 1)
+        }
+    }
+    .Some(SubPick {
+        at: times[index],
+        first: index == 0,
+        last: index + 1 == times.len(),
+    })
+}
+
+/// HDR transfers whose preview picture must be mapped to SDR for the screen.
+pub fn looks_hdr(video: Stream) -> bool {
+    video.color_transfer == "smpte2084" || video.color_transfer == "arib-std-b67"
+}
+
+priv fn preview_tail(video: Stream, mapped: bool) -> str {
+    let out = ""
+    if mapped {
+        out.push("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+    }
+    let needs_scale = match video.width {
+        .Some(w) => w > 1280,
+        .None => true,
+    }
+    if needs_scale {
+        if !out.is_empty() { out.push(",") }
+        if video.width is .Some(_) {
+            out.push("scale=1280:-1")
+        } else {
+            out.push("scale='min(iw,1280)':-1")
+        }
+    }
+    if !out.is_empty() { out.push(",") }
+    // A plain 8-bit RGB PNG for the screen, also for 10-bit SDR sources.
+    out.push("format=rgb24")
+    out
+}
+
+/// The preview ffmpeg command: the burn's own filter chain, one PNG frame, HDR mapped to SDR.
+pub fn preview_command(
+    ffmpeg: str,
+    path: str,
+    out: str,
+    track: u64,
+    sub: Stream,
+    video: Stream,
+    at: f64,
+    start_time: f64,
+    mapped: bool,
+) -> Vec<str> {
+    let cmd = Vec.new<str>()
+    let seek = at - start_time
+    let extra = preview_tail(video, mapped)
+    let image = is_image_sub(sub)
+
+    cmd.push(ffmpeg.clone())
+    cmd.push("-hide_banner")
+    cmd.push("-loglevel")
+    cmd.push("error")
+    cmd.push("-y")
+    if image {
+        // A PGS clear/bitmap packet at the display time is lost when reading starts
+        // exactly there; start a second before and keep the first frame at or after it.
+        let pre = std.f64.max(0.0, seek - 1.0)
+        cmd.push("-ss")
+        cmd.push(std.text.fmt_f64_fixed(pre, 6))
+        cmd.push("-copyts")
+        cmd.push("-i")
+        cmd.push(path.clone())
+        let base = burn_image_filter(track, video)
+        // PGS packets in an HEVC stream with B-frames can reach the overlay a
+        // few frames after their timestamp, so pick a frame inside the subtitle.
+        let select_at = std.text.fmt_f64_fixed(at + 0.2, 6)
+        let graph = "${base};[v]select='gte(t,${select_at})'"
+        if !extra.is_empty() {
+            graph.push(",")
+            graph.push(extra)
+        }
+        graph.push("[p]")
+        cmd.push("-filter_complex")
+        cmd.push(graph)
+        cmd.push("-map")
+        cmd.push("[p]")
+    } else {
+        cmd.push("-ss")
+        cmd.push(std.text.fmt_f64_fixed(seek, 6))
+        cmd.push("-copyts")
+        cmd.push("-i")
+        cmd.push(path.clone())
+        let base = burn_text_filter(path, track, video)
+        let filter = base.clone()
+        if !extra.is_empty() {
+            filter.push(",")
+            filter.push(extra)
+        }
+        cmd.push("-vf")
+        cmd.push(filter)
+        cmd.push("-map")
+        cmd.push("0:V:0")
+    }
+    cmd.push("-frames:v")
+    cmd.push("1")
+    cmd.push(out.clone())
+    cmd
+}

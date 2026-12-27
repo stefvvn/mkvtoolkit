@@ -1,0 +1,152 @@
+namespace media
+
+priv fn t16_pv_find(args: [str], key: str) -> Option<str> {
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        if args[i] == key { return .Some(args[i + 1].clone()) }
+        i += 1
+    }
+    .None
+}
+
+priv fn t16_pv_has(args: [str], key: str) -> bool {
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == key { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn t16_pv_video(pix: str, transfer: str, primaries: str, space: str, width: Option<u64>) -> Stream {
+    Stream {
+        index: 0,
+        kind: "video",
+        width,
+        height: .Some(180),
+        pix_fmt: pix.clone(),
+        color_transfer: transfer.clone(),
+        color_primaries: primaries.clone(),
+        color_space: space.clone(),
+    }
+}
+
+priv fn t16_pv_sub(codec: str) -> Stream {
+    Stream { index: 1, kind: "subtitle", codec: .Some(codec.clone()) }
+}
+
+test "subtitle packets parse text starts, skip missing, zero and sort unique" {
+    let json = r#"{"packets":[{"pts_time":"2.000000","size":"19"},{"pts_time":"0.000000","size":"31"},{"pts_time":"N/A","size":"5"},{"pts_time":"3.000000","size":"0"},{"pts_time":"2.000000","size":"21"}],"format":{"start_time":"-0.005000"}}"#
+    let scan = parse_subtitle_packets(json, false)?
+    assert scan.times.len() == 2
+    assert scan.times[0] == 0.0
+    assert scan.times[1] == 2.0
+    assert std.f64.abs(scan.start_time + 0.005) < 1.0e-9
+    let empty = parse_subtitle_packets(r#"{"packets":[],"format":{}}"#, false)?
+    assert empty.times.len() == 0
+    assert empty.start_time == 0.0
+}
+
+test "PGS clear packets are ends, not subtitle starts" {
+    let json = r#"{"packets":[{"pts_time":"0.000000","size":"25","data":"\n00000000: 1600 1301 4000 b410 0000 8000 0001 0000  ....@...........\n00000010: 0000 003c 0028 8000 00                        ...<.(..."},{"pts_time":"2.000000","size":"17","data":"\n00000000: 1600 0b01 4000 b410 0000 8000 0000 8000  ....@...........\n00000010: 00                                       ."},{"pts_time":"5.000000","size":"25","data":"\n00000000: 1600 1301 4000 b410 0000 8000 0001 0000  ....@...........\n00000010: 0000 003c 0028 8000 00                        ...<.(..."}],"format":{"start_time":"0.000000"}}"#
+    let scan = parse_subtitle_packets(json, true)?
+    assert scan.times.len() == 2
+    assert scan.times[0] == 0.0
+    assert scan.times[1] == 5.0
+}
+
+test "pick chooses nearest tenth, before/after and tells the ends" {
+    let times: [f64] = [0.0, 10.0, 20.0]
+    let .Some(first) = pick_subtitle(times, .Some(100.0), 0.0, .None, .Here) else { assert false; return }
+    assert first.at == 10.0 && !first.first && !first.last
+    let .Some(early) = pick_subtitle(times, .Some(5.0), 0.0, .None, .Here) else { assert false; return }
+    assert early.at == 0.0 && early.first && !early.last
+    let tie_times: [f64] = [0.0, 4.0]
+    let .Some(tie) = pick_subtitle(tie_times, .Some(20.0), 0.0, .None, .Here) else { assert false; return }
+    assert tie.at == 0.0 && tie.first
+
+    let .Some(prev) = pick_subtitle(times, .Some(100.0), 0.0, .Some(20.0), .Earlier) else { assert false; return }
+    assert prev.at == 10.0 && !prev.first && !prev.last
+    let .Some(next) = pick_subtitle(times, .Some(100.0), 0.0, .Some(10.0), .Later) else { assert false; return }
+    assert next.at == 20.0 && !next.first && next.last
+    let .Some(stay_first) = pick_subtitle(times, .Some(100.0), 0.0, .Some(0.0), .Earlier) else { assert false; return }
+    assert stay_first.at == 0.0 && stay_first.first
+    let .Some(stay_last) = pick_subtitle(times, .Some(100.0), 0.0, .Some(20.0), .Later) else { assert false; return }
+    assert stay_last.at == 20.0 && stay_last.last
+    let .Some(here) = pick_subtitle(times, .Some(100.0), 0.0, .Some(10.0), .Here) else { assert false; return }
+    assert here.at == 10.0
+
+    // A file whose timestamps start at 5 s still measures the tenth from the film's start.
+    let shifted: [f64] = [5.0, 15.0]
+    let .Some(rel) = pick_subtitle(shifted, .Some(50.0), 5.0, .None, .Here) else { assert false; return }
+    assert rel.at == 5.0
+    let none_times: [f64] = []
+    assert pick_subtitle(none_times, .Some(10.0), 0.0, .None, .Here) is .None
+}
+
+test "HDR transfers are mapped for the screen" {
+    assert looks_hdr(t16_pv_video("yuv420p10le", "smpte2084", "bt2020", "bt2020nc", .Some(1920)))
+    assert looks_hdr(t16_pv_video("yuv420p10le", "arib-std-b67", "bt2020", "bt2020nc", .Some(1920)))
+    assert !looks_hdr(t16_pv_video("yuv420p", "bt709", "bt709", "bt709", .Some(1280)))
+    assert !looks_hdr(t16_pv_video("yuv420p10le", "", "", "", .Some(1280)))
+}
+
+test "text preview uses the burn chain, copyts and one frame" {
+    let path = "C:\\Videos\\Plain.mkv"
+    let video = t16_pv_video("yuv420p", "bt709", "bt709", "bt709", .Some(320))
+    let sub = t16_pv_sub("subrip")
+    let cmd = preview_command("ffmpeg.exe", path, "C:\\Temp\\p.png", 2, sub, video, 2.0, 0.0, false)
+    assert cmd[0] == "ffmpeg.exe"
+    std.test.assert_eq_str("seek", t16_pv_find(cmd, "-ss") ?? "", "2.000000")
+    assert t16_pv_has(cmd, "-copyts")
+    std.test.assert_eq_str("map", t16_pv_find(cmd, "-map") ?? "", "0:V:0")
+    std.test.assert_eq_str("frames", t16_pv_find(cmd, "-frames:v") ?? "", "1")
+    let vf = t16_pv_find(cmd, "-vf") ?? ""
+    let base = burn_text_filter(path, 2, video)
+    assert vf.starts_with(base)
+    assert vf.ends_with(",format=rgb24")
+    assert !t16_pv_has(cmd, "-filter_complex")
+    std.test.assert_eq_str("output", cmd[cmd.len() - 1], "C:\\Temp\\p.png")
+}
+
+test "HDR text preview maps to SDR and scales to 1280 at most" {
+    let path = "C:\\Videos\\HDR.mkv"
+    let video = t16_pv_video("yuv420p10le", "smpte2084", "bt2020", "bt2020nc", .Some(1920))
+    let sub = t16_pv_sub("subrip")
+    let cmd = preview_command("ffmpeg.exe", path, "C:\\Temp\\p.png", 0, sub, video, 7.0, 5.0, true)
+    std.test.assert_eq_str("seek relative to start", t16_pv_find(cmd, "-ss") ?? "", "2.000000")
+    let vf = t16_pv_find(cmd, "-vf") ?? ""
+    let base = burn_text_filter(path, 0, video)
+    assert vf.starts_with(base)
+    assert vf.contains("zscale=t=linear:npl=100")
+    assert vf.contains("tonemap=tonemap=hable")
+    assert vf.ends_with("scale=1280:-1,format=rgb24")
+}
+
+test "image preview starts before the subtitle, selects at it and scales down" {
+    let path = "C:\\Videos\\PGS.mkv"
+    let video = t16_pv_video("yuv420p", "bt709", "bt709", "bt709", .Some(320))
+    let sub = t16_pv_sub("hdmv_pgs_subtitle")
+    let cmd = preview_command("ffmpeg.exe", path, "C:\\Temp\\p.png", 1, sub, video, 2.0, 0.0, false)
+    std.test.assert_eq_str("pre-roll", t16_pv_find(cmd, "-ss") ?? "", "1.000000")
+    assert t16_pv_has(cmd, "-copyts")
+    std.test.assert_eq_str("map", t16_pv_find(cmd, "-map") ?? "", "[p]")
+    let base = burn_image_filter(1, video)
+    let want = "${base};[v]select='gte(t,2.200000)',format=rgb24[p]"
+    std.test.assert_eq_str("graph", t16_pv_find(cmd, "-filter_complex") ?? "", want)
+    assert !t16_pv_has(cmd, "-vf")
+}
+
+test "image preview at the first subtitle clamps the pre-roll and maps HDR" {
+    let path = "C:\\Videos\\HDR PGS.mkv"
+    let video = t16_pv_video("yuv420p10le", "smpte2084", "bt2020", "bt2020nc", .Some(3840))
+    let sub = t16_pv_sub("hdmv_pgs_subtitle")
+    let cmd = preview_command("ffmpeg.exe", path, "C:\\Temp\\p.png", 0, sub, video, 0.0, 0.0, true)
+    std.test.assert_eq_str("pre-roll clamp", t16_pv_find(cmd, "-ss") ?? "", "0.000000")
+    let graph = t16_pv_find(cmd, "-filter_complex") ?? ""
+    let base = burn_image_filter(0, video)
+    assert graph.starts_with(base)
+    assert graph.contains("select='gte(t,0.200000)'")
+    assert graph.contains("tonemap=tonemap=hable")
+    assert graph.ends_with(",scale=1280:-1,format=rgb24[p]")
+}
