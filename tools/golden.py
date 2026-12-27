@@ -2204,6 +2204,10 @@ def build_transcript():
     add("ts_crop_fail", "crop", [PO], "mixed_basic", ["mixed_basic"],
         crop_opts,
         outcomes=[norm_outcome({"status": "fail", "lines": ["error line"], "code": 1})])
+    add("ts_crop_no_program", "crop", [PO], "mixed_basic", ["mixed_basic"],
+        crop_opts,
+        outcomes=[norm_outcome({"status": "no_program", "lines": [], "code": None,
+                                "message": "ffmpeg not found"})])
     add("ts_crop_empty_start", "crop", [PO], "mixed_basic", ["mixed_basic"],
         {"tab": 1, "crop_start": "", "crop_end": "00:00:15"}, outcomes=[])
     add("ts_crop_invalid_time", "crop", [PO], "mixed_basic", ["mixed_basic"],
@@ -2273,6 +2277,9 @@ def build_transcript():
     add("ts_subtitle_burn_no_video_at_run", "subtitle", [PO], "mixed_basic",
         ["no_video"],
         {"tab": 2, "subtitle_action": "burn", "subtitle_burn_track": 0}, outcomes=[])
+    add("ts_subtitle_probe_fails_runtime", "subtitle", [PO], "mixed_basic",
+        [{"error": "probe boom"}],
+        {"tab": 2, "subtitle_action": "ass_to_srt"}, outcomes=[])
     add("ts_subtitle_fail_middle_three", "subtitle", [PO, SP, A2], "subtitle_codecs",
         ["subtitle_codecs", "subtitle_ass_only", "subtitle_ass_only"],
         {"tab": 2, "subtitle_action": "ass_to_srt"},
