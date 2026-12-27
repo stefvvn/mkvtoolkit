@@ -1,0 +1,78 @@
+namespace win
+
+priv fn http_test_has(xs: [str], needle: str) -> bool {
+    for x in xs { if x == needle { return true } }
+    false
+}
+
+priv fn http_test_index(xs: [str], needle: str) -> u64 {
+    for i in 0..xs.len() { if xs[i] == needle { return i } }
+    0xffff_ffff
+}
+
+test "https addresses split into host and path and nothing else is accepted" {
+    let .Some(parts) = https_parts("https://github.com/stefvvn/mkvtoolkit/releases/latest/download/releases.win.json") else {
+        assert false
+        return
+    }
+    assert parts.0 == "github.com"
+    assert parts.1 == "/stefvvn/mkvtoolkit/releases/latest/download/releases.win.json"
+    let .Some(other) = https_parts("https://example.org/a/b?x=1") else { assert false; return }
+    assert other.0 == "example.org" && other.1 == "/a/b?x=1"
+    let .Some(root) = https_parts("https://example.org/") else { assert false; return }
+    assert root.0 == "example.org" && root.1 == "/"
+    for bad in [
+        "http://github.com/x",
+        "ftp://github.com/x",
+        "github.com/x",
+        "https://",
+        "https://github.com",
+        "https://bad host/x",
+        "https://bad@host/x",
+        "https://host:443/x",
+        "https://host/a\\b",
+        "https://host/a b",
+    ] {
+        assert https_parts(bad).is_none()
+    }
+}
+
+test "the request is https only and says nothing about the user or the computer" {
+    assert USER_AGENT == "MKV-Toolkit"
+    let .Some(args) = request_args("https://github.com/stefvvn/mkvtoolkit/releases/latest/download/releases.win.json", Option<str>.None) else {
+        assert false
+        return
+    }
+    assert args[0] == "curl.exe" && args[1] == "--disable"
+    assert http_test_has(args.view_of(), "--silent")
+    assert http_test_has(args.view_of(), "--show-error")
+    assert http_test_has(args.view_of(), "--location")
+    assert http_test_has(args.view_of(), "--fail")
+    assert http_test_has(args.view_of(), "--proto")
+    assert http_test_has(args.view_of(), "=https")
+    assert http_test_has(args.view_of(), "--proto-redir")
+    assert !http_test_has(args.view_of(), "--cookie")
+    assert !http_test_has(args.view_of(), "--cookie-jar")
+    assert !http_test_has(args.view_of(), "--header")
+    assert !http_test_has(args.view_of(), "--user")
+    assert !http_test_has(args.view_of(), "--netrc")
+    let agent = http_test_index(args.view_of(), "--user-agent")
+    assert agent != 0xffff_ffff && agent + 1 < args.len() && args[agent + 1] == "MKV-Toolkit"
+    assert args[args.len() - 1] == "https://github.com/stefvvn/mkvtoolkit/releases/latest/download/releases.win.json"
+    assert request_args("http://github.com/x", Option<str>.None).is_none()
+
+    let .Some(out) = request_args("https://github.com/a/b.nupkg", .Some("C:\\Temp\\a.nupkg")) else { assert false; return }
+    let at = http_test_index(out.view_of(), "--output")
+    assert at != 0xffff_ffff && at + 1 < out.len() && out[at + 1] == "C:\\Temp\\a.nupkg"
+}
+
+test "an unsafe url spawns nothing" {
+    provide { std.sys.Host } {
+        assert get_text("http://github.com/x", 100, { => false }).is_none()
+        let t = std.r#test.TempDir.with_prefix("httpbad")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("never.bin")?
+        assert !get_file("ftp://github.com/x", path, { _ => () }, { => false })
+        assert !std.sys.Fs.exists(path)?
+    }
+}

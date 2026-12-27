@@ -128,3 +128,46 @@ pub fn pick_files(owner: u64, title: str, kinds: [(str, str)], many: bool) -> Ve
     if path.len() > 0 { out.push(path) }
     out
 }
+
+/// FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR.
+priv fn folder_options() -> u64 { 0x868 }
+
+/// Asks for a folder. `.None` when the user changes their mind.
+pub fn pick_folder(owner: u64, title: str) -> Option<str> needs { Os, std.Unsafe } {
+    let _ = Api.co_initialize(0, 2)
+    let d = try { create(CLSID_FileOpenDialog, IID_IFileOpenDialog, "open the folder picker")? } catch {
+        Error { .. } => { return .None }
+    }
+    defer release(d)
+    let title_p = text_memory(title)
+    defer { if title_p != 0 { Api.mem_free(title_p) } }
+    if title_p != 0 { let _ = Call.i1(method(d, IFileDialog_SetTitle), d, title_p) }
+    let _ = Call.i1(method(d, IFileOpenDialog_SetOptions), d, folder_options())
+    if Call.i1(method(d, IFileOpenDialog_Show), d, owner) != 0 { return .None }
+    let item: u64 = 0
+    let hr = Call.out1(method(d, IFileOpenDialog_GetResult), d, mut item)
+    if item == 0 { return .None }
+    if hr < 0 {
+        release(item)
+        return .None
+    }
+    let path = item_path(item)
+    release(item)
+    if path.len() > 0 { .Some(path) } else { .None }
+}
+
+/// What Explorer is given to show `path` in its folder with the file selected.
+priv fn explorer_select_args(path: str) -> str { "/select,\"${path}\"" }
+
+/// Opens a file, folder or program the way Explorer would.
+pub fn open_path(path: str, args: str) -> bool needs { Os } {
+    if path.len() == 0 { return false }
+    let r = Api.shell_execute(0, wide("open").view_of(), wide(path).view_of(), wide(args).view_of(), 0, 5)
+    r > 32
+}
+
+/// Opens the folder holding `path` with `path` selected. Empty paths are ignored.
+pub fn show_in_explorer(path: str) -> bool needs { Os } {
+    if path.len() == 0 { return false }
+    open_path("explorer.exe", explorer_select_args(path))
+}

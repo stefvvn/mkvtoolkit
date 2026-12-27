@@ -65,6 +65,17 @@ pub shareable extern service Api {
     fn get_console_process_list(@ptr mut list: [u32], count: u32) -> u32 = "GetConsoleProcessList";
     fn free_console() -> i32 = "FreeConsole";
 
+    // taskbar, notifications and the shell
+    fn flash_window_ex(info: u64) -> i32 = "FlashWindowEx";
+    fn foreground_window() -> u64 = "GetForegroundWindow";
+    fn is_iconic(hwnd: u64) -> i32 = "IsIconic";
+    fn is_window(hwnd: u64) -> i32 = "IsWindow";
+    fn show_window(hwnd: u64, cmd: i32) -> i32 = "ShowWindow";
+    fn set_foreground(hwnd: u64) -> i32 = "SetForegroundWindow";
+    fn notify_icon(op: u32, data: u64) -> i32 = "Shell_NotifyIconW";
+    fn load_icon(module: u64, name: u64) -> u64 = "LoadIconW";
+    fn shell_execute(hwnd: u64, @ptr verb: [u16], @ptr file: [u16], @ptr args: [u16], dir: u64, show: i32) -> u64 = "ShellExecuteW";
+
     // COM
     fn co_initialize(reserved: u64, mode: u32) -> i32 = "CoInitializeEx";
     fn co_create(@ptr clsid: [Guid], outer: u64, ctx: u32, @ptr iid: [Guid], mut out: u64) -> i32 = "CoCreateInstance";
@@ -78,6 +89,7 @@ pub shareable extern service Call {
     @indirect fn i0(fp: u64, me: u64) -> i32;
     @indirect fn i1(fp: u64, me: u64, a: u64) -> i32;
     @indirect fn i2(fp: u64, me: u64, a: u64, b: u64) -> i32;
+    @indirect fn i3(fp: u64, me: u64, a: u64, b: u64, c: u64) -> i32;
     @indirect fn out1(fp: u64, me: u64, mut out: u64) -> i32;
     @indirect fn out2(fp: u64, me: u64, a: u64, mut out: u64) -> i32;
 }

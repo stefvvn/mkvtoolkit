@@ -23,6 +23,19 @@ test "dialog paths turn slashes into backslashes" {
     assert clean_path("C:\\動画\\日本語.mkv") == "C:\\動画\\日本語.mkv"
 }
 
+test "folder picker asks for folders that exist and keeps its options" {
+    let opts = folder_options()
+    assert opts & 0x20 != 0
+    assert opts & 0x40 != 0
+    assert opts & 0x800 != 0
+    assert opts & 0x8 != 0
+}
+
+test "show in explorer selects the file in its folder" {
+    assert explorer_select_args("C:\\clips\\café's.mkv") == "/select,\"C:\\clips\\café's.mkv\""
+    assert explorer_select_args("C:\\動画\\日本語 [1].mkv") == "/select,\"C:\\動画\\日本語 [1].mkv\""
+}
+
 @c_fn("mkv_win_fake_release")
 pub fn fake_release(_me: u64) -> i32 { 0 }
 

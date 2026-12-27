@@ -1,0 +1,54 @@
+namespace win
+
+test "a notification hands Windows a title, one text and the click callback" {
+    provide { std.Unsafe } { provide { Os } {
+        let data = Api.calloc(1, SIZEOF_NOTIFYICONDATAW)
+        assert data != 0
+        fill_notice(data, 0x1234, 0x5678, "MKV Toolkit", "3 completed, 1 failed")
+        assert rd32(data, 0) == 976
+        assert rd64(data, 8) == 0x1234
+        assert rd32(data, NOTIFYICONDATAW_uID) == 1
+        assert rd32(data, NOTIFYICONDATAW_uFlags) == 0x17
+        assert rd32(data, NOTIFYICONDATAW_uCallbackMessage) == NOTIFY_CALLBACK
+        assert rd64(data, NOTIFYICONDATAW_hIcon) == 0x5678
+        assert narrow_at(data + NOTIFYICONDATAW_szTip) == "MKV Toolkit"
+        assert narrow_at(data + NOTIFYICONDATAW_szInfoTitle) == "MKV Toolkit"
+        assert narrow_at(data + NOTIFYICONDATAW_szInfo) == "3 completed, 1 failed"
+        assert rd32(data, NOTIFYICONDATAW_uVersion) == 10_000
+        assert rd32(data, NOTIFYICONDATAW_dwInfoFlags) == 1
+        Api.mem_free(data)
+    } }
+}
+
+test "a long notification title and text are cut to the Windows limits" {
+    provide { std.Unsafe } { provide { Os } {
+        let title = ""
+        for i in 0..70u64 { title.push("a") }
+        let text = ""
+        for i in 0..300u64 { text.push("b") }
+        let data = Api.calloc(1, SIZEOF_NOTIFYICONDATAW)
+        assert data != 0
+        fill_notice(data, 1, 2, title, text)
+        assert narrow_at(data + NOTIFYICONDATAW_szInfoTitle).len() == 63
+        assert narrow_at(data + NOTIFYICONDATAW_szInfo).len() == 255
+        Api.mem_free(data)
+    } }
+}
+
+test "a notification click is remembered and close removes its hidden window" {
+    provide { std.Unsafe } { provide { Os, NotifyProc } {
+        let .Some(n) = Notifier.open() else { assert false; return }
+        assert n.window != 0 && Api.is_window(n.window) != 0
+        assert !n.take_clicked()
+        let _ = Api.send_message(n.window, NOTIFY_CALLBACK, 0, 0x405)
+        assert n.take_clicked()
+        assert !n.take_clicked()
+        let _ = Api.send_message(n.window, NOTIFY_CALLBACK, 0, 0x404)
+        assert !n.take_clicked()
+        assert !in_front(0)
+        assert in_front(n.window) == (Api.foreground_window() == n.window)
+        assert !bring_to_front(0)
+        n.close()
+        assert Api.is_window(n.window) == 0
+    } }
+}

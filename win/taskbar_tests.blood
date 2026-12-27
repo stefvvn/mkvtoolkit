@@ -1,0 +1,64 @@
+namespace win
+
+@c_fn("mkv_win_taskbar_test_proc")
+pub fn taskbar_test_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 {
+    provide { std.Unsafe } { provide { Os } { Api.def_window_proc(hwnd, msg, w, l) } }
+}
+
+priv shareable extern service TaskbarTestProc {
+    @c_symbol("mkv_win_taskbar_test_proc")
+    fn address() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>;
+}
+
+/// A hidden window (never shown) of the test's own.
+priv fn taskbar_test_window() -> u64 needs { Os, std.Unsafe, TaskbarTestProc } {
+    let instance = Api.module_handle(0)
+    let class = wide("MkvWinTaskbarTestHidden")
+    let name = zalloc(class.len() * 2)
+    for i in 0..class.len() { wr16(name, i * 2, class[i]) }
+    let c = zalloc(SIZEOF_WNDCLASSEXW)
+    wr32(c, 0, SIZEOF_WNDCLASSEXW.to_u32())
+    wr64(c, WNDCLASSEXW_lpfnWndProc, TaskbarTestProc.address().raw())
+    wr64(c, WNDCLASSEXW_hInstance, instance)
+    wr64(c, WNDCLASSEXW_lpszClassName, name)
+    let _ = Api.register_class(c)
+    Api.mem_free(c)
+    Api.create_window(0, class.view_of(), wide("mkvTaskbarTest").view_of(), 0, 0, 0, 100, 100, 0, 0, instance, 0)
+}
+
+test "taskbar progress maps to green, red and off" {
+    assert taskbar_state(.Off) == 0
+    assert taskbar_state(.Value { done: 1, total: 2 }) == 2
+    assert taskbar_state(.Error) == 4
+}
+
+test "taskbar shows a value, the error state and off on a hidden window" {
+    provide { std.Unsafe } { provide { Os, TaskbarTestProc } {
+        let hwnd = taskbar_test_window()
+        assert hwnd != 0
+        let .Some(tb) = Taskbar.open() else {
+            let _ = Api.destroy_window(hwnd)
+            assert false
+            return
+        }
+        assert tb.show(hwnd, .Value { done: 3, total: 10 })
+        assert tb.show(hwnd, .Error)
+        assert tb.show(hwnd, .Off)
+        assert !tb.show(0, .Value { done: 1, total: 2 })
+        tb.close()
+        let _ = Api.destroy_window(hwnd)
+    } }
+}
+
+test "flashing a hidden window starts and stops without showing anything" {
+    provide { std.Unsafe } { provide { Os, TaskbarTestProc } {
+        let hwnd = taskbar_test_window()
+        assert hwnd != 0
+        assert flash(hwnd)
+        assert stop_flash(hwnd)
+        assert !flash(0)
+        assert !stop_flash(0)
+        let _ = Api.destroy_window(hwnd)
+        assert !flash(hwnd)
+    } }
+}

@@ -1,0 +1,268 @@
+/// HTTPS through Windows' own curl.exe, spawned with the shareable process service so that
+/// the worker can reach it without the window's services. Only https is spoken, and the request
+/// says nothing about the user or the computer.
+namespace win
+
+pub const USER_AGENT: str = "MKV-Toolkit"
+
+/// `https://host/path` split into host and path. Anything that is not plainly https gives `.None`.
+pub fn https_parts(url: str) -> Option<(str, str)> {
+    if !url.starts_with("https://") { return .None }
+    let rest = url[8..]
+    let slash: Option<u64> = .None
+    for i in 0..rest.len() {
+        if rest.byte(i) == '/' { slash = .Some(i); break }
+    }
+    let .Some(cut) = slash else { return .None }
+    if cut == 0 { return .None }
+    let host: view str = rest[0..cut]
+    for i in 0..host.len() {
+        let b = host.byte(i)
+        let good = b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '.' || b == '-'
+        if !good { return .None }
+    }
+    let path: view str = rest[cut..rest.len()]
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b <= 0x20 || b == 0x7f || b == '\\' { return .None }
+    }
+    .Some((host.to_owned(), path.to_owned()))
+}
+
+/// The curl arguments for one GET of `url`; `output` writes the body to a file instead of stdout.
+pub fn request_args(url: str, output: Option<str>) -> Option<Vec<str>> {
+    if https_parts(url) is .None { return .None }
+    let args: Vec<str> = []
+    args.push("curl.exe")
+    // --disable must come first so a user's .curlrc cannot add headers or cookies.
+    args.push("--disable")
+    args.push("--silent")
+    args.push("--show-error")
+    args.push("--location")
+    args.push("--fail")
+    args.push("--globoff")
+    args.push("--proto")
+    args.push("=https")
+    args.push("--proto-redir")
+    args.push("=https")
+    args.push("--max-redirs")
+    args.push("5")
+    args.push("--connect-timeout")
+    args.push("15")
+    args.push("--user-agent")
+    args.push(USER_AGENT.clone())
+    if output is .Some(path) {
+        args.push("--output")
+        args.push(path.clone())
+    }
+    args.push(url.clone())
+    .Some(args)
+}
+
+priv fn text_args(url: str) -> Option<Vec<str>> {
+    let .Some(args) = request_args(url, .None) else { return .None }
+    // Put the overall timeout before the URL.
+    let out: Vec<str> = []
+    for i in 0..args.len() {
+        if i + 1 == args.len() {
+            out.push("--max-time")
+            out.push("60")
+        }
+        out.push(args[i].clone())
+    }
+    .Some(out)
+}
+
+/// Downloads a small text such as the release feed, at most `most` bytes.
+pub fn get_text(url: str, most: u64, is_killed: () -> bool) -> Option<str> needs { std.sys.Process } {
+    let .Some(args) = text_args(url) else { return .None }
+    let cmd = command_of(args)
+    let c = try {
+        std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: .Null,
+            stdout: .Capture,
+            stderr: .Capture,
+            own_group: true,
+            reset_sigpipe: false,
+        })?
+    } catch {
+        std.sys.IoError { .. } => { return .None }
+    }
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let scratch = std.bytes.Bytes.new()
+    let out_eof = false
+    let err_eof = false
+    let exit: Option<std.sys.Exit> = .None
+    loop {
+        if out_eof && err_eof && exit.is_some() { break }
+        if is_killed() { c.abort(); return .None }
+        let moved = false
+        if !out_eof {
+            scratch.clear()
+            match read_stdout_try(mut c, mut scratch, 0) {
+                .Some(0) => out_eof = true,
+                .Some(_) => {
+                    out.push_bytes(scratch.view_of())
+                    moved = true
+                    if out.len() > most { c.abort(); return .None }
+                }
+                .None => {}
+            }
+        }
+        if !err_eof {
+            scratch.clear()
+            match read_stderr_try(mut c, mut scratch, 0) {
+                .Some(0) => err_eof = true,
+                .Some(_) => { err.push_bytes(scratch.view_of()); moved = true }
+                .None => {}
+            }
+        }
+        if out_eof && err_eof {
+            if exit.is_none() {
+                let waited = try { c.wait_within(POLL_NS)? } catch {
+                    std.sys.IoError { .. } => Option<std.sys.Exit>.Some(.Unknown)
+                }
+                if waited is .Some(done) { exit = .Some(done) }
+            }
+            continue
+        }
+        if !moved {
+            if !out_eof {
+                scratch.clear()
+                match read_stdout_try(mut c, mut scratch, POLL_NS) {
+                    .Some(0) => out_eof = true,
+                    .Some(_) => {
+                        out.push_bytes(scratch.view_of())
+                        if out.len() > most { c.abort(); return .None }
+                    }
+                    .None => {}
+                }
+            } else if !err_eof {
+                scratch.clear()
+                match read_stderr_try(mut c, mut scratch, POLL_NS) {
+                    .Some(0) => err_eof = true,
+                    .Some(_) => { err.push_bytes(scratch.view_of()) }
+                    .None => {}
+                }
+            }
+        }
+    }
+    let code = try {
+        code_of(c.wait()?)
+    } catch {
+        std.sys.IoError { .. } => -1
+    }
+    if code != 0 { return .None }
+    .Some(std.text.from_utf8_lossy(out.view_of()))
+}
+
+/// Downloads `url` to `path`, calling `on_bytes` with the size so far. A failed or cancelled
+/// download is deleted.
+pub fn get_file(url: str, path: str, on_bytes: u64 -> (), is_killed: () -> bool) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let .Some(args) = request_args(url, .Some(path.clone())) else { return false }
+    let cmd = command_of(args)
+    let c = try {
+        std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: .Null,
+            stdout: .Null,
+            stderr: .Capture,
+            own_group: true,
+            reset_sigpipe: false,
+        })?
+    } catch {
+        std.sys.IoError { .. } => { remove_file(path); return false }
+    }
+    let scratch = std.bytes.Bytes.new()
+    let err_eof = false
+    let last: u64 = 0
+    let exit: Option<std.sys.Exit> = .None
+    loop {
+        if is_killed() {
+            c.abort()
+            remove_file(path)
+            return false
+        }
+        if !err_eof {
+            scratch.clear()
+            match read_stderr_try(mut c, mut scratch, 0) {
+                .Some(0) => err_eof = true,
+                .Some(_) => {}
+                .None => {}
+            }
+        }
+        if exit.is_none() {
+            let waited = try { c.wait_within(POLL_NS)? } catch {
+                std.sys.IoError { kind, .. } => if kind is .TimedOut { Option<std.sys.Exit>.None } else { Option<std.sys.Exit>.Some(.Unknown) }
+            }
+            if waited is .Some(done) { exit = .Some(done) }
+        }
+        let size = file_size(path)
+        if size != last {
+            last = size
+            on_bytes(size)
+        }
+        if exit.is_some() { break }
+    }
+    let code = try {
+        code_of(c.wait()?)
+    } catch {
+        std.sys.IoError { .. } => -1
+    }
+    if code != 0 {
+        remove_file(path)
+        return false
+    }
+    let size = file_size(path)
+    if size != last { on_bytes(size) }
+    true
+}
+
+const POLL_NS: u64 = 40_000_000
+
+priv fn command_of(args: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(args[0].clone())
+    for i in 1..args.len() { cmd.args.push(args[i].clone()) }
+    cmd
+}
+
+priv fn read_stderr_try(mut c: std.sys.IoChild, mut into: std.bytes.Bytes, timeout_ns: u64) -> Option<u64> {
+    try {
+        .Some(c.read_stderr_within(mut into, timeout_ns)?)
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is .TimedOut { .None } else { .Some(0) }
+    }
+}
+
+priv fn read_stdout_try(mut c: std.sys.IoChild, mut into: std.bytes.Bytes, timeout_ns: u64) -> Option<u64> {
+    try {
+        .Some(c.read_stdout_within(mut into, timeout_ns)?)
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is .TimedOut { .None } else { .Some(0) }
+    }
+}
+
+priv fn code_of(exit: std.sys.Exit) -> i32 {
+    match exit {
+        .Code { code } => code.to_i32(),
+        .Signal { number } => -(number.to_i32()),
+        .Unknown => -1,
+    }
+}
+
+priv fn file_size(path: str) -> u64 needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.stat(path)?.len
+    } catch {
+        std.sys.IoError { .. } => 0
+    }
+}
+
+priv fn remove_file(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}

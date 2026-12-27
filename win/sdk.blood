@@ -21,6 +21,25 @@ pub const CLSID_FileOpenDialog: Guid = Guid { lo: 0x4ddee88adc1c5a9cu64, hi: 0xf
 pub const IID_IFileOpenDialog: Guid = Guid { lo: 0x4768d4add57c7288u64, hi: 0x60d93295969d02beu64 }
 pub const IID_IShellItemArray: Guid = Guid { lo: 0x456f1f85b63ea76du64, hi: 0x8b85fa9e15489ca1u64 }
 
+// ITaskbarList3, for the progress on a window's taskbar button.
+pub const CLSID_TaskbarList: Guid = Guid { lo: 0x11d0fd6d56fdf344u64, hi: 0x90a0c99760008a95u64 }
+pub const IID_ITaskbarList3: Guid = Guid { lo: 0x4b869e28ea1afb91u64, hi: 0xafef5e8a9f9ee990u64 }
+pub const ITaskbarList3_HrInit: u64 = 3
+pub const ITaskbarList3_SetProgressValue: u64 = 9
+pub const ITaskbarList3_SetProgressState: u64 = 10
+
+// NOTIFYICONDATAW, for a notification with a title and one text.
+pub const SIZEOF_NOTIFYICONDATAW: u64 = 976
+pub const NOTIFYICONDATAW_uID: u64 = 16
+pub const NOTIFYICONDATAW_uFlags: u64 = 20
+pub const NOTIFYICONDATAW_uCallbackMessage: u64 = 24
+pub const NOTIFYICONDATAW_hIcon: u64 = 32
+pub const NOTIFYICONDATAW_szTip: u64 = 40
+pub const NOTIFYICONDATAW_szInfo: u64 = 304
+pub const NOTIFYICONDATAW_uVersion: u64 = 816
+pub const NOTIFYICONDATAW_szInfoTitle: u64 = 820
+pub const NOTIFYICONDATAW_dwInfoFlags: u64 = 948
+
 pub const SIZEOF_WNDCLASSEXW: u64 = 80
 pub const WNDCLASSEXW_lpfnWndProc: u64 = 8
 pub const WNDCLASSEXW_hInstance: u64 = 24

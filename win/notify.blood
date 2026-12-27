@@ -1,0 +1,149 @@
+/// A Windows notification with a title and one text, sent through the notification area.
+/// The hidden window that owns it hears the click and wakes the program's window.
+namespace win
+
+/// The callback message the shell sends to the hidden notification window.
+pub const NOTIFY_CALLBACK: u32 = 0x8012
+priv const NIN_BALLOONUSERCLICK: u64 = 0x405
+/// The toolkit's own wake message: the click posts it so the loop returns without polling.
+priv const NOTIFY_WAKE: u32 = 0x8001
+
+priv const NOTIFY_TARGET: [u16; 16] = [77, 107, 118, 78, 111, 116, 105, 102, 121, 84, 97, 114, 103, 101, 116, 0]
+priv const NOTIFY_CLICKED: [u16; 15] = [77, 107, 118, 78, 111, 116, 105, 102, 121, 67, 108, 105, 99, 107, 0]
+priv const NOTIFY_SHOWN: [u16; 15] = [77, 107, 118, 78, 111, 116, 105, 102, 121, 83, 104, 111, 119, 110, 0]
+priv const NOTIFY_CLASS: [u16; 17] = [77, 107, 118, 84, 111, 111, 108, 107, 105, 116, 78, 111, 116, 105, 102, 121, 0]
+
+@c_fn("mkv_win_notify_proc")
+pub fn notify_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 {
+    provide { std.Unsafe } { provide { Os } { notify_answer(hwnd, msg, w, l) } }
+}
+
+pub shareable extern service NotifyProc {
+    @c_symbol("mkv_win_notify_proc")
+    fn address() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>;
+}
+
+priv fn notify_answer(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { Os, std.Unsafe } {
+    if msg == NOTIFY_CALLBACK {
+        if l & 0xffff == NIN_BALLOONUSERCLICK {
+            let _ = Api.set_prop(hwnd, NOTIFY_CLICKED, 1)
+            let target = Api.get_prop(hwnd, NOTIFY_TARGET)
+            if target != 0 { let _ = Api.post_message(target, NOTIFY_WAKE, 0, 0) }
+        }
+        return 0
+    }
+    Api.def_window_proc(hwnd, msg, w, l)
+}
+
+/// The hidden windows that show notifications. `.None` when Windows will not make one.
+@derive(Copy, Eq) pub struct Notifier { pub window: u64 }
+
+pub fn Notifier.open() -> Option<Notifier> needs { Os, std.Unsafe, NotifyProc } {
+    let instance = Api.module_handle(0)
+    // The class name must outlive the class registration.
+    let name = Api.calloc(1, NOTIFY_CLASS.len() * 2)
+    if name == 0 { return .None }
+    for i in 0..NOTIFY_CLASS.len() { wr16(name, i * 2, NOTIFY_CLASS[i]) }
+    let c = Api.calloc(1, SIZEOF_WNDCLASSEXW)
+    if c == 0 { Api.mem_free(name); return .None }
+    wr32(c, 0, SIZEOF_WNDCLASSEXW.to_u32())
+    wr64(c, WNDCLASSEXW_lpfnWndProc, NotifyProc.address().raw())
+    wr64(c, WNDCLASSEXW_hInstance, instance)
+    wr64(c, WNDCLASSEXW_lpszClassName, name)
+    let _ = Api.register_class(c)
+    Api.mem_free(c)
+    // WS_EX_TOOLWINDOW: not in Alt+Tab; style 0 and never shown.
+    let hwnd = Api.create_window(0x80, NOTIFY_CLASS, wide("MKV Toolkit").view_of(), 0, 0, 0, 0, 0, 0, 0, instance, 0)
+    if hwnd == 0 { return .None }
+    .Some(Notifier { window: hwnd })
+}
+
+/// Copies `s` to `p` as NUL-terminated UTF-16, at most `max` units with the NUL.
+priv fn put_units(p: u64, s: str, max: u64) needs { std.Unsafe } {
+    let units = std.utf16.utf8_to_utf16(s)
+    let n = std.num.min(units.len(), max - 1)
+    for i in 0..n { wr16(p, i * 2, units[i]) }
+    wr16(p, n * 2, 0)
+}
+
+priv const NIF_MESSAGE: u32 = 1
+priv const NIF_ICON: u32 = 2
+priv const NIF_TIP: u32 = 4
+priv const NIF_INFO: u32 = 16
+priv const NIIF_INFO: u32 = 1
+priv const TITLE_UNITS: u64 = 64
+priv const TEXT_UNITS: u64 = 256
+priv const TIP_UNITS: u64 = 128
+
+/// Fills the NOTIFYICONDATAW that Windows is handed for one notification.
+priv fn fill_notice(data: u64, hwnd: u64, icon: u64, title: str, text: str) needs { std.Unsafe } {
+    wr32(data, 0, SIZEOF_NOTIFYICONDATAW.to_u32())
+    wr64(data, 8, hwnd)
+    wr32(data, NOTIFYICONDATAW_uID, 1)
+    wr32(data, NOTIFYICONDATAW_uFlags, NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_INFO)
+    wr32(data, NOTIFYICONDATAW_uCallbackMessage, NOTIFY_CALLBACK)
+    wr64(data, NOTIFYICONDATAW_hIcon, icon)
+    put_units(data + NOTIFYICONDATAW_szTip, title, TIP_UNITS)
+    put_units(data + NOTIFYICONDATAW_szInfo, text, TEXT_UNITS)
+    wr32(data, NOTIFYICONDATAW_uVersion, 10_000)
+    put_units(data + NOTIFYICONDATAW_szInfoTitle, title, TITLE_UNITS)
+    wr32(data, NOTIFYICONDATAW_dwInfoFlags, NIIF_INFO)
+}
+
+/// Shows `title` and `text`; a click wakes `target`, which `take_clicked` then reports.
+pub fn Notifier.show(n: Notifier, target: u64, title: str, text: str) -> bool needs { Os, std.Unsafe } {
+    if n.window == 0 { return false }
+    let _ = Api.set_prop(n.window, NOTIFY_TARGET, target)
+    let data = Api.calloc(1, SIZEOF_NOTIFYICONDATAW)
+    if data == 0 { return false }
+    defer Api.mem_free(data)
+    let icon = icon_handle()
+    fill_notice(data, n.window, icon, title, text)
+    let again = Api.get_prop(n.window, NOTIFY_SHOWN) != 0
+    let done = Api.notify_icon(if again { 1 } else { 0 }, data) != 0
+    if done { let _ = Api.set_prop(n.window, NOTIFY_SHOWN, 1) }
+    done
+}
+
+priv fn icon_handle() -> u64 needs { Os } {
+    let icon = Api.load_image(Api.module_handle(0), 1, 1, 16, 16, 0x8000)
+    if icon != 0 { icon } else { Api.load_icon(0, 32512) }
+}
+
+/// Whether the notification was clicked since the last call; clears it.
+pub fn Notifier.take_clicked(n: Notifier) -> bool needs { Os, std.Unsafe } {
+    if n.window == 0 { return false }
+    if Api.get_prop(n.window, NOTIFY_CLICKED) == 0 { return false }
+    let _ = Api.set_prop(n.window, NOTIFY_CLICKED, 0)
+    true
+}
+
+/// Removes the notification and its hidden window. Call when the program ends.
+pub fn Notifier.close(n: Notifier) needs { Os, std.Unsafe } {
+    if n.window == 0 { return }
+    let data = Api.calloc(1, SIZEOF_NOTIFYICONDATAW)
+    if data != 0 {
+        wr32(data, 0, SIZEOF_NOTIFYICONDATAW.to_u32())
+        wr64(data, 8, n.window)
+        wr32(data, NOTIFYICONDATAW_uID, 1)
+        let _ = Api.notify_icon(2, data)
+        Api.mem_free(data)
+    }
+    let _ = Api.remove_prop(n.window, NOTIFY_CLICKED)
+    let _ = Api.remove_prop(n.window, NOTIFY_TARGET)
+    let _ = Api.remove_prop(n.window, NOTIFY_SHOWN)
+    let _ = Api.destroy_window(n.window)
+}
+
+/// Whether Windows says `hwnd` is the window in front.
+pub fn in_front(hwnd: u64) -> bool needs { Os } {
+    hwnd != 0 && Api.foreground_window() == hwnd
+}
+
+/// Restores the window if it is minimised and brings it to the front.
+pub fn bring_to_front(hwnd: u64) -> bool needs { Os } {
+    if hwnd == 0 || Api.is_window(hwnd) == 0 { return false }
+    if in_front(hwnd) { return true }
+    if Api.is_iconic(hwnd) != 0 { let _ = Api.show_window(hwnd, 9) }
+    Api.set_foreground(hwnd) != 0
+}
