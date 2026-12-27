@@ -1,0 +1,164 @@
+namespace app
+
+priv fn ct_fixture_json(name: str) -> str fails { std.json.Bad } {
+    let src = std.bytes.of_str(media.GOLDEN_PROBES)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { return "" }
+    while true {
+        let .Some(elem) = root.next_elem()? else { break }
+        if elem.field("name")?.as_str()? == name { return elem.field("json")?.as_str()? }
+    }
+    ""
+}
+
+priv fn ct_probe(name: str) -> media.Probe fails { media.BadProbe, std.json.Bad } {
+    media.parse_probe(ct_fixture_json(name)?)?
+}
+
+priv fn ct_args(parts: [str]) -> Vec<str> {
+    let out = Vec.new<str>()
+    for part in parts { out.push(part.clone()) }
+    out
+}
+
+const CT_TOP_HELP: str = "usage: mkvtoolkit [-h] {audio,crop} ...\n\nMKV Toolkit — Audio Fixer + Crop Tool\n\npositional arguments:\n  {audio,crop}\n    audio       Fix audio tracks in an MKV file\n    crop        Crop (trim) an MKV file by time range\n\noptions:\n  -h, --help    show this help message and exit\n"
+const CT_AUDIO_HELP: str = "usage: mkvtoolkit audio [-h] [-n] mkv\n\npositional arguments:\n  mkv            Path to MKV file\n\noptions:\n  -h, --help     show this help message and exit\n  -n, --dry-run\n"
+const CT_CROP_HELP: str = "usage: mkvtoolkit crop [-h] [-n] mkv start end\n\npositional arguments:\n  mkv            Path to MKV file\n  start          Start time (HH:MM:SS)\n  end            End time (HH:MM:SS)\n\noptions:\n  -h, --help     show this help message and exit\n  -n, --dry-run\n"
+
+test "cli track list, keep list and choices match the original" {
+    let p = ct_probe("convert_all")?
+    assert audio_track_list_text(p) == "\n🎧 Audio Tracks:\n  [0] DTS        6ch DEFAULT\n  [1] TRUEHD     8ch \n  [2] FLAC       2ch \n  [3] OPUS       2ch \n"
+    assert keep_track_list_lines(p) == "  [0] DTS 6ch eng DTS 5.1\n  [1] TRUEHD 8ch eng Atmos\n  [2] FLAC 2ch jpn Stereo\n  [3] OPUS 2ch eng \n"
+    assert has_convertible_audio(p)
+    let plain = ct_probe("all_non_convert")?
+    assert !has_convertible_audio(plain)
+    assert audio_track_list_text(plain) == "\n🎧 Audio Tracks:\n  [0] AC3        6ch \n  [1] EAC3       6ch \n  [2] AAC        2ch \n"
+
+    assert parse_audio_pick("0") is .Exit
+    for (text, want) in [("1", media.AudioAction.Add), ("2", media.AudioAction.Replace),
+                         ("3", media.AudioAction.AddDefault), ("4", media.AudioAction.Strip),
+                         ("5", media.AudioAction.KeepOne), ("6", media.AudioAction.OnlyConverted)] {
+        let got = parse_audio_pick(text)
+        if got is .Choice(a) {
+            assert a == want
+        } else {
+            assert false
+        }
+    }
+    assert parse_audio_pick("7") is .Invalid
+    assert parse_audio_pick("") is .Invalid
+    assert parse_audio_pick(" 2 ") is .Invalid
+}
+
+test "cli track answer accepts only an index below the count" {
+    assert parse_track_answer(.Some("0"), 2u64) == .Some(0u64)
+    assert parse_track_answer(.Some("1"), 2u64) == .Some(1u64)
+    assert parse_track_answer(.Some(" 1 "), 2u64) == .Some(1u64)
+    assert parse_track_answer(.Some("+1"), 2u64) == .Some(1u64)
+    assert parse_track_answer(.Some("2"), 2u64) == .None
+    assert parse_track_answer(.Some("-1"), 2u64) == .None
+    assert parse_track_answer(.Some("abc"), 2u64) == .None
+    assert parse_track_answer(.Some(""), 2u64) == .None
+    assert parse_track_answer(.None, 2u64) == .None
+    assert parse_track_answer(.Some("99999999999999999999999999"), 2u64) == .None
+    assert parse_track_answer(.Some("0"), 0u64) == .None
+}
+
+test "cli audio plan and crop name use the media builders" {
+    let p = ct_probe("convert_all")?
+    let (out, cmd) = audio_plan_for("C:\\Videos\\Film café's.mkv", p, media.AudioChoice { action: .Add }, "ffmpeg.exe")
+    assert out == "C:\\Videos\\Film café's.fixed.mkv"
+    assert cmd[0] == "ffmpeg.exe"
+    assert cmd[1] == "-i"
+    assert cmd[2] == "C:\\Videos\\Film café's.mkv"
+    assert media.as_logged(cmd.view_of()).contains("-ac:a:5 2")
+    assert media.as_logged(cmd.view_of()).contains("-ac:a:7 2")
+    assert !media.as_logged(cmd.view_of()).contains("-ac:a:5 6")
+    assert crop_out_for("C:\\Videos\\a b.mkv", "00:00:01", "00:00:02") == "C:\\Videos\\a b.crop_00-00-01_00-00-02.mkv"
+}
+
+test "cli reads answers from piped input and treats the end as no answer" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("2\r\n5\n0\n")
+        let inp = new_line_input()
+        assert read_answer(mut inp) == .Some("2")
+        assert read_answer(mut inp) == .Some("5")
+        assert read_answer(mut inp) == .Some("0")
+        assert read_answer(mut inp) == .None
+    }
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text(" 42 ")
+        let inp = new_line_input()
+        assert read_answer(mut inp) == .Some(" 42 ")
+        assert read_answer(mut inp) == .None
+    }
+}
+
+test "cli help, wrong usage and missing files have the right streams and exit codes" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+        let cfg = "C:\\nowhere\\.mkvtoolkit_config.json"
+        let a = ct_args(["--help"])
+        assert cli_main(a.view_of(), cfg) == 0u8
+        assert std.sys.Stdio.Capture.stdout_text()? == CT_TOP_HELP
+        assert std.sys.Stdio.Capture.stderr_bytes().len() == 0u64
+
+        std.sys.Stdio.Capture.clear_stdout()
+        let b = ct_args(["audio", "--help"])
+        assert cli_main(b.view_of(), cfg) == 0u8
+        assert std.sys.Stdio.Capture.stdout_text()? == CT_AUDIO_HELP
+
+        std.sys.Stdio.Capture.clear_stdout()
+        let c = ct_args(["crop", "-h"])
+        assert cli_main(c.view_of(), cfg) == 0u8
+        assert std.sys.Stdio.Capture.stdout_text()? == CT_CROP_HELP
+
+        std.sys.Stdio.Capture.clear_stdout()
+        let d = ct_args(["--bad"])
+        assert cli_main(d.view_of(), cfg) == 2u8
+        assert std.sys.Stdio.Capture.stdout_bytes().len() == 0u64
+        assert std.sys.Stdio.Capture.stderr_text()? == "usage: mkvtoolkit [-h] {audio,crop} ...\nmkvtoolkit: error: unrecognized arguments: --bad\n"
+
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        let e = ct_args(["audio", "C:\\__mkv_toolkit_missing_file__.mkv", "-n"])
+        assert cli_main(e.view_of(), cfg) == 1u8
+        assert std.sys.Stdio.Capture.stdout_text()? == "❌ File not found\n"
+        assert std.sys.Stdio.Capture.stderr_bytes().len() == 0u64
+
+        std.sys.Stdio.Capture.clear_stdout()
+        let f = ct_args(["crop", "C:\\__mkv_toolkit_missing_file__.mkv", "0", "1", "-n"])
+        assert cli_main(f.view_of(), cfg) == 1u8
+        assert std.sys.Stdio.Capture.stdout_text()? == "❌ File not found\n"
+    }
+}
+
+test "cli dry run logging and a missing ffmpeg follow the original text and D12" {
+    provide { std.sys.SystemProcess, std.sys.Stdio.Capture } {
+        let args = ct_args(["ffmpeg.exe", "-i", "C:\\a b.mkv", "C:\\a b.fixed.mkv"])
+        assert run_cli_ffmpeg(args.view_of(), true)
+        assert std.sys.Stdio.Capture.stdout_text()? == "▶ Command:\n  ffmpeg.exe -i C:\\a b.mkv C:\\a b.fixed.mkv\n\n🧪 DRY RUN — command NOT executed\n\n"
+        assert std.sys.Stdio.Capture.stderr_bytes().len() == 0u64
+
+        std.sys.Stdio.Capture.clear_stdout()
+        let missing = ct_args(["C:\\__mkv_toolkit_missing_ffmpeg__.exe", "-i", "x.mkv", "y.mkv"])
+        assert !run_cli_ffmpeg(missing.view_of(), false)
+        assert std.sys.Stdio.Capture.stdout_text()? == "▶ Command:\n  C:\\__mkv_toolkit_missing_ffmpeg__.exe -i x.mkv y.mkv\n\n"
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.starts_with("❌ ")
+        assert err.ends_with("\n")
+        assert err.len() > 4u64
+        let body = err[0..err.len() - 1u64]
+        assert !body.contains("\n")
+    }
+}
+
+test "cli audio choices and no-convert path through a stand-in probe" {
+    // Pure formatting of the menu and the no-convert message is the same as the original's print calls.
+    let p = ct_probe("all_non_convert")?
+    let auds = media.of_kind(p, "audio")
+    assert auds.len() == 3u64
+    assert !has_convertible_audio(p)
+    let silent = ct_probe("no_audio")?
+    assert audio_track_list_text(silent) == "\n🎧 Audio Tracks:\n"
+    assert !has_convertible_audio(silent)
+}

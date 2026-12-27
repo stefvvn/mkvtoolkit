@@ -1,0 +1,291 @@
+/// The command line: `audio` and `crop`, with the original's messages and exit codes.
+namespace app
+
+@derive(Copy, Eq)
+priv enum AudioPick {
+    Exit
+    Choice(media.AudioAction)
+    Invalid
+}
+
+struct LineInput {
+    reader: std.io.StdinLineReader,
+}
+
+priv fn new_line_input() -> LineInput {
+    LineInput { reader: std.io.StdinLineReader.new(std.io.Options.default()) }
+}
+
+/// One answer line, or `.None` at the end of input or when it cannot be read. Its line ending is
+/// already gone; the caller trims spaces and line ends as Python's `input().strip()` does.
+priv fn read_answer(mut inp: LineInput) -> Option<str> needs { std.sys.Stdio } {
+    let got: Option<str> = try { inp.reader.next_line()? } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+        std.io.TooLong { .. } => .None,
+    }
+    got
+}
+
+priv fn write_out_text(text: str) needs { std.sys.Stdio } {
+    let bytes = std.bytes.of_str(text)
+    let _wrote = std.sys.Stdio.write_out_or_broken_pipe(bytes.view_of()) ?? false
+}
+
+priv fn write_err_text(text: str) needs { std.sys.Stdio } {
+    let bytes = std.bytes.of_str(text)
+    let _wrote = std.sys.Stdio.write_err_bytes_no_sigpipe(bytes.view_of()) ?? ()
+}
+
+/// Python's `print(text)`: the text and one line end of its own.
+priv fn py_print(text: str) needs { std.sys.Stdio } {
+    write_out_text("${text}\n")
+}
+
+priv fn one_line(text: str) -> str {
+    let out = text.replace("\r", " ")
+    out.replace("\n", " ")
+}
+
+/// D12: a failure is one line, not a traceback.
+priv fn fail_line(text: str) needs { std.sys.Stdio } {
+    write_err_text("❌ ${one_line(text)}\n")
+}
+
+priv fn codec_upper(s: media.Stream) -> str {
+    let opt = s.codec
+    if opt is .Some(c) { return std.text.upper(c) }
+    "?"
+}
+
+priv fn channels_text(s: media.Stream) -> str {
+    let ch = s.channels
+    if ch is .Some(v) { return "$v" }
+    "?"
+}
+
+/// Python's `{codec:10}` for the ASCII codec names ffprobe gives.
+priv fn pad10(s: str) -> str {
+    let out = s.clone()
+    while out.len() < 10u64 { out.push(" ") }
+    out
+}
+
+priv fn audio_track_list_text(probe: media.Probe) -> str {
+    let out = "\n🎧 Audio Tracks:\n"
+    let auds = media.of_kind(probe, "audio")
+    for i in 0..auds.len() {
+        let s = auds[i]
+        let codec = codec_upper(s)
+        let ch = channels_text(s)
+        let dflt = if s.is_default { "DEFAULT" } else { "" }
+        out.push("  [${i}] ${pad10(codec)} ${ch}ch ${dflt}\n")
+    }
+    out
+}
+
+priv fn keep_track_list_lines(probe: media.Probe) -> str {
+    let out = ""
+    let auds = media.of_kind(probe, "audio")
+    for i in 0..auds.len() {
+        let s = auds[i]
+        let codec = codec_upper(s)
+        let ch = channels_text(s)
+        let title = media.title_of(s)
+        out.push("  [${i}] ${codec} ${ch}ch ${s.language} ${title}\n")
+    }
+    out
+}
+
+priv fn has_convertible_audio(probe: media.Probe) -> bool {
+    let auds = media.of_kind(probe, "audio")
+    for i in 0..auds.len() {
+        if media.is_convertible(auds[i]) { return true }
+    }
+    false
+}
+
+priv fn parse_audio_pick(text: str) -> AudioPick {
+    if text == "0" { return .Exit }
+    if text == "1" { return .Choice(.Add) }
+    if text == "2" { return .Choice(.Replace) }
+    if text == "3" { return .Choice(.AddDefault) }
+    if text == "4" { return .Choice(.Strip) }
+    if text == "5" { return .Choice(.KeepOne) }
+    if text == "6" { return .Choice(.OnlyConverted) }
+    .Invalid
+}
+
+/// The answer to "Track index to keep", as an index below `count`; `.None` for a wrong number,
+/// an index out of range, or no answer at all.
+priv fn parse_track_answer(answer: Option<str>, count: u64) -> Option<u64> {
+    let .Some(line) = answer else { return .None }
+    let t = line.trim()
+    if t.is_empty() { return .None }
+    let parsed: Option<u64> = try { .Some(std.num.parse_u64(t)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    let .Some(n) = parsed else { return .None }
+    if n >= count { return .None }
+    .Some(n)
+}
+
+priv fn audio_keep_choice(action: media.AudioAction, track: Option<u64>) -> media.AudioChoice {
+    media.AudioChoice { action, track }
+}
+
+priv fn audio_choice_from_pick(pick: AudioPick, track: Option<u64>) -> Option<media.AudioChoice> {
+    match pick {
+        .Exit => Option<media.AudioChoice>.None,
+        .Invalid => Option<media.AudioChoice>.None,
+        .Choice(action) => .Some(audio_keep_choice(action, track)),
+    }
+}
+
+/// The path `audio <mkv>` writes to, and the command that writes it. Pure, so tests can compare
+/// the plan and channels without starting anything.
+priv fn audio_plan_for(
+    mkv: str, probe: media.Probe, choice: media.AudioChoice, ffmpeg: str,
+) -> (str, Vec<str>) {
+    let out = media.beside(mkv, ".fixed.mkv")
+    let auds = media.of_kind(probe, "audio")
+    let subs = media.of_kind(probe, "subtitle")
+    let plan = media.plan_audio(auds.view_of(), choice)
+    let cmd = media.audio_command(ffmpeg, mkv, out, plan.view_of(), subs.len() > 0)
+    (out, cmd)
+}
+
+priv fn crop_out_for(mkv: str, start: str, end: str) -> str {
+    let safe_start = start.replace(":", "-")
+    let safe_end = end.replace(":", "-")
+    media.beside(mkv, ".crop_${safe_start}_${safe_end}.mkv")
+}
+
+priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    let got: Result<bool, std.sys.IoError> = try { std.sys.Fs.exists(path)? }
+    match got {
+        .Ok(v) => v,
+        .Err(_) => false,
+    }
+}
+
+/// Runs ffmpeg as the command line did: every stderr line through `print`, then a final blank
+/// line from the extra newline. False when it did not go well; the one error line is written here.
+priv fn run_cli_ffmpeg(args: [str], dry: bool) -> bool needs { std.sys.Stdio, std.sys.Process } {
+    py_print("▶ Command:\n  ${media.as_logged(args)}\n")
+    if dry {
+        py_print("🧪 DRY RUN — command NOT executed\n")
+        return true
+    }
+    let outcome = app.run_command(args, Option<f64>.None, 0,
+        { line => py_print(line) },
+        { _job, _pct => () },
+        { => false },
+        media.ffmpeg_time)
+    match outcome {
+        .Done => true,
+        .Failed { code } => { fail_line("FFmpeg failed with exit code $code"); false }
+        .Cancelled => { fail_line("FFmpeg was cancelled"); false }
+        .NotStarted { why } => { fail_line(why); false }
+    }
+}
+
+priv fn load_cli_config(config_path: str) -> Config needs { std.sys.Fs } {
+    load_config(config_path)
+}
+
+priv fn cli_audio(mkv: str, dry_run: bool, config_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    if !file_exists(mkv) {
+        py_print("❌ File not found")
+        return 1
+    }
+    let cfg = load_cli_config(config_path)
+    let json = try { app.probe_file(cfg.ffprobe, mkv, { => false })? } catch {
+        ProbeError { why } => { fail_line(why); return 1 }
+    }
+    let parsed: Result<media.Probe, media.BadProbe> = try { media.parse_probe(json)? }
+    let probe = match parsed {
+        .Ok(p) => p,
+        .Err(_) => { fail_line("Could not read the file."); return 1 }
+    }
+    write_out_text(audio_track_list_text(probe))
+    if !has_convertible_audio(probe) {
+        write_out_text("\n✅ No DTS, TrueHD, FLAC, or OPUS audio found.\n")
+        return 0
+    }
+    write_out_text("\n⚠ DTS / TrueHD / FLAC / OPUS detected — choose action:\n  1) Add EAC3 (keep DTS-HD MA / TrueHD / FLAC / OPUS)\n  2) Replace DTS-HD MA / TrueHD / FLAC / OPUS with EAC3\n  3) Add EAC3 and make it DEFAULT\n  4) Remove DTS, TrueHD, FLAC, and OPUS track(s)\n  5) Keep only selected audio track\n  6) Replace DTS/TrueHD/FLAC/OPUS with EAC3 only (remove others)\n  0) Exit\n")
+    let inp = new_line_input()
+    write_out_text("> ")
+    let answer = read_answer(mut inp)
+    let choice_text = match answer {
+        .Some(line) => line.trim(),
+        .None => "",
+    }
+    let pick = parse_audio_pick(choice_text)
+    if pick is .Exit { return 0 }
+    if pick is .Invalid {
+        py_print("❌ Invalid choice")
+        return 1
+    }
+    let track: Option<u64> = .None
+    let chosen = match pick {
+        .Choice(action) => action,
+        _ => { return 1 }
+    }
+    if chosen == .KeepOne {
+        write_out_text("\nAvailable audio tracks:\n${keep_track_list_lines(probe)}")
+        write_out_text("Track index to keep: ")
+        let auds = media.of_kind(probe, "audio")
+        let answer2 = read_answer(mut inp)
+        let idx = parse_track_answer(answer2, auds.len())
+        let .Some(i) = idx else { fail_line("Invalid track index"); return 1 }
+        track = .Some(i)
+    }
+    let .Some(choice) = audio_choice_from_pick(.Choice(chosen), track) else { return 1 }
+    let (out, cmd) = audio_plan_for(mkv, probe, choice, cfg.ffmpeg)
+    if !run_cli_ffmpeg(cmd.view_of(), dry_run) { return 1 }
+    if dry_run {
+        py_print("\n✅ Dry run complete.")
+    } else {
+        py_print("\n✅ Done  →  $out")
+    }
+    0
+}
+
+priv fn cli_crop(mkv: str, start: str, end: str, dry_run: bool, config_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    if !file_exists(mkv) {
+        py_print("❌ File not found")
+        return 1
+    }
+    let cfg = load_cli_config(config_path)
+    let out = crop_out_for(mkv, start, end)
+    let streams = Vec<u64>.new()
+    let cmd = media.crop_command(cfg.ffmpeg, mkv, out, start, end, streams.view_of())
+    if !run_cli_ffmpeg(cmd.view_of(), dry_run) { return 1 }
+    if dry_run {
+        py_print("\n✅ Dry run complete.")
+    } else {
+        py_print("\n✅ Done  →  $out")
+    }
+    0
+}
+
+/// Runs one command line whose arguments (without the program name) are `args`. `config_path`
+/// is the settings file beside the program.
+pub fn cli_main(args: [str], config_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let cli = media.parse_args(args)
+    match cli {
+        .Window => 0,
+        .Help { text } => {
+            write_out_text(text)
+            0
+        }
+        .Wrong { text } => {
+            write_err_text(text)
+            2
+        }
+        .Audio { mkv, dry_run } => cli_audio(mkv, dry_run, config_path),
+        .Crop { mkv, start, end, dry_run } => cli_crop(mkv, start, end, dry_run, config_path),
+    }
+}
