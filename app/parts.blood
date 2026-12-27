@@ -40,12 +40,16 @@ pub fn check_row<M>(
         }) { mut v =>
             v.decorative()
             v.stack("box", ui.Box { w: .Fixed(box_size), h: .Fixed(box_size) }) { mut v =>
-                if checked && enabled {
+                if checked {
                     v.decorative()
-                    v.rect("gradient", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 4.0, gradient: .Some(fill_gradient()) }) })
-                    v.rect("scrim", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 4.0, gradient: .Some(fill_scrim()) }) })
+                    if enabled {
+                        v.rect("gradient", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 4.0, gradient: .Some(fill_gradient()) }) })
+                        v.rect("scrim", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 4.0, gradient: .Some(fill_scrim()) }) })
+                    } else {
+                        v.rect("off_fill", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 4.0, bg: .Some(rgb(0x24324f, 1.0)), border_w: 1.0, border: .Some(rgb(0x3a4a6b, 1.0)) }) })
+                    }
                     v.col("tick", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                        v.text("mark", "\u{2713}", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_BOLD), color: .Some(rgb(0xffffff, 1.0)) }))
+                        v.text("mark", "\u{2713}", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_BOLD), color: .Some(if enabled { rgb(0xffffff, 1.0) } else { muted() }) }))
                     }
                 } else {
                     let border_c = if enabled { muted().with_alpha(0.75) } else { muted().with_alpha(0.45) }
@@ -102,7 +106,11 @@ pub fn tab_bar<M>(
                     })
                     v.button_box("hit", tabs[i].label, .Fill, .Fill, hit, choose(i))
                 } else {
-                    v.rect("off", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()) }) })
+                    if on {
+                        v.rect("off_sel", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, bg: .Some(rgb(0x24324f, 1.0)), border_w: 1.0, border: .Some(rgb(0x3a4a6b, 1.0)) }) })
+                    } else {
+                        v.rect("off", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()) }) })
+                    }
                     v.describe(ui.DISABLED, tabs[i].label)
                 }
                 if enabled {
@@ -197,6 +205,7 @@ pub const TABLE_ROW_H: f32 = 26.0
 pub const TABLE_HEADER_H: f32 = 24.0
 pub const TABLE_PAD: f32 = 6.0
 
+/// One table column: its heading and its share of the table width.
 pub struct TableCol { pub title: str, pub weight: f32 = 1.0 }
 
 /// What `table` laid out: the rows on show and how far the list can scroll. The caller keeps
@@ -232,11 +241,11 @@ pub fn table_scroll(scroll: f32, delta: f32, most: f32) -> f32 {
 /// A virtual table: a fixed header from `columns`, then only rows `first..end` drawn. A cell's
 /// text is fitted to its column and ends in "…". `ink_of(row)` colours the row; `picked` gives
 /// the picked row its selected ground. Click, Space or Enter picks a row (`on_pick(row)`); Up and
-/// Down on a focused row pick the previous or next row; Tab reaches the visible rows; a wheel
-/// over the table sends `on_wheel(dy)` when it returns a message. `enabled` false is off and
-/// sends nothing. The column weights divide `width`.
+/// Down move the pick, Home and End jump to the ends; Tab reaches the table and its visible rows;
+/// a wheel over the table sends `on_wheel(dy)` when it returns a message. `enabled` false is off
+/// and sends nothing. The column weights divide `width`.
 pub fn table<M>(
-    mut v: ui.View<M>, key: str, width: f32, height: f32, columns: [TableCol], rows: u64,
+    mut v: ui.View<M>, bar_key: str, width: f32, height: f32, columns: [TableCol], rows: u64,
     cell: |u64, u64| -> str, ink_of: |u64| -> Ink, picked: Option<u64>, scroll: f32,
     on_pick: |u64| -> M, on_wheel: |f32| -> Option<M>, enabled: bool = true,
 ) -> TableSeen {
@@ -251,7 +260,6 @@ pub fn table<M>(
         let share = if total_w > 0.0 { std.num.max(c.weight, 0.0) / total_w } else if cols > 0 { 1.0 / cols.to_f32() } else { 0.0 }
         widths.push(w * share)
     }
-    let body_h = std.num.max(h - TABLE_HEADER_H, 0.0)
     let font = ui.Font.sized(12.0, ui.FACE_REGULAR)
     let head_font = ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
     let off = std.num.clamp(scroll, 0.0, seen.most)
@@ -259,7 +267,7 @@ pub fn table<M>(
     let outer = v.style(ui.Style {
         radius: 8.0, bg: .Some(card_bg()), border_w: 1.0, border: .Some(rgb(0x223055, 1.0)), clip_children: true
     })
-    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: outer }) { mut v =>
+    v.stack(bar_key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: outer }) { mut v =>
         v.col("inner", ui.Box { h: .Fill, w: .Fill }) { mut v =>
             v.row("header", ui.Box {
                 h: .Fixed(TABLE_HEADER_H), w: .Fill, align: .Center,
@@ -332,34 +340,34 @@ pub fn table<M>(
                 }
             }
         }
-        if enabled {
-            let first_row = seen.first
-            let has_rows = rows > 0u64
-            v.on_input({ move e => match e.kind {
-                .Wheel { dy, .. } => match on_wheel(dy) {
-                    .Some(m) => .Send(m)
-                    .None => .Take
-                }
-                .Key { key, .. } => match key {
-                    .Down => if has_rows {
-                        let target = match picked { .Some(p) => std.num.min(p + 1u64, rows - 1u64), .None => first_row }
-                        .Send(on_pick(target))
-                    } else { .Pass }
-                    .Up => if has_rows {
-                        let target = match picked { .Some(p) => if p > 0u64 { p - 1u64 } else { 0u64 }, .None => first_row }
-                        .Send(on_pick(target))
-                    } else { .Pass }
-                    .Home => if has_rows { .Send(on_pick(0u64)) } else { .Pass }
-                    .End => if has_rows { .Send(on_pick(rows - 1u64)) } else { .Pass }
-                    .Space | .Enter => if has_rows {
-                        let target = match picked { .Some(p) => p, .None => first_row }
-                        .Send(on_pick(std.num.clamp(target, 0u64, rows - 1u64)))
-                    } else { .Pass }
-                    _ => .Pass
-                }
+    }
+    if enabled {
+        let first_row = seen.first
+        let has_rows = rows > 0u64
+        v.on_input({ move e => match e.kind {
+            .Wheel { dy, .. } => match on_wheel(dy) {
+                .Some(m) => .Send(m)
+                .None => .Take
+            }
+            .Key { key, .. } => match key {
+                .Down => if has_rows {
+                    let target = match picked { .Some(p) => std.num.min(p + 1u64, rows - 1u64), .None => first_row }
+                    .Send(on_pick(target))
+                } else { .Pass }
+                .Up => if has_rows {
+                    let target = match picked { .Some(p) => if p > 0u64 { p - 1u64 } else { 0u64 }, .None => first_row }
+                    .Send(on_pick(target))
+                } else { .Pass }
+                .Home => if has_rows { .Send(on_pick(0u64)) } else { .Pass }
+                .End => if has_rows { .Send(on_pick(rows - 1u64)) } else { .Pass }
+                .Space | .Enter => if has_rows {
+                    let target = match picked { .Some(p) => p, .None => first_row }
+                    .Send(on_pick(std.num.clamp(target, 0u64, rows - 1u64)))
+                } else { .Pass }
                 _ => .Pass
-            } })
-        }
+            }
+            _ => .Pass
+        } })
     }
     seen
 }
@@ -422,9 +430,10 @@ pub fn console_seen(state: ConsoleState, rows: u64, height: f32) -> ConsoleSeen 
 /// A console panel `width` by `height` showing `lines` in a monospaced face. Lines wrap to the
 /// panel, only the wrapped rows on show are declared, and the newest line stays at the bottom
 /// while `state.follow` is true; after the reader scrolls up the view stays where it is. Wheel
-/// sends `on_wheel(dy)` when it returns a message; `enabled` false is off and sends nothing.
+/// sends `on_wheel(dy)` when it returns a message; Up/Down move one row and PageUp/PageDown,
+/// Home and End move further when the panel has focus. `enabled` false is off and sends nothing.
 pub fn console<M>(
-    mut v: ui.View<M>, key: str, width: f32, height: f32, lines: [str], state: ConsoleState,
+    mut v: ui.View<M>, panel_key: str, width: f32, height: f32, lines: [str], state: ConsoleState,
     on_wheel: |f32| -> Option<M>, enabled: bool = true,
 ) -> ConsoleSeen {
     let w = std.num.max(width, 24.0)
@@ -453,7 +462,7 @@ pub fn console<M>(
     let brand = v.style(ui.Style {
         radius: 8.0, bg: .Some(card_bg()), border_w: 1.0, border: .Some(rgb(0x223055, 1.0)), clip_children: true
     })
-    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: brand }) { mut v =>
+    v.stack(panel_key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: brand }) { mut v =>
         // Find the visible wrapped rows.
         let visible: Vec<str> = []
         if seen.end > seen.first {
@@ -500,33 +509,39 @@ pub fn console<M>(
             let grip_h = std.num.max(std.num.min(seen.tall * seen.tall / (seen.tall + seen.most), seen.tall), 24.0)
             let room = std.num.max(seen.tall - grip_h, 1.0)
             let gy = CONSOLE_PAD_Y + std.num.clamp(seen.offset / seen.most, 0.0, 1.0) * room
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 6.0, CONSOLE_PAD_Y, 3.0, seen.tall), radius: 1.5, fill: rgb(0x1a2540, 1.0) })
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 7.0, gy, 5.0, grip_h), radius: 2.5, fill: muted().with_alpha(0.65) })
+            v.row("bar_row", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+                v.space()
+                v.stack("bar", ui.Box { w: .Fixed(CONSOLE_BAR_W), h: .Fill }) { mut v =>
+                    v.decorative()
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(4.0, CONSOLE_PAD_Y, 3.0, seen.tall), radius: 1.5, fill: rgb(0x1a2540, 1.0) })
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(3.0, gy, 5.0, grip_h), radius: 2.5, fill: rgb(0x8fa1c1, 0.75) })
+                }
+            }
         }
-        if enabled {
-            v.on_input({ move e => match e.kind {
-                .Wheel { dy, .. } => match on_wheel(dy) {
+    }
+    if enabled {
+        v.on_input({ move e => match e.kind {
+            .Wheel { dy, .. } => match on_wheel(dy) {
+                .Some(m) => .Send(m)
+                .None => .Take
+            }
+            .Key { key, .. } => {
+                let delta = match key {
+                    .Up => 0.0 - CONSOLE_ROW_H
+                    .Down => CONSOLE_ROW_H
+                    .PageUp => (0.0 - h) * 0.9
+                    .PageDown => h * 0.9
+                    .Home => -1.0e9
+                    .End => 1.0e9
+                    _ => 0.0
+                }
+                if delta == 0.0 { .Pass } else { match on_wheel(delta) {
                     .Some(m) => .Send(m)
                     .None => .Take
-                }
-                .Key { key, .. } => {
-                    let delta = match key {
-                        .Up => 0.0 - CONSOLE_ROW_H
-                        .Down => CONSOLE_ROW_H
-                        .PageUp => (0.0 - h) * 0.9
-                        .PageDown => h * 0.9
-                        .Home => -1.0e9
-                        .End => 1.0e9
-                        _ => 0.0
-                    }
-                    if delta == 0.0 { .Pass } else { match on_wheel(delta) {
-                        .Some(m) => .Send(m)
-                        .None => .Take
-                    } }
-                }
-                _ => .Pass
-            } })
-        }
+                } }
+            }
+            _ => .Pass
+        } })
     }
     seen
 }
@@ -540,40 +555,13 @@ priv fn first_line_for(counts: [u64], row: u64) -> u64 {
     counts.len()
 }
 
-priv fn wrap_text<M>(mut v: ui.View<M>, text: str, font: ui.Font, max_w: f32) -> Vec<str> {
-    let out: Vec<str> = []
-    if text.len() == 0 { out.push(""); return out }
-    let room = std.num.max(max_w, 1.0)
-    let line = ""
-    let at: u64 = 0u64
-    while at < text.len() {
-        let d = std.text.decode_char(text, at)
-        let ch = std.text.from_scalar(d.c)
-        if d.c == 10u32 {
-            out.push(line)
-            line = ""
-            at += d.len
-            continue
-        }
-        let trial = "${line}${ch}"
-        if line.len() > 0 && v.measure_text(trial, font) > room {
-            out.push(line)
-            line = ch.clone()
-        } else {
-            line = trial
-        }
-        at += d.len
-    }
-    if line.len() > 0 || out.len() == 0 { out.push(line) }
-    out
-}
 
 // ---- Scrolling page ---------------------------------------------------------------------------
 
 /// A page that takes the space left and scrolls vertically when its content is taller. `body` is
-/// padded `pad` and separated by `gap`; wheel and the UI's own scroll keys work on it, and the
-/// page clips so content never spills over what is below. It has no pointer or focus state of
-/// its own; Tab reaches the controls inside it.
+/// padded `pad` and separated by `gap`; the wheel scrolls it, and the page clips so content never
+/// spills over what is below. It has no pointer or focus state of its own; Tab reaches the
+/// controls inside it.
 pub fn scroll_page<M>(
     mut v: ui.View<M>, key: str, pad: f32, gap: f32, body: |mut ui.View<M>| -> (),
 ) {

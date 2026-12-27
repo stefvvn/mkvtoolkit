@@ -8,7 +8,6 @@ test "a tip waits 450 ms, is hushed by a press, and resets on another control" {
     let h = note(.Some(tip), 1_000_000_000u64)
     assert !due(h, 1_449_999_999u64)
     assert due(h, 1_450_000_000u64)
-    assert shown_now(h, 1_500_000_000u64)
     let hushed = hush(h)
     assert hushed.hushed && !hushed.shown
     assert !due(hushed, 2_000_000_000u64)
@@ -36,7 +35,7 @@ test "a tip stays inside the window at both edges and below when there is no roo
 
 // ---- Headless drawing ---------------------------------------------------------
 
-enum TipMsg { See { x: f32, y: f32, w: f32, len: u64 }, Gone }
+@derive(Copy) enum TipMsg { See { x: f32, y: f32, w: f32, len: u64 }, Gone }
 
 struct TipBoard {
     hint: Hint

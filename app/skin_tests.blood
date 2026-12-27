@@ -23,7 +23,8 @@ priv fn contrast_ratio(a: u32, b: u32) -> f64 {
 
 test "semantic colours keep at least 4.5:1 on every ground a part draws text on" {
     let meanings: [u32; 8] = [TEXT_HEX, MUTED_HEX, VIDEO_HEX, AUDIO_HEX, SUBTITLE_HEX, GOOD_HEX, WARNING_HEX, BAD_HEX]
-    let grounds: [u32; 8] = [BG_HEX, SURFACE_HEX, CARD_HEX, KEY_HEX, 0x0d1426, BADGE_HEX, PICKED_HEX, ROW_HOVER_HEX]
+    let grounds: [u32; 12] = [BG_HEX, SURFACE_HEX, CARD_HEX, KEY_HEX, KEY_HOVER_HEX, KEY_PRESSED_HEX,
+        0x0d1426, BADGE_HEX, PICKED_HEX, ROW_HOVER_HEX, 0x24324f, 0x0f1629]
     for m in meanings {
         for g in grounds {
             let ratio = contrast_ratio(m, g)
@@ -33,9 +34,11 @@ test "semantic colours keep at least 4.5:1 on every ground a part draws text on"
     // The filled button's white label sits over the scrimmed gradient at both ends.
     assert contrast_ratio(0xffffff, fill_under_text_top()) >= 4.5
     assert contrast_ratio(0xffffff, fill_under_text_bottom()) >= 4.5
-    // A muted off label still stays readable.
+    // A muted off label still stays readable, and so do the timeline's quiet labels on bg.
     assert contrast_ratio(MUTED_HEX, SURFACE_HEX) >= 4.5
     assert contrast_ratio(MUTED_HEX, BG_HEX) >= 4.5
+    assert contrast_ratio(0x8fa1c1, BG_HEX) >= 4.5
+    assert contrast_ratio(0x6e80a3, BG_HEX) >= 4.5
 }
 
 test "the palette uses the Astral token values" {

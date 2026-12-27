@@ -5,7 +5,15 @@ namespace gallery
 const G_LONG: str = "A very long episode name that must be cut with an ellipsis instead of pushing anything else out of the way 日本語の長い名前"
 const G_TIP: str = "Select one or more video files. Each full path is shown as a tip when the pointer rests on the file line, and long names end in an ellipsis."
 
-@derive(Copy, Eq) enum GalleryMsg { NoOp, Edit }
+enum GalleryMsg {
+    NoOp
+    Edit
+    Timeline { end: bool, seconds: f64 }
+    ScrollTable(f32)
+    ScrollConsole(f32)
+    Pick(u64)
+    Tell { tip: Option<app.Tip> }
+}
 
 struct GalleryState {
     screen: u64 = 0u64
@@ -13,6 +21,10 @@ struct GalleryState {
     field_off: ui.TextField = ui.TextField { value: "15", read_only: true }
     field_empty: ui.TextField = ui.TextField {}
     lines: Vec<str> = []
+    table_scroll: f32 = 0.0
+    console_state: app.ConsoleState = app.ConsoleState {}
+    hint: app.Hint = app.Hint {}
+    range: app.Range = app.Range { total: 125.0, start: 20.0, end: 95.0 }
 }
 
 priv fn gallery_two(n: u64) -> str { if n < 10u64 { "0${n}" } else { "${n}" } }
@@ -83,12 +95,12 @@ priv fn gallery_main(s: GalleryState, mut v: ui.View<GalleryMsg>) {
                 v.text("sub", "Astral theme · every part, its states, long text, Japanese and empty names", v.style(app.text_style(11.5, ui.FACE_REGULAR, app.muted())))
             }
             v.row("cols", ui.Box { gap: 22.0, w: .Fill }) { mut v =>
-                v.col("left", ui.Box { w: .Fixed(500.0), gap: 10.0 }) { mut v =>
+                v.col("left", ui.Box { w: .Fixed(480.0), gap: 10.0 }) { mut v =>
                     gallery_label(mut v, "lbl-buttons", "BUTTONS")
                     v.row("btnrow", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                        app.wide_button(mut v, "g-glass", "Glass", .Glass, 108.0, .NoOp)
-                        app.wide_button(mut v, "g-blood", "\u{25b6}  Convert audio", .Blood, 160.0, .NoOp)
-                        app.wide_button(mut v, "g-lit", "Lit", .Lit, 88.0, .NoOp)
+                        app.wide_button(mut v, "g-glass", "Glass", .Glass, 106.0, .NoOp)
+                        app.wide_button(mut v, "g-blood", "\u{25b6}  Convert audio", .Blood, 158.0, .NoOp)
+                        app.wide_button(mut v, "g-lit", "Lit", .Lit, 86.0, .NoOp)
                         app.wide_button(mut v, "g-danger", "Cancel", .Danger, 96.0, .NoOp)
                     }
                     v.row("btnrow2", ui.Box { gap: 10.0, align: .Center }) { mut v =>
@@ -108,7 +120,9 @@ priv fn gallery_main(s: GalleryState, mut v: ui.View<GalleryMsg>) {
                     gallery_label(mut v, "lbl-tabs", "TABS AND CHIPS")
                     app.tab_bar(mut v, "g-tabs", 480.0, gallery_tabs(), 0, { _i => .NoOp })
                     app.tab_bar(mut v, "g-tabs-long", 480.0, gallery_long_tabs(), 1, { _i => .NoOp })
-                    app.chips(mut v, "g-chips", ["Low", "Medium", "High", "Same as source"], 2, { _i => .NoOp })
+                    app.chips(mut v, "g-chips", ["Low", "Medium", "High", "Same as source"], 2, { _i => .NoOp }, true, 480.0)
+                    app.tab_bar(mut v, "g-tabs-off", 480.0, gallery_tabs(), 0, { _i => .NoOp }, false)
+                    app.chips(mut v, "g-chips-off", ["Low", "Medium", "High"], 1, { _i => .NoOp }, false, 480.0)
 
                     gallery_label(mut v, "lbl-flags", "FLAGS AND PROGRESS")
                     v.row("flags1", ui.Box { gap: 6.0, align: .Center }) { mut v =>
@@ -132,12 +146,32 @@ priv fn gallery_main(s: GalleryState, mut v: ui.View<GalleryMsg>) {
                         }
                     }
 
-                    gallery_label(mut v, "lbl-typing", "TYPING AND CARD")
+                    gallery_label(mut v, "lbl-typing", "TYPING")
                     v.row("typingrow", ui.Box { gap: 12.0, align: .Center }) { mut v =>
                         app.typing(mut v, "g-type1", "HH:MM:SS", s.field, .Fixed(228.0), 30.0, { move _c => .Edit })
                         app.typing(mut v, "g-type2", "15", s.field_off, .Fixed(228.0), 30.0, { move _c => .Edit }, false)
                     }
                     app.typing(mut v, "g-type3", "HH:MM:SS", s.field_empty, .Fixed(228.0), 30.0, { move _c => .Edit })
+                    gallery_label(mut v, "lbl-scroll", "SCROLL PAGE")
+                    v.stack("g-scroll-box", ui.Box { w: .Fixed(480.0), h: .Fixed(78.0), style: v.style(ui.Style {
+                        radius: 8.0, bg: .Some(app.card_bg()), border_w: 1.0, border: .Some(app.rgb(0x223055, 1.0)), clip_children: true
+                    }) }) { mut v =>
+                        app.scroll_page(mut v, "g-scroll", 8.0, 2.0, |mut v| {
+                            for i in 0..9u64 {
+                                v.text("s${i}", "Line ${i} in a page that scrolls when the wheel turns", v.style(app.text_style(11.5, ui.FACE_REGULAR, app.muted())))
+                            }
+                        })
+                    }
+                }
+                v.col("right", ui.Box { w: .Fixed(480.0), gap: 10.0 }) { mut v =>
+                    gallery_label(mut v, "lbl-table", "TABLE  ·  5,000 ROWS, ONLY THE VISIBLE ONES DRAWN")
+                    let _ = app.table(mut v, "g-table", 480.0, 180.0, gallery_cols(), 5000u64, gallery_cell, gallery_ink, .Some(1u64), s.table_scroll, { r => .Pick(r) }, { dy => .Some(.ScrollTable(dy)) })
+                    gallery_label(mut v, "lbl-console", "CONSOLE  ·  WRAPS AND STAYS AT THE END")
+                    let _ = app.console(mut v, "g-console", 480.0, 220.0, s.lines.view_of(), s.console_state, { dy => .Some(.ScrollConsole(dy)) })
+                    gallery_label(mut v, "lbl-timeline", "TIMELINE  ·  HANDLES, TICKS AND LABELS")
+                    app.timeline(mut v, "g-timeline", s.range, 480.0, { end, seconds => .Timeline { end, seconds } })
+                    gallery_label(mut v, "lbl-timeline-off", "TIMELINE  ·  OFF")
+                    app.timeline(mut v, "g-timeline-off", app.Range { total: 125.0, start: 12.0, end: 70.0 }, 480.0, { _e, _s => .NoOp }, false)
                     app.card(mut v, "g-card", "FILE DETAILS", 480.0, |mut v| {
                         v.row("d1", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                             app.flag(mut v, "g-df1", "HDR", .Warning)
@@ -147,16 +181,6 @@ priv fn gallery_main(s: GalleryState, mut v: ui.View<GalleryMsg>) {
                         v.text("d2", "1920×1080 · 23.976 fps · 2:04:31 · 8.4 GB", v.style(app.text_style(12.5, ui.FACE_REGULAR, app.text_ink())))
                         v.text("d3", "A very long path segment that ends in a quiet ellipsis when it does not fit", v.style(app.text_style(12.0, ui.FACE_REGULAR, app.muted())))
                     })
-                }
-                v.col("right", ui.Box { w: .Fixed(500.0), gap: 10.0 }) { mut v =>
-                    gallery_label(mut v, "lbl-table", "TABLE  ·  5,000 ROWS, ONLY THE VISIBLE ONES DRAWN")
-                    let _ = app.table(mut v, "g-table", 480.0, 190.0, gallery_cols(), 5000u64, gallery_cell, gallery_ink, .Some(1u64), 0.0, { _r => .NoOp }, { _dy => .None })
-                    gallery_label(mut v, "lbl-console", "CONSOLE  ·  WRAPS AND STAYS AT THE END")
-                    let _ = app.console(mut v, "g-console", 480.0, 218.0, s.lines.view_of(), app.ConsoleState { scroll: 0.0, follow: true }, { _dy => .None })
-                    gallery_label(mut v, "lbl-timeline", "TIMELINE  ·  HANDLES, TICKS AND LABELS")
-                    app.timeline(mut v, "g-timeline", app.Range { total: 125.0, start: 20.0, end: 95.0 }, 480.0, { _e, _s => .NoOp })
-                    gallery_label(mut v, "lbl-timeline-off", "TIMELINE  ·  OFF")
-                    app.timeline(mut v, "g-timeline-off", app.Range { total: 125.0, start: 12.0, end: 70.0 }, 480.0, { _e, _s => .NoOp }, false)
                 }
             }
         }
@@ -195,22 +219,48 @@ priv fn gallery_question(_s: GalleryState, mut v: ui.View<GalleryMsg>) {
     }
 }
 
-priv fn gallery_tip(_s: GalleryState, mut v: ui.View<GalleryMsg>) {
+priv fn gallery_tip(s: GalleryState, mut v: ui.View<GalleryMsg>) {
     v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(app.bg()) }) }) { mut v =>
         app.backdrop(mut v)
         v.col("page", ui.Box { h: .Fill, pad: ui.Insets.all(24.0), gap: 12.0 }) { mut v =>
             v.text("title", "MKV Toolkit  ·  Tooltip", v.style(app.text_style(20.0, ui.FACE_SEMIBOLD, app.text_ink())))
             v.row("bar", ui.Box { gap: 10.0, align: .Center, w: .Fixed(480.0) }) { mut v =>
                 app.wide_button(mut v, "t-browse", "Browse Files", .Blood, 132.0, .NoOp)
+                app.tell(mut v, G_TIP, { move opt => match opt {
+                    .Some(t) => .Tell { tip: .Some(t) },
+                    .None => .Tell { tip: .None },
+                } })
                 app.wide_button(mut v, "t-settings", "Settings", .Glass, 100.0, .NoOp)
                 app.wide_button(mut v, "t-details", "Details", .Glass, 92.0, .NoOp)
             }
+            v.spacer("gap", .Fill, .Fixed(140.0))
             v.text("note", "The tip waits 450 ms, sits above its control when there is room, goes below at the top, and stays inside the window.", v.style(app.text_style(12.0, ui.FACE_REGULAR, app.muted())))
         }
-        app.tip_label(app.Hint {
-            tip: .Some(app.Tip { said: G_TIP, at: [24.0, 60.0, 132.0, 32.0] })
-            since_ns: 0u64, hushed: false, shown: true
-        }, mut v)
+        app.tip_label(s.hint, mut v)
+    }
+}
+
+priv fn gallery_hear(mut s: GalleryState, move m: GalleryMsg) {
+    match m {
+        .Timeline { end, seconds } => {
+            s.range = app.with_handle(s.range, if end { app.Handle.End } else { app.Handle.Start }, seconds)
+        }
+        .ScrollTable(dy) => {
+            let seen = app.table_seen(5000u64, 180.0, 0.0)
+            s.table_scroll = app.table_scroll(s.table_scroll, dy, seen.most)
+        }
+        .ScrollConsole(dy) => {
+            s.console_state = app.console_scrolled(s.console_state, dy, 90000.0)
+        }
+        .Tell { tip } => {
+            let now = 0u64
+            let h = app.retune(s.hint, tip, now)
+            let show = app.due(h, app.WAIT_NS)
+            s.hint = app.Hint { tip: h.tip, since_ns: h.since_ns, hushed: h.hushed, shown: show }
+        }
+        .Edit => { s.hint = app.hush(s.hint) }
+        .Pick(r) => { let _ = r }
+        .NoOp => {}
     }
 }
 
@@ -220,11 +270,15 @@ priv fn gallery_draw(s: GalleryState, mut v: ui.View<GalleryMsg>) {
     else { gallery_main(s, mut v) }
 }
 
-priv fn gallery_w(screen: u64) -> f32 { if screen == 0u64 { 1080.0 } else if screen == 1u64 { 760.0 } else { 700.0 } }
-priv fn gallery_h(screen: u64) -> f32 { if screen == 0u64 { 980.0 } else if screen == 1u64 { 560.0 } else { 360.0 } }
+priv fn gallery_w(screen: u64) -> f32 { if screen == 0u64 { 1026.0 } else if screen == 1u64 { 760.0 } else { 700.0 } }
+priv fn gallery_h(screen: u64) -> f32 { if screen == 0u64 { 1040.0 } else if screen == 1u64 { 560.0 } else { 360.0 } }
 
-priv fn gallery_shot(screen: u64, scale: ui.BackingScale, path: str) -> bool needs { ui.WindowHost, std.sys.Stdio } {
-    let state = GalleryState { screen, lines: if screen == 0u64 { gallery_lines() } else { [] } }
+priv fn gallery_shot(screen: u64, scale: ui.BackingScale, path: str) -> bool needs { ui.WindowHost } {
+    let hint = if screen == 2u64 {
+        let h = app.note(.Some(app.Tip { said: G_TIP, at: [24.0, 63.0, 132.0, 32.0] }), 0u64)
+        app.Hint { tip: h.tip, since_ns: h.since_ns, hushed: h.hushed, shown: true }
+    } else { app.Hint {} }
+    let state = GalleryState { screen, lines: if screen == 0u64 { gallery_lines() } else { [] }, hint }
     let r = ui.app.Runner.open_headless<ui.app.Main, GalleryMsg>(scale)
     r.set_idle_wait_ms(10u64)
     let s = state
@@ -234,7 +288,7 @@ priv fn gallery_shot(screen: u64, scale: ui.BackingScale, path: str) -> bool nee
         let on = r.next(mut s, { s, mut sh => sh.window_with(ui.app.MAIN, "MKV Toolkit Gallery", ui.app.WindowSpec {
             kind: .Standard { initial_size: ui.app.Size { w: gallery_w(s.screen), h: gallery_h(s.screen) }, visible: true }
             capacity: 4096u64
-        }) }, { _, s, mut v => gallery_draw(s, mut v) }, { mut _s, move _m, mut _c => {} })
+        }) }, { _, s, mut v => gallery_draw(s, mut v) }, { mut s, move m, mut _c => gallery_hear(mut s, move m) })
         if !on { ok = false; break }
         r.invalidate(ui.app.MAIN)
         n += 1u32
@@ -242,7 +296,6 @@ priv fn gallery_shot(screen: u64, scale: ui.BackingScale, path: str) -> bool nee
     let host = r.window_handle(ui.app.MAIN)
     let bytes = std.bytes.of_str(path)
     let wrote = ui.WindowHost.screenshot(host, bytes.view_of())
-    std.sys.Stdio.eprintln("gallery ${path} -> ${wrote}")
     r.close()
     ok && wrote != 0u64
 }

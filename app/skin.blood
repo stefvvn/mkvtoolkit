@@ -34,15 +34,24 @@ pub fn rgb(hex: u32, alpha: f32) -> ui.Color { ui.Color.from_rgb(hex, alpha) }
 /// puts text on: `bg`, `surface`, `card`, `key`, `groove`, `badge`, `picked` and `row_hover`.
 @derive(Copy, Eq) pub enum Ink { Text, Muted, Video, Audio, Subtitle, Good, Warning, Bad }
 
+/// Primary text colour, #eef3fc.
 pub fn text_ink() -> ui.Color { rgb(TEXT_HEX, 1.0) }
+/// Muted secondary text colour, #9eb0cf.
 pub fn muted() -> ui.Color { rgb(MUTED_HEX, 1.0) }
+/// Meaning colour for video streams, #8fb4ff.
 pub fn video() -> ui.Color { rgb(VIDEO_HEX, 1.0) }
+/// Meaning colour for audio streams, #7ed6a5.
 pub fn audio() -> ui.Color { rgb(AUDIO_HEX, 1.0) }
+/// Meaning colour for subtitles, #f0cd86.
 pub fn subtitle() -> ui.Color { rgb(SUBTITLE_HEX, 1.0) }
+/// Meaning colour for good states, #7ed6a5.
 pub fn good() -> ui.Color { rgb(GOOD_HEX, 1.0) }
+/// Meaning colour for warnings, #e8bd6c.
 pub fn warning() -> ui.Color { rgb(WARNING_HEX, 1.0) }
+/// Meaning colour for failures and danger, #ff8078.
 pub fn bad() -> ui.Color { rgb(BAD_HEX, 1.0) }
 
+/// The colour of an `Ink` meaning.
 pub fn ink(i: Ink) -> ui.Color {
     match i {
         .Text => text_ink()
@@ -56,19 +65,33 @@ pub fn ink(i: Ink) -> ui.Color {
     }
 }
 
+/// The window backdrop, #060912.
 pub fn bg() -> ui.Color { rgb(BG_HEX, 1.0) }
+/// Glass panel surface, #0f1629.
 pub fn surface() -> ui.Color { rgb(SURFACE_HEX, 1.0) }
+/// The darker card and console ground, #090e1c.
 pub fn card_bg() -> ui.Color { rgb(CARD_HEX, 1.0) }
+/// Resting key glass, #16213d.
 pub fn key_bg() -> ui.Color { rgb(KEY_HEX, 1.0) }
+/// Hovered key glass, #22345e.
 pub fn key_hover() -> ui.Color { rgb(KEY_HOVER_HEX, 1.0) }
+/// Pressed key glass, #0c1324.
 pub fn key_pressed() -> ui.Color { rgb(KEY_PRESSED_HEX, 1.0) }
+/// The ground under a hovered row, #1e2d52.
 pub fn row_hover() -> ui.Color { rgb(ROW_HOVER_HEX, 1.0) }
+/// The ground under a picked row, #1e2d52.
 pub fn picked_bg() -> ui.Color { rgb(PICKED_HEX, 1.0) }
+/// The ground of sheets, flags and tooltips, #121a30.
 pub fn badge_bg() -> ui.Color { rgb(BADGE_HEX, 1.0) }
+/// The border of sheets, flags and tooltips, #2f4370.
 pub fn badge_border() -> ui.Color { rgb(0x2f4370, 1.0) }
+/// The recessed ground inside a groove, #0d1426.
 pub fn field_bg() -> ui.Color { rgb(0x0d1426, 1.0) }
+/// The top of the filled gradient, #4c7dff.
 pub fn accent() -> ui.Color { rgb(ACCENT_HEX, 1.0) }
+/// The bottom of the filled gradient, #163894.
 pub fn accent_deep() -> ui.Color { rgb(ACCENT_DEEP_HEX, 1.0) }
+/// The lighter dusk at the top of the backdrop, #0d1428.
 pub fn top_ink() -> u32 { TOP_HEX }
 
 /// The single Astral theme of this program.
@@ -79,6 +102,7 @@ pub fn look() -> ui.Theme {
     }
 }
 
+/// A plain text style with `size`, `face` and `color`.
 pub fn text_style(size: f32, face: u8, color: ui.Color) -> ui.Style {
     ui.Style { font: ui.Font.sized(size, face), color: .Some(color) }
 }
@@ -94,10 +118,10 @@ pub fn fill_scrim() -> ui.Gradient {
 }
 
 /// The gradient, darkened by the scrim. A test checks white text against both ends.
-pub fn fill_under_text_top() -> u32 { blend(0x050b24, ACCENT_HEX, 0.35) }
-pub fn fill_under_text_bottom() -> u32 { blend(0x030718, ACCENT_DEEP_HEX, 0.60) }
+priv fn fill_under_text_top() -> u32 { blend(0x050b24, ACCENT_HEX, 0.35) }
+priv fn fill_under_text_bottom() -> u32 { blend(0x030718, ACCENT_DEEP_HEX, 0.60) }
 
-pub fn blend(fg: u32, ground: u32, alpha: f32) -> u32 {
+priv fn blend(fg: u32, ground: u32, alpha: f32) -> u32 {
     let a = std.num.clamp(alpha, 0.0, 1.0)
     let out: u32 = 0
     for shift in [16u32, 8, 0] {
@@ -151,10 +175,6 @@ pub fn edge<Msg>(mut v: ui.View<Msg>, w: f32) {
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(9.0, 0.0, std.num.max(w - 18.0, 0.0), 1.0), fill: rgb(0xe8d09a, 0.30) })
 }
 
-pub fn stylus_hairline<Msg>(mut v: ui.View<Msg>) {
-    v.rect("hairline", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(rgb(0x223055, 1.0)) }) })
-}
-
 // ---- Text that fits ---------------------------------------------------------------------------
 
 /// `text` in `font`, cut to at most `max_w` and ended in "…". Empty text stays empty.
@@ -173,7 +193,6 @@ pub fn fit_text<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f32) 
     }
     // The whole text did not fit, so at most all but the last character can.
     let n = bounds.len() - 1u64
-    let lo: u64 = 0u64
     let hi: u64 = if n > 0 { n - 1u64 } else { 0u64 }
     let rlo: u64 = 0u64
     let rhi: u64 = hi
@@ -183,7 +202,6 @@ pub fn fit_text<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f32) 
         let candidate = "${text[..cut]}…"
         if v.measure_text(candidate, font) <= max_w { rlo = mid } else { rhi = mid - 1u64 }
     }
-    let _ = lo
     let cut = bounds[rlo]
     "${text[..cut]}…"
 }
@@ -197,6 +215,7 @@ pub fn fit_text<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f32) 
 pub const BUTTON_H: f32 = 32.0
 priv fn button_font() -> ui.Font { ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center) }
 
+/// The natural width of a button with `label` in points.
 pub fn button_width<Msg>(mut v: ui.View<Msg>, label: str) -> f32 {
     v.measure_text(label, button_font()) + 28.0
 }
@@ -271,14 +290,13 @@ pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, move m
 }
 
 /// A square glass button with a picture drawn by `face`, a label for its meaning. Click, Space or
-/// Enter sends `msg`; when off it sends nothing and is marked disabled.
+/// Enter sends `msg`; Tab reaches it; when off it sends nothing and is marked disabled.
 pub fn face_button<Msg>(
     mut v: ui.View<Msg>, key: str, label: str, move msg: Msg, enabled: bool, face: |mut ui.View<Msg>| -> (),
 ) {
     v.stack(key, ui.Box { w: .Fixed(BUTTON_H), h: .Fixed(BUTTON_H) }) { mut v =>
         if enabled {
-            let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..key_glass(8.0) })
-            v.button_box("hit", label, .Fill, .Fill, hit, move msg)
+            v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..key_glass(8.0) }), move msg)
         } else {
             v.rect("off", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 8.0, bg: .Some(surface()), border_w: 1.0, border: .Some(rgb(0x223055, 1.0)) }) })
             v.describe(ui.DISABLED, label)
@@ -322,10 +340,14 @@ pub fn radio_row<Msg>(
         }) { mut v =>
             v.decorative()
             v.stack("ring", ui.Box { w: .Fixed(RADIO_SIZE), h: .Fixed(RADIO_SIZE) }) { mut v =>
-                if selected && enabled {
-                    v.rect("fill", ui.Box { h: .Fill, style: v.style(ui.Style { corners: .Circle, gradient: .Some(fill_gradient()), border_w: 1.0, border: .Some(rgb(0x9ec4ff, 0.85)) }) })
+                if selected {
+                    if enabled {
+                        v.rect("fill", ui.Box { h: .Fill, style: v.style(ui.Style { corners: .Circle, gradient: .Some(fill_gradient()), border_w: 1.0, border: .Some(rgb(0x9ec4ff, 0.85)) }) })
+                    } else {
+                        v.rect("fill", ui.Box { h: .Fill, style: v.style(ui.Style { corners: .Circle, bg: .Some(rgb(0x24324f, 1.0)), border_w: 1.0, border: .Some(rgb(0x3a4a6b, 1.0)) }) })
+                    }
                     v.col("dot_row", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                        v.rect("dot", ui.Box { w: .Fixed(RADIO_DOT), h: .Fixed(RADIO_DOT), style: v.style(ui.Style { corners: .Circle, bg: .Some(rgb(0xffffff, 1.0)) }) })
+                        v.rect("dot", ui.Box { w: .Fixed(RADIO_DOT), h: .Fixed(RADIO_DOT), style: v.style(ui.Style { corners: .Circle, bg: .Some(if enabled { rgb(0xffffff, 1.0) } else { muted() }) }) })
                     }
                 } else {
                     v.rect("ring", ui.Box { h: .Fill, style: v.style(ui.Style {
@@ -343,21 +365,37 @@ pub const CHIP_H: f32 = 26.0
 
 /// Choices side by side in a groove. The one at `pick` is filled with the gradient and white
 /// words. Click, Space or Enter on a chip sends `choose(i)`; Tab reaches each; off sends nothing.
-pub fn chips<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], pick: u64, choose: |u64| -> Msg, enabled: bool = true) {
+pub fn chips<Msg>(
+    mut v: ui.View<Msg>, key: str, labels: [str], pick: u64, choose: |u64| -> Msg,
+    enabled: bool = true, max_w: f32 = 0.0,
+) {
     let font = ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
     let t = look()
     let n = labels.len()
-    let room = std.num.max(v.width() - 16.0 - 6.0 - 2.0 * (if n > 1 { n - 1u64 } else { 0u64 }).to_f32(), 24.0)
-    let cap = if n == 0 { 0.0 } else { std.num.max(room / n.to_f32(), 24.0) }
-    v.row(key, ui.Box { w: .Fixed(std.num.max(room + 6.0, 24.0)), h: .Fixed(CHIP_H + 6.0), gap: 2.0, style: v.style(ui.Style { pad: ui.Insets.all(3.0), ..groove(10.0) }) }) { mut v =>
+    let pad: f32 = 3.0
+    let gap: f32 = 2.0
+    let room = std.num.max(if max_w > 0.0 { max_w } else { v.width() - 16.0 }, 24.0)
+    let natural_total: f32 = if n == 0 { 0.0 } else {
+        let sum: f32 = 0.0
+        for label in labels { sum += std.num.max(v.measure_text(label, font) + 20.0, 20.0) }
+        sum
+    }
+    let avail = std.num.max(room - 2.0 * pad - gap * (if n > 1 { n - 1u64 } else { 0u64 }).to_f32(), 12.0)
+    let scale = if natural_total > avail && natural_total > 0.0 { avail / natural_total } else { 1.0 }
+    let track_w = std.num.min(natural_total, avail) + gap * (if n > 1 { n - 1u64 } else { 0u64 }).to_f32() + 2.0 * pad
+    v.row(key, ui.Box { w: .Fixed(track_w), h: .Fixed(CHIP_H + 6.0), gap, style: v.style(ui.Style { pad: ui.Insets.all(pad), ..groove(10.0) }) }) { mut v =>
         for i in 0..n {
             let on = i == pick
-            let natural = v.measure_text(labels[i], font) + 20.0
-            let w = std.num.max(std.num.min(natural, cap), 20.0)
+            let natural = std.num.max(v.measure_text(labels[i], font) + 20.0, 20.0)
+            let w = std.num.max(natural * scale, 8.0)
             let fitted = fit_text(mut v, labels[i], font, std.num.max(w - 14.0, 0.0))
             v.stack("${key}-${i}", ui.Box { w: .Fixed(w), h: .Fixed(CHIP_H) }) { mut v =>
                 if !enabled {
-                    v.rect("off", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()) }) })
+                    if on {
+                        v.rect("off_sel", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, bg: .Some(rgb(0x24324f, 1.0)), border_w: 1.0, border: .Some(rgb(0x3a4a6b, 1.0)) }) })
+                    } else {
+                        v.rect("off", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()) }) })
+                    }
                 } else if on {
                     v.decorative()
                     v.rect("gradient", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, gradient: .Some(fill_gradient()) }) })
@@ -375,6 +413,7 @@ pub fn chips<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], pick: u64, choos
                     })
                     v.button_box("hit", labels[i], .Fill, .Fill, hit, choose(i))
                 }
+                if !enabled { v.describe(ui.DISABLED, labels[i]) }
                 v.col("words", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
                     v.decorative()
                     let c = if !enabled { muted() } else if on { rgb(0xffffff, 1.0) } else { t.muted }
@@ -396,9 +435,12 @@ pub fn typing<M>(
 ) {
     let font = ui.Font.sized(13.0, ui.FACE_REGULAR)
     let field_id = v.scope_id().child(key).child("text")
-    v.stack(key, ui.Box { w, h: .Fixed(h), style: v.style(ui.Style {
-        focus_for: field_id, ..groove(8.0)
-    }) }) { mut v =>
+    let frame = if enabled {
+        ui.Style { focus_for: field_id, ..groove(8.0) }
+    } else {
+        ui.Style { radius: 8.0, bg: .Some(surface()), border_w: 1.0, border: .Some(rgb(0x223055, 0.55)) }
+    }
+    v.stack(key, ui.Box { w, h: .Fixed(h), style: v.style(frame) }) { mut v =>
         if enabled {
             let ink_color = if text.value.len() == 0 { muted() } else { text_ink() }
             let style = v.style(ui.Style {

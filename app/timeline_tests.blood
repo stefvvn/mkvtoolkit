@@ -1,6 +1,8 @@
 /// Pure timeline tests plus a headless draw test of its keyboard and pointer.
 namespace app
 
+// 200 drag gestures from the original TimelineWidget._on_press/_on_drag with a stand-in canvas
+// (Python, seed 20261227): total width start end press_x moves start_after end_after.
 const DRAG_CASES: str = """
 7200.0 1514 3600.0 3600.0 1187 - 3600.0 5711.869031377899
 9.9 314 9.9 9.9 48 210,128 9.9 9.9
@@ -284,7 +286,6 @@ test "two crossing handles can be pulled apart again" {
 }
 
 test "keyboard arrows move one second and Shift moves ten" {
-    let width: f32 = 400.0
     let range = Range { total: 60.0, start: 10.0, end: 40.0 }
     assert nudge(range, .Start, 1.0) == 11.0
     assert nudge(range, .Start, -10.0) == 0.0
@@ -312,9 +313,9 @@ test "positions and seconds map back on the track" {
 
 // ---- Headless draw tests ----------------------------------------------------------------------
 
-enum TLMsg { Change { end: bool, seconds: f64 } }
+@derive(Copy) enum TLMsg { Change { end: bool, seconds: f64 } }
 
-struct TLBoard { range: Range, count: u64 = 0u64, last_end: bool = false, last_sec: f64 = 0.0 }
+@derive(Copy) struct TLBoard { range: Range, count: u64 = 0u64, last_end: bool = false, last_sec: f64 = 0.0 }
 
 priv fn tl_draw(b: TLBoard, mut v: ui.View<TLMsg>) {
     v.col("root", ui.Box { h: .Fill, pad: ui.Insets.all(12.0) }) { mut v =>
@@ -380,4 +381,43 @@ test "timeline draws, accepts pointer drags, and arrows move the focused handle"
     scene.input_with(mut board, .Key { key: .Left, mods: ui.Mods { shift: true } }, tl_draw, tl_hear)
     // The start handle has moved right, so the least distance clamps the end here.
     assert std.f64.abs(board.range.end - (board.range.start + 1.0)) < 1.0e-6
+}
+
+
+test "timeline shows hover and press states and an off timeline sends nothing" {
+    let board = TLBoard { range: Range { total: 60.0, start: 10.0, end: 40.0 } }
+    let scene = ui.Scene.open<TLMsg>(4096, 500.0, 200.0)
+    scene.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    scene.invalidate()
+    let _ = scene.step_with(board, mut sh, ui.OutlineText {}, tl_draw)
+    let .Some(r) = scene.rect_of(ui.key("root").child("timeline")) else { assert false; return }
+    let x = r.x + 200.0
+    let y = r.y + 40.0
+    scene.input_with(mut board, .Move { x, y }, tl_draw, tl_hear)
+    assert scene.hovered() == ui.key("root").child("timeline").child("surface").child("face")
+    scene.input_with(mut board, .Down { x, y }, tl_draw, tl_hear)
+    assert scene.pressed() == ui.key("root").child("timeline").child("surface").child("face")
+    scene.input_with(mut board, .Up { x, y }, tl_draw, tl_hear)
+
+    // Off: pressing, dragging and key presses change nothing.
+    let off = TLBoard { range: Range { total: 60.0, start: 10.0, end: 40.0 } }
+    let off_scene = ui.Scene.open<TLMsg>(4096, 500.0, 200.0)
+    off_scene.prefer(.Instant)
+    off_scene.invalidate()
+    let sh2 = ui.Window.headless(.Dark)
+    let _ = off_scene.step_with(off, mut sh2, ui.OutlineText {}, tl_off_draw)
+    let .Some(orr) = off_scene.rect_of(ui.key("root").child("timeline")) else { assert false; return }
+    off_scene.input_with(mut off, .Move { x: orr.x + 200.0, y: orr.y + 40.0 }, tl_off_draw, tl_hear)
+    off_scene.input_with(mut off, .Down { x: orr.x + 200.0, y: orr.y + 40.0 }, tl_off_draw, tl_hear)
+    off_scene.input_with(mut off, .Up { x: orr.x + 200.0, y: orr.y + 40.0 }, tl_off_draw, tl_hear)
+    off_scene.input_with(mut off, .Key { key: .Tab }, tl_off_draw, tl_hear)
+    off_scene.input_with(mut off, .Key { key: .Right }, tl_off_draw, tl_hear)
+    assert off.count == 0u64 && off_scene.focused().is_none()
+}
+
+priv fn tl_off_draw(b: TLBoard, mut v: ui.View<TLMsg>) {
+    v.col("root", ui.Box { h: .Fill, pad: ui.Insets.all(12.0) }) { mut v =>
+        timeline(mut v, "timeline", b.range, 400.0, { end, seconds => .Change { end, seconds } }, false)
+    }
 }

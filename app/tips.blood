@@ -12,12 +12,6 @@ pub const TIP_PAD_Y: f32 = 6.0
 pub const TIP_MAX_W: f32 = 360.0
 pub const TIP_EDGE: f32 = 6.0
 
-/// A fresh hint for a new `Tip` at `now_ns`, or nothing under the pointer.
-pub fn told(now_ns: u64, move tip: Option<Tip>) -> Hint {
-    let some = tip.is_some()
-    Hint { tip, since_ns: if some { now_ns } else { 0u64 }, hushed: false, shown: false }
-}
-
 /// Keeps a hint without changing it; useful in tests and by callers building a `Hint` by hand.
 pub fn note(move tip: Option<Tip>, now_ns: u64) -> Hint {
     let some = tip.is_some()
@@ -29,20 +23,20 @@ pub fn due(h: Hint, now_ns: u64) -> bool {
     h.tip.is_some() && !h.hushed && now_ns.saturating_sub(h.since_ns) >= WAIT_NS
 }
 
-/// True when the tip should be shown now (shown stays true until hushed or moved).
-pub fn shown_now(h: Hint, now_ns: u64) -> bool { due(h, now_ns) }
-
 /// A press hides the tip and keeps it quiet until the pointer moves elsewhere.
-pub fn hush(move h: Hint) -> Hint {
-    Hint { tip: h.tip, since_ns: h.since_ns, hushed: true, shown: false }
+pub fn hush(h: Hint) -> Hint {
+    Hint { tip: h.tip.clone(), since_ns: h.since_ns, hushed: true, shown: false }
 }
 
 /// Remember a new pointer tip. Moving to a different control resets the 450 ms wait and the hush.
-pub fn retune(move old: Hint, move tip: Option<Tip>, now_ns: u64) -> Hint {
-    if old.tip == tip { return old }
+pub fn retune(old: Hint, move tip: Option<Tip>, now_ns: u64) -> Hint {
+    if old.tip == tip {
+        return Hint { tip, since_ns: old.since_ns, hushed: old.hushed, shown: old.shown }
+    }
     let some = tip.is_some()
     Hint { tip, since_ns: if some { now_ns } else { 0u64 }, hushed: false, shown: false }
 }
+
 /// Has the part just drawn say what it does. `wrap` turns the tip (or its absence) into the
 /// window's message; a pointer moving over the part sends `wrap(.Some(..))`, leaving sends
 /// `wrap(.None)`. Call it right after the part in the same scope, so it covers that part's box.
@@ -68,10 +62,10 @@ pub fn place(at: [f32; 4], w: f32, h: f32, win_w: f32, win_h: f32) -> (f32, f32)
 
 /// Breaks `text` into lines no wider than `TIP_MAX_W` in `font`; long words and Japanese characters
 /// break at a character boundary, and newlines start a new line.
-pub fn wrap<M>(mut v: ui.View<M>, text: str, font: ui.Font, TIP_MAX_W: f32) -> Vec<str> {
+pub fn wrap_text<M>(mut v: ui.View<M>, text: str, font: ui.Font, max_w: f32) -> Vec<str> {
     let out: Vec<str> = []
     if text.len() == 0 { return out }
-    let room = std.num.max(TIP_MAX_W, 1.0)
+    let room = std.num.max(max_w, 1.0)
     for paragraph in text.split("\n") {
         let cur = ""
         let has_cur = false
@@ -122,7 +116,7 @@ pub fn tip_label<M>(h: Hint, mut v: ui.View<M>) {
     let win_h = v.height()
     let font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
     let content_w = std.num.max(std.num.min(TIP_MAX_W, win_w - 2.0 * TIP_EDGE - 2.0 * TIP_PAD_X), 24.0)
-    let lines = wrap(mut v, t.said, font, content_w)
+    let lines = wrap_text(mut v, t.said, font, content_w)
     let widest: f32 = 0.0
     for l in lines { widest = std.num.max(widest, v.measure_text(l, font)) }
     let w = std.num.min(std.num.max(widest + 2.0 * TIP_PAD_X, 2.0 * TIP_PAD_X + 8.0), std.num.max(win_w - 2.0 * TIP_EDGE, 24.0))
@@ -137,15 +131,15 @@ pub fn tip_label<M>(h: Hint, mut v: ui.View<M>) {
         lines[keep - 1u64] = fitted
     }
     let n = lines.len()
-    let h = n.to_f32() * TIP_LINE_H + 2.0 * TIP_PAD_Y
-    let (left, top) = place(t.at, w, h, win_w, win_h)
+    let box_h = n.to_f32() * TIP_LINE_H + 2.0 * TIP_PAD_Y
+    let (left, top) = place(t.at, w, box_h, win_w, win_h)
     v.col("tip", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }), pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.decorative()
         let box_style = v.style(ui.Style {
             pad: ui.Insets.xy(TIP_PAD_X, TIP_PAD_Y), radius: 7.0, border_w: 1.0, border: .Some(badge_border())
             bg: .Some(badge_bg()), shadow_blur: 10.0, shadow_dy: 3.0, shadow_alpha: 0.5
         })
-        v.col("label", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 0.0, style: box_style }) { mut v =>
+        v.col("label", ui.Box { w: .Fixed(w), h: .Fixed(box_h), gap: 0.0, style: box_style }) { mut v =>
             for i in 0..n {
                 v.text("line${i}", lines[i], v.style(ui.Style { font, color: .Some(text_ink()) }))
             }

@@ -1,8 +1,8 @@
-﻿/// Headless checks of the parts: pressing, tabbing, states, long text, and large tables/consoles.
+/// Headless checks of the parts: pressing, tabbing, states, long text, and large tables/consoles.
 namespace app
 
-const PT_LONG: str = "A very long name that must end in an ellipsis instead of pushing everything else out of the way æ—¥æœ¬èªžã®é•·ã„åå‰"
-const PT_JAPANESE: str = "æ—¥æœ¬èªžã®å­—å¹•ã¨éŸ³å£°ã®ã‚¿ã‚¤ãƒˆãƒ«ã€ã¨ã¦ã‚‚é•·ã„åå‰"
+const PT_LONG: str = "A very long name that must end in an ellipsis instead of pushing everything else out of the way 日本語の長い名前"
+const PT_JAPANESE: str = "日本語の字幕と音声のタイトル、とても長い名前"
 
 @derive(Copy, Eq) enum PTMsg {
     Glass, Blood, Lit, Danger, Off, Long, Wide, EmptyBtn
@@ -442,9 +442,34 @@ test "table and console geometry keep only visible rows and follow only while at
     assert back.follow
 }
 
+priv fn console_only_draw(b: PTBigBoard, mut v: ui.View<PTMsg>) {
+    v.col("root", ui.Box { h: .Fill, w: .Fill, pad: ui.Insets.all(12.0), style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
+        let _ = console(mut v, "log", 480.0, 160.0, b.lines.view_of(), b.console, { dy => .Some(.ConsoleWheel(dy)) })
+    }
+}
+
+test "console takes keyboard focus and scrolls with PageUp, Up and End" {
+    let lines: Vec<str> = []
+    for i in 0..200u64 { lines.push("line ${i}") }
+    let board = PTBigBoard { lines }
+    let scene = ui.Scene.open<PTMsg>(4096, 520.0, 200.0)
+    scene.prefer(.Instant)
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(board, mut sh, ui.OutlineText {}, console_only_draw)
+    scene.input_with(mut board, .Key { key: .Tab }, console_only_draw, big_hear)
+    assert scene.focus_visible() && scene.focused() == ui.key("root").child("log")
+    scene.input_with(mut board, .Key { key: .PageUp }, console_only_draw, big_hear)
+    assert !board.console.follow && board.console.scroll > 0.0 && board.console.scroll < 90000.0
+    scene.input_with(mut board, .Key { key: .End }, console_only_draw, big_hear)
+    assert board.console.follow
+    scene.input_with(mut board, .Key { key: .Up }, console_only_draw, big_hear)
+    assert !board.console.follow
+}
+
 // ---- Scrolling page ---------------------------------------------------------------------------
 
-struct PTScrollPage { filler: u64 = 0u64 }
+@derive(Copy) struct PTScrollPage { filler: u64 = 0u64 }
 
 priv fn scroll_page_draw(_s: PTScrollPage, mut v: ui.View<PTMsg>) {
     v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
