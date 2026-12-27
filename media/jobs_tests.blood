@@ -502,3 +502,54 @@ test "check_job numbers outputs and uses the folder" {
     assert eg.outs[0] == "D:\\Out\\Film.eng.0 (3).srt"
     assert eg.outs[1] == "D:\\Out\\Film.jpn.1 (3).srt"
 }
+
+test "check_job ForTv on one side looks at what the other side does" {
+    let tv = TvFormats { video: ["h264"], audio: ["aac"], subs: ["subrip"] }
+    let streams = Vec.new<Stream>()
+    streams.push(t14_jv("h264"))
+    streams.push(t14_ja("aac", 2, "eng", "Main", false))
+    streams.push(t14_js("subrip", "eng", "English"))
+    let p = t14_jprobe(streams)
+    // Everything plays, but there is still something to burn or to remove.
+    let burn = Options {
+        tab: .Combined,
+        tv: tv.clone(),
+        both_audio: AudioChoice { action: .ForTv },
+        both_sub: SubChoice { action: .Burn, burn: .Some(0) },
+    }
+    assert check_job("C:\\V\\Film.mkv", p, p, burn, |_q| false).state == .Ready
+    let keep = Options {
+        tab: .Combined,
+        tv: tv.clone(),
+        both_audio: AudioChoice { action: .KeepOne, track: .Some(0) },
+        both_sub: SubChoice { action: .ForTv },
+    }
+    assert check_job("C:\\V\\Film.mkv", p, p, keep, |_q| false).state == .Ready
+
+    // Nothing would change when the ASS subtitle that does not play is left as it is.
+    let ass = Vec.new<Stream>()
+    ass.push(t14_jv("h264"))
+    ass.push(t14_ja("aac", 2, "eng", "Main", false))
+    ass.push(t14_js("ass", "eng", "Dialogue"))
+    let ap = t14_jprobe(ass)
+    let left = Options {
+        tab: .Combined,
+        tv: tv.clone(),
+        both_audio: AudioChoice { action: .ForTv },
+        both_sub: SubChoice { action: .Copy },
+    }
+    assert check_job("C:\\V\\Film.mkv", ap, ap, left, |_q| false).state == .Skipped
+
+    // SRT is what the app makes, so it is not made out of SRT when SRT is unticked.
+    let no_srt = t14_jboth_tv(TvFormats { video: ["h264"], audio: ["aac"], subs: ["ass"] })
+    let srt = check_job("C:\\V\\Film.mkv", p, p, no_srt, |_q| false)
+    assert srt.state == .Skipped
+    std.test.assert_eq_str("srt stays", srt.warning, "SRT subtitles may not play on your TV")
+
+    // A film without audio still gets its subtitles converted.
+    let silent = Vec.new<Stream>()
+    silent.push(t14_jv("h264"))
+    silent.push(t14_js("ass", "eng", "Dialogue"))
+    let sp = t14_jprobe(silent)
+    assert check_job("C:\\V\\Film.mkv", sp, sp, t14_jboth_tv(tv), |_q| false).state == .Ready
+}

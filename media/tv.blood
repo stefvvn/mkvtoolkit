@@ -67,6 +67,12 @@ pub fn tv_plays(s: Stream, tv: TvFormats) -> bool {
     false
 }
 
+/// Whether ForTv makes SRT out of `s`. SRT itself stays, also when the TV is not said to play it.
+pub fn tv_makes_srt(s: Stream, tv: TvFormats) -> bool {
+    let is_srt = if s.codec is .Some(c) { std.text.lower(c) == "subrip" } else { false }
+    is_text_sub(s) && !is_srt && !tv_plays(s, tv)
+}
+
 /// The audio of one file with every action, also `Leave` and `ForTv`.
 pub fn audio_for(audio: [Stream], choice: AudioChoice, tv: TvFormats) -> Vec<AudioPlan> {
     let action = choice.action
@@ -122,16 +128,10 @@ pub fn subs_for(subs: [Stream], action: SubAction, track: Option<u64>, tv: TvFor
     let out = Vec.new<SubPlan>()
     for i in 0..subs.len() {
         let s = subs[i]
-        let target = if tv_plays(s, tv) {
-            "copy"
-        } else if is_text_sub(s) {
-            "subrip"
-        } else {
-            "copy"
-        }
+        let target = if tv_makes_srt(s, tv) { "subrip" } else { "copy" }
         out.push(SubPlan {
             map: i,
-            codec: target.clone(),
+            codec: target,
             language: s.language.clone(),
             title: title_of(s),
         })
@@ -207,7 +207,7 @@ priv fn track_marked(stream: Stream) -> bool {
     let t = std.text.lower(title_of(stream))
     if t.contains("commentary") || t.contains("comment") { return true }
     if stream.kind == "subtitle" {
-        if t.contains("forced") || t.contains("sign") { return true }
+        if t.contains("forced") || t.contains("signs") { return true }
     }
     false
 }
@@ -243,24 +243,20 @@ pub fn find_track(first: [Stream], here: [Stream], track: Option<u64>) -> Option
     let have = false
     let best: u64 = 0
     let best_title = false
-    let best_mark = false
     let best_codec = false
     let best_diff: u64 = 1000000
     let f_mark = track_marked(f)
     let f_title = title_of(f)
     for j in 0..here.len() {
         let c = here[j]
-        if c.language != lang { continue }
+        if c.language != lang || track_marked(c) != f_mark { continue }
         let same_title = title_of(c) == f_title
-        let same_mark = track_marked(c) == f_mark
         let same_codec = opt_codec_eq(c.codec, f.codec)
         let diff = channels_diff(c.channels, f.channels)
         let better = if !have {
             true
         } else if same_title != best_title {
             same_title
-        } else if same_mark != best_mark {
-            same_mark
         } else if same_codec != best_codec {
             same_codec
         } else {
@@ -270,7 +266,6 @@ pub fn find_track(first: [Stream], here: [Stream], track: Option<u64>) -> Option
             have = true
             best = j
             best_title = same_title
-            best_mark = same_mark
             best_codec = same_codec
             best_diff = diff
         }

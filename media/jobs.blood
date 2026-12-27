@@ -70,7 +70,8 @@ pub fn check_job(path: str, probe: Probe, first: Probe, options: Options, exists
         } else if tab == .Audio && action != .Leave && action != .ForTv &&
                   !job_has_convertible(audio) {
             reason = "No supported audio tracks"
-        } else if audio_for(audio, choice, options.tv).len() == 0 {
+        } else if (tab == .Audio || (action != .Leave && action != .ForTv)) &&
+                  audio_for(audio, choice, options.tv).len() == 0 {
             reason = "No audio tracks in output"
         }
     }
@@ -145,7 +146,8 @@ pub fn check_job(path: str, probe: Probe, first: Probe, options: Options, exists
         }
     }
 
-    let tv_audio_action = if tab == .Audio { options.audio.action } else if tab == .Combined { options.both_audio.action } else { AudioAction.Add }
+    // A tab leaves the kind of track alone that it has no choice for.
+    let tv_audio_action = if tab == .Audio { options.audio.action } else if tab == .Combined { options.both_audio.action } else { AudioAction.Leave }
     let tv_sub_action = if tab == .Subtitle { options.sub.action } else if tab == .Combined { options.both_sub.action } else { SubAction.Copy }
     let tv_mode = tv_audio_action == .ForTv || tv_sub_action == .ForTv
     if tv_mode {
@@ -159,14 +161,17 @@ pub fn check_job(path: str, probe: Probe, first: Probe, options: Options, exists
             }
             warning = joined
         }
-        let all_audio = for i in 0..audio.len() {
-            if !tv_plays(audio[i], options.tv) { break false }
-        } else { true }
-        let all_text = for i in 0..subs.len() {
-            let s = subs[i]
-            if is_text_sub(s) && !tv_plays(s, options.tv) { break false }
-        } else { true }
-        if all_audio && all_text &&
+        let audio_stays = if tv_audio_action == .ForTv {
+            for i in 0..audio.len() {
+                if !tv_plays(audio[i], options.tv) { break false }
+            } else { true }
+        } else { tv_audio_action == .Leave }
+        let subs_stay = if tv_sub_action == .ForTv {
+            for i in 0..subs.len() {
+                if tv_makes_srt(subs[i], options.tv) { break false }
+            } else { true }
+        } else { tv_sub_action == .Copy }
+        if audio_stays && subs_stay &&
            (reason.is_empty() || reason == "No audio tracks in output" || reason == "No subtitle tracks") {
             if warning.is_empty() {
                 reason = "Already plays on your TV"

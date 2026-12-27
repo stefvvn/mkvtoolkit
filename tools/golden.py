@@ -776,7 +776,7 @@ def _f8_marked(stream):
     if "commentary" in t or "comment" in t:
         return True
     if stream.get("codec_type") == "subtitle":
-        return "forced" in t or "sign" in t
+        return "forced" in t or "signs" in t
     return False
 
 
@@ -808,10 +808,9 @@ def f8_find_track(first, here, track):
     best = None
     best_key = None
     for j, s in enumerate(here):
-        if o.get_language(s) != lang:
+        if o.get_language(s) != lang or _f8_marked(s) != _f8_marked(f):
             continue
         key = (o.get_title(s) == o.get_title(f),
-               _f8_marked(s) == _f8_marked(f),
                s.get("codec_name") == f.get("codec_name"),
                -_f8_ch_diff(s, f))
         if best is None or key > best_key:

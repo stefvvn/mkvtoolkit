@@ -126,7 +126,7 @@ large for the compiler; `blood check` and `blood test` compile them in seconds.
   `"D3"`, or an array `["D1","D5"]` when two departures touch it, plus a
   `"wanted"` field holding the port's expected result. Cases without `d` have no
   `wanted` field. The D ids used in golden data are D1, D3, D5, D11, D13, D19,
-  D20, D21:
+  D20, D21, D23, D24:
   - `D3` (only in `transcript`): `result` is the original event list (no size
     line, because the original passes paths to `size_diff_str`); `wanted` is the
     original `_run_*` run with `size_diff_str` given the integers from the
@@ -184,6 +184,10 @@ large for the compiler; `blood check` and `blood test` compile them in seconds.
     `plan` such an entry of `wanted` has `"channels":1|2`; without that key it is
     6. In `transcript` the command has `-ac:a:<n> 2`. In `command` and `burn` the
     plan is an input without `channels`, so nothing changes.
+  - `D23` (bit rates): a converted track gets 128k, 256k or 640k for 1, 2 or 6
+    channels. It touches every case with a mono or stereo track that is made.
+  - `D24` (track by language): `wanted` is `_prepare_jobs` with the generator's
+    own `f8_find_track` in place of the original's check of the same number.
 
 ### Probe fixtures (`GOLDEN_PROBES`)
 

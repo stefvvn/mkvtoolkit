@@ -368,3 +368,26 @@ test "find_track ignores other languages and only finds und at the same number" 
     hu2.push(t14_audio("ac3", 6, "und", "Other", false))
     assert find_track(fu, hu2, .Some(0)) == .Some(0)
 }
+
+test "find_track never takes a commentary or signs track for a full one" {
+    let first = Vec.new<Stream>()
+    first.push(t14_audio("dts", 6, "eng", "Main", false))
+    first.push(t14_audio("ac3", 2, "eng", "Commentary", false))
+    let only_comment = Vec.new<Stream>()
+    only_comment.push(t14_audio("dts", 6, "eng", "Commentary by the crew", false))
+    assert find_track(first, only_comment, .Some(0)) is .None
+    let only_main = Vec.new<Stream>()
+    only_main.push(t14_audio("ac3", 2, "eng", "Main", false))
+    assert find_track(first, only_main, .Some(1)) is .None
+
+    let fs = Vec.new<Stream>()
+    fs.push(t14_sub("ass", "eng", "Dialogue"))
+    let signs = Vec.new<Stream>()
+    signs.push(t14_sub("ass", "eng", "Signs & Songs"))
+    assert find_track(fs, signs, .Some(0)) is .None
+
+    // A word that only holds "sign" is no signs track.
+    let design = Vec.new<Stream>()
+    design.push(t14_sub("ass", "eng", "Signature Edition"))
+    assert find_track(fs, design, .Some(0)) == .Some(0)
+}

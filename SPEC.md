@@ -190,6 +190,7 @@ The owner confirmed **D1** and **D2** on 2026-12-27. The others are defaults tha
 | **D21** | Every converted track is made 5.1; a stereo one gets four silent channels | Mono and stereo stay as they are, everything else becomes 5.1 | The owner asked for it on 2026-12-27; a receiver can then still make surround of stereo |
 | **D22** | CLI: ffmpeg asks on the console whether to overwrite an output that exists | It is left alone: "❌ Output already exists: …", exit 1. D18 holds for the command line too | The window never overwrites either; without an answer ffmpeg would keep the file and still end well |
 | **D23** | Every new track gets 640k, also mono and stereo | 128k, 256k and 640k for 1, 2 and 6 channels | F12 |
+| **D24** | A file whose tracks are numbered otherwise than in the first is skipped: "Selected … track differs from the preview" | The track is looked for by its language; not found: "No track like the chosen one (eng)" | F8 |
 
 The owner said on 2026-12-27: what the original can do is what matters; how it does it may be improved. D18 is T7's; D19 and D20
 are T13 (`media`, with `wanted` values in the golden data), after T12.
@@ -643,14 +644,13 @@ names that keyframe in 0.05 s, also in the middle of 480 MB.
 3. What cannot be repaired without encoding is a warning of the job, not a reason to skip: "PGS subtitles may not play on your TV", "AV1 video will not
    play on your TV". H.264 with 10 bit (`pix_fmt` with "10") never
    plays, whatever is ticked: "10-bit H.264 video will not play on your TV". Dolby Vision off warns only for profile 5 (`dv_profile` in the side data), as the others carry HDR10 or SDR too.
-4. A file in which all audio and text subtitles play is skipped: "Already plays on your TV". With warnings only, "Nothing here can be converted for your TV".
+4. A file in which nothing would be converted and nothing else is asked for is skipped: "Already plays on your TV". With warnings only, "Nothing here can be converted for your TV".
 5. With both actions ForTv the output is `<name>.tv.mkv`. RESULT names what is converted and what stays.
 6. Convert starts with both actions on ForTv. The details card marks each track that does not play.
 
 **F8. Tracks by language.** The choice is made on the first file. In another file the track is `media.find_track(first, here, track)`:
-1. The same number, when `same_track` holds. Else among the tracks of the same language the best by: the same title; commentary or not as the first
-   (`commentary`, `comment` in the title); the same codec; as many channels; at last the first of them. Forced and "signs" subtitles count like commentary: such a track is not
-   taken for a full one, nor the other way round.
+1. The same number, when `same_track` holds. Else among the tracks of the same language the best by: the same title; the same codec; as many channels; at last the first of
+   them. Commentary (`commentary`, `comment` in the title) is never taken for a full track nor the other way round; forced and "signs" subtitles likewise.
 2. A track without a language ("und") is only found under 1's first sentence. Not found: skipped with "No track like the chosen one (eng)".
 3. `check_job` puts the number found into `Job.audio_track` and `Job.sub_track`; the run uses those. The list shows "track 3" when it is another than chosen.
 
