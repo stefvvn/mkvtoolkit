@@ -276,7 +276,8 @@ parse_args(args: [str]) -> Cli                        // Window, Audio, Crop, He
 pick_files(owner: u64, title: str, kinds: [(str, str)], many: bool) -> Vec<str>
 copy_text(text: str) -> bool
 watch_window(hwnd: u64)                               take_dropped(hwnd: u64) -> Vec<str>
-start_console() / end_console()                       leave_console()
+start_console() -> Option<CodePages>                  end_console(before)            // also after an error or Ctrl+C
+leave_console()                                       set_title_colour(hwnd: u64, colour: u32)
 // app/config.blood, run.blood, work.blood
 load_config(path) -> Config                           save_config(path, Config)
 run_command(args, total: Option<f64>, desk, job: u64) -> Outcome      // Done, Failed { code }, Cancelled, NotStarted { why }
