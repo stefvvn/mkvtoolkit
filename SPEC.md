@@ -633,8 +633,10 @@ names that keyframe in 0.05 s, also in the middle of 480 MB.
 
 **F7. Make it play on my TV.** `Options.tv` holds the formats the TV plays, by ffprobe's names, as `media.TvFormats`.
 1. Settings lists them with check boxes. Video: H.264, HEVC, AV1, VP9, MPEG-2, Dolby Vision. Audio: AAC, AC-3, MP3, DTS, TrueHD, FLAC, Opus, PCM (every
-   `pcm_*`), Vorbis; E-AC-3 is always on, since that is what is made. Subtitles: SRT, ASS/SSA (both), PGS, DVD. At the start everything is on but DTS, TrueHD, FLAC, Opus, Vorbis
-   and ASS/SSA. What is not in the list does not play.
+   `pcm_*`), Vorbis; E-AC-3 is always on, since that is what is made. Subtitles: SRT, ASS/SSA (both), PGS, DVD. What is not in the list does not play. At the start
+   it is set for the owner's TV, an LG C5 (2025): all video, AAC, AC-3 and SRT on, the rest off. LG names only Dolby Digital, Dolby Digital Plus and AAC as the audio of
+   MKV files (its list for webOS 5; there is none to be found for 2025), its 2025 sets dropped DTS again, and owners report that PGS does not show. ASS plays by LG's list, but
+   not in Plex, and its styling is lost either way, so it becomes SRT. Looked up on 2026-12-27; not tried on the TV.
 2. `AudioAction.ForTv`: every audio track that does not play becomes E-AC-3 (D20, D21, F12), all others are copied, in their order. The track that was
    default stays it; if none was, the first is. `SubAction.ForTv`: text subtitles that do not play become SRT, all others are copied.
 3. What cannot be repaired without encoding is a warning of the job, not a reason to skip: "PGS subtitles will not show on your TV", "AV1 video will not
