@@ -1243,6 +1243,8 @@ def build_command():
         if isinstance(plan, dict) and "error" in plan:
             raise RuntimeError((name, plan))
         subs = [s for s in p["streams"] if s["codec_type"] == "subtitle"]
+        # What the original goes by is whether the list is empty, so that is what the case says.
+        has_subs = has_subs and bool(subs)
         res = o.build_audio_command(path, out, plan, subs if has_subs else [])
         add(name, {"kind": "audio", "path": path, "out": out, "plan": plan,
                    "has_subs": has_subs}, res)

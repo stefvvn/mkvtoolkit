@@ -133,12 +133,7 @@ test "golden command cases all match" {
             let got = if kind == "audio" {
                 let plan = t2_cmd_parse_audio(elem.field("plan")?)?
                 let has_subs = elem.field("has_subs")?.as_bool()?
-                // These two fixtures (convert_all) have no subtitle streams; the
-                // generator wrote has_subs=true but passed the empty list to the
-                // original. The result is the truth of the list, so the effective
-                // flag is false. Reported as a golden metadata mismatch.
-                let effective_subs = has_subs && name != "cmd_audio_replace" && name != "cmd_audio_only_converted"
-                audio_command(ffmpeg, path, out, plan, effective_subs)
+                audio_command(ffmpeg, path, out, plan, has_subs)
             } else if kind == "combined" {
                 let plan = t2_cmd_parse_audio(elem.field("audio_plan")?)?
                 let sub_opt: Option<Vec<SubPlan>> = .None

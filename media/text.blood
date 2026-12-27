@@ -61,6 +61,14 @@ priv fn human_size_f64(x: f64) -> str {
     "${std.text.fmt_f64_fixed_ties_even(mut_x, 1)} PB"
 }
 
+/// Python's `timedelta` goes no further than this many seconds and the original stops with an error there.
+priv const MOST_SECONDS: f64 = 86399999999999.0
+
+priv fn format_timedelta(seconds: f64) -> str {
+    if !std.f64.is_finite(seconds) || std.f64.abs(seconds) > MOST_SECONDS { return "N/A" }
+    format_timedelta_i64(seconds.to_i64())
+}
+
 priv fn format_timedelta_i64(s: i64) -> str {
     let rem0 = s % 86400
     let rem = if rem0 < 0 { rem0 + 86400 } else { rem0 }
@@ -77,13 +85,10 @@ priv fn format_timedelta_i64(s: i64) -> str {
 pub fn format_duration(seconds: Option<str>) -> str {
     let .Some(text) = seconds else { return "N/A" }
     let .Some(v) = parse_finite_f64(text) else { return "N/A" }
-    format_timedelta_i64(v.to_i64())
+    format_timedelta(v)
 }
 
-pub fn format_seconds(seconds: f64) -> str {
-    if !std.f64.is_finite(seconds) { return "N/A" }
-    format_timedelta_i64(seconds.to_i64())
-}
+pub fn format_seconds(seconds: f64) -> str { format_timedelta(seconds) }
 
 pub fn parse_time(text: str) -> Option<f64> {
     let t = text.trim()
@@ -222,7 +227,10 @@ pub fn beside(path: str, suffix: str) -> str {
         }
         dot -= 1
     }
-    let stem_len = if dot > 1 { dot - 1 } else { name_len }
+    // Dots at the start belong to the name: ".hidden" and "..x" have no suffix.
+    let lead: u64 = 0
+    while lead < name_len && name.byte(lead) == '.' { lead += 1 }
+    let stem_len = if dot > lead { dot - 1 } else { name_len }
     let stem: view str = name[0..stem_len]
     "${folder}${stem}${suffix}"
 }

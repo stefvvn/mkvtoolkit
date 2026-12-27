@@ -166,3 +166,16 @@ test "format_duration inf is N/A" {
     assert format_duration(.Some("inf")) == "N/A"
     assert format_duration(.Some("-inf")) == "N/A"
 }
+
+test "a time further than Python can count is no crash" {
+    for text in ["1e300", "-1e300", "86400000000000"] { assert format_duration(.Some(text.clone())) == "N/A" }
+    assert format_seconds(-1.0e300) == "N/A"
+    assert format_seconds(86399999999999.0) == "999999999 days, 23:59:59"
+}
+
+test "dots at the start of a name are no suffix" {
+    assert beside("C:\\a.b\\x", ".s") == "C:\\a.b\\x.s"
+    assert beside("C:\\a\\..x", ".s") == "C:\\a\\..x.s"
+    assert beside("C:\\a\\.h.mkv", ".s") == "C:\\a\\.h.s"
+    assert beside("C:\\a\\x.", ".s") == "C:\\a\\x.s"
+}
