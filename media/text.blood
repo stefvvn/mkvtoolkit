@@ -281,6 +281,37 @@ pub fn beside(path: str, suffix: str) -> str {
     "${folder}${stem}${suffix}"
 }
 
+/// A title without the words that are true of the source only, its codec and its channels: "English
+/// DTS-HD MA 7.1" to "English". Unchanged when it has none.
+priv fn without_source_words(title: str) -> str {
+    let kept = ""
+    let dropped = false
+    let after_hd = false
+    for word in title.split(" ") {
+        let w = std.text.ascii_lower_str(word.trim_matches("()[],"))
+        let old = is_source_word(w) || is_layout(w) || (w == "ma" && after_hd)
+        after_hd = w == "dts-hd"
+        if old { dropped = true; continue }
+        if word.is_empty() { continue }
+        if !kept.is_empty() { kept.push(" ") }
+        kept.push(word)
+    }
+    if dropped { kept.trim_matches(" -|/,:").clone() } else { title.clone() }
+}
+
+priv fn is_source_word(w: str) -> bool {
+    for s in [
+        "dts-hd", "dts:x", "dts-x", "dts", "truehd", "atmos", "flac", "opus", "aac", "pcm", "lpcm",
+        "ac3", "ac-3", "eac3", "e-ac3", "e-ac-3", "dd", "dd+", "ddp",
+    ] { if w == s { return true } }
+    false
+}
+
+/// "5.1", "7.1", "2.0"
+priv fn is_layout(w: str) -> bool {
+    w.len() == 3 && w.byte(0) >= '0' && w.byte(0) <= '9' && w.byte(1) == '.' && w.byte(2) >= '0' && w.byte(2) <= '9'
+}
+
 pub fn smart_title(stream: Stream, target_codec: str) -> str {
     let orig = title_of(stream)
     let ch = layout_of(stream)
@@ -289,7 +320,7 @@ pub fn smart_title(stream: Stream, target_codec: str) -> str {
     // -ac 6 makes every converted track 5.1, so a wider source is not named after its old layout.
     let label = if stream.channels is .Some(n) && n > 6 { "5.1" } else { ch }
     let new_codec = if label.is_empty() { "EAC3" } else { "EAC3 $label" }
-    let cleaned = raw_smart_clean(orig)
+    let cleaned = raw_smart_clean(without_source_words(orig))
     if cleaned.is_empty() { new_codec } else { "$cleaned $new_codec" }
 }
 

@@ -634,17 +634,39 @@ def d11_extract_patch():
 _ORIG_SMART_TITLE = o.smart_title
 
 
+# Words of a title that are true of the source only: its codec and its channels.
+_D20_WORDS = {"dts-hd", "dts:x", "dts-x", "dts", "truehd", "atmos", "flac", "opus", "aac", "pcm", "lpcm",
+              "ac3", "ac-3", "eac3", "e-ac3", "e-ac-3", "dd", "dd+", "ddp"}
+
+
+def _d20_title(title):
+    kept, dropped, after_hd = [], False, False
+    for word in title.split(" "):
+        w = word.strip("()[],").lower()
+        layout = len(w) == 3 and w[0] in "1234567890" and w[1] == "." and w[2] in "1234567890"
+        if w in _D20_WORDS or layout or (w == "ma" and after_hd):
+            dropped = True
+            after_hd = w == "dts-hd"
+        else:
+            after_hd = False
+            if word:
+                kept.append(word)
+    return " ".join(kept).strip(" -|/,:") if dropped else title
+
+
 def _d20_smart_title(stream, target_codec):
-    """D20 wanted: a converted source with more than 6 channels gets the
-    '5.1' label, since `-ac 6` makes the new track 5.1.  Run the original with
-    the channel count temporarily 6; commentary titles and other codecs are
-    unchanged by that and stay exactly as the original makes them."""
-    ch = stream.get("channels")
-    if target_codec == "eac3" and isinstance(ch, int) and not isinstance(ch, bool) and ch > 6:
-        q = copy.deepcopy(stream)
+    """D20 wanted: the name of a converted track says nothing of the source's codec and channels, and
+    says 5.1 for a wider source, since `-ac 6` makes the new track 5.1.  The original does the rest."""
+    title = o.get_title(stream)
+    if target_codec != "eac3" or o.is_commentary(title):
+        return _ORIG_SMART_TITLE(stream, target_codec)
+    q = copy.deepcopy(stream)
+    ch = q.get("channels")
+    if isinstance(ch, int) and not isinstance(ch, bool) and ch > 6:
         q["channels"] = 6
-        return _ORIG_SMART_TITLE(q, target_codec)
-    return _ORIG_SMART_TITLE(stream, target_codec)
+    if title:
+        q["tags"]["title"] = _d20_title(title)
+    return _ORIG_SMART_TITLE(q, target_codec)
 
 
 @contextmanager
@@ -1058,6 +1080,13 @@ def build_text():
         ("smart_commentary", {"tags": {"title": "Director's commentary DTS"}, "channels": 6}, "eac3"),
         ("smart_comment", {"tags": {"title": "Comment track FLAC"}, "channels": 2}, "eac3"),
         ("smart_other_target", {"tags": {"title": "DTS 5.1"}, "channels": 6}, "ac3"),
+        ("smart_real_ma_71", {"tags": {"title": "DTS-HD MA 7.1"}, "channels": 8}, "eac3"),
+        ("smart_real_ma_51", {"tags": {"title": "English DTS-HD MA 5.1"}, "channels": 6}, "eac3"),
+        ("smart_real_atmos", {"tags": {"title": "TrueHD Atmos 7.1"}, "channels": 8}, "eac3"),
+        ("smart_real_dash", {"tags": {"title": "Surround 7.1 - DTS:X"}, "channels": 8}, "eac3"),
+        ("smart_real_brackets", {"tags": {"title": "Français (AC-3 2.0) VFF"}, "channels": 2}, "eac3"),
+        ("smart_real_ma_word", {"tags": {"title": "Ma mère FLAC"}, "channels": 2}, "eac3"),
+        ("smart_real_commentary", {"tags": {"title": "Commentary DTS 5.1"}, "channels": 6}, "eac3"),
         ("smart_quotes", {"tags": {"title": "«Sound» $x DTS"}, "channels": 2}, "eac3"),
     ]
     for name, stream, target in smart_cases:
@@ -1308,30 +1337,20 @@ def contains_space_quote_ish(args):
     return subprocess.list2cmdline(args) != " ".join(args)
 
 
-def full_wanted(args):
-    args = [str(x) for x in args]
-    return {"args": args, "logged": " ".join(args), "copied": subprocess.list2cmdline(args)}
-
-
 def extract_entries_json(entries):
     return [{"args": [str(x) for x in cmd], "out": str(out)} for cmd, out in entries]
 
 
 def build_command():
     C = []
-    def add(name, fields, res_args, d=None, wanted=None, wanted_args=None):
+    def add(name, fields, res_args):
         res = command_result(res_args)
         c = {"name": name, "ffmpeg": FFMPEG}
         c.update(fields)
         c["result"] = res
         # Every command includes the default ffmpeg path with a space, so D5 always changes copied.
-        c["d"] = d if d is not None else "D5"
-        if wanted_args is not None:
-            c["wanted"] = full_wanted(wanted_args)
-        elif wanted is not None:
-            c["wanted"] = wanted
-        else:
-            c["wanted"] = d5_wanted(res)
+        c["d"] = "D5"
+        c["wanted"] = d5_wanted(res)
         C.append(c)
 
     PO = r"C:\Videos\Plain.mkv"
@@ -1360,14 +1379,8 @@ def build_command():
         # What the original goes by is whether the list is empty, so that is what the case says.
         has_subs = has_subs and bool(subs)
         res = o.build_audio_command(path, out, plan, subs if has_subs else [])
-        plan_new = plan_audio_with(p, action, track, d20=True)
-        new_args = o.build_audio_command(path, out, plan_new, subs if has_subs else [])
-        if [str(x) for x in new_args] != [str(x) for x in res]:
-            add(name, {"kind": "audio", "path": path, "out": out, "plan": plan_new,
-                       "has_subs": has_subs}, res, d=["D5", "D20"], wanted_args=new_args)
-        else:
-            add(name, {"kind": "audio", "path": path, "out": out, "plan": plan,
-                       "has_subs": has_subs}, res)
+        add(name, {"kind": "audio", "path": path, "out": out, "plan": plan,
+                   "has_subs": has_subs}, res)
 
     # combined_command: subtitle_plan None / [] / list
     comb_cases = [
@@ -1389,15 +1402,8 @@ def build_command():
         else:
             sp = plan_subs_for(p, sact, strack)
         res = o.build_combined_command(path, out, ap, sp)
-        ap_new = plan_audio_with(p, aact, atrack, d20=True)
-        new_args = o.build_combined_command(path, out, ap_new, sp)
-        if [str(x) for x in new_args] != [str(x) for x in res]:
-            add(name, {"kind": "combined", "path": path, "out": out,
-                       "audio_plan": ap_new, "subtitle_plan": sp}, res,
-                d=["D5", "D20"], wanted_args=new_args)
-        else:
-            add(name, {"kind": "combined", "path": path, "out": out,
-                       "audio_plan": ap, "subtitle_plan": sp}, res)
+        add(name, {"kind": "combined", "path": path, "out": out,
+                   "audio_plan": ap, "subtitle_plan": sp}, res)
 
     # subtitle_command / remove_command
     sub_cases = [
@@ -1482,7 +1488,7 @@ def build_command():
 def build_burn():
     C = []
 
-    def add(name, fields, res_args, d_extra=None, wanted_args=None):
+    def add(name, fields, res_args):
         res = command_result(res_args)
         c = {"name": name, "ffmpeg": FFMPEG}
         c.update(fields)
@@ -1497,17 +1503,10 @@ def build_burn():
             or fields["sub_codec"] in ("hdmv_pgs_subtitle", "dvb_subtitle", "dvd_subtitle")
             or "'" in fields["path"]
         )
-        d = ["D1", "D5"] if d1 else "D5"
-        if d_extra is not None:
-            d = add_d(d, d_extra)
-        c["d"] = d
+        c["d"] = ["D1", "D5"] if d1 else "D5"
         # The D5 quoting is known for every command; D1's repaired filter chain
-        # is chosen by T10, so this wanted holds only the D5 copied value unless
-        # D20 changes the audio plan, then it carries the original's new args.
-        if wanted_args is not None:
-            c["wanted"] = full_wanted(wanted_args)
-        else:
-            c["wanted"] = {"copied": subprocess.list2cmdline(args)}
+        # is chosen by T10, so this wanted holds only the D5 copied value.
+        c["wanted"] = {"copied": subprocess.list2cmdline(args)}
         C.append(c)
 
     PO = r"C:\Videos\Plain.mkv"
@@ -1561,16 +1560,8 @@ def build_burn():
                       "sub_codec": codec, "video": vpn, "cq": cq}
         else:
             apn, aact = ainfo
-            ap_probe = probe_copy(apn)
-            ap = plan_audio_for(ap_probe, aact, None)
+            ap = plan_audio_for(probe_copy(apn), aact, None)
             res = o.build_combined_burn_command(path, out, ap, track, codec, vs, cq)
-            ap_new = plan_audio_with(ap_probe, aact, None, d20=True)
-            new_res = o.build_combined_burn_command(path, out, ap_new, track, codec, vs, cq)
-            if [str(x) for x in new_res] != [str(x) for x in res]:
-                fields = {"kind": "combined", "path": path, "out": out, "track": track,
-                          "sub_codec": codec, "video": vpn, "audio_plan": ap_new, "cq": cq}
-                add(name, fields, res, d_extra="D20", wanted_args=new_res)
-                continue
             fields = {"kind": "combined", "path": path, "out": out, "track": track,
                       "sub_codec": codec, "video": vpn, "audio_plan": ap, "cq": cq}
         add(name, fields, res)

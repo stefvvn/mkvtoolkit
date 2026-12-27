@@ -171,29 +171,12 @@ test "golden command cases all match" {
                 empty
             }
             let res = elem.field("result")?
-            let wanted_opt = elem.opt_field("wanted")?
-            let want_args = if wanted_opt is .Some(w) {
-                if w.opt_field("args")? is .Some(wa) {
-                    t2_cmd_args(wa)?
-                } else {
-                    t2_cmd_args(res.field("args")?)?
-                }
-            } else {
-                t2_cmd_args(res.field("args")?)?
-            }
+            let want_args = t2_cmd_args(res.field("args")?)?
             t2_cmd_check_args("command $name args", got, want_args)
             let got_logged = as_logged(got)
-            let want_logged = if wanted_opt is .Some(w) {
-                if w.opt_field("logged")? is .Some(wl) {
-                    wl.as_str()?
-                } else {
-                    res.field("logged")?.as_str()?
-                }
-            } else {
-                res.field("logged")?.as_str()?
-            }
+            let want_logged = res.field("logged")?.as_str()?
             std.test.assert_eq_str("command $name logged got=$got_logged want=$want_logged", got_logged, want_logged)
-            let want_copied = if wanted_opt is .Some(w) {
+            let want_copied = if elem.opt_field("wanted")? is .Some(w) {
                 w.field("copied")?.as_str()?
             } else {
                 res.field("copied")?.as_str()?

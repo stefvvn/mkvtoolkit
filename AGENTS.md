@@ -173,16 +173,13 @@ large for the compiler; `blood check` and `blood test` compile them in seconds.
     can touch `command` (extract), `outputs`, `jobs` and `summary` (the current
     cases change in all but `jobs`); where a case already had `d`/`wanted` (D5,
     D11) the wanted value holds both departures.
-  - `D20` (E-AC3 title): a converted track whose source has more than 6 channels
-    is named `EAC3 5.1` (from `smart_title`), not `EAC3 7.1`; copied tracks and
-    sources with 6 channels or fewer keep the original title. `wanted` is the
-    original run with `smart_title` given the source channel count 6. It touches
-    `text` (`smart_title`), `plan` (audio), `command` (audio/combined),
-    `burn` (combined) and `transcript` (audio/combined); in the command/burn
-    cases the stored `plan`/`audio_plan` input is the D20 plan and `wanted` is
-    the original builder run on it, while `result` stays the old builder output.
-    Where a case already had `d`/`wanted` (D1, D3, D5) the wanted value holds
-    both departures.
+  - `D20` (title of a converted track): words that are true of the source only,
+    its codec and its channels, are left out, and a source with more than 6
+    channels gives `EAC3 5.1`. `wanted` is the original `smart_title` given such
+    a title and 6 channels. Copied tracks and commentary keep their title. It
+    touches `text`, `plan` (audio) and `transcript` (audio/combined). In `command`
+    and `burn` the plan is an input, so those cases keep the original's titles.
+    Where a case already had `d`/`wanted` the wanted value holds both.
 
 ### Probe fixtures (`GOLDEN_PROBES`)
 
@@ -288,9 +285,7 @@ or for extract an array of strings aligned with `result`. For D11 extract,
 `[]`); kept commands still use their original `0:s:i` and `.i.` name.
 `has_subs` replaces the truthiness of the original subtitle-stream list;
 combined `subtitle_plan=null` replaces `None`, `[]` replaces `[]`.
-For D20 non-extract cases `wanted` has `args`, `logged` and `copied` of the
-new command, and the stored `plan`/`audio_plan` is the D20 plan. For D19
-extract cases `wanted` has `{"extract":[new entries],"copied":[new quoted
+For D19 extract cases `wanted` has `{"extract":[new entries],"copied":[new quoted
 commands]}` (D5+D19) or is the D11 entry list with `.mks` names and `-f matroska`
 (D11+D19).
 
@@ -304,11 +299,7 @@ commands]}` (D5+D19) or is the D11 entry list with `.mks` names and `-f matroska
 - `kind:"combined"`: same plus `audio_plan` (array of audio plan entries).
 
 Result is `{args,logged,copied}` as in `command`; `d` is `"D5"` or
-`["D1","D5"]` (plus `"D20"` for a combined case whose audio plan changes) with
-`wanted.copied` as above (see D notes). For a D20 combined case the stored
-`audio_plan` is the D20 plan and `wanted` also has the original's `args` and
-`logged` for that plan; the burn test masks D1's chain changes before comparing
-`args`.
+`["D1","D5"]` with `wanted.copied` as above (see D notes).
 
 **`outputs` (M6).** `path` str, `probe` fixture name, `options` flat object.
 `result`: array of full output path strings (original `_result_outputs`), or an
