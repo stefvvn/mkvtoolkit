@@ -1,0 +1,2017 @@
+﻿namespace app
+
+// ---- Golden transcript support ----
+//
+// The golden transcripts record what the original Python produced: log lines,
+// status texts, percentage updates, job rows and the `_finish` marker.
+// The port's Event stream matches them with three explicit translations:
+//   1. `Event.Command` (the copy buffer) has no golden event: it is checked
+//      to sit immediately before its "▶ Command:" log and is then skipped.
+//   2. Golden `finish` is recorded *before* `_finish` runs, while the port's
+//      terminal `Finished`/`Cancelled` is always the last event: golden
+//      `finish` is moved to the end and mapped to `EndOk`/`EndWhy`/`Cancel`.
+//      Its `success` and caller-side summary text are not visible in the
+//      port's terminal event; the closing Status and Log events that follow
+//      it in every golden case are compared verbatim.
+//   3. Golden job rows carry tracks/output; the port's `JobIs` has only
+//      state and reason, so the translation fills tracks/output from the
+//      job list that was passed in (they never change during a run).
+
+const WORK_TEST_FFMPEG: str = r#"E:\DoVi Scripts\tools\ffmpeg.exe"#
+const WORK_TEST_FFPROBE: str = r#"E:\DoVi Scripts\tools\ffprobe.exe"#
+
+priv fn work_test_config() -> Config {
+    Config { ffmpeg: WORK_TEST_FFMPEG, ffprobe: WORK_TEST_FFPROBE }
+}
+
+priv struct FakeOut {
+    status: str,
+    lines: Vec<str>,
+    code: i32,
+    message: str,
+    cancel_after: u64,
+    has_cancel_after: bool,
+    cancel_at_end: bool,
+}
+
+priv struct ProbeEntry {
+    kind: str,
+    text: str,
+    cancel: bool,
+    code: i32,
+}
+
+priv struct FakeState {
+    files: Vec<str>,
+    probes: Vec<ProbeEntry>,
+    outcomes: Vec<FakeOut>,
+    outcome_i: u64,
+    cancelled: bool,
+    existing: Vec<str>,
+    sizes: Vec<(str, u64)>,
+    removed: Vec<str>,
+    problem: str,
+}
+
+priv struct CaseData {
+    name: str,
+    run_kind: str,
+    files: Vec<str>,
+    first_json: str,
+    probes: Vec<ProbeEntry>,
+    prepare_probes: Vec<ProbeEntry>,
+    jobs: Vec<media.Job>,
+    wanted_jobs: Option<Vec<media.Job>>,
+    options: media.Options,
+    existing: Vec<str>,
+    sizes: Vec<(str, u64)>,
+    outcomes: Vec<FakeOut>,
+    expected: Vec<GEvent>,
+}
+
+priv enum GEvent {
+    Log { text: str },
+    Status { text: str },
+    Pct { job: u64, percent: f64 },
+    Job { index: u64, tracks: str, output: str, status: str, tag: str },
+    Finish { success: bool, msg: str },
+    EndOk,
+    EndWhy { why: str },
+    Cancel,
+}
+
+// ---- JSON readers ----
+
+priv fn work_fixtures() -> Map<str, str> fails { std.json.Bad } {
+    let map = Map.new<str, str>()
+    let src = std.bytes.of_str(media.GOLDEN_PROBES)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { return map }
+    while true {
+        let .Some(e) = root.next_elem()? else { break }
+        let name = e.field("name")?.as_str()?
+        let json = e.field("json")?.as_str()?
+        map.insert(name, json)
+    }
+    map
+}
+
+priv fn work_transcript_count() -> u64 fails { std.json.Bad } {
+    let src = std.bytes.of_str(media.GOLDEN_COUNTS)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { return 0 }
+    root.field("transcript")?.as_u64()?
+}
+
+priv fn work_fixture_json(fixtures: Map<str, str>, name: str) -> str {
+    let .Some(v) = fixtures.get_view(name) else { return "" }
+    v.to_owned()
+}
+
+priv fn work_strings(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let out = Vec.new<str>()
+    let it = c
+    while true {
+        let .Some(e) = it.next_elem()? else { break }
+        out.push(e.as_str()?)
+    }
+    out
+}
+
+priv fn work_audio_action(s: str) -> media.AudioAction {
+    if s == "1" { return .Add }
+    if s == "2" { return .Replace }
+    if s == "3" { return .AddDefault }
+    if s == "4" { return .Strip }
+    if s == "5" { return .KeepOne }
+    if s == "6" { return .OnlyConverted }
+    .ConvertOne
+}
+
+priv fn work_sub_action(s: str) -> media.SubAction {
+    if s == "copy" { return .Copy }
+    if s == "ass_to_srt" { return .AssToSrt }
+    if s == "text_to_srt" { return .TextToSrt }
+    if s == "extract" { return .Extract }
+    if s == "keep_one" { return .KeepOne }
+    if s == "burn" { return .Burn }
+    .RemoveAll
+}
+
+priv fn work_job_state(name: str) -> media.JobState {
+    if name == "Selected" { return .Selected }
+    if name == "NotInCrop" { return .NotInCrop }
+    if name == "Ready" { return .Ready }
+    if name == "Running" { return .Running }
+    if name == "Previewed" { return .Previewed }
+    if name == "Completed" { return .Completed }
+    if name == "Skipped" { return .Skipped }
+    if name == "Failed" { return .Failed }
+    .Cancelled
+}
+
+priv fn work_state_name(s: media.JobState) -> str {
+    if s == .Selected { return "Selected" }
+    if s == .NotInCrop { return "NotInCrop" }
+    if s == .Ready { return "Ready" }
+    if s == .Running { return "Running" }
+    if s == .Previewed { return "Previewed" }
+    if s == .Completed { return "Completed" }
+    if s == .Skipped { return "Skipped" }
+    if s == .Failed { return "Failed" }
+    "Cancelled"
+}
+
+priv fn work_track(c: std.json.Cursor, key: str) -> Option<u64> fails { std.json.Bad } {
+    let .Some(f) = c.opt_field(key)? else { return .None }
+    if f.kind()? == .Null { return .None }
+    let v = f.as_i64()?
+    if v < 0 { return .None }
+    .Some(v.to_u64())
+}
+
+priv fn work_options(c: std.json.Cursor) -> media.Options fails { std.json.Bad } {
+    let tab_n = c.field("tab")?.as_u64()?
+    let tab = if tab_n == 0 { media.Tab.Audio } else if tab_n == 1 { media.Tab.Crop } else if tab_n == 2 { media.Tab.Subtitle } else { media.Tab.Combined }
+    let dry = c.field("dry")?.as_bool()?
+    let a_action = work_audio_action(c.field("audio_action")?.as_str()?)
+    let a_track = work_track(c, "audio_track")?
+    let s_action = work_sub_action(c.field("subtitle_action")?.as_str()?)
+    let s_track = work_track(c, "subtitle_track")?
+    let s_burn = work_track(c, "subtitle_burn_track")?
+    let s_crf = c.field("subtitle_crf")?.as_str()?
+    let ba_action = work_audio_action(c.field("combined_audio_action")?.as_str()?)
+    let ba_track = work_track(c, "combined_audio_track")?
+    let bs_action = work_sub_action(c.field("combined_subtitle_action")?.as_str()?)
+    let bs_track = work_track(c, "combined_subtitle_track")?
+    let bs_burn = work_track(c, "combined_burn_track")?
+    let bs_crf = c.field("combined_crf")?.as_str()?
+    let crop_start = c.field("crop_start")?.as_str()?
+    let crop_end = c.field("crop_end")?.as_str()?
+    let crop_streams = Vec.new<u64>()
+    let cs_it = c.field("crop_streams")?
+    while true {
+        let .Some(e) = cs_it.next_elem()? else { break }
+        crop_streams.push(e.as_u64()?)
+    }
+    media.Options {
+        tab,
+        dry,
+        audio: media.AudioChoice { action: a_action, track: a_track },
+        sub: media.SubChoice { action: s_action, track: s_track, burn: s_burn, cq: s_crf },
+        both_audio: media.AudioChoice { action: ba_action, track: ba_track },
+        both_sub: media.SubChoice { action: bs_action, track: bs_track, burn: bs_burn, cq: bs_crf },
+        crop_start,
+        crop_end,
+        crop_streams,
+    }
+}
+
+priv fn work_job(e: std.json.Cursor) -> media.Job fails { std.json.Bad } {
+    media.Job {
+        path: e.field("path")?.as_str()?,
+        state: work_job_state(e.field("state")?.as_str()?),
+        reason: e.field("reason")?.as_str()?,
+        warning: e.field("warning")?.as_str()?,
+        tracks: e.field("tracks")?.as_str()?,
+        output: e.field("output")?.as_str()?,
+    }
+}
+
+priv fn work_jobs(c: std.json.Cursor) -> Vec<media.Job> fails { std.json.Bad } {
+    let out = Vec.new<media.Job>()
+    let it = c
+    while true {
+        let .Some(e) = it.next_elem()? else { break }
+        out.push(work_job(e)?)
+    }
+    out
+}
+
+priv fn work_probe_entry(e: std.json.Cursor, fixtures: Map<str, str>) -> ProbeEntry fails { std.json.Bad } {
+    if e.kind()? == .Str {
+        let json = work_fixture_json(fixtures, e.as_str()?)
+        return ProbeEntry { kind: "fixture", text: json, cancel: false, code: 0 }
+    }
+    let cancel = e.opt_bool("cancel")? ?? false
+    let .Some(err) = e.opt_field("error")? else {
+        let code = e.field("probe_exit")?.as_i64()?.to_i32()
+        return ProbeEntry { kind: "probe_exit", text: "", cancel, code }
+    }
+    ProbeEntry { kind: "error", text: err.as_str()?, cancel, code: 0 }
+}
+
+priv fn work_probe_entries(c: std.json.Cursor, fixtures: Map<str, str>) -> Vec<ProbeEntry> fails { std.json.Bad } {
+    let out = Vec.new<ProbeEntry>()
+    let it = c
+    while true {
+        let .Some(e) = it.next_elem()? else { break }
+        out.push(work_probe_entry(e, fixtures)?)
+    }
+    out
+}
+
+priv fn work_sizes(c: std.json.Cursor) -> Vec<(str, u64)> fails { std.json.Bad } {
+    let out = Vec.new<(str, u64)>()
+    let it = c
+    while true {
+        let .Some(f) = it.next_field()? else { break }
+        let key = f.key_str()?
+        let v = f.value.as_u64()?
+        out.push((key, v))
+    }
+    out
+}
+
+priv fn work_outcome(e: std.json.Cursor) -> FakeOut fails { std.json.Bad } {
+    let status = e.field("status")?.as_str()?
+    let lines = work_strings(e.field("lines")?)?
+    let code: i32 = 0
+    let .Some(cf) = e.opt_field("code")? else {
+        return FakeOut { status, lines, code: 0, message: e.opt_str("message")? ?? "", cancel_after: 0, has_cancel_after: false, cancel_at_end: false }
+    }
+    if cf.kind()? != .Null { code = cf.as_i64()?.to_i32() }
+    let message = e.opt_str("message")? ?? ""
+    let cancel_after = e.opt_u64("cancel_after")? ?? 0
+    let has_cancel_after = e.opt_field("cancel_after")?.is_some()
+    let cancel_at_end = e.opt_bool("cancel_at_end")? ?? false
+    FakeOut { status, lines, code, message, cancel_after, has_cancel_after, cancel_at_end }
+}
+
+priv fn work_outcomes(c: std.json.Cursor) -> Vec<FakeOut> fails { std.json.Bad } {
+    let out = Vec.new<FakeOut>()
+    let it = c
+    while true {
+        let .Some(e) = it.next_elem()? else { break }
+        out.push(work_outcome(e)?)
+    }
+    out
+}
+
+priv fn work_gevent(e: std.json.Cursor) -> GEvent fails { std.json.Bad } {
+    let ty = e.field("type")?.as_str()?
+    if ty == "log" { return .Log { text: e.field("text")?.as_str()? } }
+    if ty == "status" { return .Status { text: e.field("text")?.as_str()? } }
+    if ty == "pct" {
+        return .Pct { job: e.field("job")?.as_u64()?, percent: e.field("percent")?.as_f64()? }
+    }
+    if ty == "job" {
+        return .Job {
+            index: e.field("index")?.as_u64()?,
+            tracks: e.field("tracks")?.as_str()?,
+            output: e.field("output")?.as_str()?,
+            status: e.field("status")?.as_str()?,
+            tag: e.field("tag")?.as_str()?,
+        }
+    }
+    .Finish { success: e.field("success")?.as_bool()?, msg: e.field("msg")?.as_str()? }
+}
+
+priv fn work_events(c: std.json.Cursor) -> Vec<GEvent> fails { std.json.Bad } {
+    let out = Vec.new<GEvent>()
+    let it = c
+    while true {
+        let .Some(e) = it.next_elem()? else { break }
+        out.push(work_gevent(e)?)
+    }
+    out
+}
+
+priv fn work_case(e: std.json.Cursor, fixtures: Map<str, str>) -> CaseData fails { std.json.Bad } {
+    let name = e.field("name")?.as_str()?
+    let run_kind = e.field("run")?.as_str()?
+    let files = work_strings(e.field("files")?)?
+    let first_json = work_fixture_json(fixtures, e.field("first_probe")?.as_str()?)
+    let probes = work_probe_entries(e.field("probes")?, fixtures)?
+    let prepare_probes = if e.opt_field("prepare_probes")? is .Some(pp) {
+        work_probe_entries(pp, fixtures)?
+    } else {
+        probes.clone()
+    }
+    let jobs = work_jobs(e.field("jobs")?)?
+    let wanted_jobs: Option<Vec<media.Job>> = if e.opt_field("wanted_jobs")? is .Some(wj) {
+        .Some(work_jobs(wj)?)
+    } else {
+        Option<Vec<media.Job>>.None
+    }
+    let options = work_options(e.field("options")?)?
+    let existing = work_strings(e.field("existing")?)?
+    let sizes = work_sizes(e.field("sizes")?)?
+    let outcomes = work_outcomes(e.field("outcomes")?)?
+    let expected_cursor = if e.opt_field("wanted")? is .Some(w) { w } else { e.field("result")? }
+    let expected = work_events(expected_cursor)?
+    CaseData { name, run_kind, files, first_json, probes, prepare_probes, jobs, wanted_jobs, options, existing, sizes, outcomes, expected }
+}
+
+// ---- Fake file / process side ----
+
+priv fn work_list_has(items: [str], value: str) -> bool {
+    for s in items {
+        if s == value { return true }
+    }
+    false
+}
+
+priv fn fake_is_cancelled(h: std.sync.Shared<std.sync.Mutex<FakeState>>) -> bool {
+    h.with_mutex { s => s.cancelled }
+}
+
+priv fn fake_exists(h: std.sync.Shared<std.sync.Mutex<FakeState>>, path: str) -> bool {
+    h.with_mutex { s => work_list_has(s.existing, path) }
+}
+
+priv fn fake_size(h: std.sync.Shared<std.sync.Mutex<FakeState>>, path: str) -> Option<u64> {
+    h.with_mutex { s =>
+        let found: Option<u64> = Option<u64>.None
+        for i in 0..s.sizes.len() {
+            if s.sizes[i].0 == path { found = .Some(s.sizes[i].1) }
+        }
+        found
+    }
+}
+
+priv fn fake_remove(h: std.sync.Shared<std.sync.Mutex<FakeState>>, path: str) {
+    h.with_mutex { mut s => s.removed.push(path.clone()) }
+}
+
+priv fn fake_probe(
+    h: std.sync.Shared<std.sync.Mutex<FakeState>>,
+    path: str,
+    is_cancelled: () -> bool,
+) -> ProbeResult {
+    let found: Option<ProbeEntry> = h.with_mutex { s =>
+        let out: Option<ProbeEntry> = Option<ProbeEntry>.None
+        for i in 0..s.files.len() {
+            if s.files[i] == path { out = .Some(s.probes[i].clone()) }
+        }
+        out
+    }
+    let .Some(entry) = found else {
+        h.with_mutex { mut s => s.problem = "probe for unexpected path ${path}" }
+        return .Failed { why: "unexpected path" }
+    }
+    if entry.cancel {
+        h.with_mutex { mut s => s.cancelled = true }
+        let _ = is_cancelled()
+    }
+    if entry.kind == "error" { return .Failed { why: entry.text.clone() } }
+    if entry.kind == "probe_exit" {
+        return .Exited { why: "Command '['ffprobe']' returned non-zero exit status ${entry.code}." }
+    }
+    .Json { json: entry.text.clone() }
+}
+
+priv fn fake_run(
+    h: std.sync.Shared<std.sync.Mutex<FakeState>>,
+    args: [str],
+    total: Option<f64>,
+    job: u64,
+    on_line: str -> (),
+    on_pct: (u64, f64) -> (),
+    is_cancelled: () -> bool,
+) -> Outcome {
+    let _ = args
+    let out = h.with_mutex { mut s =>
+        let i = s.outcome_i
+        s.outcome_i += 1
+        if i >= s.outcomes.len() {
+            s.problem = "no scripted outcome for command loop"
+            FakeOut {
+                status: "fail",
+                lines: Vec.new<str>(),
+                code: 1,
+                message: "",
+                cancel_after: 0,
+                has_cancel_after: false,
+                cancel_at_end: false,
+            }
+        } else {
+            s.outcomes[i].clone()
+        }
+    }
+    if out.status == "no_program" { return .NotStarted { why: out.message.clone() } }
+    let li: u64 = 0
+    let triggered = false
+    while true {
+        let limit = if out.has_cancel_after { out.cancel_after } else { out.lines.len() }
+        if out.status == "cancel" && (li >= out.lines.len() || li >= limit) {
+            if !triggered {
+                triggered = true
+                h.with_mutex { mut s => s.cancelled = true }
+                let _ = is_cancelled()
+            }
+            break
+        }
+        if li < out.lines.len() {
+            let raw = out.lines[li].clone()
+            li += 1
+            let line = rstrip_line(raw)
+            if !line.is_empty() {
+                let logged = ""
+                logged.push(line)
+                logged.push("\n")
+                on_line(logged)
+                if total is .Some(secs) && secs > 0.0 {
+                    if media.ffmpeg_time(line) is .Some(elapsed) {
+                        let rawpct = elapsed / secs * 100.0
+                        let pct = if rawpct > 100.0 { 100.0 } else { rawpct }
+                        on_pct(job, pct)
+                    }
+                }
+            }
+            continue
+        }
+        break
+    }
+    if out.cancel_at_end && !triggered {
+        triggered = true
+        h.with_mutex { mut s => s.cancelled = true }
+        let _ = is_cancelled()
+    }
+    if out.code == 0 {
+        on_pct(job, 100.0)
+        return .Done
+    }
+    .Failed { code: out.code }
+}
+
+// ---- Comparing ----
+
+priv fn work_same_ge(a: GEvent, b: GEvent) -> bool {
+    match a {
+        .Log { text } => match b { .Log { text: other } => text == other, _ => false },
+        .Status { text } => match b { .Status { text: other } => text == other, _ => false },
+        .Pct { job, percent } => match b { .Pct { job: oj, percent: op } => job == oj && percent == op, _ => false },
+        .Job { index, tracks, output, status, tag } => match b {
+            .Job { index: oi, tracks: ot, output: oo, status: os, tag: og } =>
+                index == oi && tracks == ot && output == oo && status == os && tag == og,
+            _ => false,
+        },
+        .Finish { success, msg } => match b { .Finish { success: os, msg: om } => success == os && msg == om, _ => false },
+        .EndOk => b is .EndOk,
+        .EndWhy { why } => match b { .EndWhy { why: ow } => why == ow, _ => false },
+        .Cancel => b is .Cancel,
+    }
+}
+
+priv fn work_show_ge(e: GEvent) -> str {
+    match e {
+        .Log { text } => "Log(${text})",
+        .Status { text } => "Status(${text})",
+        .Pct { job, percent } => "Pct(job=${job}, pct=${percent})",
+        .Job { index, tracks, output, status, tag } => "Job(idx=${index}, tracks=${tracks}, out=${output}, status=${status}, tag=${tag})",
+        .Finish { success, msg } => "Finish(success=${success}, msg=${msg})",
+        .EndOk => "EndOk",
+        .EndWhy { why } => "EndWhy(${why})",
+        .Cancel => "Cancel",
+    }
+}
+
+priv fn work_finish_class(run_kind: str, success: bool, msg: str) -> GEvent {
+    if msg == "Cancelled" { return .Cancel }
+    let normal = if run_kind == "crop" {
+        success
+    } else if run_kind == "audio" {
+        msg.starts_with("Audio: ")
+    } else if run_kind == "subtitle" {
+        msg.starts_with("Subtitle processing complete! ")
+    } else {
+        msg.starts_with("Combined processing complete! ")
+    }
+    if normal { .EndOk } else { .EndWhy { why: msg.clone() } }
+}
+
+priv fn work_expected_events(golden: Vec<GEvent>, run_kind: str) -> Vec<GEvent> {
+    let out = Vec.new<GEvent>()
+    let terminal = Option<GEvent>.None
+    for ev in golden {
+        match ev {
+            .Finish { success, msg } => { terminal = .Some(work_finish_class(run_kind, success, msg)) }
+            other => out.push(other.clone()),
+        }
+    }
+    if terminal is .Some(t) { out.push(t) }
+    out
+}
+
+priv fn work_translate(events: Vec<Event>, run_jobs: [media.Job]) -> Vec<GEvent> {
+    let out = Vec.new<GEvent>()
+    for ev in events {
+        match ev {
+            .Command { .. } => {}
+            .Log { text } => out.push(.Log { text: text.clone() }),
+            .Status { text } => out.push(.Status { text: text.clone() }),
+            .Percent { job, percent } => out.push(.Pct { job, percent }),
+            .JobIs { job, state, reason } => {
+                let tracks = run_jobs[job].tracks.clone()
+                let output = run_jobs[job].output.clone()
+                let tag = work_state_name(state)
+                let status = if reason.is_empty() { tag.clone() } else { reason.clone() }
+                out.push(.Job { index: job, tracks, output, status, tag })
+            }
+            .Finished { why } => {
+                if why is .Some(w) {
+                    out.push(.EndWhy { why: w.clone() })
+                } else {
+                    out.push(.EndOk)
+                }
+            }
+            .Cancelled => out.push(.Cancel),
+            .Probed { .. } | .NotProbed { .. } | .Prepared { .. } => {},
+        }
+    }
+    out
+}
+
+priv fn work_check_commands(name: str, events: [Event]) needs { std.test.Asserts } {
+    let i: u64 = 0
+    let commands: u64 = 0
+    let logs: u64 = 0
+    while i < events.len() {
+        if events[i] is .Command { .. } {
+            commands += 1
+            if i + 1 >= events.len() {
+                std.test.assert_eq_str("transcript $name Command at end", "end", "command log")
+                return
+            }
+            if events[i + 1] is .Log { text } {
+                if !text.starts_with("▶ Command:\n  ") {
+                    std.test.assert_eq_str("transcript $name Command before non-command log", text, "▶ Command:...")
+                    return
+                }
+            } else {
+                std.test.assert_eq_str("transcript $name Command not followed by Log", "other", "Log")
+                return
+            }
+        }
+        if events[i] is .Log { text } {
+            if text.starts_with("▶ Command:\n  ") { logs += 1 }
+        }
+        i += 1
+    }
+    if commands != logs {
+        std.test.assert_eq_str("transcript $name command event count", "${commands}", "${logs}")
+    }
+}
+
+priv fn work_compare_events(name: str, got: Vec<GEvent>, want: Vec<GEvent>) needs { std.test.Asserts } {
+    let n = if got.len() < want.len() { got.len() } else { want.len() }
+    let i: u64 = 0
+    while i < n {
+        if !work_same_ge(got[i], want[i]) {
+            std.test.assert_eq_str("transcript $name event $i got=${work_show_ge(got[i])} want=${work_show_ge(want[i])}", work_show_ge(got[i]), work_show_ge(want[i]))
+            return
+        }
+        i += 1
+    }
+    if got.len() > want.len() {
+        std.test.assert_eq_str("transcript $name extra event $n got=${work_show_ge(got[n])}", work_show_ge(got[n]), "<none>")
+        return
+    }
+    if got.len() < want.len() {
+        std.test.assert_eq_str("transcript $name missing event $n want=${work_show_ge(want[n])}", "<none>", work_show_ge(want[n]))
+    }
+}
+
+priv fn work_job_desc(j: media.Job) -> str {
+    "path=${j.path} state=${work_state_name(j.state)} reason=${j.reason} warning=${j.warning} tracks=${j.tracks} output=${j.output}"
+}
+
+priv fn work_check_prepared(name: str, ours: Vec<media.Job>, expected: Vec<media.Job>, files: Vec<str>, is_crop: bool) needs { std.test.Asserts } {
+    let kept = Vec.new<media.Job>()
+    for j in ours {
+        if j.state != .NotInCrop { kept.push(j.clone()) }
+    }
+    if kept.len() != expected.len() {
+        std.test.assert_eq_str("transcript $name prepared job count got=${kept.len()} want=${expected.len()}", "${kept.len()}", "${expected.len()}")
+        return
+    }
+    for i in 0..kept.len() {
+        if work_job_desc(kept[i]) != work_job_desc(expected[i]) {
+            std.test.assert_eq_str("transcript $name prepared job $i", work_job_desc(kept[i]), work_job_desc(expected[i]))
+            return
+        }
+    }
+    if is_crop {
+        if ours.len() != files.len() {
+            std.test.assert_eq_str("transcript $name crop job count got=${ours.len()} want=${files.len()}", "${ours.len()}", "${files.len()}")
+            return
+        }
+        for k in 1..files.len() {
+            let j = ours[k]
+            if j.state != .NotInCrop || j.path != files[k] || j.reason != "Not in crop" || !j.tracks.is_empty() || !j.output.is_empty() {
+                std.test.assert_eq_str("transcript $name crop extra job $k", work_job_desc(j), "NotInCrop ${files[k]} reason=\"Not in crop\"")
+                return
+            }
+        }
+    } else if ours.len() != files.len() {
+        std.test.assert_eq_str("transcript $name job count got=${ours.len()} want=${files.len()}", "${ours.len()}", "${files.len()}")
+    }
+}
+
+priv fn work_check_case(case: CaseData) -> () needs { std.test.Asserts } fails { media.BadProbe } {
+    let first = media.parse_probe(case.first_json)?
+
+    // Prepare first, with the stand-in probe and exists.
+    let prep = std.sync.Shared.new_mutex(FakeState {
+        files: case.files.clone(),
+        probes: case.prepare_probes.clone(),
+        outcomes: Vec.new<FakeOut>(),
+        outcome_i: 0,
+        cancelled: false,
+        existing: case.existing.clone(),
+        sizes: Vec.new<(str, u64)>(),
+        removed: Vec.new<str>(),
+        problem: "",
+    })
+    defer prep.release_mutex()
+    let prep_out = std.sync.Shared.new_mutex(Vec.new<Event>())
+    defer prep_out.release_mutex()
+    let phk = prep.share()
+    defer phk.release_mutex()
+    let php = prep.share()
+    defer php.release_mutex()
+    let phe = prep.share()
+    defer phe.release_mutex()
+    perform_prepare(
+        case.files.clone(),
+        first,
+        case.options.clone(),
+        work_test_config(),
+        { => fake_is_cancelled(phk) },
+        prep_out,
+        { _ffprobe, path, cancelled => fake_probe(php, path, cancelled) },
+        { path => fake_exists(phe, path) })
+    let pevents = prep_out.with_mutex { mut v => std.mem.take(mut v) }
+    if pevents.len() != 1 {
+        std.test.assert_eq_str("transcript ${case.name} prepare event count", "${pevents.len()}", "1")
+        return
+    }
+    let pevent = try { pevents.pop()? } catch { std.NotFound { .. } => { return } }
+    let jobs = match pevent {
+        .Prepared { jobs } => jobs,
+        .Cancelled => {
+            std.test.assert_eq_str("transcript ${case.name} prepare answered", "Cancelled", "Prepared")
+            return
+        }
+        _ => {
+            std.test.assert_eq_str("transcript ${case.name} prepare answered", "other", "Prepared")
+            return
+        }
+    }
+    let expected_jobs = case.wanted_jobs.clone() ?? case.jobs.clone()
+    work_check_prepared(case.name, jobs.clone(), expected_jobs, case.files.clone(), case.options.tab == .Crop)
+
+    // Run with the stand-in probes, processes, file answers and sizes.
+    let st = std.sync.Shared.new_mutex(FakeState {
+        files: case.files.clone(),
+        probes: case.probes.clone(),
+        outcomes: case.outcomes.clone(),
+        outcome_i: 0,
+        cancelled: false,
+        existing: case.existing.clone(),
+        sizes: case.sizes.clone(),
+        removed: Vec.new<str>(),
+        problem: "",
+    })
+    defer st.release_mutex()
+    let out = std.sync.Shared.new_mutex(Vec.new<Event>())
+    defer out.release_mutex()
+    let rhk = st.share()
+    defer rhk.release_mutex()
+    let rhp = st.share()
+    defer rhp.release_mutex()
+    let rhr = st.share()
+    defer rhr.release_mutex()
+    let rhe = st.share()
+    defer rhe.release_mutex()
+    let rhs = st.share()
+    defer rhs.release_mutex()
+    let rhm = st.share()
+    defer rhm.release_mutex()
+    perform_run(
+        jobs.clone(),
+        case.options.clone(),
+        work_test_config(),
+        { => fake_is_cancelled(rhk) },
+        out,
+        { _ffprobe, path, cancelled => fake_probe(rhp, path, cancelled) },
+        { args, total, job, on_line, on_pct, cancelled => fake_run(rhr, args, total, job, on_line, on_pct, cancelled) },
+        { path => fake_exists(rhe, path) },
+        { path => fake_size(rhs, path) },
+        { path => fake_remove(rhm, path) })
+    let events = out.with_mutex { mut v => std.mem.take(mut v) }
+    let problem = st.with_mutex { s => s.problem.clone() }
+    if !problem.is_empty() {
+        std.test.assert_eq_str("transcript ${case.name} fake problem", problem, "")
+        return
+    }
+    let used = st.with_mutex { s => s.outcome_i }
+    if used != case.outcomes.len() {
+        std.test.assert_eq_str("transcript ${case.name} outcomes used", "${used}", "${case.outcomes.len()}")
+        return
+    }
+    work_check_commands(case.name, events.view_of())
+    let run_jobs = Vec.new<media.Job>()
+    for j in jobs {
+        if j.state != .NotInCrop { run_jobs.push(j.clone()) }
+    }
+    let got = work_translate(events, run_jobs.view_of())
+    let want = work_expected_events(case.expected.clone(), case.run_kind)
+    work_compare_events(case.name, got, want)
+}
+
+test "every golden transcript case gives the original events in order" {
+    let fixtures = work_fixtures()?
+    let want_count = work_transcript_count()?
+    let src = std.bytes.of_str(media.GOLDEN_TRANSCRIPT)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { assert false; return }
+    let compared: u64 = 0
+    while true {
+        let .Some(elem) = root.next_elem()? else { break }
+        let case = work_case(elem, fixtures)?
+        work_check_case(case)?
+        compared += 1
+    }
+    std.test.assert_eq_str("transcript cases compared", "${compared}", "${want_count}")
+}
+
+// ---- Helpers for the direct worker tests ----
+
+priv struct RunResult {
+    events: Vec<Event>,
+    removed: Vec<str>,
+    used: u64,
+    problem: str,
+}
+
+priv fn work_ok() -> FakeOut {
+    FakeOut { status: "ok", lines: Vec.new<str>(), code: 0, message: "", cancel_after: 0, has_cancel_after: false, cancel_at_end: false }
+}
+
+priv fn work_ok_lines(move lines: Vec<str>) -> FakeOut {
+    FakeOut { status: "ok", lines, code: 0, message: "", cancel_after: 0, has_cancel_after: false, cancel_at_end: false }
+}
+
+priv fn work_fail() -> FakeOut {
+    FakeOut { status: "fail", lines: Vec.new<str>(), code: 1, message: "", cancel_after: 0, has_cancel_after: false, cancel_at_end: false }
+}
+
+priv fn work_fail_lines(move lines: Vec<str>) -> FakeOut {
+    FakeOut { status: "fail", lines, code: 1, message: "", cancel_after: 0, has_cancel_after: false, cancel_at_end: false }
+}
+
+priv fn work_cancel() -> FakeOut {
+    FakeOut { status: "cancel", lines: Vec.new<str>(), code: 1, message: "", cancel_after: 0, has_cancel_after: false, cancel_at_end: false }
+}
+
+priv fn work_cancel_lines(move lines: Vec<str>) -> FakeOut {
+    FakeOut { status: "cancel", lines, code: 1, message: "", cancel_after: 0, has_cancel_after: false, cancel_at_end: false }
+}
+
+priv fn work_cancel_at_end() -> FakeOut {
+    FakeOut { status: "ok", lines: Vec.new<str>(), code: 0, message: "", cancel_after: 0, has_cancel_after: false, cancel_at_end: true }
+}
+
+priv fn work_not_started(why: str) -> FakeOut {
+    FakeOut { status: "no_program", lines: Vec.new<str>(), code: 0, message: why.clone(), cancel_after: 0, has_cancel_after: false, cancel_at_end: false }
+}
+
+priv fn work_probe_fixture(json: str) -> ProbeEntry {
+    ProbeEntry { kind: "fixture", text: json.clone(), cancel: false, code: 0 }
+}
+
+priv fn work_probe_error(message: str) -> ProbeEntry {
+    ProbeEntry { kind: "error", text: message.clone(), cancel: false, code: 0 }
+}
+
+priv fn work_probe_cancel_error(message: str) -> ProbeEntry {
+    ProbeEntry { kind: "error", text: message.clone(), cancel: true, code: 0 }
+}
+
+priv fn work_ready_job(path: str, output: str) -> media.Job {
+    media.Job { path: path.clone(), state: .Ready, reason: "", warning: "", tracks: "0:01:00  A:1 S:1", output: output.clone() }
+}
+
+priv fn work_drive_run(
+    move files: Vec<str>,
+    move probes: Vec<ProbeEntry>,
+    move jobs: Vec<media.Job>,
+    move options: media.Options,
+    move existing: Vec<str>,
+    move sizes: Vec<(str, u64)>,
+    move outcomes: Vec<FakeOut>,
+) -> RunResult {
+    let st = std.sync.Shared.new_mutex(FakeState {
+        files,
+        probes,
+        outcomes,
+        outcome_i: 0,
+        cancelled: false,
+        existing,
+        sizes,
+        removed: Vec.new<str>(),
+        problem: "",
+    })
+    defer st.release_mutex()
+    let out = std.sync.Shared.new_mutex(Vec.new<Event>())
+    defer out.release_mutex()
+    let hk = st.share()
+    defer hk.release_mutex()
+    let hp = st.share()
+    defer hp.release_mutex()
+    let hr = st.share()
+    defer hr.release_mutex()
+    let he = st.share()
+    defer he.release_mutex()
+    let hs = st.share()
+    defer hs.release_mutex()
+    let hm = st.share()
+    defer hm.release_mutex()
+    perform_run(
+        jobs,
+        options,
+        work_test_config(),
+        { => fake_is_cancelled(hk) },
+        out,
+        { _ffprobe, path, cancelled => fake_probe(hp, path, cancelled) },
+        { args, total, job, on_line, on_pct, cancelled => fake_run(hr, args, total, job, on_line, on_pct, cancelled) },
+        { path => fake_exists(he, path) },
+        { path => fake_size(hs, path) },
+        { path => fake_remove(hm, path) })
+    let events = out.with_mutex { mut v => std.mem.take(mut v) }
+    let removed = st.with_mutex { s => s.removed.clone() }
+    let used = st.with_mutex { s => s.outcome_i }
+    let problem = st.with_mutex { s => s.problem.clone() }
+    RunResult { events, removed, used, problem }
+}
+
+priv fn work_terminal(events: [Event]) -> str {
+    if events.len() == 0 { return "none" }
+    let ev = events[events.len() - 1]
+    match ev {
+        .Cancelled => "Cancelled",
+        .Finished { why } => if why is .Some(w) { "Finished:${w}" } else { "Finished" },
+        .Log { text } => "Log:${text}",
+        .Status { text } => "Status:${text}",
+        .Percent { .. } => "Percent",
+        .JobIs { .. } => "JobIs",
+        .Command { .. } => "Command",
+        .Probed { .. } => "Probed",
+        .NotProbed { .. } => "NotProbed",
+        .Prepared { .. } => "Prepared",
+    }
+}
+
+priv fn work_has_job(events: [Event], job: u64, state: media.JobState, reason: str) -> bool {
+    for ev in events {
+        if ev is .JobIs { job: j, state: st, reason: r } {
+            if j == job && st == state && r == reason { return true }
+        }
+    }
+    false
+}
+
+priv fn work_has_command(events: [Event]) -> bool {
+    for ev in events {
+        if ev is .Command { .. } { return true }
+    }
+    false
+}
+
+priv fn work_logs_with(events: [Event], prefix: str) -> bool {
+    for ev in events {
+        if ev is .Log { text } {
+            if text.starts_with(prefix) { return true }
+        }
+    }
+    false
+}
+
+priv fn work_removed_list(removed: [str]) -> str {
+    let joined = ""
+    for i in 0..removed.len() {
+        if i > 0 { joined.push("|") }
+        joined.push(removed[i])
+    }
+    joined
+}
+
+// ---- D18: cleanup of a failed/cancelled command's file ----
+
+priv fn work_one<T>(move x: T) -> Vec<T> {
+    let v = Vec.new<T>()
+    v.push(x)
+    v
+}
+
+priv fn work_two<T>(move a: T, move b: T) -> Vec<T> {
+    let v = Vec.new<T>()
+    v.push(a)
+    v.push(b)
+    v
+}
+
+test "crop keeps output on success and removes it on fail, cancel or cancel at end" {
+    let opts = media.Options { tab: .Crop, crop_start: "00:00:05", crop_end: "00:00:15", crop_streams: [0, 1] }
+    let out = "C:\\Videos\\In.crop_00-00-05_00-00-15.mkv"
+    let jobs = work_one(work_ready_job("C:\\Videos\\In.mkv", "In.crop_00-00-05_00-00-15.mkv"))
+    let files = work_one("C:\\Videos\\In.mkv")
+
+    let ok = work_drive_run(files.clone(), [], jobs.clone(), opts.clone(), [], [], work_one(work_ok_lines(work_one("time=00:00:05.00"))))
+    assert ok.problem.is_empty()
+    assert ok.removed.len() == 0
+    assert work_terminal(ok.events.view_of()) == "Finished"
+
+    let fail = work_drive_run(files.clone(), [], jobs.clone(), opts.clone(), [], [], work_one(work_fail_lines(work_one("bad"))))
+    assert work_removed_list(fail.removed.view_of()) == out
+    assert work_terminal(fail.events.view_of()) == "Finished:FFmpeg exited with an error. Check the log."
+
+    let cancel = work_drive_run(files.clone(), [], jobs.clone(), opts.clone(), [], [], work_one(work_cancel()))
+    assert work_removed_list(cancel.removed.view_of()) == out
+    assert work_terminal(cancel.events.view_of()) == "Cancelled"
+
+    let at_end = work_drive_run(files.clone(), [], jobs.clone(), opts.clone(), [], [], work_one(work_cancel_at_end()))
+    assert work_removed_list(at_end.removed.view_of()) == out
+    assert work_terminal(at_end.events.view_of()) == "Cancelled"
+
+    // ffmpeg never started: nothing was created, so nothing is removed.
+    let missing = work_drive_run(files, [], jobs, opts, [], [], work_one(work_not_started("ffmpeg not found")))
+    assert missing.removed.len() == 0
+    assert work_terminal(missing.events.view_of()) == "Finished:ffmpeg not found"
+}
+
+test "an output that exists at run time is skipped and never touched" {
+    let opts = media.Options { tab: .Crop, crop_start: "00:00:05", crop_end: "00:00:15", crop_streams: [0, 1] }
+    let out = "C:\\Videos\\In.crop_00-00-05_00-00-15.mkv"
+    let jobs = work_one(work_ready_job("C:\\Videos\\In.mkv", "In.crop_00-00-05_00-00-15.mkv"))
+    let existing = work_one(out.clone())   // appears after Prepare
+    let r = work_drive_run(work_one("C:\\Videos\\In.mkv"), [], jobs, opts, existing, [], work_one(work_ok()))
+    assert r.used == 0
+    assert r.removed.len() == 0
+    assert !work_has_command(r.events.view_of())
+    assert work_has_job(r.events.view_of(), 0, .Skipped, "Output already exists")
+    assert work_terminal(r.events.view_of()) == "Finished"
+}
+
+test "audio removes only its own fresh output, never the source" {
+    let fixtures = work_fixtures()?
+    let json = work_fixture_json(fixtures, "mixed_basic")
+    let opts = media.Options { tab: .Audio }
+    let files = work_one("C:\\Videos\\Plain.mkv")
+    let jobs = work_one(work_ready_job("C:\\Videos\\Plain.mkv", "Plain.fixed.mkv"))
+    let probes = work_one(work_probe_fixture(json))
+    let out = "C:\\Videos\\Plain.fixed.mkv"
+
+    let fail = work_drive_run(files.clone(), probes.clone(), jobs.clone(), opts.clone(), [], [], work_one(work_fail()))
+    assert work_removed_list(fail.removed.view_of()) == out
+    assert work_removed_list(fail.removed.view_of()) != "C:\\Videos\\Plain.mkv"
+
+    let cancel = work_drive_run(files.clone(), probes.clone(), jobs.clone(), opts.clone(), [], [], work_one(work_cancel()))
+    assert work_removed_list(cancel.removed.view_of()) == out
+
+    let at_end = work_drive_run(files.clone(), probes.clone(), jobs.clone(), opts.clone(), [], [], work_one(work_cancel_at_end()))
+    assert work_removed_list(at_end.removed.view_of()) == out
+
+    let ok = work_drive_run(files.clone(), probes.clone(), jobs.clone(), opts.clone(), [], [], work_one(work_ok()))
+    assert ok.removed.len() == 0
+
+    // An output already there is skipped, keeps its bytes, and no run happens.
+    let skip = work_drive_run(files, probes, jobs, opts, work_one(out.clone()), [], work_one(work_ok()))
+    assert skip.used == 0
+    assert skip.removed.len() == 0
+    assert work_has_job(skip.events.view_of(), 0, .Skipped, "Output already exists")
+    assert !work_has_command(skip.events.view_of())
+}
+
+test "extract removes only the command that failed or was cancelled" {
+    let fixtures = work_fixtures()?
+    let json = work_fixture_json(fixtures, "subtitle_ass_only")
+    let opts = media.Options { tab: .Subtitle, sub: media.SubChoice { action: .Extract, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" } }
+    let files = work_one("C:\\Videos\\Plain.mkv")
+    let jobs = work_one(work_ready_job("C:\\Videos\\Plain.mkv", "Plain.eng.0.srt, Plain.jpn.1.srt"))
+    let probes = work_one(work_probe_fixture(json))
+    let first = "C:\\Videos\\Plain.eng.0.srt"
+    let second = "C:\\Videos\\Plain.jpn.1.srt"
+
+    let fail = work_drive_run(files.clone(), probes.clone(), jobs.clone(), opts.clone(), [], [], work_two(work_ok(), work_fail()))
+    assert work_removed_list(fail.removed.view_of()) == second
+    assert fail.removed.len() == 1
+
+    let cancel = work_drive_run(files.clone(), probes.clone(), jobs.clone(), opts.clone(), [], [], work_two(work_ok(), work_cancel()))
+    assert work_removed_list(cancel.removed.view_of()) == second
+
+    let first_cancel = work_drive_run(files.clone(), probes.clone(), jobs.clone(), opts.clone(), [], [], work_one(work_cancel()))
+    assert work_removed_list(first_cancel.removed.view_of()) == first
+
+    let both_ok = work_drive_run(files.clone(), probes.clone(), jobs.clone(), opts.clone(), [], [], work_two(work_ok(), work_ok()))
+    assert both_ok.removed.len() == 0
+
+    // The second output existed before its command: kept, nothing else removed.
+    let second_here = work_drive_run(files, probes, jobs, opts, work_one(second.clone()), [], work_one(work_ok()))
+    assert second_here.used == 1
+    assert second_here.removed.len() == 0
+}
+
+test "remove, burn, subsfix and combined remove their fresh outputs on fail and cancel" {
+    let fixtures = work_fixtures()?
+    let hdr = work_fixture_json(fixtures, "hdr10_no_mastering")
+    let sub_only = work_fixture_json(fixtures, "subtitle_ass_only")
+    let mixed = work_fixture_json(fixtures, "mixed_basic")
+    let files = work_one("C:\\Videos\\Plain.mkv")
+    let jobs = work_one(work_ready_job("C:\\Videos\\Plain.mkv", "Plain.out"))
+
+    let rm = media.Options { tab: .Subtitle, sub: media.SubChoice { action: .RemoveAll, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" } }
+    let r1 = work_drive_run(files.clone(), work_one(work_probe_fixture(hdr.clone())), jobs.clone(), rm.clone(), [], [], work_one(work_fail()))
+    assert work_removed_list(r1.removed.view_of()) == "C:\\Videos\\Plain.nosubs.mkv"
+    let r2 = work_drive_run(files.clone(), work_one(work_probe_fixture(hdr.clone())), jobs.clone(), rm, [], [], work_one(work_cancel()))
+    assert work_removed_list(r2.removed.view_of()) == "C:\\Videos\\Plain.nosubs.mkv"
+
+    let burn = media.Options { tab: .Subtitle, sub: media.SubChoice { action: .Burn, track: Option<u64>.None, burn: Option<u64>.Some(0), cq: "15" } }
+    let r3 = work_drive_run(files.clone(), work_one(work_probe_fixture(hdr.clone())), jobs.clone(), burn.clone(), [], [], work_one(work_fail()))
+    assert work_removed_list(r3.removed.view_of()) == "C:\\Videos\\Plain.burned.mkv"
+    let r4 = work_drive_run(files.clone(), work_one(work_probe_fixture(hdr)), jobs.clone(), burn, [], [], work_one(work_cancel_at_end()))
+    assert work_removed_list(r4.removed.view_of()) == "C:\\Videos\\Plain.burned.mkv"
+
+    let subs = media.Options { tab: .Subtitle, sub: media.SubChoice { action: .AssToSrt, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" } }
+    let r5 = work_drive_run(files.clone(), work_one(work_probe_fixture(sub_only.clone())), jobs.clone(), subs.clone(), [], [], work_one(work_fail()))
+    assert work_removed_list(r5.removed.view_of()) == "C:\\Videos\\Plain.subsfix.mkv"
+    let r6 = work_drive_run(files.clone(), work_one(work_probe_fixture(sub_only)), jobs.clone(), subs, [], [], work_one(work_cancel()))
+    assert work_removed_list(r6.removed.view_of()) == "C:\\Videos\\Plain.subsfix.mkv"
+
+    let both = media.Options { tab: .Combined }
+    let r7 = work_drive_run(files.clone(), work_one(work_probe_fixture(mixed.clone())), jobs.clone(), both.clone(), [], [], work_one(work_fail()))
+    assert work_removed_list(r7.removed.view_of()) == "C:\\Videos\\Plain.av.mkv"
+    let r8 = work_drive_run(files, work_one(work_probe_fixture(mixed)), jobs, both, [], [], work_one(work_cancel()))
+    assert work_removed_list(r8.removed.view_of()) == "C:\\Videos\\Plain.av.mkv"
+}
+
+// ---- Probe and Prepare ----
+
+priv fn work_probe_drive(move entry: ProbeEntry, cancel_before: bool) -> Vec<Event> {
+    let st = std.sync.Shared.new_mutex(FakeState {
+        files: work_one("C:\\Videos\\Plain.mkv"),
+        probes: work_one(entry),
+        outcomes: [],
+        outcome_i: 0,
+        cancelled: cancel_before,
+        existing: [],
+        sizes: [],
+        removed: Vec.new<str>(),
+        problem: "",
+    })
+    defer st.release_mutex()
+    let out = std.sync.Shared.new_mutex(Vec.new<Event>())
+    defer out.release_mutex()
+    let hk = st.share()
+    defer hk.release_mutex()
+    let hp = st.share()
+    defer hp.release_mutex()
+    perform_probe(
+        "C:\\Videos\\Plain.mkv",
+        work_test_config(),
+        { => fake_is_cancelled(hk) },
+        out,
+        { _ffprobe, path, cancelled => fake_probe(hp, path, cancelled) })
+    out.with_mutex { mut v => std.mem.take(mut v) }
+}
+
+priv fn work_not_probed_why(events: [Event]) -> str {
+    if events.len() == 1 {
+        if events[0] is .NotProbed { why } {
+            return why.clone()
+        }
+    }
+    "not one NotProbed"
+}
+
+priv fn work_prepare_drive(
+    files: Vec<str>,
+    first_json: str,
+    options: media.Options,
+    move existing: Vec<str>,
+    move probes: Vec<ProbeEntry>,
+) -> Vec<Event> fails { media.BadProbe } {
+    let first = media.parse_probe(first_json)?
+    let st = std.sync.Shared.new_mutex(FakeState {
+        files: files.clone(),
+        probes,
+        outcomes: [],
+        outcome_i: 0,
+        cancelled: false,
+        existing,
+        sizes: [],
+        removed: Vec.new<str>(),
+        problem: "",
+    })
+    defer st.release_mutex()
+    let out = std.sync.Shared.new_mutex(Vec.new<Event>())
+    defer out.release_mutex()
+    let hk = st.share()
+    defer hk.release_mutex()
+    let hp = st.share()
+    defer hp.release_mutex()
+    let he = st.share()
+    defer he.release_mutex()
+    perform_prepare(
+        files,
+        first,
+        options,
+        work_test_config(),
+        { => fake_is_cancelled(hk) },
+        out,
+        { _ffprobe, path, cancelled => fake_probe(hp, path, cancelled) },
+        { path => fake_exists(he, path) })
+    out.with_mutex { mut v => std.mem.take(mut v) }
+}
+
+priv fn work_prepared_jobs(events: Vec<Event>) -> Vec<media.Job> {
+    if events.len() == 1 {
+        if events[0] is .Prepared { jobs } { return jobs.clone() }
+    }
+    Vec.new<media.Job>()
+}
+
+// ---- Desk and the worker ----
+
+priv fn work_sleep_ms(ms: u64) needs { std.tasks.Tasks } {
+    let slept = try {
+        std.tasks.sleep(std.time.Duration { ns: ms.to_i64() * 1_000_000 })?
+        true
+    } catch {
+        std.tasks.Cancelled => false
+    }
+    let _ = slept
+}
+
+test "kill ends asks added before it and not one added right after" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let d = desk_new()
+        let opts = media.Options { tab: .Crop, crop_start: "", crop_end: "00:00:15", crop_streams: [0] }
+        let jobs = work_one(work_ready_job("C:\\Videos\\In.mkv", "In.crop__00-00-15.mkv"))
+        desk_add(d, .Run { jobs: jobs.clone(), options: opts.clone(), config: work_test_config() })
+        desk_add(d, .Run { jobs: jobs.clone(), options: opts.clone(), config: work_test_config() })
+        desk_kill(d)
+        desk_add(d, .Run { jobs: jobs.clone(), options: opts.clone(), config: work_test_config() })
+        let events = Vec.new<Event>()
+        scope(max_concurrency = 2) {
+            let t = fork { work_impl(d) }
+            let terminals: u64 = 0
+            for _ in 0..600u32 {
+                let got = desk_take(d)
+                for e in got {
+                    if e is .Cancelled || e is .Finished { .. } { terminals += 1 }
+                    events.push(e.clone())
+                }
+                if terminals >= 3 { break }
+                work_sleep_ms(5)
+            }
+            assert terminals == 3
+            desk_quit(d)
+            t.join_ok()
+        }
+        let cancelled: u64 = 0
+        let finished: u64 = 0
+        let not_run: u64 = 0
+        let failed_msg = false
+        for e in events {
+            match e {
+                .Cancelled => cancelled += 1,
+                .Finished { why } => {
+                    finished += 1
+                    match why {
+                        .Some(w) => assert w == "Please enter both start and end times.",
+                        .None => assert false,
+                    }
+                }
+                .JobIs { state, reason, .. } => {
+                    if state == .Skipped && reason == "Not run" { not_run += 1 }
+                    if state == .Failed && reason == "Please enter both start and end times." { failed_msg = true }
+                }
+                _ => {}
+            }
+        }
+        assert cancelled == 2
+        assert finished == 1
+        assert not_run == 2
+        assert failed_msg
+        desk_close(d)
+    }
+}
+
+priv fn work_ffmpeg_quiet(args: Vec<str>) -> bool needs { std.sys.Process } {
+    let outcome = run_command_impl(args.view_of(), Option<f64>.None, 0, { _ => () }, { _j, _p => () }, { => false }, media.ffmpeg_time)
+    outcome is .Done
+}
+
+priv fn work_make_long_mkv(path: str) -> bool needs { std.sys.Process } {
+    let args = Vec.new<str>()
+    args.push(work_test_config().ffmpeg.clone())
+    args.push("-hide_banner")
+    args.push("-loglevel")
+    args.push("error")
+    args.push("-f")
+    args.push("lavfi")
+    args.push("-i")
+    args.push("color=c=black:s=16x16:r=1:d=0.2")
+    args.push("-f")
+    args.push("lavfi")
+    args.push("-i")
+    args.push("anullsrc=channel_layout=5.1:sample_rate=48000")
+    args.push("-t")
+    args.push("600")
+    args.push("-c:v")
+    args.push("mpeg4")
+    args.push("-c:a")
+    args.push("flac")
+    args.push("-y")
+    args.push(path.clone())
+    work_ffmpeg_quiet(args)
+}
+
+priv fn work_file_is(path: str, expect: bool, tries: u64) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
+    for _ in 0..tries {
+        let r: Result<bool, std.sys.IoError> = try { std.sys.Fs.exists(path)? }
+        let here = match r {
+            .Ok(v) => v,
+            .Err(_) => false,
+        }
+        if here == expect { return true }
+        work_sleep_ms(5)
+    }
+    false
+}
+
+test "real cancel kills ffmpeg, removes its partial output and leaves the next job not run" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("workcancel")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let src = t.join("long café.mkv")?
+        assert work_make_long_mkv(src.clone())
+        let out = t.join("long café.fixed.mkv")?
+        let d = desk_new()
+        let opts = media.Options { tab: .Audio, audio: media.AudioChoice { action: .AddDefault, track: Option<u64>.None } }
+        let jobs = Vec.new<media.Job>()
+        jobs.push(media.Job { path: src.clone(), state: .Ready, tracks: "0:10:00  A:1 S:0", output: "long café.fixed.mkv" })
+        jobs.push(media.Job { path: "C:\\Videos\\Waiting.mkv", state: .Ready, tracks: "0:01:00  A:1 S:0", output: "Waiting.fixed.mkv" })
+        desk_add(d, .Run { jobs, options: opts, config: work_test_config() })
+        let events = Vec.new<Event>()
+        scope(max_concurrency = 2) {
+            let worker = fork { work_impl(d) }
+            let started = false
+            for _ in 0..1200u32 {
+                let got = desk_take(d)
+                for e in got {
+                    if e is .Command { .. } { started = true }
+                    events.push(e.clone())
+                }
+                if started { break }
+                work_sleep_ms(5)
+            }
+            assert started
+            // Wait until ffmpeg has opened its partial output, then cancel.
+            assert work_file_is(out.clone(), true, 1000)
+            desk_kill(d)
+            let t0 = std.perf.now_ns()
+            let terminal = false
+            for _ in 0..800u32 {
+                let got = desk_take(d)
+                for e in got {
+                    if e is .Cancelled || e is .Finished { .. } { terminal = true }
+                    events.push(e.clone())
+                }
+                if terminal { break }
+                work_sleep_ms(5)
+            }
+            let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
+            assert terminal
+            assert elapsed_ms < 1500
+            desk_quit(d)
+            worker.join_ok()
+        }
+        assert work_terminal(events.view_of()) == "Cancelled"
+        assert work_has_job(events.view_of(), 0, .Cancelled, "")
+        assert work_has_job(events.view_of(), 1, .Skipped, "Not run")
+        assert !work_file_is(out, true, 1)
+        desk_close(d)
+    }
+}
+
+test "real quit kills ffmpeg at once, removes its partial output and makes work return" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("workquit")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let src = t.join("long quit.mkv")?
+        assert work_make_long_mkv(src.clone())
+        let out = t.join("long quit.fixed.mkv")?
+        let d = desk_new()
+        let opts = media.Options { tab: .Audio, audio: media.AudioChoice { action: .AddDefault, track: Option<u64>.None } }
+        let jobs = work_one(media.Job { path: src.clone(), state: .Ready, tracks: "0:10:00  A:1 S:0", output: "long quit.fixed.mkv" })
+        desk_add(d, .Run { jobs, options: opts, config: work_test_config() })
+        scope(max_concurrency = 2) {
+            let worker = fork { work_impl(d) }
+            let started = false
+            for _ in 0..1200u32 {
+                let got = desk_take(d)
+                for e in got {
+                    if e is .Command { .. } { started = true }
+                }
+                if started { break }
+                work_sleep_ms(5)
+            }
+            assert started
+            assert work_file_is(out.clone(), true, 1000)
+            let t0 = std.perf.now_ns()
+            desk_quit(d)
+            worker.join_ok()
+            let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
+            assert elapsed_ms < 1500
+        }
+        assert !work_file_is(out, true, 1)
+        let after = desk_take(d)
+        assert work_terminal(after.view_of()) == "Cancelled"
+        desk_close(d)
+    }
+}
+
+const PYTHON_T7: str = r#"C:\Users\Stefan\AppData\Local\Python\pythoncore-3.14-64\python.exe"#
+
+const WORK_PIPE_SCRIPT: str = r#"
+import ctypes, os, sys, time
+pipe_name, ready, connected, stop = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+k = ctypes.windll.kernel32
+k.CreateNamedPipeW.restype = ctypes.c_void_p
+k.CreateNamedPipeW.argtypes = [ctypes.c_wchar_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p]
+k.ConnectNamedPipe.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+h = k.CreateNamedPipeW(pipe_name, 3, 0, 1, 65536, 65536, 0, None)
+open(ready, "wb").close()
+k.ConnectNamedPipe(h, 0)
+open(connected, "wb").close()
+deadline = time.time() + 15
+while time.time() < deadline and not os.path.exists(stop):
+    time.sleep(0.02)
+k.CloseHandle(h)
+"#
+
+priv fn work_write_file(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let r: Result<(), std.sys.IoError> = try { std.sys.write_text(path, text)? }
+    match r {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+priv fn work_run_python_quiet(script: str, a: str, b: str, c: str, d: str) needs { std.sys.Process } {
+    let args = Vec.new<str>()
+    args.push(PYTHON_T7.clone())
+    args.push(script.clone())
+    args.push(a.clone())
+    args.push(b.clone())
+    args.push(c.clone())
+    args.push(d.clone())
+    let outcome = run_command_impl(args.view_of(), Option<f64>.None, 0, { _ => () }, { _j, _p => () }, { => false }, media.ffmpeg_time)
+    let _ = outcome
+}
+
+test "real Desk.kill cancels a running Probe and a running Prepare" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("workprobe")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let script = t.join("pipe.py")?
+        let _w = work_write_file(script.clone(), WORK_PIPE_SCRIPT.clone())
+        let ns = "${std.perf.now_ns()}"
+        let pipe1 = "\\\\.\\pipe\\mkvtoolkit_t7_p_${ns}"
+        let pipe2 = "\\\\.\\pipe\\mkvtoolkit_t7_q_${ns}"
+        let ready1 = t.join("ready1")?
+        let conn1 = t.join("conn1")?
+        let stop1 = t.join("stop1")?
+        let ready2 = t.join("ready2")?
+        let conn2 = t.join("conn2")?
+        let stop2 = t.join("stop2")?
+        let fixtures = work_fixtures()?
+        let first_json = work_fixture_json(fixtures, "mixed_basic")
+        let first = media.parse_probe(first_json)?
+
+        let d = desk_new()
+        scope(max_concurrency = 4) {
+            let p1 = pipe1.clone()
+            let srv1 = fork { work_run_python_quiet(script.clone(), p1.clone(), ready1.clone(), conn1.clone(), stop1.clone()) }
+            assert work_file_is(ready1, true, 600)
+            let worker = fork { work_impl(d) }
+
+            desk_add(d, .Probe { path: pipe1, config: work_test_config() })
+            assert work_file_is(conn1, true, 1200)
+            desk_kill(d)
+            let t0 = std.perf.now_ns()
+            let probe_events = Vec.new<Event>()
+            for _ in 0..600u32 {
+                for e in desk_take(d) { probe_events.push(e.clone()) }
+                if probe_events.len() > 0 { break }
+                work_sleep_ms(5)
+            }
+            let probe_ms = (std.perf.now_ns() - t0) / 1_000_000
+            assert probe_ms < 1500
+            assert probe_events.len() == 1
+            assert probe_events[0] is .Cancelled
+            let _ = work_write_file(stop1, "")
+            srv1.join_ok()
+
+            let p2 = pipe2.clone()
+            let srv2 = fork { work_run_python_quiet(script, p2.clone(), ready2.clone(), conn2.clone(), stop2.clone()) }
+            assert work_file_is(ready2, true, 600)
+            let files = Vec.new<str>()
+            files.push("C:\\Videos\\First.mkv")
+            files.push(pipe2)
+            desk_add(d, .Prepare { files, first, options: media.Options { tab: .Audio }, config: work_test_config() })
+            assert work_file_is(conn2, true, 1200)
+            desk_kill(d)
+            let t1 = std.perf.now_ns()
+            let prep_events = Vec.new<Event>()
+            for _ in 0..600u32 {
+                for e in desk_take(d) { prep_events.push(e.clone()) }
+                if prep_events.len() > 0 { break }
+                work_sleep_ms(5)
+            }
+            let prep_ms = (std.perf.now_ns() - t1) / 1_000_000
+            assert prep_ms < 1500
+            assert prep_events.len() == 1
+            assert prep_events[0] is .Cancelled
+            let _ = work_write_file(stop2, "")
+            srv2.join_ok()
+
+            desk_quit(d)
+            worker.join_ok()
+        }
+        desk_close(d)
+    }
+}
+
+test "probe answers one event for success, errors and cancellation" {
+    let fixtures = work_fixtures()?
+    let json = work_fixture_json(fixtures, "mixed_basic")
+    let ok = work_probe_drive(work_probe_fixture(json), false)
+    assert ok.len() == 1
+    if ok[0] is .Probed { path, probe } {
+        assert path == "C:\\Videos\\Plain.mkv"
+        assert probe.streams.len() > 0
+    } else {
+        assert false
+    }
+
+    let exited = work_probe_drive(ProbeEntry { kind: "probe_exit", text: "", cancel: false, code: 2 }, false)
+    assert work_not_probed_why(exited).contains("exit status 2")
+
+    let failed = work_probe_drive(work_probe_error("probe boom"), false)
+    assert work_not_probed_why(failed) == "probe boom"
+
+    let bad_json = work_probe_drive(ProbeEntry { kind: "fixture", text: "{bad", cancel: false, code: 0 }, false)
+    assert work_not_probed_why(bad_json) == "Invalid probe JSON"
+
+    let killed_first = work_probe_drive(work_probe_fixture(json.clone()), true)
+    assert killed_first.len() == 1
+    assert killed_first[0] is .Cancelled
+
+    let killed_mid = work_probe_drive(work_probe_cancel_error("boom"), false)
+    assert killed_mid.len() == 1
+    assert killed_mid[0] is .Cancelled
+}
+
+test "prepare reuses the first probe, keeps going after a failed file and marks Crop extras" {
+    let fixtures = work_fixtures()?
+    let first = work_fixture_json(fixtures, "mixed_basic")
+    let other = work_fixture_json(fixtures, "convert_all")
+    let a = "C:\\Videos\\Plain.mkv"
+    let b = "C:\\Videos\\Second.mkv"
+    let c = "C:\\Videos\\Third.mkv"
+
+    let files = Vec.new<str>()
+    files.push("C:\\Videos\\Plain.mkv")
+    files.push("C:\\Videos\\Second.mkv")
+    files.push("C:\\Videos\\Third.mkv")
+    let probes = Vec.new<ProbeEntry>()
+    // The first entry would fail if the first file were probed instead of reused.
+    probes.push(work_probe_error("should not be used"))
+    probes.push(work_probe_error("middle boom"))
+    probes.push(work_probe_fixture(other.clone()))
+    let sentinel = Vec.new<str>()
+    let evs = work_prepare_drive(files, first.clone(), media.Options { tab: .Audio }, sentinel, probes)?
+    assert evs.len() == 1
+    assert evs[0] is .Prepared { .. }
+    let jobs = work_prepared_jobs(evs)
+    assert jobs.len() == 3
+    assert jobs[0].path == a && jobs[0].state == .Ready
+    assert jobs[0].tracks == "1:02:05  A:3 S:1"
+    assert jobs[0].output == "Plain.fixed.mkv"
+    assert jobs[1].path == b && jobs[1].state == .Skipped
+    assert jobs[1].reason == "Cannot inspect file: middle boom"
+    assert jobs[1].tracks == "" && jobs[1].output == ""
+    assert jobs[2].path == c && jobs[2].state == .Ready
+    assert jobs[2].tracks == "0:02:00  A:4 S:0"
+    assert jobs[2].output == "Third.fixed.mkv"
+
+    // Crop: only the first file is checked, the rest are NotInCrop.
+    let crop_files = Vec.new<str>()
+    crop_files.push("C:\\Videos\\Plain.mkv")
+    crop_files.push("C:\\Videos\\Second.mkv")
+    let crop_opts = media.Options { tab: .Crop, crop_start: "00:00:05", crop_end: "00:00:15", crop_streams: [0, 1] }
+    let crop_probes = Vec.new<ProbeEntry>()
+    crop_probes.push(work_probe_error("should not be used"))
+    crop_probes.push(work_probe_error("should not be used either"))
+    let cevs = work_prepare_drive(crop_files, first.clone(), crop_opts, [], crop_probes)?
+    let cjobs = work_prepared_jobs(cevs)
+    assert cjobs.len() == 2
+    assert cjobs[0].state == .Ready
+    assert cjobs[0].output == "Plain.crop_00-00-05_00-00-15.mkv"
+    assert cjobs[1].path == "C:\\Videos\\Second.mkv"
+    assert cjobs[1].state == .NotInCrop
+    assert cjobs[1].reason == "Not in crop"
+    assert cjobs[1].tracks == "" && cjobs[1].output == ""
+
+    // Cancel during a probe ends Prepare with one Cancelled.
+    let cancel_files = Vec.new<str>()
+    cancel_files.push("C:\\Videos\\Plain.mkv")
+    cancel_files.push("C:\\Videos\\Second.mkv")
+    cancel_files.push("C:\\Videos\\Third.mkv")
+    let cancel_probes = Vec.new<ProbeEntry>()
+    cancel_probes.push(work_probe_error("unused"))
+    cancel_probes.push(work_probe_cancel_error("cancelled probe"))
+    cancel_probes.push(work_probe_fixture(other))
+    let xevs = work_prepare_drive(cancel_files, first.clone(), media.Options { tab: .Audio }, [], cancel_probes)?
+    assert xevs.len() == 1
+    assert xevs[0] is .Cancelled
+
+    // Existing output is marked in Prepare and kept.
+    let ex_files = Vec.new<str>()
+    ex_files.push("C:\\Videos\\Plain.mkv")
+    ex_files.push("C:\\Videos\\Second.mkv")
+    let ex_probes = Vec.new<ProbeEntry>()
+    ex_probes.push(work_probe_error("unused"))
+    ex_probes.push(work_probe_fixture(first))
+    let existing = Vec.new<str>()
+    existing.push("C:\\Videos\\Second.fixed.mkv")
+    let eevs = work_prepare_drive(ex_files, first, media.Options { tab: .Audio }, existing, ex_probes)?
+    let ej = work_prepared_jobs(eevs)
+    assert ej.len() == 2
+    assert ej[0].state == .Ready
+    assert ej[1].state == .Skipped
+    assert ej[1].reason == "Output already exists"
+}
+
+// ---- Real runs on generated small files ----
+
+const WORK_ASS_TEXT: str = r#"[Script Info]
+ScriptType: v4.00+
+PlayResX: 320
+PlayResY: 180
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:00.60,Default,,0,0,0,,Hello
+"#
+
+const WORK_SRT_TEXT: str = r#"1
+00:00:00,000 --> 00:00:00,600
+Hello
+"#
+
+priv struct LiveResult {
+    jobs: Vec<media.Job>,
+    events: Vec<Event>,
+}
+
+priv fn work_read_text(path: str) -> str needs { std.sys.Fs } {
+    let r: Result<Vec<u8>, std.sys.IoError> = try { std.sys.Fs.read(path)? }
+    match r {
+        .Ok(bytes) => std.text.from_utf8_lossy(bytes.view_of()),
+        .Err(_) => "",
+    }
+}
+
+priv fn work_probe_real(path: str) -> media.Probe needs { std.sys.Process } fails { ProbeError, media.BadProbe } {
+    let json = probe_file_impl(work_test_config().ffprobe, path, { => false })?
+    let p = media.parse_probe(json)?
+    p
+}
+
+priv fn work_live_prepare_and_run(files: Vec<str>, options: media.Options) -> LiveResult needs { std.sys.Process, std.sys.Fs } fails { ProbeError, media.BadProbe } {
+    let cfg = work_test_config()
+    let first_json = probe_file_impl(cfg.ffprobe.clone(), files[0].clone(), { => false })?
+    let first = media.parse_probe(first_json)?
+    let prep_out = std.sync.Shared.new_mutex(Vec.new<Event>())
+    defer prep_out.release_mutex()
+    perform_prepare(
+        files,
+        first,
+        options.clone(),
+        cfg,
+        { => false },
+        prep_out,
+        { ffprobe, path, cancelled => live_probe(ffprobe, path, cancelled) },
+        { path => live_exists(path) })
+    let pevents = prep_out.with_mutex { mut v => std.mem.take(mut v) }
+    let prepared = Vec.new<media.Job>()
+    for e in pevents {
+        if e is .Prepared { jobs } {
+            for j in jobs {
+                prepared.push(j.clone())
+            }
+        }
+    }
+    let run_out = std.sync.Shared.new_mutex(Vec.new<Event>())
+    defer run_out.release_mutex()
+    perform_run(
+        prepared.clone(),
+        options,
+        cfg,
+        { => false },
+        run_out,
+        { ffprobe, path, cancelled => live_probe(ffprobe, path, cancelled) },
+        { args, total, job, on_line, on_pct, cancelled =>
+            live_run(args, total, job, on_line, on_pct, cancelled) },
+        { path => live_exists(path) },
+        { path => live_size(path) },
+        { path => live_remove(path) })
+    let events = run_out.with_mutex { mut v => std.mem.take(mut v) }
+    LiveResult { jobs: prepared, events }
+}
+
+priv fn work_codec_str(s: media.Stream) -> str {
+    match s.codec {
+        .Some(c) => c.clone(),
+        .None => "?",
+    }
+}
+
+priv fn work_remove_quiet(path: str) needs { std.sys.Fs } {
+    let done = try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    let _ = done
+}
+
+priv fn work_check_stream(label: str, s: media.Stream, codec: str, lang: str, title: str, is_def: bool) needs { std.test.Asserts } {
+    std.test.assert_eq_str("${label} codec", work_codec_str(s), codec)
+    std.test.assert_eq_str("${label} language", s.language, lang)
+    std.test.assert_eq_str("${label} title", media.title_of(s), title)
+    std.test.assert_eq_str("${label} default", "${s.is_default}", "${is_def}")
+}
+
+priv fn work_audio_op(
+    label: str,
+    src: str,
+    action: media.AudioAction,
+    track: Option<u64>,
+    codes: [str],
+    titles: [str],
+    langs: [str],
+    defaults: [bool],
+) -> () needs { std.sys.Process, std.sys.Fs, std.test.Asserts } fails { ProbeError, media.BadProbe } {
+    let out = media.beside(src.clone(), ".fixed.mkv")
+    work_remove_quiet(out.clone())
+    let opts = media.Options { tab: .Audio, audio: media.AudioChoice { action, track } }
+    let res = work_live_prepare_and_run(work_one(src.clone()), opts)?
+    std.test.assert_eq_str("${label} terminal", work_terminal(res.events.view_of()), "Finished")
+    let p = work_probe_real(out)?
+    let a = media.of_kind(p, "audio")
+    std.test.assert_eq_str("${label} audio count", "${a.len()}", "${codes.len()}")
+    for i in 0..a.len() {
+        work_check_stream("${label} audio $i", a[i], codes[i], langs[i], titles[i], defaults[i])
+        std.test.assert_eq_str("${label} audio $i channels", "${a[i].channels ?? 0}", "6")
+    }
+    std.test.assert_eq_str("${label} video count", "${media.of_kind(p, "video").len()}", "1")
+}
+
+priv fn work_sub_op(
+    label: str,
+    src: str,
+    action: media.SubAction,
+    track: Option<u64>,
+    suffix: str,
+    codes: [str],
+    titles: [str],
+    langs: [str],
+    defaults: [bool],
+) -> () needs { std.sys.Process, std.sys.Fs, std.test.Asserts } fails { ProbeError, media.BadProbe } {
+    let out = media.beside(src.clone(), suffix.clone())
+    work_remove_quiet(out.clone())
+    let opts = media.Options { tab: .Subtitle, sub: media.SubChoice { action, track, burn: Option<u64>.None, cq: "15" } }
+    let res = work_live_prepare_and_run(work_one(src.clone()), opts)?
+    std.test.assert_eq_str("${label} terminal", work_terminal(res.events.view_of()), "Finished")
+    let p = work_probe_real(out)?
+    let s = media.of_kind(p, "subtitle")
+    std.test.assert_eq_str("${label} subtitle count", "${s.len()}", "${codes.len()}")
+    for i in 0..s.len() {
+        work_check_stream("${label} sub $i", s[i], codes[i], langs[i], titles[i], defaults[i])
+    }
+    std.test.assert_eq_str("${label} audio count", "${media.of_kind(p, "audio").len()}", "2")
+    std.test.assert_eq_str("${label} video count", "${media.of_kind(p, "video").len()}", "1")
+}
+
+priv fn work_combined_op(
+    label: str,
+    src: str,
+    a_action: media.AudioAction,
+    a_track: Option<u64>,
+    s_action: media.SubAction,
+    s_track: Option<u64>,
+    a_codes: [str],
+    a_titles: [str],
+    a_langs: [str],
+    a_defaults: [bool],
+    s_codes: [str],
+    s_titles: [str],
+    s_langs: [str],
+    s_defaults: [bool],
+) -> () needs { std.sys.Process, std.sys.Fs, std.test.Asserts } fails { ProbeError, media.BadProbe } {
+    let out = media.beside(src.clone(), ".av.mkv")
+    work_remove_quiet(out.clone())
+    let opts = media.Options {
+        tab: .Combined,
+        both_audio: media.AudioChoice { action: a_action, track: a_track },
+        both_sub: media.SubChoice { action: s_action, track: s_track, burn: Option<u64>.None, cq: "15" },
+    }
+    let res = work_live_prepare_and_run(work_one(src.clone()), opts)?
+    std.test.assert_eq_str("${label} terminal", work_terminal(res.events.view_of()), "Finished")
+    let p = work_probe_real(out)?
+    let a = media.of_kind(p, "audio")
+    std.test.assert_eq_str("${label} audio count", "${a.len()}", "${a_codes.len()}")
+    for i in 0..a.len() {
+        work_check_stream("${label} audio $i", a[i], a_codes[i], a_langs[i], a_titles[i], a_defaults[i])
+    }
+    let s = media.of_kind(p, "subtitle")
+    std.test.assert_eq_str("${label} subtitle count", "${s.len()}", "${s_codes.len()}")
+    for i in 0..s.len() {
+        work_check_stream("${label} sub $i", s[i], s_codes[i], s_langs[i], s_titles[i], s_defaults[i])
+    }
+}
+
+priv fn work_folder_sig(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(dir)?
+    let names = Vec.new<str>()
+    for e in entries {
+        names.push(e.name.clone())
+    }
+    names.sort()
+    let h: u64 = 14695981039346656037
+    for name in names {
+        for i in 0..name.len() {
+            h = h.wrapping_mul(1099511628211)
+            h = h ^ name.byte(i).to_u64()
+        }
+        let path = std.path.join(dir, name)
+        let bytes = std.sys.Fs.read(path)?
+        h = h ^ bytes.len()
+        for b in bytes {
+            h = h.wrapping_mul(1099511628211)
+            h = h ^ b.to_u64()
+        }
+    }
+    "${h}"
+}
+
+test "real runs on small files cover audio, subtitle, combined, crop, dry and existing outputs" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("workreal")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let ass = t.join("subs.ass")?
+        let srt = t.join("subs.srt")?
+        assert work_write_file(ass.clone(), WORK_ASS_TEXT.clone())
+        assert work_write_file(srt.clone(), WORK_SRT_TEXT.clone())
+        let src = t.join("Café clip's.mkv")?
+        let args = Vec.new<str>()
+        args.push(work_test_config().ffmpeg.clone())
+        args.push("-hide_banner")
+        args.push("-loglevel")
+        args.push("error")
+        args.push("-y")
+        args.push("-f")
+        args.push("lavfi")
+        args.push("-i")
+        args.push("color=c=black:s=32x18:r=10:d=0.6")
+        args.push("-f")
+        args.push("lavfi")
+        args.push("-i")
+        args.push("anullsrc=channel_layout=5.1:sample_rate=48000")
+        args.push("-f")
+        args.push("lavfi")
+        args.push("-i")
+        args.push("anullsrc=channel_layout=5.1:sample_rate=48000")
+        args.push("-i")
+        args.push(ass.clone())
+        args.push("-i")
+        args.push(srt.clone())
+        args.push("-map")
+        args.push("0:v")
+        args.push("-map")
+        args.push("1:a")
+        args.push("-map")
+        args.push("2:a")
+        args.push("-map")
+        args.push("3:s")
+        args.push("-map")
+        args.push("4:s")
+        args.push("-t")
+        args.push("0.6")
+        args.push("-c:v")
+        args.push("mpeg4")
+        args.push("-c:a:0")
+        args.push("flac")
+        args.push("-c:a:1")
+        args.push("ac3")
+        args.push("-b:a:1")
+        args.push("192k")
+        args.push("-c:s:0")
+        args.push("copy")
+        args.push("-c:s:1")
+        args.push("copy")
+        args.push("-metadata:s:a:0")
+        args.push("language=eng")
+        args.push("-metadata:s:a:0")
+        args.push("title=Main")
+        args.push("-disposition:a:0")
+        args.push("default")
+        args.push("-metadata:s:a:1")
+        args.push("language=jpn")
+        args.push("-metadata:s:a:1")
+        args.push("title=Other")
+        args.push("-disposition:a:1")
+        args.push("0")
+        args.push("-metadata:s:s:0")
+        args.push("language=eng")
+        args.push("-metadata:s:s:0")
+        args.push("title=Dialogue")
+        args.push("-disposition:s:0")
+        args.push("0")
+        args.push("-metadata:s:s:1")
+        args.push("language=jpn")
+        args.push("-metadata:s:s:1")
+        args.push("title=Signs")
+        args.push("-disposition:s:1")
+        args.push("0")
+        args.push(src.clone())
+        assert work_ffmpeg_quiet(args)
+
+        let sp = work_probe_real(src.clone())?
+        let sa = media.of_kind(sp, "audio")
+        std.test.assert_eq_str("source audio count", "${sa.len()}", "2")
+        work_check_stream("source audio 0", sa[0], "flac", "eng", "Main", true)
+        work_check_stream("source audio 1", sa[1], "ac3", "jpn", "Other", false)
+        let ss = media.of_kind(sp, "subtitle")
+        std.test.assert_eq_str("source sub count", "${ss.len()}", "2")
+        work_check_stream("source sub 0", ss[0], "ass", "eng", "Dialogue", false)
+        work_check_stream("source sub 1", ss[1], "subrip", "jpn", "Signs", false)
+
+        work_audio_op("audio add", src.clone(), .Add, Option<u64>.None,
+            ["flac", "eac3", "ac3"], ["Main", "Main EAC3 5.1", "Other"],
+            ["eng", "eng", "jpn"], [false, false, false])?
+        work_audio_op("audio replace", src.clone(), .Replace, Option<u64>.None,
+            ["eac3", "ac3"], ["Main EAC3 5.1", "Other"],
+            ["eng", "jpn"], [false, false])?
+        work_audio_op("audio add default", src.clone(), .AddDefault, Option<u64>.None,
+            ["flac", "eac3", "ac3"], ["Main", "Main EAC3 5.1", "Other"],
+            ["eng", "eng", "jpn"], [false, true, false])?
+        work_audio_op("audio strip", src.clone(), .Strip, Option<u64>.None,
+            ["ac3"], ["Other"], ["jpn"], [false])?
+        work_audio_op("audio keep 0", src.clone(), .KeepOne, Option<u64>.Some(0),
+            ["flac"], ["Main"], ["eng"], [true])?
+        work_audio_op("audio keep 1", src.clone(), .KeepOne, Option<u64>.Some(1),
+            ["ac3"], ["Other"], ["jpn"], [true])?
+        work_audio_op("audio only converted", src.clone(), .OnlyConverted, Option<u64>.None,
+            ["eac3"], ["Main EAC3 5.1"], ["eng"], [true])?
+        work_audio_op("audio convert one", src.clone(), .ConvertOne, Option<u64>.Some(0),
+            ["eac3"], ["Main EAC3 5.1"], ["eng"], [true])?
+
+        work_sub_op("sub copy", src.clone(), .Copy, Option<u64>.None, ".subsfix.mkv",
+            ["ass", "subrip"], ["Dialogue", "Signs"], ["eng", "jpn"], [true, false])?
+        work_sub_op("sub ass to srt", src.clone(), .AssToSrt, Option<u64>.None, ".subsfix.mkv",
+            ["subrip", "subrip"], ["Dialogue", "Signs"], ["eng", "jpn"], [true, false])?
+        work_sub_op("sub text to srt", src.clone(), .TextToSrt, Option<u64>.None, ".subsfix.mkv",
+            ["subrip", "subrip"], ["Dialogue", "Signs"], ["eng", "jpn"], [true, false])?
+        work_sub_op("sub keep 0", src.clone(), .KeepOne, Option<u64>.Some(0), ".subsfix.mkv",
+            ["ass"], ["Dialogue"], ["eng"], [false])?
+        work_sub_op("sub keep 1", src.clone(), .KeepOne, Option<u64>.Some(1), ".subsfix.mkv",
+            ["subrip"], ["Signs"], ["jpn"], [false])?
+        work_sub_op("sub remove all", src.clone(), .RemoveAll, Option<u64>.None, ".nosubs.mkv",
+            [], [], [], [])?
+
+        // Extract writes two SRT files, no MKV.
+        let s1 = media.beside(src.clone(), ".eng.0.srt")
+        let s2 = media.beside(src.clone(), ".jpn.1.srt")
+        work_remove_quiet(s1.clone())
+        work_remove_quiet(s2.clone())
+        let xopts = media.Options { tab: .Subtitle, sub: media.SubChoice { action: .Extract, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" } }
+        let xres = work_live_prepare_and_run(work_one(src.clone()), xopts)?
+        std.test.assert_eq_str("extract terminal", work_terminal(xres.events.view_of()), "Finished")
+        let r1 = work_read_text(s1.clone())
+        let r2 = work_read_text(s2.clone())
+        assert r1.contains("Hello")
+        assert r2.contains("Hello")
+
+        work_combined_op("combined only converted copy", src.clone(), .OnlyConverted, Option<u64>.None, .Copy, Option<u64>.None,
+            ["eac3"], ["Main EAC3 5.1"], ["eng"], [true],
+            ["ass", "subrip"], ["Dialogue", "Signs"], ["eng", "jpn"], [false, false])?
+        work_combined_op("combined strip remove all", src.clone(), .Strip, Option<u64>.None, .RemoveAll, Option<u64>.None,
+            ["ac3"], ["Other"], ["jpn"], [false],
+            [], [], [], [])?
+        work_combined_op("combined replace keep 0", src.clone(), .Replace, Option<u64>.None, .KeepOne, Option<u64>.Some(0),
+            ["eac3", "ac3"], ["Main EAC3 5.1", "Other"], ["eng", "jpn"], [false, false],
+            ["ass"], ["Dialogue"], ["eng"], [false])?
+        work_combined_op("combined add default ass to srt", src.clone(), .AddDefault, Option<u64>.None, .AssToSrt, Option<u64>.None,
+            ["flac", "eac3", "ac3"], ["Main", "Main EAC3 5.1", "Other"], ["eng", "eng", "jpn"], [false, true, false],
+            ["subrip", "subrip"], ["Dialogue", "Signs"], ["eng", "jpn"], [false, false])?
+        work_combined_op("combined add text to srt", src.clone(), .Add, Option<u64>.None, .TextToSrt, Option<u64>.None,
+            ["flac", "eac3", "ac3"], ["Main", "Main EAC3 5.1", "Other"], ["eng", "eng", "jpn"], [false, false, false],
+            ["subrip", "subrip"], ["Dialogue", "Signs"], ["eng", "jpn"], [false, false])?
+        work_combined_op("combined keep audio 0 keep sub 1", src.clone(), .KeepOne, Option<u64>.Some(0), .KeepOne, Option<u64>.Some(1),
+            ["flac"], ["Main"], ["eng"], [true],
+            ["subrip"], ["Signs"], ["jpn"], [false])?
+
+        // Crop keeps the selected streams.
+        let crop_out = media.beside(src.clone(), ".crop_0_0.3.mkv")
+        work_remove_quiet(crop_out.clone())
+        let crop_opts = media.Options { tab: .Crop, crop_start: "0", crop_end: "0.3", crop_streams: [0, 1, 2, 3, 4] }
+        let cres = work_live_prepare_and_run(work_one(src.clone()), crop_opts)?
+        std.test.assert_eq_str("crop terminal", work_terminal(cres.events.view_of()), "Finished")
+        let cp = work_probe_real(crop_out)?
+        std.test.assert_eq_str("crop video count", "${media.of_kind(cp, "video").len()}", "1")
+        let ca = media.of_kind(cp, "audio")
+        std.test.assert_eq_str("crop audio count", "${ca.len()}", "2")
+        work_check_stream("crop audio 0", ca[0], "flac", "eng", "Main", true)
+        work_check_stream("crop audio 1", ca[1], "ac3", "jpn", "Other", false)
+        let cs = media.of_kind(cp, "subtitle")
+        std.test.assert_eq_str("crop sub count", "${cs.len()}", "2")
+        work_check_stream("crop sub 0", cs[0], "ass", "eng", "Dialogue", true)
+        work_check_stream("crop sub 1", cs[1], "subrip", "jpn", "Signs", false)
+
+        // Dry run leaves every byte in the folder unchanged and writes nothing.
+        let fixed = media.beside(src.clone(), ".fixed.mkv")
+        work_remove_quiet(fixed.clone())
+        let before = work_folder_sig(t.path())?
+        let dopts = media.Options { tab: .Audio, dry: true, audio: media.AudioChoice { action: .Add, track: Option<u64>.None } }
+        let dres = work_live_prepare_and_run(work_one(src.clone()), dopts)?
+        let after = work_folder_sig(t.path())?
+        std.test.assert_eq_str("dry run folder signature", after, before)
+        assert !work_file_is(fixed.clone(), true, 1)
+        assert work_logs_with(dres.events.view_of(), "🧪 DRY RUN")
+        std.test.assert_eq_str("dry run terminal", work_terminal(dres.events.view_of()), "Finished")
+
+        // An existing output is skipped in Prepare/Run and keeps its bytes.
+        assert work_write_file(fixed.clone(), "KEEP")
+        let eopts = media.Options { tab: .Audio, audio: media.AudioChoice { action: .Add, track: Option<u64>.None } }
+        let eres = work_live_prepare_and_run(work_one(src.clone()), eopts)?
+        assert work_has_job(eres.events.view_of(), 0, .Skipped, "Output already exists") == false
+        // Skipped at Prepare: Run receives a Skipped job and never emits JobIs for it.
+        assert eres.jobs.len() == 1 && eres.jobs[0].state == .Skipped
+        std.test.assert_eq_str("existing job reason", eres.jobs[0].reason, "Output already exists")
+        let kept = work_read_text(fixed.clone())
+        std.test.assert_eq_str("existing output bytes", kept, "KEEP")
+    }
+}
