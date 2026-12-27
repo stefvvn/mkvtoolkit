@@ -58,13 +58,20 @@ orchestrator, because several tasks build on them at once.
 - Blood 0.0.21: `blood guide language|std|testing|packages|effects|traps`,
   `blood check --all-errors`, `blood lint`, `blood test`, `blood build`.
   `blood lint` exits 0 with advice-only findings; that is expected for the
-  contract (see "Known contract/lint notes").
+  fetched `ui` packages (see "Decided contract and data notes"). `tools/check.sh`
+  filters lint output to findings on our own `media`/`app`/`win` packages and
+  prints a count of the rest, while still failing if `blood lint` fails.
 - Regenerate golden data (never edit the generated `media/golden_data_*` files by
   hand):
   `& 'C:\Users\Stefan\AppData\Local\Python\pythoncore-3.14-64\python.exe' tools/golden.py --write`
   The generator is deterministic: the clock, cwd, `.mkvtoolkit_config.json`,
   hash seed and existing files on the machine do not affect the bytes. It sets
   the original's `FFMPEG`/`FFPROBE` to the py:37-38 defaults after import.
+- Coverage of the original by the golden cases:
+  `& 'C:\Users\Stefan\AppData\Local\Python\pythoncore-3.14-64\python.exe' tools/golden.py --coverage`
+  runs `sys.settrace` over all group generation and prints every executable line
+  of the listed M1–M8 functions, `run_ffmpeg`, `_run_*`, `_finish` and
+  `_prepare_jobs` that no case reached.
 - Samples:
   `& '...\python.exe' tools/samples.py <temp-folder>`
   makes eight 3-second MKVs, checks them with ffprobe and exits non-zero if any
@@ -84,7 +91,7 @@ Generated files (all UTF-8, LF, same `namespace media`):
 
 | File | Constant | Content |
 | --- | --- | --- |
-| `media/golden_data_probes_tests.blood` | `GOLDEN_PROBES` | 45 probe fixtures: `[{"name":str,"json":str}]` |
+| `media/golden_data_probes_tests.blood` | `GOLDEN_PROBES` | 49 probe fixtures: `[{"name":str,"json":str}]` |
 | `media/golden_data_text_tests.blood` | `GOLDEN_TEXT` | M1 values |
 | `media/golden_data_plan_tests.blood` | `GOLDEN_PLAN` | M2/M3 stream plans |
 | `media/golden_data_command_tests.blood` | `GOLDEN_COMMAND` | M4 command builders |
@@ -139,9 +146,19 @@ large for the compiler; `blood check` and `blood test` compile them in seconds.
     command, an 8-bit source (`pix_fmt` without `10`), an image subtitle codec,
     or `'` in the path.
   - `D11` (missing/null `codec_name`): `result` is the original failure (or the
-    `.None` extract name); `wanted` is the original re-run with missing/null
-    codec replaced by the text `"?"` (`shown as ? and copied`), so extract
-    names get extension `.?` and plans copy the stream.
+    `.None`/`None` extract name). Everywhere except Extract, `wanted` is the
+    original re-run with missing/null codec replaced by the text `"?"`
+    (`shown as ? and copied`), so plans and metadata commands copy the stream
+    and it is shown as `?`. **In Extract** a stream without a codec name is left
+    out; the other streams keep their own number `i` (`0:s:i` and `.i.` in the
+    file name). `wanted` is made by calling the original with the codec replaced
+    by `"?"` and dropping the entries for those streams from what
+    `build_subtitle_extract_commands` returns (`[]` when nothing is left). If
+    nothing is left in a job check, the job is Skipped with the original's
+    `"No extractable subtitles"` (py:2836, now reachable). This affects
+    `outputs`, `command`, `jobs`, `summary` and `transcript`; cases include a
+    mixed probe (`mixed_subtitle_codec`, missing first; `mixed_subtitle_codec_last`,
+    missing last) and none-left probes (`missing_subtitle_codec`, `null_codec`).
   - `D13` (time fields `nan`, `inf`, `1_0`): in `text`, `result` is Python's old
     value (non-finite floats are JSON strings `"NaN"`, `"Infinity"`,
     `"-Infinity"`); `wanted` is `null` (`Option.None`). In `jobs` and `summary`
@@ -215,6 +232,11 @@ Map it to the Blood `media.Options`: `tab` enum -> `Tab`; action strings -> the
 are non-negative integer strings (the invalid-input cases document the
 original helper; T2 can ignore or keep them as old-only).
 
+`format_duration("inf")` raises `OverflowError` in the original (its `except`
+only names `ValueError` and `TypeError`, and `int(float("inf"))` raises
+`OverflowError`). The port answers `"N/A"` for it; no case in the golden data
+calls the original with `"inf"` because it would crash the generator.
+
 **`plan` (M2/M3).** `kind`: `"audio"` or `"subtitle"`; `probe`: fixture name;
 for audio `choice`: `{"action":"1".."7","track":int|null}` (track used only for
 5/7; null otherwise); for subtitle `action`: one of the seven action strings
@@ -227,7 +249,7 @@ for audio `choice`: `{"action":"1".."7","track":int|null}` (track used only for
 - subtitle entry: `{"map":int,"codec":"copy"|"subrip","language":str,"title":str}`.
 
 D11 cases (`missing_codec`, `null_codec`) have `wanted` from the normalized
-probe.
+probe (`?` and copied).
 
 **`command` (M4).** Common fields: `ffmpeg` (default path with space), `kind`,
 plus:
@@ -241,11 +263,13 @@ plus:
   `-map 0`; non-empty means `-map 0:<s>` for each).
 
 `result` is `{"args":[str],"logged":str,"copied":str}` for all kinds except
-extract, where it is an array of `{"args":[str],"out":str}` (or an error object
-for the D11 old result). `wanted.copied` for D5 is a string, or for extract an
-array of strings aligned with `result`. `has_subs` replaces the truthiness of
-the original subtitle-stream list; combined `subtitle_plan=null` replaces
-`None`, `[]` replaces `[]`.
+extract, where it is an array of `{"args":[str],"out":str}` (or an error object,
+or the `.None` name, for the D11 old result). `wanted.copied` for D5 is a string,
+or for extract an array of strings aligned with `result`. For D11 extract,
+`wanted` is the extracted list after dropping no-codec streams (entries may be
+`[]`); kept commands still use their original `0:s:i` and `.i.` name.
+`has_subs` replaces the truthiness of the original subtitle-stream list;
+combined `subtitle_plan=null` replaces `None`, `[]` replaces `[]`.
 
 **`burn` (M5).**
 - `kind:"cq"`: `text` str -> `result` int (original `_run_subtitle` burn CQ
@@ -261,8 +285,10 @@ Result is `{args,logged,copied}` as in `command`; `d` is `"D5"` or
 
 **`outputs` (M6).** `path` str, `probe` fixture name, `options` flat object.
 `result`: array of full output path strings (original `_result_outputs`), or an
-error object for D11 missing codec. Test `media.outputs(path, options, subs)`
-with the probe's subtitle streams. D11 cases have `wanted` normalized.
+error object (or `.None` path) for D11 missing codec. Test
+`media.outputs(path, options, subs)` with the probe's subtitle streams. D11
+extract cases have `wanted` with missing/null-codec streams left out; the others
+keep `i`; all-left-out gives `[]`.
 
 **`jobs` (M7).** `path`, `probe` fixture name or `null`, `first` fixture name
 (preview/first file probe), `options`, `existing` array of full output paths that
@@ -277,14 +303,19 @@ is the `"duration  A:n S:n"` line, and `output` is the comma-joined output
 target is checked as a later file with `first` as the preview probe (this is
 what `check_job(path, probe, first, options, exists)` receives). `exists` is a
 closure over `existing` (`|p| existing.contains(p)` or a set). D11 and D13 cases
-have `wanted`. The `probe_error` cases document the `Cannot inspect file: ...`
-skip; they have no parsed `Probe` for `check_job` and are for the Prepare layer.
+have `wanted`; for D11 Extract the old result can be `Cannot inspect file:
+'codec_name'` or the `.None` output, while `wanted` is Ready with the kept
+outputs or Skipped `"No extractable subtitles"` when none is left. The
+`probe_error` cases document the `Cannot inspect file: ...` skip; they have no
+parsed `Probe` for `check_job` and are for the Prepare layer.
 
 **`summary` (M8).** `path` str|null, `probe` fixture name|null, `options`,
 `existing`. `result` is `{"text":str,"lines":[str]}` (`lines = text.split("\n")`)
 or an error object for D11. Compare `media.result_lines(path_opt, probe_opt,
 options, exists)` with `result.lines` (or join with `\n` for `text`). D11 and D13
-cases have `wanted` in the same `{text,lines}` shape.
+cases have `wanted` in the same `{text,lines}` shape. For D11 Extract with none
+left, `wanted` has `"Subtitles: none to extract"` and `"Output: none"`; with a
+mixed probe the kept stream's extraction line and output appear.
 
 **`transcript` (R1–R8, original `_run_*`).** Fields:
 - `run`: `"audio"|"crop"|"subtitle"|"combined"`.
@@ -294,7 +325,9 @@ cases have `wanted` in the same `{text,lines}` shape.
   `{"error":str}` (a `RuntimeError` raised by the replaced `probe_mkv`), or
   `{"probe_exit":int}` (a `CalledProcessError(code, ["ffprobe"])`). These are
   used by `probe_mkv` during `_run_*` (and during prepare for non-first files
-  unless `prepare_probes` is present).
+  unless `prepare_probes` is present). On either error entry, optional
+  `"cancel":true` calls the original `_cancel` before raising (used for a cancel
+  arriving during a probe that then fails).
 - optional `prepare_probes`: same shape, overrides the prepare-time probes.
 - `jobs`: the prepared Job objects (`_prepare_jobs` result) at the start of
   `_run_*`; their states include `Ready`/`Skipped`, reasons and warnings.
@@ -302,14 +335,18 @@ cases have `wanted` in the same `{text,lines}` shape.
   used for D3 wanted), `outcomes`: array of scripted program starts in order
   (dry runs start none, so `outcomes` is `[]`). Each outcome:
   `{"status":"ok"|"fail"|"cancel"|"no_program","lines":[str],"code":int|null}`
-  plus optional `"cancel_after":int` on `cancel` and `"message":str` on
-  `no_program`. `lines` are the lines the fake stderr iterator yields (no
-  trailing newline; blank lines and lines with trailing spaces are included in
-  some cases). `code` is the exit code (0 ok, non-zero fail/cancel, null for
-  `no_program`). `cancel` makes the fake iterator call the original `_cancel`
-  while lines are read; `no_program` raises `FileNotFoundError` from Popen.
-  The generator drives the original `run_ffmpeg` for real with only
-  `subprocess.Popen` replaced by this stand-in.
+  plus optional `"cancel_after":int` on `cancel`, optional `"cancel_at_end":true`
+  on `ok`, and `"message":str` on `no_program`. `lines` are the lines the fake
+  stderr iterator yields (no trailing newline; blank lines and lines with
+  trailing spaces are included in some cases). `code` is the exit code (0 ok,
+  non-zero fail/cancel, null for `no_program`). `cancel` makes the fake iterator
+  call the original `_cancel` while lines are read (so `kill()` runs and the exit
+  code is non-zero); `cancel_at_end` makes `wait()` call the original `_cancel`
+  after the process already exited with 0 (so `poll()` is 0, `kill()` is not
+  called, and `run_ffmpeg` returns success while `_cancelled` is set);
+  `no_program` raises `FileNotFoundError` from Popen. The generator drives the
+  original `run_ffmpeg` for real with only `subprocess.Popen` replaced by this
+  stand-in.
 - `result` and optional `wanted` (D3/D11): an ordered array of events:
   - `{"type":"log","text":str}` — every log append (run_ffmpeg command, stderr
     lines, run_ffmpeg/`_log`/`_finish` messages).
@@ -325,9 +362,14 @@ cases have `wanted` in the same `{text,lines}` shape.
     `Audio: ... previewed/completed/skipped/failed` summary). `_finish` is not
     stubbed.
   The trace starts at `_run_*` (not `_process`); the original `_prepare_jobs`
-  produced `jobs` silently beforehand. D3 cases add size lines in `wanted`; D11
-  cases are dry runs where `wanted` is the original run with missing/null codec
-  normalized to `"?"` (the prepared job is the same Ready state).
+  produced `jobs` silently beforehand. D3 cases add size lines in `wanted`. D11
+  cases are dry runs; `wanted` is the original run with missing/null codec
+  normalized/copied, or for Extract with missing-codec streams dropped from
+  `build_subtitle_extract_commands` (no-codec streams left out, kept ones keep
+  `i`). When the D11 wanted prepared jobs differ from the original `jobs`
+  (`ts_subtitle_d11_extract_mixed_dry`, `ts_subtitle_d11_extract_none_dry`), the
+  case also has `wanted_jobs` holding the port's prepared jobs (old result/jobs
+  versus wanted events/jobs).
 
 **`argv` (L3).** `args`: array of strings *without* the program name.
 `result`:
@@ -405,10 +447,8 @@ difference exits 1.
 - Sibling test files in the same package/namespace can share `pub const`s (the
   golden constants are in separate `golden_data_*_tests.blood` files); a const
   file with no test is accepted by `check`/`test`.
-- `blood lint` reports `advice lint[unmarked_copy]` for `media.AudioChoice` from
-  the contract. It is advice, not a failure; do not add `@derive(Copy)` to a
-  contract type without the orchestrator. `blood lint` also prints advice for
-  the fetched `ui` package; ignore that.
+- `blood lint` prints advice for the fetched `ui` packages; ignore that (and
+  `tools/check.sh` filters it to findings on our own packages plus a count).
 - PowerShell's console encoding is cp1252 and can display UTF-8 data as `?` or
   replacement characters in `Select-String`/inline here-strings; the files are
   UTF-8. Use `sys.stdout.reconfigure(encoding="utf-8")` in Python scripts that
@@ -422,21 +462,47 @@ difference exits 1.
   the generator patches it to a case's `existing` list and never reads real
   files.
 
-## Known contract/lint notes (for the orchestrator)
+## Coverage and decided contract/data notes
 
-- `media.AudioChoice` in `spec/contract/media/types.blood` holds only `AudioAction`
-  and `Option<u64>` and triggers:
-  `media.AudioChoice: advice lint[unmarked_copy] (...) struct holds only values that copy, and is not declared @derive(Copy)`
-  — advice only (`blood lint` exits 0). The contract line was kept/reverted as
-  given.
+`tools/golden.py --coverage` currently reports only three uncovered executable
+lines in the original, all in `_run_subtitle` (py:3297-3299):
+
+```text
+self._log(f"[{idx+1}/{total_files}] ⚠ Resulting subtitle plan is empty — skipping.\n")
+self._mark_job(idx, "Skipped", "No subtitles in output")
+continue
+```
+
+They are unreachable from the Subtitle tab / Combined tab inputs: `extract`,
+`burn` and `remove_all` take their own branches; `keep_one` validates the
+selected track first and returns early when invalid, otherwise its plan has one
+entry; with nonempty `sub_streams` and an ASS/SSA or text track present,
+`ass_to_srt`/`text_to_srt` (and programmatic `copy`) produce a nonempty plan for
+every stream; an empty subtitle list is caught at py:3176-3179 before the else
+branch. No case can reach the empty-plan check.
+
+Decided contract and data rules (implemented in T1):
+
+- `@derive(Copy)` on `media.AudioChoice` is approved and is in both
+  `spec/contract/media/types.blood` and `media/types.blood`; lint no longer
+  reports `unmarked_copy` for it.
+- `cq_of` clamps with `max(0, min(51, int(text)))` and returns 15 only when
+  parsing fails (`-1` -> 0, `52` -> 51, `" 7 "` -> 7, `"15.5"`/`""` -> 15). The
+  original clamps, golden `burn` `kind:"cq"` holds the original values, and the
+  SPEC section 5 comment was corrected by the orchestrator.
+- D11 Extract: a subtitle stream without `codec_name` is left out of Extract;
+  other streams keep their original `i` (`0:s:i` and `.i.` in the name); if none
+  remains the job is skipped with `"No extractable subtitles"` (py:2836, now
+  reachable). Elsewhere D11 stays `?` and copied. Wanted values use the original
+  with codec `?` and those entries dropped.
+- D1's repaired burn command is chosen by T10; T1 stores the old command in
+  `result` and the D5 quoting in `wanted.copied` (D1 cases are marked
+  `["D1","D5"]`), not a D1 command.
 - `size_line(before: u64, after: u64)` cannot represent the original
   `size_diff_str` invalid/negative/null string inputs; those remain in `text`
   for documentation only.
-- `cq_of`'s contract comment says `0-51, else 15`; the original actually clamps
-  integers with `max(0, min(51, int(text)))` and uses 15 only when `int` raises
-  (`-1` -> 0, `52` -> 51). Golden `burn` `kind:"cq"` holds the original values.
-- D1's repaired command is chosen by T10; T1 stores the old command in `result`
-  and the D5 quoting in `wanted.copied`, not a D1 command.
-- TrueHD 7.1 was dropped from the samples by the orchestrator because this
-  ffmpeg's `truehd` encoder supports at most 5.1(side); sample 02 is TrueHD 5.1
-  and sample 03 carries FLAC 7.1 for 7.1 -> `-ac 6`.
+- TrueHD 7.1 was dropped from the samples because this ffmpeg's `truehd` encoder
+  supports at most 5.1(side); sample 02 is TrueHD 5.1 and sample 03 carries a
+  FLAC 7.1 track for the 7.1 -> `-ac 6` case.
+- `format_duration("inf")` raises `OverflowError` in the original; the port
+  answers `"N/A"` (no golden case calls the original with `"inf"`).

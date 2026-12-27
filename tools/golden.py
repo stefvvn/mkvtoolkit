@@ -6,6 +6,8 @@ fixed fixtures, and writes media/golden_data_tests.blood.  Nothing here reads
 the owner's files, .mkvtoolkit_config.json, the clock or the current folder.
 """
 import copy
+import dis
+import inspect
 import io
 import json
 import math
@@ -14,7 +16,7 @@ import pathlib
 import subprocess
 import sys
 import types
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 
 sys.stdout.reconfigure(encoding="utf-8")
 sys.dont_write_bytecode = True
@@ -433,6 +435,32 @@ FIXTURES["missing_subtitle_codec"] = probe([
     st(2, "subtitle", MISSING, tags=tags("eng", "Missing sub")),
 ], duration="30.0", size="720")
 
+FIXTURES["mixed_subtitle_codec"] = probe([
+    video(0, "hevc"),
+    audio(1, "dts", 6, "eng", "DTS"),
+    st(2, "subtitle", MISSING, tags=tags("eng", "Missing first")),
+    sub(3, "subrip", "jpn", "Kept second"),
+], duration="30.0", size="721")
+
+FIXTURES["mixed_subtitle_codec_last"] = probe([
+    video(0, "hevc"),
+    audio(1, "dts", 6, "eng", "DTS"),
+    sub(2, "ass", "eng", "First kept"),
+    st(3, "subtitle", MISSING, tags=tags("eng", "Missing second")),
+], duration="30.0", size="722")
+
+FIXTURES["sub_duration_missing"] = probe([
+    video(0, "hevc"),
+    audio(1, "ac3", 6, "eng"),
+    sub(2, "ass", "eng", "Signs"),
+], duration=MISSING, size="723")
+
+FIXTURES["sub_duration_nonnumeric"] = probe([
+    video(0, "hevc"),
+    audio(1, "ac3", 6, "eng"),
+    sub(2, "ass", "eng", "Signs"),
+], duration="abc", size="724")
+
 FIXTURES["mixed_missing_codec"] = probe([
     video(0, "hevc"),
     audio(1, "dts", 6, "eng", "DTS 5.1"),
@@ -531,12 +559,47 @@ def probe_copy(name):
 def d11_normalize(p):
     """D11 wanted: a stream without codec_name is shown as '?' and copied.
     Missing and null codec_name become the codec text '?' before re-running the
-    original, so the plan copies it and extract names use .?."""
+    original, so plans and metadata commands copy it.  Extract has its own rule
+    (see _d11_extract_builder): streams without codec_name are left out."""
     q = copy.deepcopy(p)
     for s in q.get("streams", []):
         if "codec_name" not in s or s["codec_name"] is None:
             s["codec_name"] = "?"
     return q
+
+
+_ORIG_BUILD_EXTRACT = o.build_subtitle_extract_commands
+
+
+def _has_no_codec(s):
+    return "codec_name" not in s or s.get("codec_name") is None
+
+
+def _d11_extract_builder(mkv, subtitle_streams):
+    """D11 Extract wanted: replace a missing codec with '?' for the original,
+    then drop the entries belonging to those streams.  Kept streams keep their
+    original enumerate index i (0:s:i and file name)."""
+    missing = [i for i, s in enumerate(subtitle_streams) if _has_no_codec(s)]
+    if not missing:
+        return _ORIG_BUILD_EXTRACT(mkv, subtitle_streams)
+    norm = []
+    for s in subtitle_streams:
+        t = copy.deepcopy(s)
+        if _has_no_codec(t):
+            t["codec_name"] = "?"
+        norm.append(t)
+    full = _ORIG_BUILD_EXTRACT(mkv, norm)
+    return [entry for i, entry in enumerate(full) if i not in missing]
+
+
+@contextmanager
+def d11_extract_patch():
+    saved = o.build_subtitle_extract_commands
+    o.build_subtitle_extract_commands = _d11_extract_builder
+    try:
+        yield
+    finally:
+        o.build_subtitle_extract_commands = saved
 
 
 # ---- Stand-ins for the original's widgets ----
@@ -1098,20 +1161,22 @@ def build_outputs():
     add("out_extract_codecs", paths[0], {"tab": 2, "subtitle_action": "extract"}, "subtitle_codecs")
     add("out_extract_empty", paths[0], {"tab": 2, "subtitle_action": "extract"}, "subtitle_none")
     add("out_extract_und", paths[0], {"tab": 2, "subtitle_action": "extract"}, "languages_titles")
-    # D11: missing/null codec stream with extract
-    for name, pn in [("out_extract_missing_codec", "missing_codec"), ("out_extract_null_codec", "null_codec")]:
+    # D11 Extract: streams without codec_name are left out; the rest keep i.
+    for name, pn in [("out_extract_missing_codec", "missing_codec"),
+                     ("out_extract_null_codec", "null_codec"),
+                     ("out_extract_mixed_missing_codec", "mixed_subtitle_codec"),
+                     ("out_extract_mixed_missing_codec_last", "mixed_subtitle_codec_last")]:
         p2 = probe_copy(pn)
         c = {"name": name, "path": paths[0],
              "options": norm_options({"tab": 2, "subtitle_action": "extract"}, p2),
              "probe": pn}
-        # use original _result_outputs for the real result
+        subs = [s for s in p2["streams"] if s["codec_type"] == "subtitle"]
         a, _, _ = make_app(p2, 2, [paths[0]], c["options"], events=[])
-        c["result"] = attempt(lambda: [str(x) for x in a._result_outputs(pathlib.Path(paths[0]), 2, [s for s in p2["streams"] if s["codec_type"] == "subtitle"])])
-        # wanted: missing codec becomes "?" per D11
-        p3 = d11_normalize(p2)
+        c["result"] = attempt(lambda: [str(x) for x in a._result_outputs(pathlib.Path(paths[0]), 2, subs)])
         c["d"] = "D11"
-        a2, _, _ = make_app(p3, 2, [paths[0]], c["options"], events=[])
-        c["wanted"] = attempt(lambda: [str(x) for x in a2._result_outputs(pathlib.Path(paths[0]), 2, [s for s in p3["streams"] if s["codec_type"] == "subtitle"])])
+        with d11_extract_patch():
+            a2, _, _ = make_app(p2, 2, [paths[0]], c["options"], events=[])
+            c["wanted"] = attempt(lambda: [str(x) for x in a2._result_outputs(pathlib.Path(paths[0]), 2, subs)])
         C.append(c)
     return C
 
@@ -1243,19 +1308,19 @@ def build_command():
             c["d"] = "D5"
             c["wanted"] = {"copied": [subprocess.list2cmdline(x["args"]) for x in res]}
         C.append(c)
-    # D11 extract
+    # D11 extract: streams without codec_name are dropped; kept streams keep i.
     for name, pn, path in [
         ("cmd_extract_missing_codec", "missing_codec", PO),
         ("cmd_extract_null_codec", "null_codec", PO),
+        ("cmd_extract_mixed_missing_codec", "mixed_subtitle_codec", PO),
+        ("cmd_extract_mixed_missing_codec_last", "mixed_subtitle_codec_last", PO),
     ]:
         p = probe_copy(pn)
         subs = [s for s in p["streams"] if s["codec_type"] == "subtitle"]
         res = attempt(lambda: [{"args": [str(x) for x in cmd], "out": str(out)}
                                for cmd, out in o.build_subtitle_extract_commands(path, subs)])
-        p2 = d11_normalize(p)
-        subs2 = [s for s in p2["streams"] if s["codec_type"] == "subtitle"]
         wanted = attempt(lambda: [{"args": [str(x) for x in cmd], "out": str(out)}
-                                  for cmd, out in o.build_subtitle_extract_commands(path, subs2)])
+                                  for cmd, out in _d11_extract_builder(path, subs)])
         c = {"name": name, "ffmpeg": FFMPEG, "kind": "extract", "path": path,
              "probe": pn, "result": res, "d": "D11", "wanted": wanted}
         C.append(c)
@@ -1403,11 +1468,13 @@ def reset_for_run(a, opts, events):
     a._finish = finish_wrapper
 
 
-def resolve_probe_entry(entry, transform=None):
+def resolve_probe_entry(entry, transform=None, cancel_cb=None):
     if isinstance(entry, str):
         p = probe_copy(entry)
         return transform(p) if transform else p
     if isinstance(entry, dict):
+        if entry.get("cancel") and cancel_cb is not None:
+            cancel_cb()
         if "error" in entry:
             raise RuntimeError(entry["error"])
         if "probe_exit" in entry:
@@ -1449,6 +1516,7 @@ class FakePopen:
         self.cancel_cb = cancel_cb
         self.returncode = None
         self.killed = False
+        self.cancel_done = False
         self.stderr = FakeStderr(outcome, self._do_cancel)
     def _do_cancel(self):
         if self.cancel_cb:
@@ -1465,6 +1533,11 @@ class FakePopen:
                 self.returncode = int(self.outcome.get("code") or 0)
             else:
                 self.returncode = int(self.outcome.get("code") or 1)
+        if self.outcome.get("cancel_at_end") and not self.cancel_done:
+            # Cancel arrives as ffmpeg finishes with 0: poll() is 0, so the
+            # original _cancel sets _cancelled without kill().
+            self.cancel_done = True
+            self._do_cancel()
         return self.returncode
 
 
@@ -1497,6 +1570,8 @@ def norm_outcome(out):
         d["message"] = out["message"]
     if "cancel_after" in out:
         d["cancel_after"] = out["cancel_after"]
+    if out.get("cancel_at_end"):
+        d["cancel_at_end"] = True
     return d
 
 
@@ -1526,7 +1601,7 @@ def build_jobs():
     FIRST = r"C:\Videos\First.mkv"
 
     def run_prepare_once(path, probe_name, first_name, opts_n, existing,
-                         probe_error=None, transform=None):
+                         probe_error=None, transform=None, extract_patch=False):
         p = probe_copy(probe_name) if probe_name else None
         f = probe_copy(first_name)
         if transform:
@@ -1554,7 +1629,9 @@ def build_jobs():
                 return probe_copy(probe_name) if not transform else transform(probe_copy(probe_name))
             raise RuntimeError("unexpected probe " + str(pth))
         o.probe_mkv = probe_fn
-        res = attempt(lambda: a._prepare_jobs(opts_n["tab"]))
+        ctx = d11_extract_patch() if extract_patch else nullcontext()
+        with ctx:
+            res = attempt(lambda: a._prepare_jobs(opts_n["tab"]))
         if isinstance(res, dict) and "error" in res:
             return res
         job = res[0] if opts_n["tab"] == 1 else res[1]
@@ -1575,9 +1652,14 @@ def build_jobs():
         if d is not None:
             c["d"] = d
             if d == "D11" and wanted_override is None:
-                wanted_override = run_prepare_once(
-                    path, probe_name, first_name, opts_n, existing,
-                    probe_error=probe_error, transform=d11_normalize)
+                if opts_n["tab"] == 2 and opts_n["subtitle_action"] == "extract":
+                    wanted_override = run_prepare_once(
+                        path, probe_name, first_name, opts_n, existing,
+                        probe_error=probe_error, extract_patch=True)
+                else:
+                    wanted_override = run_prepare_once(
+                        path, probe_name, first_name, opts_n, existing,
+                        probe_error=probe_error, transform=d11_normalize)
             c["wanted"] = wanted_override
         C.append(c)
 
@@ -1682,8 +1764,14 @@ def build_jobs():
     add("job_sub_extract_exists_one", PO, "subtitle_ass_only", "subtitle_ass_only",
         {"tab": 2, "subtitle_action": "extract"},
         existing=outs(PO, {"tab": 2, "subtitle_action": "extract"}, "subtitle_ass_only")[:1])
-    add("job_sub_extract_missing_codec", PO, "mixed_missing_codec", "mixed_missing_codec",
+    add("job_sub_extract_missing_codec", PO, "missing_subtitle_codec", "missing_subtitle_codec",
         {"tab": 2, "subtitle_action": "extract"}, d="D11")
+    add("job_sub_extract_null_codec", PO, "null_codec", "null_codec",
+        {"tab": 2, "subtitle_action": "extract"}, d="D11")
+    add("job_sub_extract_mixed_missing_codec", PO, "mixed_subtitle_codec", "mixed_subtitle_codec",
+        {"tab": 2, "subtitle_action": "extract"}, d="D11")
+    add("job_sub_extract_mixed_missing_codec_last", PO, "mixed_subtitle_codec_last",
+        "mixed_subtitle_codec_last", {"tab": 2, "subtitle_action": "extract"}, d="D11")
     add("job_sub_missing_codec_ass", PO, "missing_codec", "missing_codec",
         {"tab": 2, "subtitle_action": "ass_to_srt"})
 
@@ -1951,15 +2039,19 @@ def build_summary():
         existing=[r"C:\Videos\Plain.subsfix.mkv"])
     add("summary_sub_duration_missing", PO, "duration_missing",
         {"tab": 2, "subtitle_action": "ass_to_srt"})
-    add("summary_sub_missing_codec_extract", PO, "missing_codec",
-        {"tab": 2, "subtitle_action": "extract"}, d="D11")
-    c = [x for x in C if x["name"] == "summary_sub_missing_codec_extract"][0]
-    p2 = probe_copy("missing_codec")
-    opts_n = norm_options({"tab": 2, "subtitle_action": "extract"}, p2)
-    a, _, _ = make_app(d11_normalize(p2), 2, [PO], opts_n, events=[])
-    with_existing([])
-    res = attempt(lambda: a._result_summary())
-    c["wanted"] = res if isinstance(res, dict) and "error" in res else {"text": res, "lines": res.split("\n")}
+    for cname, cpn in [
+        ("summary_sub_missing_codec_extract", "missing_subtitle_codec"),
+        ("summary_sub_mixed_missing_codec_extract", "mixed_subtitle_codec_last"),
+    ]:
+        add(cname, PO, cpn, {"tab": 2, "subtitle_action": "extract"}, d="D11")
+        c = [x for x in C if x["name"] == cname][0]
+        p2 = probe_copy(cpn)
+        opts_n = norm_options({"tab": 2, "subtitle_action": "extract"}, p2)
+        with d11_extract_patch():
+            a, _, _ = make_app(p2, 2, [PO], opts_n, events=[])
+            with_existing([])
+            res = attempt(lambda: a._result_summary())
+        c["wanted"] = res if isinstance(res, dict) and "error" in res else {"text": res, "lines": res.split("\n")}
 
     # Combined tab: six subtitle actions + seven audio actions
     for action in ["copy", "ass_to_srt", "text_to_srt", "keep_one", "burn", "remove_all"]:
@@ -2019,7 +2111,8 @@ def build_summary():
 # Group: transcript  (R1-R8, M8 close)
 # =====================================================================
 def execute_transcript(run, files, first_probe, probes, opts, outcomes, existing, sizes,
-                       prepare_probes=None, transform=None, size_fix=False):
+                       prepare_probes=None, transform=None, size_fix=False,
+                       extract_patch=False):
     opts_n = norm_options(opts, resolve_probe_entry(first_probe, transform))
     events = []
     info = resolve_probe_entry(first_probe, transform)
@@ -2027,44 +2120,51 @@ def execute_transcript(run, files, first_probe, probes, opts, outcomes, existing
     a._update_result = lambda *args, **kwargs: None
     with_existing(existing)
     prep_entries = prepare_probes if prepare_probes is not None else probes
+    cancel_cb = lambda: o.MKVToolkitApp._cancel(a)
 
-    def resolve_for(entries):
+    def resolve_for(entries, with_cancel=True):
         def fn(path):
             s = str(path)
             if s not in files:
                 raise RuntimeError("unexpected probe " + s)
             idx = files.index(s)
-            return resolve_probe_entry(entries[idx], transform)
+            return resolve_probe_entry(entries[idx], transform,
+                                       cancel_cb if with_cancel else None)
         return fn
 
-    o.probe_mkv = resolve_for(prep_entries)
-    jobs = a._prepare_jobs(opts_n["tab"])
-    prepared = [canon_job(j) for j in jobs]
-    events.clear()
-    a.jobs = jobs
-    reset_for_run(a, opts_n, events)
-    o.probe_mkv = resolve_for(probes)
+    def body():
+        o.probe_mkv = resolve_for(prep_entries, False)
+        jobs = a._prepare_jobs(opts_n["tab"])
+        prepared = [canon_job(j) for j in jobs]
+        events.clear()
+        a.jobs = jobs
+        reset_for_run(a, opts_n, events)
+        o.probe_mkv = resolve_for(probes, True)
 
-    cancel_cb = lambda: o.MKVToolkitApp._cancel(a)
-    factory = PopenFactory(outcomes, cancel_cb)
-    saved_popen = subprocess.Popen
-    subprocess.Popen = factory
-    _SIZE_MAP.clear()
-    _SIZE_MAP.update(sizes)
-    global _SIZE_FIX
-    old_fix = _SIZE_FIX
-    _SIZE_FIX = size_fix
-    try:
-        method = {"audio": "_run_audio", "crop": "_run_crop",
-                  "subtitle": "_run_subtitle", "combined": "_run_combined"}[run]
-        getattr(a, method)()
-    finally:
-        subprocess.Popen = saved_popen
-        _SIZE_FIX = old_fix
-    if factory.i != len(outcomes) and not opts_n["dry"]:
-        raise RuntimeError(f"transcript consumed {factory.i} of {len(outcomes)} outcomes")
-    if opts_n["dry"] and factory.i != 0:
-        raise RuntimeError("dry run started a program")
+        factory = PopenFactory(outcomes, cancel_cb)
+        saved_popen = subprocess.Popen
+        subprocess.Popen = factory
+        _SIZE_MAP.clear()
+        _SIZE_MAP.update(sizes)
+        global _SIZE_FIX
+        old_fix = _SIZE_FIX
+        _SIZE_FIX = size_fix
+        try:
+            method = {"audio": "_run_audio", "crop": "_run_crop",
+                      "subtitle": "_run_subtitle", "combined": "_run_combined"}[run]
+            getattr(a, method)()
+        finally:
+            subprocess.Popen = saved_popen
+            _SIZE_FIX = old_fix
+        if factory.i != len(outcomes) and not opts_n["dry"]:
+            raise RuntimeError(f"transcript consumed {factory.i} of {len(outcomes)} outcomes")
+        if opts_n["dry"] and factory.i != 0:
+            raise RuntimeError("dry run started a program")
+        return prepared
+
+    ctx = d11_extract_patch() if extract_patch else nullcontext()
+    with ctx:
+        prepared = body()
     return prepared, events
 
 
@@ -2167,8 +2267,8 @@ def build_transcript():
     add("ts_audio_no_program", "audio", [PO], "mixed_basic", ["mixed_basic"], opts_a1,
         outcomes=[norm_outcome({"status": "no_program", "lines": [], "code": None,
                                 "message": "ffmpeg not found"})])
-    add("ts_audio_selection_error_at_run", "audio", [PO], "mixed_basic",
-        ["audio_only_convertible"],
+    add("ts_audio_selection_error_at_run", "audio", [PO, SP], "mixed_basic",
+        ["audio_only_convertible", "mixed_basic"],
         {"tab": 0, "audio_action": "5", "audio_track": 2}, outcomes=[])
     add("ts_audio_plan_empty_at_run", "audio", [PO], "mixed_basic",
         ["audio_only_convertible"],
@@ -2180,6 +2280,19 @@ def build_transcript():
         outcomes=[norm_outcome({"status": "ok", "lines": ["time=00:00:06.00"], "code": 0})])
     add("ts_audio_action7_dry", "audio", [PO], "languages_titles", ["languages_titles"],
         {"tab": 0, "audio_action": "7", "audio_track": 3, "dry": True})
+    add("ts_audio_duration_missing_notdry", "audio", [PO], "duration_missing",
+        ["duration_missing"], opts_a1,
+        outcomes=[norm_outcome({"status": "ok", "lines": ["time=00:00:10.00"], "code": 0})])
+    add("ts_audio_duration_nonnumeric_notdry", "audio", [PO], "duration_nonnumeric",
+        ["duration_nonnumeric"], opts_a1,
+        outcomes=[norm_outcome({"status": "ok", "lines": ["time=00:00:10.00"], "code": 0})])
+    add("ts_audio_cancel_after_success", "audio", [PO], "mixed_basic", ["mixed_basic"],
+        opts_a1,
+        outcomes=[norm_outcome({"status": "ok", "lines": ["done"], "code": 0,
+                                "cancel_at_end": True})])
+    add("ts_audio_cancel_probe_then_fail", "audio", [PO, SP], "mixed_basic",
+        [{"error": "probe boom", "cancel": True}, "convert_all"], opts_a1,
+        outcomes=[])
     # D11 missing codec, dry
     old_c = add("ts_audio_d11_missing_codec_dry", "audio", [PO], "missing_codec",
                 ["missing_codec"],
@@ -2191,6 +2304,21 @@ def build_transcript():
                      probe_copy("missing_codec")),
         [], [], {}, transform=d11_normalize)
     old_c["wanted"] = w
+    # D11 Extract: missing-codec streams are left out; kept streams keep i.
+    for cname, pn in [
+        ("ts_subtitle_d11_extract_mixed_dry", "mixed_subtitle_codec"),
+        ("ts_subtitle_d11_extract_none_dry", "missing_subtitle_codec"),
+    ]:
+        opts = norm_options({"tab": 2, "subtitle_action": "extract", "dry": True},
+                            probe_copy(pn))
+        c = add(cname, "subtitle", [PO], pn, [pn], opts,
+                d="D11", wanted_events=None)
+        wp, w = execute_transcript(
+            "subtitle", [PO], pn, [pn], opts, [], [], {},
+            extract_patch=True)
+        c["wanted"] = w
+        if wp != c["jobs"]:
+            c["wanted_jobs"] = wp
 
     # ---- Crop ----
     crop_opts = {"tab": 1, "crop_start": "00:00:05", "crop_end": "00:00:15"}
@@ -2202,6 +2330,13 @@ def build_transcript():
     add("ts_crop_cancel", "crop", [PO], "mixed_basic", ["mixed_basic"],
         crop_opts,
         outcomes=[norm_outcome({"status": "cancel", "lines": ["time=00:00:01.00"], "code": 1})])
+    add("ts_crop_cancel_after_success", "crop", [PO], "mixed_basic", ["mixed_basic"],
+        crop_opts,
+        outcomes=[norm_outcome({"status": "ok", "lines": ["time=00:00:05.00"], "code": 0,
+                                "cancel_at_end": True})])
+    add("ts_crop_several_files_only_first", "crop", [PO, SP], "mixed_basic",
+        ["mixed_basic", "convert_all"], crop_opts,
+        outcomes=[norm_outcome({"status": "ok", "lines": ["time=00:00:05.00"], "code": 0})])
     add("ts_crop_fail", "crop", [PO], "mixed_basic", ["mixed_basic"],
         crop_opts,
         outcomes=[norm_outcome({"status": "fail", "lines": ["error line"], "code": 1})])
@@ -2296,6 +2431,43 @@ def build_transcript():
             norm_outcome({"status": "ok", "lines": [], "code": 0}),
             norm_outcome({"status": "cancel", "lines": [], "code": 1}),
         ])
+    add("ts_subtitle_duration_missing_notdry", "subtitle", [PO], "sub_duration_missing",
+        ["sub_duration_missing"], {"tab": 2, "subtitle_action": "ass_to_srt"},
+        outcomes=[norm_outcome({"status": "ok", "lines": ["time=00:00:05.00"], "code": 0})])
+    add("ts_subtitle_duration_nonnumeric_notdry", "subtitle", [PO], "sub_duration_nonnumeric",
+        ["sub_duration_nonnumeric"], {"tab": 2, "subtitle_action": "ass_to_srt"},
+        outcomes=[norm_outcome({"status": "ok", "lines": ["time=00:00:05.00"], "code": 0})])
+    add("ts_subtitle_cancel_after_success", "subtitle", [PO], "subtitle_codecs",
+        ["subtitle_codecs"], {"tab": 2, "subtitle_action": "ass_to_srt"},
+        outcomes=[norm_outcome({"status": "ok", "lines": ["done"], "code": 0,
+                                "cancel_at_end": True})])
+    add("ts_subtitle_extract_cancel_first", "subtitle", [PO], "subtitle_ass_only",
+        ["subtitle_ass_only"], {"tab": 2, "subtitle_action": "extract"},
+        outcomes=[norm_outcome({"status": "ok", "lines": ["first"], "code": 0,
+                                "cancel_at_end": True})])
+    add("ts_subtitle_remove_cancel_after_success", "subtitle", [PO], "subtitle_codecs",
+        ["subtitle_codecs"], {"tab": 2, "subtitle_action": "remove_all"},
+        outcomes=[norm_outcome({"status": "ok", "lines": ["done"], "code": 0,
+                                "cancel_at_end": True})])
+    add("ts_subtitle_burn_cancel_after_success", "subtitle", [PO], "hdr10_no_mastering",
+        ["hdr10_no_mastering"],
+        {"tab": 2, "subtitle_action": "burn", "subtitle_burn_track": 0,
+         "subtitle_crf": "20"},
+        outcomes=[norm_outcome({"status": "ok", "lines": ["done"], "code": 0,
+                                "cancel_at_end": True})])
+    add("ts_subtitle_cancel_probe_then_fail", "subtitle", [PO, SP], "mixed_basic",
+        [{"error": "probe boom", "cancel": True}, "subtitle_ass_only"],
+        {"tab": 2, "subtitle_action": "ass_to_srt"}, outcomes=[])
+    add("ts_subtitle_burn_fail_middle_three", "subtitle", [PO, SP, A2],
+        "hdr10_no_mastering",
+        ["hdr10_no_mastering", "hdr10_no_mastering", "hdr10_no_mastering"],
+        {"tab": 2, "subtitle_action": "burn", "subtitle_burn_track": 0,
+         "subtitle_crf": "20"},
+        outcomes=[
+            norm_outcome({"status": "ok", "lines": ["one"], "code": 0}),
+            norm_outcome({"status": "fail", "lines": ["bad burn"], "code": 1}),
+            norm_outcome({"status": "ok", "lines": ["three"], "code": 0}),
+        ])
 
     # ---- Combined ----
     add("ts_combined_copy_notdry", "combined", [PO], "mixed_basic", ["mixed_basic"],
@@ -2353,10 +2525,10 @@ def build_transcript():
         ["no_video"],
         {"tab": 3, "combined_subtitle_action": "burn", "combined_burn_track": 0},
         outcomes=[])
-    add("ts_combined_keep_bad_at_run", "combined", [PO], "languages_titles",
+    add("ts_combined_keep_bad_at_run", "combined", [PO], "subtitle_codecs",
         ["subtitle_ass_only"],
         {"tab": 3, "combined_subtitle_action": "keep_one",
-         "combined_subtitle_track": 4}, outcomes=[])
+         "combined_subtitle_track": 5}, outcomes=[])
     add("ts_combined_probe_fails_runtime", "combined", [PO], "mixed_basic",
         [{"error": "probe boom"}],
         {"tab": 3, "combined_audio_action": "1", "combined_subtitle_action": "copy"},
@@ -2365,6 +2537,48 @@ def build_transcript():
         {"tab": 3, "combined_audio_action": "1", "combined_subtitle_action": "copy"},
         outcomes=[norm_outcome({"status": "no_program", "lines": [], "code": None,
                                 "message": "ffmpeg not found"})])
+    add("ts_combined_audio_keep_valid_dry", "combined", [PO], "mixed_basic",
+        ["mixed_basic"],
+        {"tab": 3, "combined_audio_action": "5", "combined_audio_track": 2,
+         "combined_subtitle_action": "copy", "dry": True})
+    add("ts_combined_audio_convert_valid_dry", "combined", [PO], "mixed_basic",
+        ["mixed_basic"],
+        {"tab": 3, "combined_audio_action": "7", "combined_audio_track": 1,
+         "combined_subtitle_action": "copy", "dry": True})
+    add("ts_combined_ass_to_srt_dry", "combined", [PO], "subtitle_codecs",
+        ["subtitle_codecs"],
+        {"tab": 3, "combined_audio_action": "1",
+         "combined_subtitle_action": "ass_to_srt", "dry": True})
+    add("ts_combined_text_to_srt_dry", "combined", [PO], "subtitle_codecs",
+        ["subtitle_codecs"],
+        {"tab": 3, "combined_audio_action": "1",
+         "combined_subtitle_action": "text_to_srt", "dry": True})
+    add("ts_combined_duration_missing_notdry", "combined", [PO], "duration_missing",
+        ["duration_missing"],
+        {"tab": 3, "combined_audio_action": "1", "combined_subtitle_action": "copy"},
+        outcomes=[norm_outcome({"status": "ok", "lines": ["time=00:00:10.00"], "code": 0})])
+    add("ts_combined_duration_nonnumeric_notdry", "combined", [PO], "duration_nonnumeric",
+        ["duration_nonnumeric"],
+        {"tab": 3, "combined_audio_action": "1", "combined_subtitle_action": "copy"},
+        outcomes=[norm_outcome({"status": "ok", "lines": ["time=00:00:10.00"], "code": 0})])
+    add("ts_combined_burn_cq_not_number_dry", "combined", [PO], "hdr10_no_mastering",
+        ["hdr10_no_mastering"],
+        {"tab": 3, "combined_audio_action": "1", "combined_subtitle_action": "burn",
+         "combined_burn_track": 0, "combined_crf": "abc", "dry": True})
+    add("ts_combined_burn_dovi_notdry", "combined", [PO], "dovi_clean",
+        ["dovi_clean"],
+        {"tab": 3, "combined_audio_action": "1", "combined_subtitle_action": "burn",
+         "combined_burn_track": 0, "combined_crf": "15"},
+        outcomes=[norm_outcome({"status": "ok", "lines": ["time=00:00:10.00"], "code": 0})])
+    add("ts_combined_cancel_after_success", "combined", [PO], "mixed_basic",
+        ["mixed_basic"],
+        {"tab": 3, "combined_audio_action": "1", "combined_subtitle_action": "copy"},
+        outcomes=[norm_outcome({"status": "ok", "lines": ["done"], "code": 0,
+                                "cancel_at_end": True})])
+    add("ts_combined_cancel_probe_then_fail", "combined", [PO, SP], "mixed_basic",
+        [{"error": "probe boom", "cancel": True}, "convert_all"],
+        {"tab": 3, "combined_audio_action": "1", "combined_subtitle_action": "copy"},
+        outcomes=[])
     return C
 
 
@@ -2472,8 +2686,99 @@ GROUPS = {
 }
 GROUP_ORDER = ["text", "plan", "command", "burn", "outputs", "jobs", "summary", "transcript", "argv"]
 
+M_TARGET_FUNCTIONS = [
+    # M1
+    "format_duration", "parse_time_to_seconds", "human_size", "size_diff_str",
+    "codec_display", "get_language", "get_title", "channel_layout",
+    "is_commentary", "smart_title", "_parse_ffmpeg_time", "_seconds_to_hms",
+    "_get_total_seconds",
+    # M2/M3
+    "plan_audio_streams", "plan_subtitle_streams",
+    # M4
+    "build_audio_command", "build_combined_command", "build_subtitle_command",
+    "build_subtitle_remove_command", "build_subtitle_extract_commands",
+    "build_crop_command",
+    # M5
+    "_parse_nvenc_hdr_metadata", "_escape_subtitle_filter_path",
+    "build_subtitle_burn_command", "build_combined_burn_command",
+    # M6/M7/M8
+    "_result_outputs", "_prepare_jobs", "_matching_track",
+    "_result_summary", "_subtitle_result", "_audio_result",
+    # worker and runner
+    "run_ffmpeg", "_run_audio", "_run_subtitle", "_run_combined",
+    "_run_crop", "_finish",
+]
+
+
+def function_lines(fn):
+    code = fn.__code__
+    lines = set()
+
+    def walk(c):
+        for _, lineno in dis.findlinestarts(c):
+            if lineno:
+                lines.add(lineno)
+        for const in c.co_consts:
+            if isinstance(const, types.CodeType):
+                walk(const)
+
+    walk(code)
+    start = fn.__code__.co_firstlineno
+    src, start_line = inspect.getsourcelines(fn)
+    end = start_line + len(src) - 1
+    return {ln for ln in lines if start_line <= ln <= end}
+
+
+def run_coverage():
+    seen = set()
+    target = str(ORIGINAL)
+
+    def tracer(frame, event, arg):
+        if event == "line" and frame.f_code.co_filename == target:
+            seen.add(frame.f_lineno)
+        return tracer if frame.f_code.co_filename == target else None
+
+    sys.settrace(tracer)
+    try:
+        for name in GROUP_ORDER:
+            GROUPS[name]()
+    finally:
+        sys.settrace(None)
+    source = ORIGINAL.read_text(encoding="utf-8").splitlines()
+    overrides = {
+        "size_diff_str": _ORIG_SIZE_DIFF,
+        "parse_time_to_seconds": _ORIG_PARSE_TIME,
+        "build_subtitle_extract_commands": _ORIG_BUILD_EXTRACT,
+    }
+    total_uncovered = 0
+    print("Uncovered executable lines in the original (tools/golden.py --coverage):")
+    for fname in M_TARGET_FUNCTIONS:
+        fn = overrides.get(fname)
+        if fn is None:
+            fn = getattr(o, fname, None)
+        if fn is None:
+            fn = getattr(o.MKVToolkitApp, fname)
+        lines = []
+        for ln in sorted(function_lines(fn) - seen):
+            line = source[ln - 1].strip() if 0 < ln <= len(source) else ""
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("def ") or line.startswith("@"):
+                continue
+            lines.append((ln, line))
+        if not lines:
+            continue
+        print(f"{fname}:")
+        for ln, line in lines:
+            total_uncovered += 1
+            print(f"  {ln}: {line}")
+    print(f"uncovered total: {total_uncovered}")
+
 
 def main():
+    if "--coverage" in sys.argv:
+        run_coverage()
+        return
     groups_data = {}
     for name in GROUP_ORDER:
         groups_data[name] = GROUPS[name]()

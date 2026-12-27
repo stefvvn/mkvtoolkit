@@ -38,7 +38,7 @@ pub struct Probe { pub streams: Vec<Stream>, pub size: Option<str> = .None, pub 
 pub struct AudioPlan { pub map: u64, pub eac3: bool, pub is_default: bool, pub language: str, pub title: str }
 pub struct SubPlan { pub map: u64, pub codec: str, pub language: str, pub title: str }
 
-pub struct AudioChoice { pub action: AudioAction = .Add, pub track: Option<u64> = .None }
+@derive(Copy) pub struct AudioChoice { pub action: AudioAction = .Add, pub track: Option<u64> = .None }
 /// `cq` is what was typed; `media.cq_of` makes the number of it.
 pub struct SubChoice { pub action: SubAction, pub track: Option<u64> = .None, pub burn: Option<u64> = .None, pub cq: str = "15" }
 
