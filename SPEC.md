@@ -150,9 +150,9 @@ The owner confirmed **D1** and **D2** on 2026-12-27. The others are defaults tha
 | **D8** | Settings, review and alerts are windows of their own | Panels over the page | One window, testable |
 | **D9** | Console text can be selected | A "Copy log" button copies all of it. No selecting | The toolkit has no read-only multi-line text |
 | **D10** | List shows one row and scrolls | Up to four rows, then it scrolls | One row hides the queue |
-| **D11** | A stream without `codec_name` fails the whole file | It is shown as "?", and copied | Robustness |
+| **D11** | A stream without `codec_name` fails the whole file | It is shown as "?", and copied. Extract leaves it out, since no file can be written for it; if nothing is left: "No extractable subtitles" | Robustness |
 | **D12** | CLI: tracebacks for a failed ffmpeg or a bad track number; a track out of range makes a file without audio | One "❌ …" line, exit 1 | Robustness |
-| **D13** | Time fields take `nan`, `inf`, `1_0` | Not a time | `inf` crashes the original |
+| **D13** | Time fields take `nan`, `inf`, `1_0` | Not a time. A duration of `inf` in the file reads "N/A" | `inf` crashes the original |
 | **D14** | Colour emoji | The same symbols in one colour | The toolkit draws them so |
 | **D15** | Closing the window leaves ffmpeg running | It is killed | No stray processes |
 | **D16** | Paths with `/` from the file dialog | `\` everywhere | Native |
@@ -255,7 +255,7 @@ extract_commands(ffmpeg, path, subs) -> Vec<Extract { args, out }>
 crop_command(ffmpeg, path, out, start, end, streams)
 as_logged(args) -> str                                as_copied(args) -> str     // D5
 // media/burn.blood
-cq_of(text: str) -> u32                               // 0-51, else 15
+cq_of(text: str) -> u32                               // clamped to 0-51; 15 when it is no whole number
 burn_command(ffmpeg, path, out, track, sub: Stream, video: Stream, cq)
 both_burn_command(ffmpeg, path, out, plan, track, sub, video, cq)
 // media/outputs.blood, jobs.blood, summary.blood; `exists: |str| -> bool` is passed in
