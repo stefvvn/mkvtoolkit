@@ -1,0 +1,4 @@
+.blood/
+out/
+__pycache__/
+.mkvtoolkit_config.json

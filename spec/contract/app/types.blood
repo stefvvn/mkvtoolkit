@@ -1,0 +1,124 @@
+namespace app
+
+pub struct Config { pub ffmpeg: str, pub ffprobe: str }
+
+// ---- Between the window and the worker ----
+
+pub enum Ask {
+    Probe { path: str }
+    Prepare { files: Vec<str>, first: media.Probe, options: media.Options }
+    Run { jobs: Vec<media.Job>, options: media.Options }
+    Quit
+}
+
+pub enum Event {
+    Probed { path: str, probe: media.Probe }
+    NotProbed { path: str, why: str }
+    Prepared { jobs: Vec<media.Job> }
+    JobIs { job: u64, state: media.JobState, reason: str }
+    Percent { job: u64, percent: f64 }
+    Log { text: str }
+    Status { text: str }
+    Command { text: str }
+    /// The run is over. `why` is only set where the original stops a whole run with a message.
+    Finished { why: Option<str> }
+    Cancelled
+}
+
+// ---- The window ----
+
+@derive(Copy, Eq) pub enum Busy { Idle, Probing, Preparing, Running, Cancelling }
+@derive(Copy, Eq) pub enum Flash { Off, Done, Copied }
+@derive(Copy, Eq) pub enum Tone { Plain, Good, Warn, Bad }
+pub enum Modal { Closed, Settings, Review, Alert { title: str, text: str } }
+
+/// The two handles of the timeline, in seconds.
+@derive(Copy) pub struct Range { pub total: f64 = 0.0, pub start: f64 = 0.0, pub end: f64 = 0.0 }
+
+pub struct SettingsForm { pub ffmpeg: ui.TextField, pub ffprobe: ui.TextField, pub note: str = "", pub tone: Tone = .Plain }
+
+/// What is said of the control under the pointer, and where that is in the window.
+@derive(Eq) pub struct Tip { pub said: str, pub at: [f32; 4] }
+pub struct Hint { pub tip: Option<Tip> = .None, pub since_ns: u64 = 0, pub hushed: bool = false, pub shown: bool = false }
+
+pub struct State {
+    pub config: Config
+    pub config_path: str
+    pub files: Vec<str> = []
+    pub probe: Option<media.Probe> = .None
+    /// What the list shows: one for each file, also before anything was prepared.
+    pub jobs: Vec<media.Job> = []
+    pub selected: Option<u64> = .None
+    pub options: media.Options = media.Options {}
+    pub ran: Option<media.Options> = .None
+    pub start: ui.TextField = ui.TextField {}
+    pub end: ui.TextField = ui.TextField {}
+    pub sub_cq: ui.TextField = ui.TextField { value: "15" }
+    pub both_cq: ui.TextField = ui.TextField { value: "15" }
+    pub range: Range = Range {}
+    pub busy: Busy = .Idle
+    pub active: u64 = 0
+    pub percent: f64 = 0.0
+    pub summary: Vec<str> = []
+    pub status: str = "Ready"
+    pub log: Vec<str> = []
+    pub command: str = ""
+    pub details_open: bool = true
+    pub console_open: bool = false
+    pub flash: Flash = .Off
+    pub modal: Modal = .Closed
+    pub hint: Hint = Hint {}
+    pub form: SettingsForm = SettingsForm { ffmpeg: ui.TextField {}, ffprobe: ui.TextField {} }
+}
+
+pub enum Msg {
+    Browse
+    Chosen { paths: Vec<str> }
+    Dropped { paths: Vec<str> }
+    ToggleDetails
+    PickTab { tab: media.Tab }
+    /// `both` is the Combined tab, otherwise the tab of its own.
+    PickAudio { both: bool, action: media.AudioAction }
+    PickAudioTrack { both: bool, track: u64 }
+    PickSub { both: bool, action: media.SubAction }
+    PickSubTrack { both: bool, track: u64 }
+    PickBurnTrack { both: bool, track: u64 }
+    EditCq { both: bool, change: ui.FieldChange }
+    EditStart { change: ui.FieldChange }
+    EditEnd { change: ui.FieldChange }
+    DragTime { end: bool, seconds: f64 }
+    ToggleStream { index: u64 }
+    ToggleDry
+    SelectJob { job: u64 }
+    ToggleConsole
+    CopyCommand
+    CopyLog
+    Process
+    Confirm
+    Cancel
+    CloseModal
+    OpenSettings
+    EditFfmpeg { change: ui.FieldChange }
+    EditFfprobe { change: ui.FieldChange }
+    BrowseExe { probe: bool }
+    ChosenExe { probe: bool, path: str }
+    SaveSettings
+    VerifyPaths
+    ResetSettings
+    FlashOver { flash: Flash }
+    /// The pointer came over something that has a tip, or left it.
+    Tell { tip: Option<Tip> }
+    From { event: Event }
+}
+
+/// What `State.on` cannot do itself. `app.main` does it, tests look at it.
+pub enum Effect {
+    PickFiles
+    PickExe { probe: bool }
+    Tell { ask: Ask }
+    /// Kills the running ffmpeg. Not an `Ask`: the worker is busy and would only read it afterwards.
+    Kill
+    Copy { text: str }
+    /// Sends `FlashOver` after so many milliseconds.
+    Later { ms: u64, flash: Flash }
+}

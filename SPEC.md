@@ -1,0 +1,507 @@
+# MKV Toolkit in Blood: the spec
+
+Port `reference/mkvtoolkit.py` (3637 lines: a Tkinter window, a command line, a wrapper around ffmpeg) to a native
+[Blood](https://blood-lang.org) program, and keep every feature.
+
+Nothing is implemented yet. The work is cut into tasks T1 to T11 that can each be given to a subagent.
+
+**How to read this**
+
+- `py:123-145` means those lines of `reference/mkvtoolkit.py`. **The original is the authority** for texts, order and
+  edge cases. This spec says what to build and where to depart from it, and does not repeat every string.
+- Section 3 lists the only departures allowed. Anything else that differs is a bug.
+- Section 4 (facts) was measured on this computer on 2026-12-27. Do not research it again.
+
+| Section | Content |
+| --- | --- |
+| 1 | What is built, and the layout |
+| 2 | Requirements, with ids to audit against |
+| 3 | Departures from the original |
+| 4 | Facts already proven |
+| 5 | Interfaces between the tasks |
+| 6 | Rules for every subagent |
+| 7 | Tasks |
+| 8 | Order, and how to delegate |
+
+---
+
+## 1. What is built
+
+One program, `out/mkvtoolkit.exe`. Without arguments it opens the window. With arguments it is the command line.
+
+| Package | Content | May do |
+| --- | --- | --- |
+| `media` | Probe model, texts and numbers, plans, ffmpeg command lines, output names, job checks, result summary, argument parsing | Nothing outside itself: no files, no processes, no window. Whether a file exists is passed in |
+| `win` | Win32: file dialogs, clipboard, dropped files, console, faster wheel | Foreign functions only here |
+| `app` | Config, the ffmpeg runner, the worker, `State`, the view, `main`, the command line | Everything else |
+
+```
+workspace.blood
+media/  types text probe plan command burn outputs jobs summary argv   (+ *_tests.blood, golden_data_tests.blood)
+win/    api com sdk dialog clipboard window console                    (+ *_tests.blood)
+app/    types config run work state skin tips parts timeline
+        view pages modals main cli                                     (+ *_tests.blood)
+tools/  golden.py finish.py samples.py shots.py check.sh
+reference/mkvtoolkit.py      the original, never edited
+spec/   contract/ probes/ harness.py    (starting points, see 5 and 4)
+```
+
+---
+
+## 2. Requirements
+
+Each id is checked by T11. "Golden" means compared with output of the Python original (T1 makes the data).
+
+### Configuration
+
+- **C1** `.mkvtoolkit_config.json` beside the program; keys `ffmpeg`, `ffprobe`; indent 2; UTF-8. `py:37-69`
+- **C2** A missing file, unreadable JSON, or a missing or empty key gives the default path (`py:37-38`). A failed write
+  is ignored.
+- **C3** A config written by the original is read as it is, and the other way round.
+
+### Reading a file
+
+- **P1** `ffprobe -v error -print_format json -show_streams -show_format <file>`. `py:106-118`
+- **P2** Loading fills: file line, count, details card, crop streams, timeline, open track pickers, summary; and resets the
+  progress. `py:1405-1429`, `py:2670-2716`
+- **P3** A failed probe shows the alert "Probe Error", clears the details, and sets the status "Error probing file".
+
+### Planning and commands (golden, exact)
+
+- **M1** Durations, times, sizes, codec names, languages, titles, channel layouts. `py:195-309`, `py:1000-1006`
+- **M2** `plan_audio_streams`, all seven choices. `py:312-370`
+- **M3** `plan_subtitle_streams`. `py:435-465`
+- **M4** The builders for audio, combined, subtitle, remove, extract, crop: the same arguments in the same order.
+  `py:373-529`, `py:897-905`. Lines 532-690 are commented out and are not ported.
+- **M5** The burn builders and HDR flags, word for word first; T10 changes them afterwards. `py:699-891`
+- **M6** Output names. `py:1861-1876`
+- **M7** Job checks: every skip reason, their order of precedence, the Dolby Vision warning. `py:2774-2862`
+- **M8** The RESULT text for every tab, action and dry run. `py:1732-1859`
+
+### Running
+
+- **R1** Jobs run one after the other in the order of the list. Skipped ones are passed over. Each file is probed again
+  when its turn comes. `py:3056-3526`
+- **R2** Every log line, status text, job state and closing message is as in the original (golden transcript).
+- **R3** ffmpeg's stderr is logged line by line as it comes; `\r` ends a line too; blank lines are dropped. `py:173-185`
+- **R4** `time=HH:MM:SS.cc` drives the percentage. For crop, 100 % is the segment. Extraction has none. `py:121-130`
+- **R5** Dry run starts no ffmpeg, writes no file, logs the command and "DRY RUN", and opens the console. `py:153-158`,
+  `py:2954`
+- **R6** Cancel kills ffmpeg at once. The running job becomes Cancelled, the waiting ones "Not run". `py:2967-2987`,
+  `py:3009-3017`
+- **R7** An ffmpeg error fails that job and the next one still runs. A failure opens the console.
+- **R8** The closing line counts completed, skipped and failed. `py:2988-2999`
+- **R9** The window answers during all of this. Closing it ends the program and ffmpeg.
+
+### The window
+
+- **W1** 820 x 780, at least 700 x 650, title "MKV Toolkit". Order from the top: header, file row, details, file list,
+  tabs, RESULT, dry run and buttons, progress, console, status bar. `py:1534-1700`
+- **W2** File row: Browse Files (several files), file line with the full paths as tip, count, Details, ⚙.
+- **W3** Details card with icons, ★ for default, "HDR", "EAC3 candidate", "Convert to SRT". Open at the start. `py:1338-1390`
+- **W4** File list, only with more than one file: Source, Tracks, Output, Status, coloured by state; picking a row shows
+  its detail line. `py:1575-1602`, `py:2743-2772`
+- **W5** Tabs in this order: Audio, Crop, Subtitle, Combined. Changing tab renames the Process button, and clears the
+  jobs when a run was made in another tab. `py:1702-1713`
+- **W6** Audio tab: seven actions with tips; the track picker for actions 5 and 7. `py:1879-1981`
+- **W7** Crop tab: start, end, segment duration or its warning, timeline, stream checkboxes. `py:2367-2488`
+- **W8** Timeline: two handles, ticks and labels, a press anywhere moves the nearest handle, handles stay 1 s apart, and it
+  follows the text fields both ways. `py:1009-1263`
+- **W9** Subtitle tab: six actions; picker for "keep one"; burn settings (CQ, notes, picker). `py:2491-2667`
+- **W10** Combined tab: audio and subtitle actions, both pickers, burn settings. `py:1985-2232`
+- **W11** Track pickers start with nothing chosen, and again whenever a file is loaded or the action is picked.
+- **W12** Dry run, Show/Hide console, Copy Command, Process, Cancel: enabled exactly when the original enables them; "⏳
+  Processing…", "✅  Done!" for 2 s, "✅  Copied!" for 1.5 s. `py:2938-2956`, `py:3000-3049`
+- **W13** Progress `i/n · pct %`, only while running.
+- **W14** Settings: both paths, Browse…, Save & Apply, Verify Paths, Reset to Defaults, note line, drag and drop state.
+  `py:2234-2335`
+- **W15** Review before every run: heading, all jobs, "Run n file(s)", Cancel. `py:2864-2904`
+- **W16** Alerts: Probe Error, No file, No ready files. `py:2867`, `py:2910`. ("No Command", `py:3049`, cannot be reached: the
+  button is off then.)
+- **W17** Dropping a file: ignored while processing; the first file counts; `.mkv .mp4 .avi .ts`, else the status "Dropped
+  file is not a supported video format." `py:2348-2364`
+- **W18** Every tooltip of the original.
+- **W19** Reachable by keyboard: Tab, Space/Enter, arrows in choices, Escape closes what is on top.
+
+### Command line
+
+- **L1** `audio <mkv> [-n|--dry-run]`: list of tracks, menu 1-6 and 0, "5" asks for a track. `py:3537-3584`
+- **L2** `crop <mkv> <start> <end> [-n|--dry-run]`. `py:3587-3595`
+- **L3** `-h`/`--help` for the program and each command, exit 0. Wrong usage: message on stderr, exit 2. Program name
+  `mkvtoolkit`.
+- **L4** Missing file "❌ File not found", exit 1. Nothing to convert: exit 0. Invalid choice: exit 1.
+- **L5** Accents and symbols are right in Windows Terminal, in the old console, and when piped (UTF-8).
+
+---
+
+## 3. Departures from the original
+
+The owner confirmed **D1** and **D2** on 2026-12-27. The others are defaults that stand unless the owner says otherwise.
+
+| Id | Original | Port | Why |
+| --- | --- | --- | --- |
+| **D1** | Burning fails for several common files (see 4) | Ported word for word, then repaired by T10 | Otherwise the feature stays broken |
+| **D2** | Light Tk palette | Phial's glass components in the Astral look, one theme, no textures or mist | Reuse was offered; the components are made for dark glass |
+| **D3** | "📊 Size: …" never appears: it is given paths, not sizes | Real sizes, in the places the original meant it (`py:3131`, `3205`, `3224`, `3268`) | Bug |
+| **D4** | ffprobe's output is read as cp1252, so accented and Asian titles are garbled, also in the output file | UTF-8 | Bug |
+| **D5** | The copied command has no quotes, so it breaks at the space in `E:\DoVi Scripts\…` | Arguments with spaces are quoted when copied. The log line stays as it was | Bug |
+| **D6** | Probing and checking jobs freeze the window | Done by the worker; Process says "⏳  Checking…" meanwhile, and Cancel works | R9 |
+| **D7** | Drag and drop only with tkinterdnd2 | Always there. Settings says "✅  Drag & drop is enabled." | Native |
+| **D8** | Settings, review and alerts are windows of their own | Panels over the page | One window, testable |
+| **D9** | Console text can be selected | A "Copy log" button copies all of it. No selecting | The toolkit has no read-only multi-line text |
+| **D10** | List shows one row and scrolls | Up to four rows, then it scrolls | One row hides the queue |
+| **D11** | A stream without `codec_name` fails the whole file | It is shown as "?", and copied | Robustness |
+| **D12** | CLI: tracebacks for a failed ffmpeg or a bad track number; a track out of range makes a file without audio | One "❌ …" line, exit 1 | Robustness |
+| **D13** | Time fields take `nan`, `inf`, `1_0` | Not a time | `inf` crashes the original |
+| **D14** | Colour emoji | The same symbols in one colour | The toolkit draws them so |
+| **D15** | Closing the window leaves ffmpeg running | It is killed | No stray processes |
+| **D16** | Paths with `/` from the file dialog | `\` everywhere | Native |
+
+Kept although odd: the new track of a 7.1 source is named "EAC3 7.1" while `-ac 6` makes it 5.1; image subtitles of any kind are
+extracted as `.sup`; a cancelled run leaves its partial file, which later counts as "Output already exists". Never
+delete a user's file.
+
+---
+
+## 4. Facts already proven
+
+**Tools**
+
+| What | Where |
+| --- | --- |
+| Blood 0.0.21 | `blood` on PATH; guides: `blood guide list`; signatures: `%LOCALAPPDATA%\blood\v0.0.21\share\blood\skill\{SKILL.md,std.sig,pkg.sig,references\}` |
+| Python 3.14 with tkinter | `C:\Users\Stefan\AppData\Local\Python\pythoncore-3.14-64\python.exe`. Plain `python` in Git Bash is the Store stub |
+| ffmpeg (2024-02-22), ffprobe 6.1.1 | `E:\DoVi Scripts\tools\` |
+| GPU | RTX 3090; `hevc_nvenc`, `overlay_cuda`, `subtitles` present |
+| Phial (Vial), a working Blood app | `C:\Users\Stefan\Documents\repos\vial`. **Read only.** The owner allows reuse of its theme and components. MIT: keep its copyright notice with copied code |
+
+**Blood and its toolkit**
+
+1. `ui` and `ui.app` build and run on Windows with the manifest in `spec/contract/app/package.blood`. `ui.desktop` does
+   **not** build here (inline assembly). Do not use it; write the Win32 calls, as Phial's `win/shell.blood` does.
+2. `Runner.open_headless` with `WindowHost.screenshot` writes a true PNG in about a second and opens no window:
+   `spec/probes/headless`. Use `ui.FACE_MONO` for paths, times and the console. It is
+   drawn in Cascadia Mono; `r.font(ui.FACE_MONO, "Consolas")` before the window opens did not change that, and it is fine.
+3. All symbols the original uses are drawn, in one colour.
+4. `std.sys.spawn_io` streams stderr while ffmpeg runs: `spec/probes/spawn`. `IoChild` is linear: end it with `wait` or
+   `abort` on every path. `read_stderr_within` has a timeout, which is where to look for a cancel. `abort` kills the
+   process tree.
+5. A child started that way gets a console without a window, also from a program that has no console. No
+   `CreateProcessW` of our own is needed.
+6. One exe for both uses works: a console program whose manifest has `consoleAllocationPolicy` = `detached`
+   (Windows 11 24H2 and later). From a shell it has the shell's console; started by a program without a console it has
+   none, and none flashes: `spec/probes/console`. On older Windows, call `FreeConsole` when the program is the only one in
+   its console (`GetConsoleProcessList` = 1) and has no arguments.
+7. The toolkit has no file drop and moves 24 pt per wheel notch. Phial puts a window procedure in front of the toolkit's
+   (`library/mouse.blood`); `WM_DROPFILES` goes the same way.
+8. A window holds 256 nodes unless `WindowSpec.capacity` says more. Set 4096.
+9. Package names may not be Windows device names (`con`, `aux`, …).
+
+**The original**
+
+10. Its window logic runs without a window: `spec/harness.py` calls `_result_summary`, `_prepare_jobs` and `_run_audio` on
+    a stand-in object and prints what they say.
+11. `py:116` and `py:165` decode with cp1252 here. That is D4.
+
+**Burning, run with the original's own commands on 2 s samples**
+
+| Input | Result with this ffmpeg |
+| --- | --- |
+| HDR10, 10 bit, without mastering data on the stream, text subtitle | Works |
+| HDR10 **with** mastering data | Fails: `hevc_metadata` has no option `master_display` (nor `max_cll`) |
+| 8-bit video | Fails: `hwdownload,format=p010` cannot take 8-bit frames |
+| Image subtitle | Fails: `overlay_cuda` was given an overlay in normal memory. Tried with a generated picture, not yet with real PGS |
+| `'` in the path | Fails: `\'` does not work inside quotes in a filter |
+| HDR10 that works | Keeps the PQ transfer but **loses** mastering and light level data, although the window says it is preserved |
+
+These worked: CPU `overlay=format=yuv420p10` then `format=p010` into `hevc_nvenc`; and for 8 bit
+`hwdownload,format=nv12,subtitles=…,hwupload_cuda`.
+
+---
+
+## 5. Interfaces between the tasks
+
+**Types** are in `spec/contract` and compile. T1 copies them into place. After that they change only through the
+orchestrator, since several tasks build on them at once.
+
+**Functions.** Names and meaning are fixed; `mut`, `move`, `view` and `needs` are the implementer's.
+
+```
+// media/text.blood
+format_duration(seconds: Option<str>) -> str      // "N/A", "1:02:05", "1 day, 0:00:00"
+format_seconds(seconds: f64) -> str               // the same for a number
+parse_time(text: str) -> Option<f64>              // H:M:S, M:S, S
+hms(seconds: f64) -> str                          // "01:02:05"
+human_size(bytes: Option<str>) -> str
+size_line(before: u64, after: u64) -> Option<str>
+ffmpeg_time(line: str) -> Option<f64>
+codec_label(codec: Option<str>) -> str
+file_name(path: str) -> str
+beside(path: str, suffix: str) -> str             // folder + stem + suffix
+// media/probe.blood
+parse_probe(json: str) -> Probe                   // fails BadProbe
+of_kind(p: Probe, kind: str) -> Vec<Stream>
+title_of, layout_of (Stream) -> str
+is_convertible, is_ass, is_text_sub, is_image_sub, has_dovi (Stream) -> bool
+seconds_of(p: Probe) -> Option<f64>
+same_track(first: [Stream], here: [Stream], track: Option<u64>) -> bool
+// media/plan.blood
+plan_audio(audio: [Stream], choice: AudioChoice) -> Vec<AudioPlan>
+plan_subs(subs: [Stream], action: SubAction, track: Option<u64>) -> Vec<SubPlan>
+// media/command.blood: each returns the whole argument list, `ffmpeg` first
+audio_command(ffmpeg, path, out, plan, has_subs)      both_command(ffmpeg, path, out, plan, subs: Option<[SubPlan]>)
+subs_command(ffmpeg, path, out, plan)                 no_subs_command(ffmpeg, path, out)
+extract_commands(ffmpeg, path, subs) -> Vec<Extract { args, out }>
+crop_command(ffmpeg, path, out, start, end, streams)
+as_logged(args) -> str                                as_copied(args) -> str     // D5
+// media/burn.blood
+cq_of(text: str) -> u32                               // 0-51, else 15
+burn_command(ffmpeg, path, out, track, sub: Stream, video: Stream, cq)
+both_burn_command(ffmpeg, path, out, plan, track, sub, video, cq)
+// media/outputs.blood, jobs.blood, summary.blood; `exists: |str| -> bool` is passed in
+outputs(path, options, subs) -> Vec<str>
+check_job(path, probe, first: Probe, options, exists) -> Job
+result_lines(path: Option<str>, probe: Option<Probe>, options, exists) -> Vec<str>
+// media/argv.blood
+parse_args(args: [str]) -> Cli                        // Window, Audio, Crop, Help, Wrong { text }
+// win
+pick_files(owner: u64, title: str, kinds: [(str, str)], many: bool) -> Vec<str>
+copy_text(text: str) -> bool
+watch_window(hwnd: u64)                               take_dropped(hwnd: u64) -> Vec<str>
+start_console() / end_console()                       leave_console()
+// app/config.blood, run.blood, work.blood
+load_config(path) -> Config                           save_config(path, Config)
+run_command(args, total: Option<f64>, desk, job: u64) -> Outcome      // Done, Failed { code }, Cancelled, NotStarted { why }
+work(desk)                                            // the task; Desk.add(Ask), Desk.take() -> Vec<Event>, Desk.kill()
+// app/state.blood, view.blood
+State.on(mut s, msg) -> Vec<Effect>  needs { std.sys.Fs }
+State.wait_to_tell(mut s, now_ns)                     // tips
+draw(s: State, mut v: ui.View<Msg>)
+```
+
+**Division of labour in `app`:** `State.on` is the only thing that changes `State`. The view reads it and sends `Msg`.
+`main` carries out each `Effect`. The worker knows neither.
+
+**Keys for tests.** Tests and screenshots find controls by these: `header`, `browse`, `details`, `settings`, `queue`,
+`tab-audio`, `tab-crop`, `tab-subtitle`, `tab-combined`, `page`, `result`, `dry`, `console`, `copy`, `process`, `cancel`, `progress`,
+`log`, `status`, `modal`; choices are `<group>-<number>`, for example `audio-3`, `both-sub-burn-0`.
+
+---
+
+## 6. Rules for every subagent
+
+1. Read `SPEC.md`, your task, and the `py:` lines it names, before writing. Then `blood guide language` and
+   `references/traps.md`.
+2. Change only the files your task owns. Something wrong elsewhere, or a contract that does not fit, goes in your report.
+3. Test first where there is golden data. Break the code once to see that a new test notices.
+4. Before handing back: `blood check --all-errors`, `blood lint`, `blood test` for the packages you touched. One `blood` command
+   at a time per checkout; work in a worktree of your own.
+5. Keep commands short. A check script ends within about a minute. Start independent slow checks at the same time in
+   one call, but do not overload the computer: at most two ffmpeg runs, one encode on the GPU. Run every test you
+   normally would; do not skip slow ones.
+6. The owner may be using this computer. Do not open a window, move the pointer, take the focus or change the
+   clipboard. Use headless tests and screenshots. Only T11 uses the screen, after the owner said it is free.
+7. Samples come from `tools/samples.py` and go in a temporary folder. Never read or write the owner's videos, their
+   `.mkvtoolkit_config.json`, or anything in `vial`.
+8. Do not delete files you did not make. Do not push or publish anything.
+9. Comments say why, not what, in the plain style of Phial's code.
+10. Report: what is done; each acceptance item with the command that shows it and its result; what differs from the
+    original; what is not finished. If a test fails, say so and show it.
+
+---
+
+## 7. Tasks
+
+### T1. Foundation
+
+- **Needs** nothing. **Owns** `workspace.blood`, all `package.blood` and the lock, `media/types.blood`, `app/types*.blood`,
+  `tools/golden.py`, `tools/samples.py`, `tools/check.sh`, `media/golden_data_tests.blood`, `AGENTS.md`, `LICENSE-THIRD-PARTY.md`.
+1. Copy `spec/contract` into place, add `win` with an empty `api.blood`, and a `main` that returns 0. Everything checks and
+   builds. Commit this first: the worktrees start from it.
+2. `tools/golden.py`, from `spec/harness.py`: runs the original and writes `media/golden_data_tests.blood`, the cases as JSON
+   in string constants. Fixtures: at least 25 probes that cover every branch in M1-M8 (no tags; empty language; spaces
+   around titles; quotes, `$`, `«»` and Japanese; 1, 2, 3, 6, 8 channels; DTS, TrueHD, FLAC, Opus; ASS, SSA, SRT, WebVTT,
+   mov_text, PGS, DVB, DVD, unknown; attachments; no audio, no video, no subtitles; HDR10 with fractions, numbers,
+   missing and broken values, a zero denominator; HLG; Dolby Vision; missing and odd durations; Windows paths with
+   spaces, `'`, `[`, `,`, `;`).
+3. Groups: `text`, `plan`, `command`, `burn`, `outputs`, `jobs`, `summary`, `transcript` (all four `_run_*`, dry and not, with
+   failures, skips and cancel; `run_ffmpeg` and `Path.exists` replaced), `argv`. Cases touched by section 3 are marked
+   with their D id and hold both the old and the wanted result.
+4. `tools/samples.py <folder>`: makes 2-5 s files with ffmpeg: DTS + AC-3, TrueHD 7.1, FLAC + Opus, ASS + SRT, HDR10 10 bit with
+   mastering data in the container, 8-bit SDR, no audio, names with spaces, accents and `'`, and a real PGS stream (written
+   byte by byte, ffmpeg cannot encode it).
+- **Accept when** golden data is made twice with the same result; every function of M1-M8 appears in it; ffprobe reads each
+  sample with the expected streams; `blood test` passes.
+
+### T2. Plans and commands (`media`, part 1)
+
+- **Needs** T1. **Owns** `media/{text,probe,plan,command,burn,outputs}.blood` and their tests.
+1. M1-M6 with the signatures in 5. Rounding is the original's: `round` is half to even (`std.f64.round_ties_even`), `:.1f` and
+   `:.0f` round the exact binary value.
+2. `parse_probe` takes missing and unknown fields calmly and keeps side data values as text.
+3. D3 (`size_line`), D5 (`as_copied`), D11, D13. Quoting follows the rules `CommandLineToArgvW` undoes.
+- **Accept when** all cases of `text`, `plan`, `command`, `burn`, `outputs` pass, and `as_copied`, split by `CommandLineToArgvW`
+  (checked from Python), gives the arguments back for every command.
+
+### T3. Windows (`win`)
+
+- **Needs** T1. **Owns** `win/`.
+1. Take what is needed from Phial's `api`, `com`, `sdk`, `shell`, `mouse`; leave out the rest.
+2. `pick_files`: several files, several filters, title, owner window; empty when dismissed. The apartment is
+   `CoInitializeEx(0, 2)`.
+3. `watch_window`: window procedure in front of the toolkit's. `WM_DROPFILES` (after `DragAcceptFiles`) collects all paths, also
+   longer than 260 characters, and wakes the window; the wheel moves four times as far. `take_dropped` empties the
+   collection.
+4. Console: `start_console` sets UTF-8 for output and input when there is one, `end_console` puts the old code pages back,
+   `leave_console` is fact 6 for older Windows.
+5. Title bar in the colour of the page (Phial's `set_title_colour`).
+- **Accept when** tests cover text conversion, filter building, and a drop: a hidden test window of the test's own is sent
+  `WM_DROPFILES` with a `DROPFILES` block holding three paths, one with Japanese. The dialog itself is tried by T11; say so.
+
+### T4. Running ffmpeg (`app/run.blood`)
+
+- **Needs** T1. **Owns** `app/run.blood`, `app/config.blood` and their tests.
+1. `run_command`: `spawn_io`, stdin and stdout null, stderr captured. Bytes to lines at `\n`, `\r` and `\r\n`, also when a line or a
+   character is cut by the read; UTF-8 with replacement; blank lines dropped; the last line without an end counts.
+2. Percentage from `media.ffmpeg_time`, at most 100, and 100 at the end.
+3. Cancel is noticed within 150 ms, kills the tree and gives `Cancelled`, never `Failed`.
+4. `probe_file(ffprobe, path)`: stdout whole, UTF-8; on a bad exit the message holds ffprobe's stderr.
+5. Config: C1-C3.
+- **Accept when** tests pass for lines cut at every place, a success, a failure, a program that is missing, a cancel after
+  300 ms of a long run (no ffmpeg left, checked by pid), and a config round trip read by the original's `_load_config`.
+- `media.ffmpeg_time` comes from T2. Until it is merged, pass the function in from the test.
+
+### T5. Parts (`app/skin.blood` and controls)
+
+- **Needs** T1. **Owns** `app/{skin,tips,parts,timeline}.blood` and their tests, `tools/shots.py`.
+1. From Phial's `library/skin.blood`, for one theme (Astral), without `Skin`, textures, mist or `clip`: `rgb`, `look`, `key_glass`, `groove`,
+   `sheet`, `edge`, `button`, `radio_row`, `typing`, `question`, `chips`. Follow Phial's `DESIGN.md`: no idle motion, no wide glow, nothing
+   shifts. The filled button is the gradient `#4c7dff` to `#163894`.
+2. New: `check_row`, `tab_bar`, `card` with a titled frame, `flag`, `progress` (blue, green, red), `table` (header, rows, colour per
+   row, picked row), `console` (list that draws only what is on show, wraps, stays at the end unless scrolled up), `scroll_page`.
+3. Colours for meaning, each at least 4.5:1 on its ground: video `#8fb4ff`, audio `#7ed6a5`, subtitle `#f0cd86`, good `#7ed6a5`, warning
+   `#e8bd6c`, bad `#ff8078`, text `#eef3fc`, muted `#9eb0cf`.
+4. Tips from Phial's `tips.blood`: after 450 ms, gone at a press, always inside the window, several lines when long.
+5. Timeline (W8): geometry and dragging as pure functions, drawn with canvas and rects. Constants `py:1017-1022`, ticks
+   `py:1155-1179`. Tick labels that would touch are left out.
+6. `tools/shots.py`: builds a gallery entry, makes PNGs headless at 1x and 2x.
+- **Accept when** headless tests press and tab to every part, the timeline's pure functions agree with Python on 200 random drags,
+  contrast is computed in a test, and the gallery pictures were looked at and are in the report.
+
+### T6. Jobs, summary, arguments (`media`, part 2)
+
+- **Needs** T2. **Owns** `media/{jobs,summary,argv}.blood` and their tests.
+1. `check_job` (M7), `result_lines` (M8), `parse_args` (L3).
+2. Reasons follow the order of the original's branches, including that a later check overwrites an earlier reason.
+3. The help texts are taken from the original's output with the program name `mkvtoolkit`.
+- **Accept when** all cases of `jobs`, `summary`, `argv` pass.
+
+### T7. The worker (`app/work.blood`)
+
+- **Needs** T2, T4, T6. **Owns** `app/work.blood` and its tests.
+1. `Desk`: mutex with an inbox and an outbox, and an event to wait on. See Phial's `library/worker.blood`. An idle worker uses no
+   processor time.
+2. `Probe`, `Prepare` (the first file's probe is reused, the others are read; Cancel ends it), `Run`.
+3. `Run` is R1-R8: the four `_run_*` methods with their texts, in one loop where they are the same.
+4. D3 at the four places of the original.
+- **Accept when** the `transcript` cases give the same events in the same order with a stand-in for ffmpeg, and real runs on the
+  samples pass for all audio, subtitle and combined actions but burning, for extract and crop: outputs have the
+  expected streams by ffprobe, a dry run leaves the folder as it was, and an output that exists is skipped.
+
+### T8. State (`app/state.blood`)
+
+- **Needs** T5 (for the timeline functions), T6. **Owns** `app/state.blood` and its tests.
+1. `State.on` for every `Msg`, W1-W17 as behaviour. The summary is worked out again after each message that can change it, and not
+   while a run is on.
+2. Events that belong to a file no longer loaded are dropped.
+3. What is enabled is a function each (`can_process`, `can_copy`, …) that the view asks.
+- **Accept when** tests cover every `Msg` and every row of this table:
+
+| When | Then |
+| --- | --- |
+| Three files chosen | List of three, first one probed, count "3 files" |
+| Process without a file | Alert "No file" |
+| All jobs skipped | Alert "No ready files", nothing runs |
+| Review dismissed | Nothing runs, reasons stay in the list |
+| Options changed while running | The run keeps its own |
+| Dry run ends | "✅  Done!" for 2 s, console open, Copy enabled |
+| One job fails | Status starts "Error: ", console opens |
+| Cancel with two jobs waiting | Cancelled, "Not run" twice, status "Cancelled · …" |
+| Tab changed after a run | Jobs cleared; "Not in crop" from the second file on in Crop |
+| Start typed as `1:00` | Handle at 60 s, text left as typed |
+| Handle dragged | Text becomes `HH:MM:SS` |
+
+### T9. The view (`app/{view,pages,modals}.blood`)
+
+- **Needs** T5; can start together with T8, since both build on `app/types.blood`. **Owns** those files and
+  `app/drawn_tests.blood`.
+1. W1-W16, W18, W19. Texts from the original, symbols included; D7 replaces the drag and drop texts.
+2. Between 700 x 650 and full screen nothing is cut off or overlaps; long names end in "…" and have a tip. The page of
+   the tab takes the space that is left, and scrolls.
+3. Panels keep the focus inside, and Escape closes them.
+- **Accept when** headless tests press every control and see its `Msg`; and pictures were looked at for: empty, one file, three
+  files, each tab with each picker open, burn settings, running, failed with console, settings, review, alert; at
+  700 x 650, 820 x 780 and 1600 x 1000, with long names and Japanese titles.
+
+### T10. Repair burning
+
+- **Needs** T2 merged; can run beside T7-T9. **Owns** `media/burn*.blood`, and only the burn texts in `app/pages.blood` after T9.
+1. Make every failing row of the table in 4 work. Choose the filter chain from the video's bit depth and transfer and the
+   kind of subtitle (`Stream.pix_fmt` is there for this). Stay on the GPU where a tested chain allows it. Keep `hevc_nvenc`, `-cq`, `-preset p7` and the AQ options.
+2. Do not force bt2020 matrices onto SDR video.
+3. HDR10 mastering and light level data: find out whether this ffmpeg can carry them with NVENC. If yes, do it. If not,
+   change the text so that it promises only what is true, and say in the report what would be needed.
+4. The two combined and subtitle builders share one chain.
+- **Accept when** for HDR10 with and without mastering data, HLG, 8-bit SDR, text and PGS, and a path with `' [ ] , ;` and an accent:
+  ffmpeg ends with 0, a frame shows the subtitle (looked at), transfer and primaries are as in the source, and video
+  outside the subtitle differs from the source no more than an encode without it does. The report has a table old
+  against new.
+
+### T11. Put together, and audit
+
+Two agents, one after the other. The second must not have written any of the code.
+
+**T11a. Together.** Needs T3, T7, T8, T9. Owns `app/main.blood`, `app/cli.blood`, `tools/finish.py`, `README.md`.
+1. `main`: arguments decide between window and command line. The loop is Phial's (`library/main.blood`): messages are collected in
+   `r.next` and handled after it, then effects, then events of the worker; 33 ms between looks while busy, long waits
+   while idle. The worker is a forked task. Closing kills ffmpeg (D15).
+2. `cli`: L1-L5, D12.
+3. `tools/finish.py`: from Phial's, but the program stays a console program; manifest of fact 6 with PerMonitorV2; version; an icon
+   made for this app, not Phial's.
+4. `tools/check.sh`: check, lint, all tests, release build, finish, `--help`.
+- **Accept when** the command line's stdout in dry runs equals the original's (D4 aside), exit codes are right, a real `crop` and `audio` make
+  good files, and an idle window uses no processor time over 10 s.
+
+**T11b. Audit.** Needs all. Changes nothing, reports findings.
+1. Go through section 2 id by id: met or not, with the evidence. Compare every text in quotes in the original from `py:912` on
+   with the port, by script, and explain each one missing.
+2. Run all actions on all samples with both programs and compare the streams, tags and dispositions of the outputs by script.
+   Burning is compared with T10's report instead.
+3. On the screen, **after the owner said the computer is free**: file dialog, drop from Explorer, clipboard, 100 % and 150 % scale,
+   dragging the timeline, cancelling, closing during a run, starting from Explorer without a console.
+- **Accept when** every id has a verdict. Findings go back to the task that owns the file.
+
+---
+
+## 8. Order, and how to delegate
+
+| Wave | At the same time | Before the next wave |
+| --- | --- | --- |
+| 1 | T1 | Merged; look over the golden data |
+| 2 | T2, T3, T4, T5 | Merged one by one, tests after each |
+| 3 | T6 | Merged |
+| 4 | T7, T8, T9, T10 (its text change comes after T9) | Merged; look at the pictures |
+| 5 | T11a | Merged; build runs |
+| 6 | T11b | Fixes, then the audit again for what was not met |
+
+At most four at a time. Each works in a worktree on a branch `t<number>`; the orchestrator merges, and is the only one to
+change `types.blood` and this spec.
+
+**Text to give a subagent**
+
+> You do task **T_n_** of `SPEC.md` in your checkout of the `mkvtoolkit` repository. Read `SPEC.md` first (sections 1, 3, 4, 5, 6 and
+> your task in 7), then the lines of `reference/mkvtoolkit.py` it names. Change only the files your task owns. You are
+> done when every item under "Accept when" holds and you have run what shows it. Do the work yourself, without
+> subagents. End with the report described in rule 10. Commit on your branch; do not push.
+
+**The whole is done when** T11b has no open finding, `tools/check.sh` passes from a fresh clone, and the owner has tried the window.
