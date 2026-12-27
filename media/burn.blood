@@ -1,0 +1,246 @@
+namespace media
+
+// M5: burning a subtitle track with NVENC. T10 replaces the filter chain in one place.
+
+pub fn cq_of(text: str) -> u32 {
+    let t = text.trim()
+    let n = t.len()
+    if n == 0 { return 15 }
+    let neg = t.byte(0) == '-'
+    let i: u64 = if t.byte(0) == '+' || neg { 1 } else { 0 }
+    if i >= n { return 15 }
+    let acc: u64 = 0
+    let digits: u64 = 0
+    while i < n {
+        let b = t.byte(i)
+        if b == '_' { i += 1; continue }
+        if b < '0' || b > '9' { return 15 }
+        digits += 1
+        if acc <= 51 {
+            let next = acc * 10 + (b - '0').to_u64()
+            if next > 51 { acc = 52 } else { acc = next }
+        }
+        i += 1
+    }
+    if digits == 0 { return 15 }
+    if neg { return 0 }
+    if acc > 51 { return 51 }
+    acc.to_u32()
+}
+
+priv fn parse_float_token(text: str) -> Option<f64> {
+    let t = text.trim()
+    if t.is_empty() { return .None }
+    let r: Result<f64, std.Malformed> = try { std.num.parse_f64(t)? }
+    match r {
+        .Ok(v) => .Some(v),
+        .Err(_) => .None,
+    }
+}
+
+priv fn coord_of(value: str) -> Option<f64> {
+    let t = value.trim()
+    if t.is_empty() { return .None }
+    if t.contains("/") {
+        let parts = t.split("/")
+        if parts.len() != 2 { return .None }
+        let .Some(n) = parse_float_token(parts[0]) else { return .None }
+        let .Some(d) = parse_float_token(parts[1]) else { return .None }
+        if d == 0.0 { return .None }
+        return .Some(n / d)
+    }
+    parse_float_token(t)
+}
+
+priv fn side_field(sd: SideData, key: str) -> Option<str> {
+    sd.fields.lookup(key)
+}
+
+priv fn scaled_int(sd: SideData, key: str, scale: f64) -> Option<i64> {
+    let .Some(text) = side_field(sd, key) else { return .None }
+    let .Some(v) = coord_of(text) else { return .None }
+    let r = std.f64.round_ties_even(v * scale)
+    if !std.f64.is_finite(r) { return .None }
+    .Some(r.to_i64())
+}
+
+priv fn master_display_entry(sd: SideData) -> Option<str> {
+    let .Some(gx) = scaled_int(sd, "green_x", 50000.0) else { return .None }
+    let .Some(gy) = scaled_int(sd, "green_y", 50000.0) else { return .None }
+    let .Some(bx) = scaled_int(sd, "blue_x", 50000.0) else { return .None }
+    let .Some(by) = scaled_int(sd, "blue_y", 50000.0) else { return .None }
+    let .Some(rx) = scaled_int(sd, "red_x", 50000.0) else { return .None }
+    let .Some(ry) = scaled_int(sd, "red_y", 50000.0) else { return .None }
+    let .Some(wx) = scaled_int(sd, "white_point_x", 50000.0) else { return .None }
+    let .Some(wy) = scaled_int(sd, "white_point_y", 50000.0) else { return .None }
+    let .Some(lx) = scaled_int(sd, "max_luminance", 10000.0) else { return .None }
+    let .Some(ln) = scaled_int(sd, "min_luminance", 10000.0) else { return .None }
+    .Some("master_display='G(${gx}|${gy})B(${bx}|${by})R(${rx}|${ry})WP(${wx}|${wy})L(${lx}|${ln})'")
+}
+
+priv fn cll_entry(sd: SideData) -> Option<str> {
+    let max_cll: i64 = 0
+    let max_fall: i64 = 0
+    let mc = side_field(sd, "max_content")
+    if mc is .Some(t) {
+        let .Some(v) = parse_i64_loose(t) else { return .None }
+        max_cll = v
+    }
+    let ma = side_field(sd, "max_average")
+    if ma is .Some(t) {
+        let .Some(v) = parse_i64_loose(t) else { return .None }
+        max_fall = v
+    }
+    if max_cll != 0 || max_fall != 0 {
+        return .Some("max_cll='${max_cll}|${max_fall}'")
+    }
+    .None
+}
+
+priv fn parse_nvenc_hdr(video: Stream) -> (Vec<str>, Vec<str>) {
+    let nvenc_flags = Vec.new<str>()
+    let color_flags = Vec.new<str>()
+    let transfer = video.color_transfer.clone()
+    let primaries = video.color_primaries.clone()
+    let colorspace = video.color_space.clone()
+
+    if !transfer.is_empty() && transfer != "unknown" && transfer != "unspecified" && transfer != "reserved" {
+        color_flags.push("-color_trc")
+        color_flags.push(transfer.clone())
+    }
+    if !primaries.is_empty() && primaries != "unknown" && primaries != "unspecified" && primaries != "reserved" {
+        color_flags.push("-color_primaries")
+        color_flags.push(primaries.clone())
+    }
+    if !colorspace.is_empty() && colorspace != "unknown" && colorspace != "unspecified" && colorspace != "reserved" {
+        color_flags.push("-colorspace")
+        color_flags.push(colorspace.clone())
+    }
+
+    if transfer == "smpte2084" {
+        nvenc_flags.push("-forced-idr")
+        nvenc_flags.push("1")
+        nvenc_flags.push("-aud")
+        nvenc_flags.push("1")
+        let bsf = Vec.new<str>()
+        bsf.push("transfer_characteristics=16")
+        if primaries == "bt2020" { bsf.push("colour_primaries=9") }
+        if colorspace == "bt2020nc" { bsf.push("matrix_coefficients=9") }
+        for sd in video.side_data {
+            let sdt = std.text.lower(sd.kind)
+            if sdt.contains("mastering display") {
+                let entry = master_display_entry(sd)
+                if entry is .Some(text) { bsf.push(text) }
+            } else if sdt.contains("content light level") {
+                let entry = cll_entry(sd)
+                if entry is .Some(text) { bsf.push(text) }
+            }
+        }
+        if bsf.len() > 0 {
+            let opts = std.text.join(bsf, ":")
+            nvenc_flags.push("-bsf:v")
+            nvenc_flags.push("hevc_metadata=$opts")
+        }
+    }
+    (nvenc_flags, color_flags)
+}
+
+priv fn escape_subtitle_path(path: str) -> str {
+    let p = path.replace("\\", "/")
+    if p.len() >= 2 && p.byte(1) == ':' {
+        let q = ""
+        q.push(p[0..1])
+        q.push("\\:")
+        q.push(p[2..])
+        p = q
+    }
+    p = p.replace("'", "\\'")
+    p = p.replace("[", "\\[")
+    p = p.replace("]", "\\]")
+    p = p.replace(",", "\\,")
+    p = p.replace(";", "\\;")
+    p
+}
+
+priv fn is_image_codec(codec: str) -> bool {
+    codec == "hdmv_pgs_subtitle" || codec == "dvb_subtitle" || codec == "dvd_subtitle"
+}
+
+// Both burn builders add the same decode/filter/upload part here; T10 reworks it once.
+priv fn append_burn_filter(mut cmd: Vec<str>, path: str, track: u64, sub_codec: str) {
+    if is_image_codec(sub_codec) {
+        cmd.push("-filter_complex")
+        cmd.push("[0:v][0:s:${track}]overlay_cuda=shortest=1[v]")
+        cmd.push("-map")
+        cmd.push("[v]")
+    } else {
+        let escaped = escape_subtitle_path(path)
+        cmd.push("-vf")
+        cmd.push("hwdownload,format=p010,scale=in_color_matrix=bt2020:out_color_matrix=bt2020:in_range=tv:out_range=tv,subtitles='${escaped}':si=${track},scale=in_color_matrix=bt2020:out_color_matrix=bt2020:in_range=tv:out_range=tv,hwupload_cuda")
+        cmd.push("-map")
+        cmd.push("0:v")
+    }
+}
+
+priv fn append_encode_flags(mut cmd: Vec<str>, cq: u32, video: Stream) {
+    cmd.push("-c:v")
+    cmd.push("hevc_nvenc")
+    cmd.push("-rc")
+    cmd.push("vbr")
+    cmd.push("-cq")
+    cmd.push("${cq}")
+    cmd.push("-preset")
+    cmd.push("p7")
+    cmd.push("-spatial_aq")
+    cmd.push("1")
+    cmd.push("-temporal_aq")
+    cmd.push("1")
+    let (nvenc_flags, color_flags) = parse_nvenc_hdr(video)
+    for i in 0..nvenc_flags.len() { cmd.push(nvenc_flags[i].clone()) }
+    for i in 0..color_flags.len() { cmd.push(color_flags[i].clone()) }
+}
+
+priv fn burn_head(ffmpeg: str, path: str) -> Vec<str> {
+    let cmd = Vec.new<str>()
+    cmd.push(ffmpeg.clone())
+    cmd.push("-hwaccel")
+    cmd.push("cuda")
+    cmd.push("-hwaccel_output_format")
+    cmd.push("cuda")
+    cmd.push("-i")
+    cmd.push(path.clone())
+    cmd
+}
+
+pub fn burn_command(ffmpeg: str, path: str, out: str, track: u64, sub: Stream, video: Stream, cq: u32) -> Vec<str> {
+    let sub_codec = codec_text(sub)
+    let cmd = burn_head(ffmpeg, path)
+    append_burn_filter(mut cmd, path, track, sub_codec)
+    append_encode_flags(mut cmd, cq, video)
+    cmd.push("-map")
+    cmd.push("0:a")
+    cmd.push("-c:a")
+    cmd.push("copy")
+    cmd.push("-sn")
+    cmd.push("-map_metadata")
+    cmd.push("0")
+    cmd.push("-map_chapters")
+    cmd.push("0")
+    cmd.push(out.clone())
+    cmd
+}
+
+pub fn both_burn_command(ffmpeg: str, path: str, out: str, plan: [AudioPlan], track: u64, sub: Stream, video: Stream, cq: u32) -> Vec<str> {
+    let sub_codec = codec_text(sub)
+    let cmd = burn_head(ffmpeg, path)
+    append_burn_filter(mut cmd, path, track, sub_codec)
+    append_encode_flags(mut cmd, cq, video)
+    push_audio_args(mut cmd, plan)
+    cmd.push("-sn")
+    cmd.push("-map_metadata")
+    cmd.push("0")
+    cmd.push("-map_chapters")
+    cmd.push("0")
+    cmd.push(out.clone())
+    cmd
+}

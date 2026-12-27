@@ -1,0 +1,104 @@
+namespace media
+
+priv fn t2_burn_fixture(name: str) -> str fails { std.json.Bad } {
+    let src = std.bytes.of_str(GOLDEN_PROBES)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { return "" }
+    while true {
+        let .Some(elem) = root.next_elem()? else { break }
+        if elem.field("name")?.as_str()? == name { return elem.field("json")?.as_str()? }
+    }
+    ""
+}
+
+priv fn t2_burn_count(group: str) -> u64 fails { std.json.Bad } {
+    let src = std.bytes.of_str(GOLDEN_COUNTS)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { return 0 }
+    root.field(group)?.as_u64()?
+}
+
+priv fn t2_burn_args(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let out = Vec.new<str>()
+    let it = c
+    while true {
+        let .Some(e) = it.next_elem()? else { break }
+        out.push(e.as_str()?)
+    }
+    out
+}
+
+priv fn t2_burn_parse_audio(c: std.json.Cursor) -> Vec<AudioPlan> fails { std.json.Bad } {
+    let out = Vec.new<AudioPlan>()
+    let it = c
+    while true {
+        let .Some(e) = it.next_elem()? else { break }
+        let map = e.field("map")?.as_u64()?
+        let codec = e.field("codec")?.as_str()?
+        let def = e.field("default")?.as_bool()?
+        let language = e.field("language")?.as_str()?
+        let title = e.field("title")?.as_str()?
+        out.push(AudioPlan { map, eac3: codec == "eac3", is_default: def, language, title })
+    }
+    out
+}
+
+priv fn t2_burn_check_args(label: str, got: [str], want: [str]) needs { std.test.Asserts } {
+    std.test.assert_eq_str("$label len got=${got.len()} want=${want.len()}", "${got.len()}", "${want.len()}")
+    if got.len() == want.len() {
+        for i in 0..got.len() {
+            std.test.assert_eq_str("$label[$i] got=${got[i]} want=${want[i]}", got[i], want[i])
+        }
+    }
+}
+
+test "golden burn cases all match" {
+    let src = std.bytes.of_str(GOLDEN_BURN)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { assert false; return }
+    let total: u64 = 0
+    while true {
+        let .Some(elem) = root.next_elem()? else { break }
+        total += 1
+        let name = elem.field("name")?.as_str()?
+        let kind = elem.field("kind")?.as_str()?
+        if kind == "cq" {
+            let text = elem.field("text")?.as_str()?
+            let got = cq_of(text)
+            let want = elem.field("result")?.as_u64()?
+            std.test.assert_eq_str("burn $name cq got=$got want=$want", "${got.to_u64()}", "${want}")
+        } else {
+            let ffmpeg = elem.field("ffmpeg")?.as_str()?
+            let path = elem.field("path")?.as_str()?
+            let out = elem.field("out")?.as_str()?
+            let track = elem.field("track")?.as_u64()?
+            let sub_codec = elem.field("sub_codec")?.as_str()?
+            let video_name = elem.field("video")?.as_str()?
+            let cq_u64 = elem.field("cq")?.as_u64()?
+            let p = parse_probe(t2_burn_fixture(video_name)?)?
+            let videos = of_kind(p, "video")
+            let video = videos[0]
+            let sub = Stream { index: 0, kind: "subtitle", codec: .Some(sub_codec.clone()) }
+            let got = if kind == "combined" {
+                let plan = t2_burn_parse_audio(elem.field("audio_plan")?)?
+                both_burn_command(ffmpeg, path, out, plan, track, sub, video, cq_u64.to_u32())
+            } else {
+                burn_command(ffmpeg, path, out, track, sub, video, cq_u64.to_u32())
+            }
+            let res = elem.field("result")?
+            let want_args = t2_burn_args(res.field("args")?)?
+            t2_burn_check_args("burn $name args", got, want_args)
+            let got_logged = as_logged(got)
+            let want_logged = res.field("logged")?.as_str()?
+            std.test.assert_eq_str("burn $name logged got=$got_logged want=$want_logged", got_logged, want_logged)
+            let want_copied = if elem.opt_field("wanted")? is .Some(w) {
+                w.field("copied")?.as_str()?
+            } else {
+                res.field("copied")?.as_str()?
+            }
+            let got_copied = as_copied(got)
+            std.test.assert_eq_str("burn $name copied got=$got_copied want=$want_copied", got_copied, want_copied)
+        }
+    }
+    assert total == t2_burn_count("burn")?
+}
