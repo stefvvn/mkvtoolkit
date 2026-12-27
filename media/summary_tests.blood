@@ -1,0 +1,88 @@
+namespace media
+
+priv fn t6_summary_opt_str(c: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(f) = c.opt_field(key)? else { return .None }
+    if f.kind()? == .Null { return .None }
+    .Some(f.as_str()?)
+}
+
+priv fn t6_summary_join(lines: [str]) -> str {
+    let out = ""
+    for i in 0..lines.len() {
+        if i > 0 { out.push("\n") }
+        out.push(lines[i].clone())
+    }
+    out
+}
+
+priv fn t6_summary_lines(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let out = Vec.new<str>()
+    let it = c
+    while true {
+        let .Some(e) = it.next_elem()? else { break }
+        out.push(e.as_str()?)
+    }
+    out
+}
+
+test "golden summary cases all match" {
+    let src = std.bytes.of_str(GOLDEN_SUMMARY)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { assert false; return }
+    let total: u64 = 0
+    let compared: u64 = 0
+    while true {
+        let .Some(elem) = root.next_elem()? else { break }
+        total += 1
+        let name = elem.field("name")?.as_str()?
+        let path_opt = t6_summary_opt_str(elem, "path")?
+        let probe_opt: Option<Probe> = .None
+        if elem.opt_field("probe")? is .Some(pc) {
+            if pc.kind()? != .Null {
+                let pname = pc.as_str()?
+                probe_opt = .Some(parse_probe(t6_jobs_fixture(pname)?)?)
+            }
+        }
+        let opts = t6_jobs_options(elem.field("options")?)?
+        let existing = t6_jobs_strings(elem.field("existing")?)?
+        let got = result_lines(path_opt, probe_opt, opts, |q| t6_jobs_exists_in(existing, q))
+        let expected = if elem.opt_field("wanted")? is .Some(w) { w } else { elem.field("result")? }
+        let want_lines = t6_summary_lines(expected.field("lines")?)? 
+        let gs = t6_summary_join(got)
+        let ws = t6_summary_join(want_lines)
+        std.test.assert_eq_str("summary $name got=$gs want=$ws", gs, ws)
+        let want_text = expected.field("text")?.as_str()?
+        std.test.assert_eq_str("summary $name text got=$gs want=$want_text", gs, want_text)
+        compared += 1
+    }
+    assert total == t6_jobs_count("summary")?
+    assert compared == total
+}
+
+test "summary extract pairs skipping a missing codec first" {
+    let probe = parse_probe(t6_jobs_fixture("mixed_subtitle_codec")?)?
+    let opts = Options {
+        tab: .Subtitle,
+        sub: SubChoice { action: .Extract, track: .None, burn: .None, cq: "15" },
+    }
+    let got = result_lines(.Some("C:\\Videos\\Plain.mkv"), .Some(probe), opts, |_q| false)
+    let expected = "Video: not included (subtitle extraction)\nExtract: S1 SRT → Plain.jpn.1.srt\nOutput: C:\\Videos\\Plain.jpn.1.srt"
+    let gs = t6_summary_join(got)
+    std.test.assert_eq_str("summary mixed missing first got=$gs want=$expected", gs, expected)
+}
+
+test "summary odd crop numbers do not crash" {
+    let probe = parse_probe(t6_jobs_fixture("mixed_basic")?)?
+    let opts = Options {
+        tab: .Crop,
+        crop_start: "1e300",
+        crop_end: "-5",
+        crop_streams: [0],
+    }
+    let got = result_lines(.Some("C:\\Videos\\Plain.mkv"), .Some(probe), opts, |_q| false)
+    assert got.len() >= 5
+    std.test.assert_eq_str("summary odd crop range got=${got[3]}", got[3],
+        "Range: set a valid start and end time")
+    std.test.assert_eq_str("summary odd crop output got=${got[4]}", got[4],
+        "Output: set a valid range first")
+}

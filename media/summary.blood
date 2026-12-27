@@ -1,0 +1,328 @@
+namespace media
+
+// M8: the RESULT text for the chosen tab and options.
+
+priv fn summary_kind_letter(kind: str) -> str {
+    if kind.len() == 0 { return "?" }
+    let b = kind.byte(0)
+    if b == 'v' || b == 'V' { return "V" }
+    if b == 'a' || b == 'A' { return "A" }
+    if b == 's' || b == 'S' { return "S" }
+    if b == 'd' || b == 'D' { return "D" }
+    let one: view str = kind[0..1]
+    std.text.upper(one)
+}
+
+priv fn summary_track_valid(track: Option<u64>, len: u64) -> bool {
+    let .Some(idx) = track else { return false }
+    idx < len
+}
+
+priv fn summary_duration(probe: Probe) -> Option<f64> {
+    let d = probe.duration
+    let .Some(text) = d else { return .None }
+    if text.is_empty() { return .None }
+    let t = text.trim()
+    if t.is_empty() { return .None }
+    let low = std.text.lower(t)
+    if low == "inf" || low == "+inf" || low == "infinity" || low == "+infinity" {
+        return .Some(std.f64.INFINITY)
+    }
+    if low == "-inf" || low == "-infinity" {
+        return .Some(std.f64.NEG_INFINITY)
+    }
+    if low == "nan" || low == "+nan" || low == "-nan" {
+        return .Some(std.f64.NAN)
+    }
+    let r: Result<f64, std.Malformed> = try { std.num.parse_f64(t)? }
+    match r {
+        .Ok(v) => .Some(v),
+        .Err(_) => .None,
+    }
+}
+
+priv fn summary_audio_lines(audio: [Stream], choice: AudioChoice) -> Vec<str> {
+    let plan = plan_audio(audio, choice)
+    let keep = Vec.new<str>()
+    let convert = Vec.new<str>()
+    let add = Vec.new<str>()
+    let remove = Vec.new<str>()
+    for i in 0..audio.len() {
+        let s = audio[i]
+        let label = "A$i ${codec_label(s.codec)} (${s.language})"
+        let copies = false
+        let encodes = false
+        for j in 0..plan.len() {
+            let p = plan[j]
+            if p.map == i {
+                if p.eac3 { encodes = true } else { copies = true }
+            }
+        }
+        if copies { keep.push(label.clone()) }
+        if encodes {
+            let converted = "$label → EAC3"
+            if copies { add.push(converted) } else { convert.push(converted) }
+        }
+        if !copies && !encodes { remove.push(label) }
+    }
+    let out = Vec.new<str>()
+    if keep.len() > 0 { out.push("Keep: ${std.text.join(keep, ", ")}") }
+    if convert.len() > 0 { out.push("Convert: ${std.text.join(convert, ", ")}") }
+    if add.len() > 0 { out.push("Add: ${std.text.join(add, ", ")}") }
+    if remove.len() > 0 { out.push("Remove: ${std.text.join(remove, ", ")}") }
+    out
+}
+
+priv fn summary_sub_suffix(action: SubAction) -> str {
+    if action == .RemoveAll { return ".nosubs.mkv" }
+    if action == .Burn { return ".burned.mkv" }
+    ".subsfix.mkv"
+}
+
+priv fn summary_subtitle_lines(path: str, options: Options, subtitles: [Stream], action: SubAction, selected: Option<u64>) -> Vec<str> {
+    if action == .Extract {
+        if options.sub.action == .Extract {
+            let cmds = extract_commands("", path, subtitles)
+            if cmds.len() == 0 { return ["Subtitles: none to extract"] }
+            let labels = Vec.new<str>()
+            let oi: u64 = 0
+            for i in 0..subtitles.len() {
+                let s = subtitles[i]
+                if s.codec is .None { continue }
+                if oi >= cmds.len() { break }
+                let out_name = file_name(cmds[oi].out)
+                labels.push("S$i ${codec_label(s.codec)} → $out_name")
+                oi += 1
+            }
+            let joined = std.text.join(labels, ", ")
+            return ["Extract: $joined"]
+        }
+        // The original asks for the Subtitle tab's outputs here, even from the
+        // Combined tab when its action is the unused "extract" value.
+        let inner = beside(path, summary_sub_suffix(options.sub.action))
+        let labels = Vec.new<str>()
+        if subtitles.len() > 0 {
+            let s = subtitles[0]
+            labels.push("S0 ${codec_label(s.codec)} → ${file_name(inner)}")
+        }
+        let joined = std.text.join(labels, ", ")
+        return ["Extract: $joined"]
+    }
+    if action == .Burn {
+        let valid = summary_track_valid(selected, subtitles.len())
+        let track = "select a subtitle track"
+        if valid {
+            let sel: u64 = 0
+            if selected is .Some(s) { sel = s }
+            track = "S$sel ${codec_label(subtitles[sel].codec)}"
+        }
+        let out = Vec.new<str>()
+        out.push("Burn: $track into video")
+        out.push("Remove: all ${subtitles.len()} subtitle stream(s)")
+        return out
+    }
+    if action == .KeepOne && !summary_track_valid(selected, subtitles.len()) {
+        return ["Subtitles: select a track to keep"]
+    }
+    let plan = plan_subs(subtitles, action, selected)
+    let keep = Vec.new<str>()
+    let convert = Vec.new<str>()
+    let remove = Vec.new<str>()
+    for i in 0..subtitles.len() {
+        let s = subtitles[i]
+        let label = "S$i ${codec_label(s.codec)} (${s.language})"
+        let found = false
+        let target = ""
+        for j in 0..plan.len() {
+            let p = plan[j]
+            if p.map == i {
+                found = true
+                target = p.codec.clone()
+            }
+        }
+        if !found {
+            remove.push(label)
+        } else if target != "copy" {
+            convert.push("$label → SRT")
+        } else {
+            keep.push(label)
+        }
+    }
+    let out = Vec.new<str>()
+    if keep.len() > 0 { out.push("Keep: ${std.text.join(keep, ", ")}") }
+    if convert.len() > 0 { out.push("Convert: ${std.text.join(convert, ", ")}") }
+    if remove.len() > 0 { out.push("Remove: ${std.text.join(remove, ", ")}") }
+    if out.len() == 0 { out.push("Subtitles: none") }
+    out
+}
+
+pub fn result_lines(path: Option<str>, probe: Option<Probe>, options: Options, exists: str -> bool) -> Vec<str> {
+    let lines = Vec.new<str>()
+    if path is .None || probe is .None {
+        lines.push("Open a video file to see the planned result.")
+        return lines
+    }
+    let path_text = path ?? ""
+    let .Some(p) = probe else {
+        lines.push("Open a video file to see the planned result.")
+        return lines
+    }
+    let tab = options.tab
+    let streams = p.streams
+    let audio = of_kind(p, "audio")
+    let subtitles = of_kind(p, "subtitle")
+
+    if tab == .Crop {
+        let any_video = false
+        for i in 0..streams.len() {
+            let s = streams[i]
+            if s.kind == "video" {
+                for j in 0..options.crop_streams.len() {
+                    if options.crop_streams[j] == s.index { any_video = true; break }
+                }
+            }
+        }
+        if any_video {
+            lines.push("Video: copy without re-encoding")
+        } else {
+            lines.push("Video: not included")
+        }
+        let kept = Vec.new<str>()
+        let removed = Vec.new<str>()
+        for i in 0..streams.len() {
+            let s = streams[i]
+            let is_kept = false
+            for j in 0..options.crop_streams.len() {
+                if options.crop_streams[j] == s.index { is_kept = true; break }
+            }
+            let label = "${summary_kind_letter(s.kind)}${s.index} ${codec_label(s.codec)}"
+            if is_kept { kept.push(label) } else { removed.push(label) }
+        }
+        if kept.len() > 0 {
+            lines.push("Keep: ${std.text.join(kept, ", ")}")
+        } else {
+            lines.push("Keep: select at least one track")
+        }
+        if removed.len() > 0 {
+            lines.push("Remove: ${std.text.join(removed, ", ")}")
+        }
+        let start_opt = parse_time(options.crop_start)
+        let end_opt = parse_time(options.crop_end)
+        let duration = summary_duration(p)
+        let valid_range = false
+        if start_opt is .Some(start) && end_opt is .Some(end) {
+            if end > start { valid_range = true }
+        }
+        let exceeds = false
+        if valid_range && duration is .Some(total) {
+            let .Some(end) = end_opt else { assert false; return lines }
+            if end > total { exceeds = true }
+        }
+        if exceeds {
+            valid_range = false
+            lines.push("Range: end exceeds source duration")
+        } else if valid_range {
+            lines.push("Range: ${options.crop_start} to ${options.crop_end}")
+        } else {
+            lines.push("Range: set a valid start and end time")
+        }
+        if !valid_range {
+            lines.push("Output: set a valid range first")
+        } else {
+            let outs = outputs(path_text, options, subtitles)
+            let names = ""
+            let any_exists = false
+            for i in 0..outs.len() {
+                if i > 0 { names.push(", ") }
+                names.push(outs[i])
+                if exists(outs[i]) { any_exists = true }
+            }
+            if names.is_empty() { names.push("none") }
+            lines.push("Output: $names")
+            if !options.dry && any_exists {
+                lines.push("Warning: output already exists; this file will be skipped")
+            }
+        }
+        if options.dry {
+            lines.push("Dry run: preview only; no output will be written")
+        }
+        return lines
+    }
+
+    let sub_action = if tab == .Subtitle { options.sub.action } else if tab == .Combined { options.both_sub.action } else { SubAction.Copy }
+    if sub_action == .Burn {
+        lines.push("Video: re-encode HEVC (NVENC)")
+    } else if sub_action == .Extract {
+        lines.push("Video: not included (subtitle extraction)")
+    } else {
+        lines.push("Video: copy without re-encoding")
+    }
+
+    if tab == .Audio || tab == .Combined {
+        let choice = if tab == .Audio { options.audio } else { options.both_audio }
+        let action = choice.action
+        let selected = choice.track
+        if (action == .KeepOne || action == .ConvertOne) && !summary_track_valid(selected, audio.len()) {
+            if action == .ConvertOne {
+                lines.push("Audio: select a track to convert")
+            } else {
+                lines.push("Audio: select a track to keep")
+            }
+        } else if tab == .Audio && action != .KeepOne && action != .ConvertOne {
+            let eligible = false
+            for i in 0..audio.len() {
+                if is_convertible(audio[i]) { eligible = true; break }
+            }
+            if !eligible {
+                lines.push("Audio: no eligible tracks; this file will be skipped")
+            } else {
+                let alines = summary_audio_lines(audio, choice)
+                for i in 0..alines.len() { lines.push(alines[i].clone()) }
+            }
+        } else {
+            let alines = summary_audio_lines(audio, choice)
+            for i in 0..alines.len() { lines.push(alines[i].clone()) }
+        }
+    } else if sub_action != .Extract {
+        lines.push("Audio: keep ${audio.len()} track(s)")
+    }
+
+    if tab == .Audio {
+        let sub_lines = summary_subtitle_lines(path_text, options, subtitles, .Copy, .None)
+        for i in 0..sub_lines.len() { lines.push(sub_lines[i].clone()) }
+    } else if tab == .Subtitle || tab == .Combined {
+        let selected = if sub_action == .Burn {
+            if tab == .Subtitle { options.sub.burn } else { options.both_sub.burn }
+        } else {
+            if tab == .Subtitle { options.sub.track } else { options.both_sub.track }
+        }
+        let sub_lines = summary_subtitle_lines(path_text, options, subtitles, sub_action, selected)
+        for i in 0..sub_lines.len() { lines.push(sub_lines[i].clone()) }
+        if sub_action == .Burn {
+            let dovi = false
+            for i in 0..streams.len() {
+                let s = streams[i]
+                if s.kind == "video" && has_dovi(s) { dovi = true; break }
+            }
+            if dovi { lines.push("Warning: Dolby Vision RPU will not be preserved") }
+        }
+    }
+
+    let outs = outputs(path_text, options, subtitles)
+    let names = ""
+    let any_exists = false
+    for i in 0..outs.len() {
+        if i > 0 { names.push(", ") }
+        names.push(outs[i])
+        if exists(outs[i]) { any_exists = true }
+    }
+    if names.is_empty() { names.push("none") }
+    lines.push("Output: $names")
+    if !options.dry && any_exists {
+        lines.push("Warning: output already exists; this file will be skipped")
+    }
+    if options.dry {
+        lines.push("Dry run: preview only; no output will be written")
+    }
+    lines
+}
