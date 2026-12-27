@@ -1,0 +1,267 @@
+namespace media
+
+/// One subtitle extraction command and the file it writes.
+pub struct Extract { pub args: Vec<str>, pub out: str }
+
+priv fn push_audio_args(mut cmd: Vec<str>, plan: [AudioPlan]) {
+    for out_idx in 0..plan.len() {
+        let a = plan[out_idx]
+        cmd.push("-map")
+        cmd.push("0:a:${a.map}")
+        cmd.push("-c:a:${out_idx}")
+        if a.eac3 { cmd.push("eac3") } else { cmd.push("copy") }
+        if a.eac3 {
+            cmd.push("-b:a:${out_idx}")
+            cmd.push("640k")
+            cmd.push("-ac:a:${out_idx}")
+            cmd.push("6")
+        }
+        cmd.push("-disposition:a:${out_idx}")
+        if a.is_default { cmd.push("default") } else { cmd.push("0") }
+        if !a.language.is_empty() {
+            cmd.push("-metadata:s:a:${out_idx}")
+            cmd.push("language=${a.language}")
+        }
+        if !a.title.is_empty() {
+            cmd.push("-metadata:s:a:${out_idx}")
+            cmd.push("title=${a.title}")
+        }
+    }
+}
+
+priv fn push_sub_args(mut cmd: Vec<str>, plan: [SubPlan]) {
+    for out_idx in 0..plan.len() {
+        let s = plan[out_idx]
+        cmd.push("-map")
+        cmd.push("0:s:${s.map}")
+        cmd.push("-c:s:${out_idx}")
+        cmd.push(s.codec.clone())
+        if !s.language.is_empty() {
+            cmd.push("-metadata:s:s:${out_idx}")
+            cmd.push("language=${s.language}")
+        }
+        if !s.title.is_empty() {
+            cmd.push("-metadata:s:s:${out_idx}")
+            cmd.push("title=${s.title}")
+        }
+    }
+}
+
+pub fn audio_command(ffmpeg: str, path: str, out: str, plan: [AudioPlan], has_subs: bool) -> Vec<str> {
+    let cmd = Vec.new<str>()
+    cmd.push(ffmpeg.clone())
+    cmd.push("-i")
+    cmd.push(path.clone())
+    cmd.push("-map")
+    cmd.push("0:v")
+    cmd.push("-c:v")
+    cmd.push("copy")
+    cmd.push("-map_metadata")
+    cmd.push("0")
+    cmd.push("-map_chapters")
+    cmd.push("0")
+    if has_subs {
+        cmd.push("-map")
+        cmd.push("0:s?")
+        cmd.push("-c:s")
+        cmd.push("copy")
+    }
+    push_audio_args(mut cmd, plan)
+    cmd.push(out.clone())
+    cmd
+}
+
+pub fn both_command(ffmpeg: str, path: str, out: str, plan: [AudioPlan], subs: Option<[SubPlan]>) -> Vec<str> {
+    let cmd = Vec.new<str>()
+    cmd.push(ffmpeg.clone())
+    cmd.push("-i")
+    cmd.push(path.clone())
+    cmd.push("-map")
+    cmd.push("0:v")
+    cmd.push("-c:v")
+    cmd.push("copy")
+    cmd.push("-map_metadata")
+    cmd.push("0")
+    cmd.push("-map_chapters")
+    cmd.push("0")
+    push_audio_args(mut cmd, plan)
+    if subs is .Some(sub_plan) {
+        push_sub_args(mut cmd, sub_plan)
+    } else {
+        cmd.push("-map")
+        cmd.push("0:s?")
+        cmd.push("-c:s")
+        cmd.push("copy")
+    }
+    cmd.push(out.clone())
+    cmd
+}
+
+pub fn subs_command(ffmpeg: str, path: str, out: str, plan: [SubPlan]) -> Vec<str> {
+    let cmd = Vec.new<str>()
+    cmd.push(ffmpeg.clone())
+    cmd.push("-i")
+    cmd.push(path.clone())
+    cmd.push("-map")
+    cmd.push("0:v")
+    cmd.push("-c:v")
+    cmd.push("copy")
+    cmd.push("-map")
+    cmd.push("0:a")
+    cmd.push("-c:a")
+    cmd.push("copy")
+    cmd.push("-map_metadata")
+    cmd.push("0")
+    cmd.push("-map_chapters")
+    cmd.push("0")
+    push_sub_args(mut cmd, plan)
+    cmd.push(out.clone())
+    cmd
+}
+
+pub fn no_subs_command(ffmpeg: str, path: str, out: str) -> Vec<str> {
+    let cmd = Vec.new<str>()
+    cmd.push(ffmpeg.clone())
+    cmd.push("-i")
+    cmd.push(path.clone())
+    cmd.push("-map")
+    cmd.push("0:v")
+    cmd.push("-c:v")
+    cmd.push("copy")
+    cmd.push("-map")
+    cmd.push("0:a")
+    cmd.push("-c:a")
+    cmd.push("copy")
+    cmd.push("-map_metadata")
+    cmd.push("0")
+    cmd.push("-map_chapters")
+    cmd.push("0")
+    cmd.push(out.clone())
+    cmd
+}
+
+pub fn extract_commands(ffmpeg: str, path: str, subs: [Stream]) -> Vec<Extract> {
+    let commands = Vec.new<Extract>()
+    for i in 0..subs.len() {
+        let s = subs[i]
+        let codec_opt = s.codec
+        if codec_opt is .None { continue }
+        let .Some(codec) = codec_opt else { continue }
+        let ext = if codec == "hdmv_pgs_subtitle" || codec == "dvb_subtitle" || codec == "dvd_subtitle" {
+            ".sup"
+        } else if codec == "ass" || codec == "ssa" || codec == "subrip" || codec == "srt" ||
+                  codec == "webvtt" || codec == "mov_text" || codec == "text" {
+            ".srt"
+        } else {
+            ".$codec"
+        }
+        let out_codec = if ext == ".sup" {
+            "copy"
+        } else if ext == ".srt" {
+            "subrip"
+        } else {
+            "copy"
+        }
+        let lang_part = if s.language == "und" { "track$i" } else { s.language.clone() }
+        let out_file = beside(path, ".${lang_part}.${i}${ext}")
+        let args = Vec.new<str>()
+        args.push(ffmpeg.clone())
+        args.push("-i")
+        args.push(path.clone())
+        args.push("-map")
+        args.push("0:s:$i")
+        args.push("-c:s")
+        args.push(out_codec.clone())
+        args.push(out_file.clone())
+        commands.push(Extract { args, out: out_file })
+    }
+    commands
+}
+
+pub fn crop_command(ffmpeg: str, path: str, out: str, start: str, end: str, streams: [u64]) -> Vec<str> {
+    let cmd = Vec.new<str>()
+    cmd.push(ffmpeg.clone())
+    cmd.push("-ss")
+    cmd.push(start.clone())
+    cmd.push("-to")
+    cmd.push(end.clone())
+    cmd.push("-i")
+    cmd.push(path.clone())
+    if streams.len() == 0 {
+        cmd.push("-map")
+        cmd.push("0")
+    } else {
+        for s in streams {
+            cmd.push("-map")
+            cmd.push("0:$s")
+        }
+    }
+    cmd.push("-c")
+    cmd.push("copy")
+    cmd.push(out.clone())
+    cmd
+}
+
+pub fn as_logged(args: [str]) -> str {
+    let out = ""
+    for i in 0..args.len() {
+        if i > 0 { out.push(" ") }
+        out.push(args[i])
+    }
+    out
+}
+
+priv fn needs_quote(arg: str) -> bool {
+    if arg.len() == 0 { return true }
+    for i in 0..arg.len() {
+        let b = arg.byte(i)
+        if b == ' ' || b == '\t' { return true }
+    }
+    false
+}
+
+pub fn as_copied(args: [str]) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..args.len() {
+        let arg = args[i]
+        if i > 0 { out.push_byte(' ') }
+        let quote = needs_quote(arg)
+        if quote { out.push_byte('"') }
+        let bs: u64 = 0
+        for j in 0..arg.len() {
+            let c = arg.byte(j)
+            if c == '\\' {
+                bs += 1
+            } else if c == '"' {
+                let k: u64 = 0
+                while k < bs * 2 {
+                    out.push_byte('\\')
+                    k += 1
+                }
+                bs = 0
+                out.push_byte('\\')
+                out.push_byte('"')
+            } else {
+                while bs > 0 {
+                    out.push_byte('\\')
+                    bs -= 1
+                }
+                out.push_byte(c)
+            }
+        }
+        let k: u64 = 0
+        while k < bs {
+            out.push_byte('\\')
+            k += 1
+        }
+        if quote {
+            let k2: u64 = 0
+            while k2 < bs {
+                out.push_byte('\\')
+                k2 += 1
+            }
+            out.push_byte('"')
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

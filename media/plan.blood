@@ -1,0 +1,114 @@
+namespace media
+
+// M2 and M3: what happens to the audio and subtitle streams of one file.
+
+pub fn plan_audio(audio: [Stream], choice: AudioChoice) -> Vec<AudioPlan> {
+    let plan = Vec.new<AudioPlan>()
+    let first_eac3 = true
+    let action = choice.action
+    let selected = choice.track
+    for i in 0..audio.len() {
+        let s = audio[i]
+        let is_conv = is_convertible(s)
+        if action == .KeepOne {
+            if selected is .Some(sel) && i == sel {
+                plan.push(AudioPlan {
+                    map: i,
+                    eac3: false,
+                    is_default: true,
+                    language: s.language.clone(),
+                    title: title_of(s),
+                })
+            }
+        } else if action == .ConvertOne {
+            if selected is .Some(sel) && i == sel {
+                plan.push(AudioPlan {
+                    map: i,
+                    eac3: true,
+                    is_default: true,
+                    language: s.language.clone(),
+                    title: smart_title(s, "eac3"),
+                })
+            }
+        } else if action == .Strip {
+            if !is_conv {
+                plan.push(AudioPlan {
+                    map: i,
+                    eac3: false,
+                    is_default: false,
+                    language: s.language.clone(),
+                    title: title_of(s),
+                })
+            }
+        } else if action == .OnlyConverted {
+            if is_conv {
+                let is_default = first_eac3
+                plan.push(AudioPlan {
+                    map: i,
+                    eac3: true,
+                    is_default,
+                    language: s.language.clone(),
+                    title: smart_title(s, "eac3"),
+                })
+                first_eac3 = false
+            }
+        } else {
+            let is_replace = action == .Replace
+            let is_add_default = action == .AddDefault
+            if !(is_conv && is_replace) {
+                plan.push(AudioPlan {
+                    map: i,
+                    eac3: false,
+                    is_default: false,
+                    language: s.language.clone(),
+                    title: title_of(s),
+                })
+            }
+            if is_conv && (action == .Add || is_replace || is_add_default) {
+                let is_default = is_add_default && first_eac3
+                plan.push(AudioPlan {
+                    map: i,
+                    eac3: true,
+                    is_default,
+                    language: s.language.clone(),
+                    title: smart_title(s, "eac3"),
+                })
+                if is_add_default { first_eac3 = false }
+            }
+        }
+    }
+    plan
+}
+
+pub fn plan_subs(subs: [Stream], action: SubAction, track: Option<u64>) -> Vec<SubPlan> {
+    let plan = Vec.new<SubPlan>()
+    if action == .RemoveAll { return plan }
+    for i in 0..subs.len() {
+        let s = subs[i]
+        if action == .KeepOne {
+            if track is .Some(sel) && i == sel {
+                plan.push(SubPlan {
+                    map: i,
+                    codec: "copy",
+                    language: s.language.clone(),
+                    title: title_of(s),
+                })
+            }
+            continue
+        }
+        let target = if action == .AssToSrt {
+            if is_ass(s) { "subrip" } else { "copy" }
+        } else if action == .TextToSrt {
+            if is_text_sub(s) { "subrip" } else { "copy" }
+        } else {
+            "copy"
+        }
+        plan.push(SubPlan {
+            map: i,
+            codec: target.clone(),
+            language: s.language.clone(),
+            title: title_of(s),
+        })
+    }
+    plan
+}

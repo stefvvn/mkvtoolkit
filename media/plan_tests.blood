@@ -1,0 +1,144 @@
+namespace media
+
+priv fn t2_plan_fixture(name: str) -> str fails { std.json.Bad } {
+    let src = std.bytes.of_str(GOLDEN_PROBES)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { return "" }
+    while true {
+        let .Some(elem) = root.next_elem()? else { break }
+        if elem.field("name")?.as_str()? == name { return elem.field("json")?.as_str()? }
+    }
+    ""
+}
+
+priv fn t2_plan_count(group: str) -> u64 fails { std.json.Bad } {
+    let src = std.bytes.of_str(GOLDEN_COUNTS)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { return 0 }
+    root.field(group)?.as_u64()?
+}
+
+priv fn t2_plan_action(s: str) -> AudioAction {
+    if s == "1" { return .Add }
+    if s == "2" { return .Replace }
+    if s == "3" { return .AddDefault }
+    if s == "4" { return .Strip }
+    if s == "5" { return .KeepOne }
+    if s == "6" { return .OnlyConverted }
+    .ConvertOne
+}
+
+priv fn t2_plan_sub_action(s: str) -> SubAction {
+    if s == "copy" { return .Copy }
+    if s == "ass_to_srt" { return .AssToSrt }
+    if s == "text_to_srt" { return .TextToSrt }
+    if s == "extract" { return .Extract }
+    if s == "keep_one" { return .KeepOne }
+    if s == "burn" { return .Burn }
+    .RemoveAll
+}
+
+priv fn t2_plan_track(c: std.json.Cursor, key: str) -> Option<u64> fails { std.json.Bad } {
+    let .Some(f) = c.opt_field(key)? else { return .None }
+    if f.kind()? == .Null { return .None }
+    let v = f.as_i64()?
+    if v < 0 { return .None }
+    .Some(v.to_u64())
+}
+
+priv fn t2_plan_parse_audio(c: std.json.Cursor) -> Vec<AudioPlan> fails { std.json.Bad } {
+    let out = Vec.new<AudioPlan>()
+    let it = c
+    while true {
+        let .Some(e) = it.next_elem()? else { break }
+        let map = e.field("map")?.as_u64()?
+        let codec = e.field("codec")?.as_str()?
+        let def = e.field("default")?.as_bool()?
+        let language = e.field("language")?.as_str()?
+        let title = e.field("title")?.as_str()?
+        out.push(AudioPlan {
+            map,
+            eac3: codec == "eac3",
+            is_default: def,
+            language,
+            title,
+        })
+    }
+    out
+}
+
+priv fn t2_plan_parse_subs(c: std.json.Cursor) -> Vec<SubPlan> fails { std.json.Bad } {
+    let out = Vec.new<SubPlan>()
+    let it = c
+    while true {
+        let .Some(e) = it.next_elem()? else { break }
+        let map = e.field("map")?.as_u64()?
+        let codec = e.field("codec")?.as_str()?
+        let language = e.field("language")?.as_str()?
+        let title = e.field("title")?.as_str()?
+        out.push(SubPlan { map, codec, language, title })
+    }
+    out
+}
+
+priv fn t2_plan_audio_str(v: [AudioPlan]) -> str {
+    let out = ""
+    for p in v {
+        out.push("${p.map};")
+        if p.eac3 { out.push("eac3;") } else { out.push("copy;") }
+        if p.is_default { out.push("default;") } else { out.push("0;") }
+        out.push("${p.language};")
+        out.push("${p.title}")
+        out.push("\n")
+    }
+    out
+}
+
+priv fn t2_plan_sub_str(v: [SubPlan]) -> str {
+    let out = ""
+    for p in v {
+        out.push("${p.map};${p.codec};${p.language};${p.title}\n")
+    }
+    out
+}
+
+test "golden plan cases all match" {
+    let src = std.bytes.of_str(GOLDEN_PLAN)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { assert false; return }
+    let total: u64 = 0
+    while true {
+        let .Some(elem) = root.next_elem()? else { break }
+        total += 1
+        let name = elem.field("name")?.as_str()?
+        let kind = elem.field("kind")?.as_str()?
+        let probe_name = elem.field("probe")?.as_str()?
+        let p = parse_probe(t2_plan_fixture(probe_name)?)?
+        let has_d = elem.opt_field("d")? is .Some(_)
+        let expected = if has_d { elem.field("wanted")? } else { elem.field("result")? }
+        if kind == "audio" {
+            let audio = of_kind(p, "audio")
+            let choice_c = elem.field("choice")?
+            let action = t2_plan_action(choice_c.field("action")?.as_str()?)
+            let track = t2_plan_track(choice_c, "track")?
+            let choice = AudioChoice { action, track }
+            let got = plan_audio(audio, choice)
+            let want = t2_plan_parse_audio(expected)?
+            let gs = t2_plan_audio_str(got)
+            let ws = t2_plan_audio_str(want)
+            std.test.assert_eq_str("plan $name got=$gs want=$ws", gs, ws)
+        } else if kind == "subtitle" {
+            let subs = of_kind(p, "subtitle")
+            let action = t2_plan_sub_action(elem.field("action")?.as_str()?)
+            let track = t2_plan_track(elem, "track")?
+            let got = plan_subs(subs, action, track)
+            let want = t2_plan_parse_subs(expected)?
+            let gs = t2_plan_sub_str(got)
+            let ws = t2_plan_sub_str(want)
+            std.test.assert_eq_str("plan $name got=$gs want=$ws", gs, ws)
+        } else {
+            assert false
+        }
+    }
+    assert total == t2_plan_count("plan")?
+}
