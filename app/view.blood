@@ -1,0 +1,588 @@
+/// The window: what `State` looks like, and the messages the controls send back. It only reads
+/// `State`; `State.on` is the only place that changes it.
+namespace app
+
+priv const EDGE: f32 = 14.0
+priv const ROOT_GAP: f32 = 4.0
+priv const PAGE_MIN_H: f32 = 90.0
+priv const DETAILS_MIN_H: f32 = 44.0
+priv const RESULT_MIN_H: f32 = 26.0
+priv const CONSOLE_MIN_H: f32 = 28.0
+priv const HEADER_H: f32 = 34.0
+priv const FILE_ROW_H: f32 = 32.0
+priv const FILES_LABEL_H: f32 = 14.0
+priv const QUEUE_DETAIL_H: f32 = 14.0
+priv const RESULT_LABEL_H: f32 = 14.0
+priv const DRY_H: f32 = 28.0
+priv const ACTIONS_H: f32 = 32.0
+priv const PROGRESS_H_ROW: f32 = 18.0
+priv const STATUS_H: f32 = 20.0
+priv const LOG_HEAD_H: f32 = 32.0
+priv const TABLE_HEAD: f32 = 24.0
+priv const TABLE_ROW: f32 = 26.0
+
+@derive(Copy) priv struct WindowLayout {
+    details_h: f32 = 0.0
+    queue_rows: u64 = 0u64
+    result_h: f32 = 0.0
+    console_h: f32 = 0.0
+}
+
+priv fn multi_files(s: State) -> bool { s.files.len() > 1u64 }
+
+priv fn queue_count(s: State) -> u64 {
+    if s.jobs.len() > s.files.len() { s.jobs.len() } else { s.files.len() }
+}
+
+priv fn has_selected_detail(s: State) -> bool {
+    if !multi_files(s) { return false }
+    if s.selected is .Some(i) { return i < queue_count(s) }
+    false
+}
+
+/// How much room the fixed pieces take and what is left for the scrolling tab page. When the
+/// window is short, the console, result, details and list give way in that order before the page
+/// drops under its usable height; the header, tabs, buttons, progress and status never move.
+priv fn window_layout(s: State, win_h: f32) -> WindowLayout {
+    let multi = multi_files(s)
+    let all_rows = if multi { queue_count(s) } else { 0u64 }
+    let mut_rows = std.num.min(all_rows, 4u64)
+    let min_rows = std.num.min(all_rows, 2u64)
+    let details_h: f32 = if s.details_open { if multi { 88.0 } else { 112.0 } } else { 0.0 }
+    let result_h: f32 = 64.0
+    let console_h: f32 = if s.console_open { 96.0 } else { 0.0 }
+    let det = has_selected_detail(s)
+
+    let sections: u64 = 9u64
+        + (if s.details_open { 1u64 } else { 0u64 })
+        + (if multi { 2u64 } else { 0u64 })
+        + (if det { 1u64 } else { 0u64 })
+        + (if running(s) { 1u64 } else { 0u64 })
+        + (if s.console_open { 2u64 } else { 0u64 })
+    let gaps = ROOT_GAP * (sections - 1u64).to_f32()
+    let fixed: f32 = HEADER_H + FILE_ROW_H + TAB_BAR_H + RESULT_LABEL_H + DRY_H + ACTIONS_H + STATUS_H
+        + (if multi { FILES_LABEL_H } else { 0.0 })
+        + (if det { QUEUE_DETAIL_H } else { 0.0 })
+        + (if running(s) { PROGRESS_H_ROW } else { 0.0 })
+        + (if s.console_open { LOG_HEAD_H } else { 0.0 })
+    let table_h = if multi { TABLE_HEAD + TABLE_ROW * mut_rows.to_f32() } else { 0.0 }
+    let over = fixed + gaps + details_h + table_h + result_h + console_h + PAGE_MIN_H - win_h
+
+    if over > 0.0 && s.console_open {
+        let take = std.num.min(over, console_h - CONSOLE_MIN_H)
+        if take > 0.0 { console_h -= take; over -= take }
+    }
+    if over > 0.0 {
+        let take = std.num.min(over, result_h - RESULT_MIN_H)
+        if take > 0.0 { result_h -= take; over -= take }
+    }
+    if over > 0.0 && s.details_open {
+        let take = std.num.min(over, details_h - DETAILS_MIN_H)
+        if take > 0.0 { details_h -= take; over -= take }
+    }
+    while over > 0.0 && mut_rows > min_rows {
+        mut_rows -= 1u64
+        over -= TABLE_ROW
+    }
+    WindowLayout { details_h, queue_rows: mut_rows, result_h, console_h }
+}
+
+// ---- Small shared helpers --------------------------------------------------------------------
+
+priv fn tell_tip(mut v: ui.View<Msg>, said: str) {
+    app.tell(mut v, said, { move opt => .Tell { tip: opt } })
+}
+
+priv fn state_label(st: media.JobState) -> str {
+    match st {
+        .Selected => "Selected"
+        .NotInCrop => "Not in crop"
+        .Ready => "Ready"
+        .Running => "Running"
+        .Previewed => "Previewed"
+        .Completed => "Completed"
+        .Skipped => "Skipped"
+        .Failed => "Failed"
+        .Cancelled => "Cancelled"
+    }
+}
+
+priv fn state_ink(st: media.JobState) -> Ink {
+    match st {
+        .Selected | .NotInCrop => .Muted
+        .Ready => .Text
+        .Running => .Video
+        .Previewed | .Completed => .Good
+        .Skipped => .Warning
+        .Failed | .Cancelled => .Bad
+    }
+}
+
+priv fn job_status_text(j: media.Job) -> str {
+    if j.reason.len() > 0u64 { return j.reason.clone() }
+    state_label(j.state)
+}
+
+priv fn job_detail_text(j: media.Job) -> str {
+    if j.reason.len() > 0u64 { return j.reason.clone() }
+    if j.warning.len() > 0u64 { return j.warning.clone() }
+    state_label(j.state)
+}
+
+priv fn tab_index(t: media.Tab) -> u64 {
+    match t { .Audio => 0u64, .Crop => 1u64, .Subtitle => 2u64, .Combined => 3u64 }
+}
+
+priv fn tab_of(i: u64) -> media.Tab {
+    match i { 0u64 => .Audio, 1u64 => .Crop, 2u64 => .Subtitle, _ => .Combined }
+}
+
+priv fn file_count_text(n: u64) -> str {
+    if n == 1u64 { "1 file" } else { "${n} files" }
+}
+
+priv fn file_summary(s: State) -> str {
+    if s.files.len() == 0u64 { return "No file selected" }
+    let first = media.file_name(s.files[0])
+    if s.files.len() == 1u64 { first } else { "${first}  +${s.files.len() - 1u64} more" }
+}
+
+priv fn files_tip(s: State) -> str {
+    if s.files.len() == 0u64 { return "No file selected" }
+    let out = ""
+    for i in 0..s.files.len() {
+        if i > 0u64 { out.push("\n") }
+        out.push(s.files[i])
+    }
+    out
+}
+
+// ---- Header and file row ---------------------------------------------------------------------
+
+priv fn header_bar(mut v: ui.View<Msg>, win_w: f32) {
+    v.row("header", ui.Box {
+        w: .Fill, h: .Fixed(HEADER_H), gap: 0.0, align: .Center,
+        pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 },
+        style: v.style(ui.Style { bg: .Some(surface()) })
+    }) { mut v =>
+        v.rect("accent", ui.Box { w: .Fixed(3.0), h: .Fixed(HEADER_H), style: v.style(ui.Style { bg: .Some(accent()) }) })
+        v.row("title_pad", ui.Box { w: .Fixed(12.0) }) { mut v => v.space() }
+        let title = fit_text(mut v, "MKV Toolkit", ui.Font.sized(17.0, ui.FACE_SEMIBOLD), std.num.max(win_w - 60.0, 40.0))
+        v.text("title", title, v.style(text_style(17.0, ui.FACE_SEMIBOLD, text_ink())))
+    }
+}
+
+priv fn file_bar(s: State, mut v: ui.View<Msg>, win_w: f32) {
+    let inner_w = std.num.max(win_w - 2.0 * EDGE, 40.0)
+    let browse_label = "📂  Browse Files"
+    let details_label = if s.details_open { "Details ▴" } else { "Details ▾" }
+    let browse_w = std.num.min(app.button_width(mut v, browse_label), 220.0)
+    let details_w = std.num.max(
+        app.button_width(mut v, "Details ▴"), std.num.max(app.button_width(mut v, "Details ▾"), 80.0))
+    let settings_w: f32 = 38.0
+    let count = if s.files.len() == 0u64 { "" } else { file_count_text(s.files.len()) }
+    let count_font = ui.Font.sized(12.0, ui.FACE_REGULAR)
+    let count_w = if count.len() == 0u64 { 0.0 } else { mut_measure(mut v, count, count_font) }
+    let gaps: f32 = 8.0 * 4.0
+    let label_w = std.num.max(inner_w - browse_w - details_w - settings_w - count_w - gaps, 24.0)
+
+    v.row("file_bar", ui.Box {
+        w: .Fill, h: .Fixed(FILE_ROW_H), gap: 8.0, align: .Center,
+        pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 }
+    }) { mut v =>
+        app.wide_button(mut v, "browse", browse_label, .Glass, browse_w, .Browse, can_browse(s))
+        tell_tip(mut v, "Select one or more video files")
+
+        let summary = file_summary(s)
+        let shown = fit_text(mut v, summary, ui.Font.sized(12.0, ui.FACE_REGULAR), label_w)
+        v.row("file_slot", ui.Box { w: .Fixed(label_w), h: .Fill, align: .Center }) { mut v =>
+            let ink_color = if s.files.len() == 0u64 { muted() } else { text_ink() }
+            v.text("file_label", shown, v.style(text_style(12.0, ui.FACE_REGULAR, ink_color)))
+        }
+        tell_tip(mut v, files_tip(s))
+
+        if count.len() > 0u64 {
+            v.text_box("file_count", count, .Fixed(count_w + 2.0), .Hug,
+                v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
+        } else {
+            v.spacer("file_count_gap", .Fixed(0.0), .Fixed(1.0))
+        }
+
+        app.wide_button(mut v, "details", details_label, .Glass, details_w, .ToggleDetails)
+        app.wide_button(mut v, "settings", "⚙", .Glass, settings_w, .OpenSettings)
+        tell_tip(mut v, "Settings")
+    }
+}
+
+// `View.measure_text` takes a `mut` view; this wrapper keeps those calls out of row bodies.
+priv fn mut_measure(mut v: ui.View<Msg>, text: str, font: ui.Font) -> f32 {
+    v.measure_text(text, font)
+}
+
+// ---- File queue ------------------------------------------------------------------------------
+
+priv fn queue_cell(s: State, r: u64, c: u64) -> str {
+    if r < s.jobs.len() {
+        let j = s.jobs[r]
+        if c == 0u64 { return media.file_name(j.path) }
+        if c == 1u64 { return j.tracks.clone() }
+        if c == 2u64 { return j.output.clone() }
+        return job_status_text(j)
+    }
+    if r < s.files.len() {
+        if c == 0u64 { return media.file_name(s.files[r]) }
+        return ""
+    }
+    ""
+}
+
+priv fn queue_ink(s: State, r: u64) -> Ink {
+    if r < s.jobs.len() { return state_ink(s.jobs[r].state) }
+    .Muted
+}
+
+priv fn queue_columns() -> [TableCol; 4] {
+    [
+        TableCol { title: "Source", weight: 1.6 },
+        TableCol { title: "Tracks", weight: 0.85 },
+        TableCol { title: "Output", weight: 1.5 },
+        TableCol { title: "Status", weight: 0.85 },
+    ]
+}
+
+priv fn files_label(mut v: ui.View<Msg>, win_w: f32) {
+    let inner_w = std.num.max(win_w - 2.0 * EDGE, 40.0)
+    v.text_box("files_label", "FILES", .Fixed(inner_w), .Fixed(FILES_LABEL_H),
+        v.style(text_style(10.0, ui.FACE_SEMIBOLD, muted())))
+}
+
+priv fn queue_block(s: State, mut v: ui.View<Msg>, win_w: f32, rows: u64) {
+    let inner_w = std.num.max(win_w - 2.0 * EDGE, 60.0)
+    let n = queue_count(s)
+    let show_rows = std.num.min(n, std.num.max(rows, 1u64))
+    let table_h = TABLE_HEAD + TABLE_ROW * show_rows.to_f32()
+    let _ = app.table(mut v, "queue", inner_w, table_h, queue_columns(), n,
+        { r, c => queue_cell(s, r, c) }, { r => queue_ink(s, r) }, s.selected, s.list_scroll,
+        { r => .SelectJob { job: r } }, { dy, most => .Some(.ScrollList { dy, most }) })
+}
+
+priv fn queue_detail(s: State, mut v: ui.View<Msg>, win_w: f32) {
+    let .Some(sel) = s.selected else { return }
+    if sel >= queue_count(s) { return }
+    let full = if sel < s.jobs.len() {
+        let j = s.jobs[sel]
+        if j.state == .Selected || j.state == .NotInCrop {
+            j.path.clone()
+        } else {
+            "${j.path}  →  ${j.output}  ·  ${job_detail_text(j)}"
+        }
+    } else {
+        s.files[sel].clone()
+    }
+    let inner_w = std.num.max(win_w - 2.0 * EDGE, 40.0)
+    let shown = fit_text(mut v, full, ui.Font.sized(11.5, ui.FACE_REGULAR), inner_w)
+    v.text_box("queue_detail", shown, .Fill, .Fixed(QUEUE_DETAIL_H),
+        v.style(text_style(11.5, ui.FACE_REGULAR, muted())))
+    tell_tip(mut v, full)
+}
+
+// ---- Details card ----------------------------------------------------------------------------
+
+priv fn opt_dim(v: Option<u64>) -> str {
+    match v { .Some(n) => "${n}", .None => "?" }
+}
+
+priv fn detail_row(
+    mut v: ui.View<Msg>, key: str, icon: str, icon_color: ui.Color, bold: str, bold_color: ui.Color,
+    light: str, light_color: ui.Color, flag: str, flag_ink: Ink, width: f32, tip: str,
+) {
+    let icon_font = ui.Font.sized(12.5, ui.FACE_REGULAR)
+    let bold_font = ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+    let light_font = ui.Font.sized(12.0, ui.FACE_REGULAR)
+    let flag_font = ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+    let icon_w = std.num.min(mut_measure(mut v, icon, icon_font), 24.0)
+    let flag_nat = mut_measure(mut v, flag, flag_font) + 14.0
+    let flag_w = if flag.len() > 0u64 { std.num.min(flag_nat, std.num.max(width * 0.32, 40.0)) } else { 0.0 }
+    let gaps: f32 = 4.0 + (if flag.len() > 0u64 { 6.0 + 6.0 } else { 0.0 })
+    let text_w = std.num.max(width - icon_w - gaps - flag_w, 20.0)
+    let bold_nat = mut_measure(mut v, bold, bold_font)
+    let light_nat = if light.len() > 0u64 { mut_measure(mut v, light, light_font) } else { 0.0 }
+    let bold_cap = if light.len() > 0u64 {
+        std.num.min(bold_nat, std.num.max(text_w * 0.62, text_w - light_nat))
+    } else { text_w }
+    let fitted_bold = fit_text(mut v, bold, bold_font, std.num.max(bold_cap, 0.0))
+    let bold_used = mut_measure(mut v, fitted_bold, bold_font)
+    let light_room = if light.len() > 0u64 { text_w - bold_used - 6.0 } else { 0.0 }
+    let fitted_light = if light_room > 4.0 { fit_text(mut v, light, light_font, light_room) } else { "" }
+
+    v.row(key, ui.Box { w: .Fixed(width), h: .Fixed(20.0), align: .Center, gap: 0.0 }) { mut v =>
+        v.text_box("icon", icon, .Fixed(icon_w + 4.0), .Hug, v.style(text_style(12.5, ui.FACE_REGULAR, icon_color)))
+        if fitted_bold.len() > 0u64 {
+            v.text("bold", fitted_bold, v.style(text_style(12.0, ui.FACE_SEMIBOLD, bold_color)))
+        }
+        if tip.len() > 0u64 { tell_tip(mut v, tip) }
+        if fitted_light.len() > 0u64 {
+            v.row("light_pad", ui.Box { w: .Fixed(6.0) }) { mut v => v.space() }
+            v.text("light", fitted_light, v.style(text_style(12.0, ui.FACE_REGULAR, light_color)))
+        }
+        if flag.len() > 0u64 {
+            v.space()
+            app.flag(mut v, "flag", flag, flag_ink, std.num.max(flag_w, 20.0))
+        }
+    }
+}
+
+priv fn details_card(s: State, mut v: ui.View<Msg>, win_w: f32, h: f32) {
+    let outer_w = std.num.max(win_w - 2.0 * EDGE, 80.0)
+    let inner_w = std.num.max(outer_w - 2.0 * CARD_PAD, 40.0)
+    let scroll_key = if s.files.len() > 0u64 { "details_scroll_${media.file_name(s.files[0])}" } else { "details_scroll" }
+    let body_h = std.num.max(h - 2.0 * CARD_PAD, 16.0)
+    app.card(mut v, "details", "", outer_w, { mut v =>
+        details_body(s, mut v, inner_w, body_h, scroll_key)
+    })
+}
+
+priv fn details_body(s: State, mut v: ui.View<Msg>, inner_w: f32, body_h: f32, scroll_key: str) {
+        // Whole rows only: a scroll viewport that ends mid-row lets a flag peek out below the card.
+        let count: u64 = if s.probe is .Some(p) {
+            let vids = media.of_kind(p, "video")
+            let auds = media.of_kind(p, "audio")
+            let subs = media.of_kind(p, "subtitle")
+            1u64 + (if vids.len() > 0u64 { 1u64 } else { 0u64 }) + auds.len() + subs.len()
+        } else { 1u64 }
+        let fit0 = std.num.max(((body_h + 2.0) / 22.0).to_u64(), 1u64)
+        let rows_fit = std.num.min(fit0, count)
+        let used_h = rows_fit.to_f32() * 20.0 + (rows_fit - 1u64).to_f32() * 2.0
+        v.scroll(scroll_key, ui.Box {
+            w: .Fill, h: .Fixed(used_h), gap: 2.0,
+            pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 },
+            style: v.style(ui.Style { clip_children: true })
+        }) { mut v =>
+            if s.probe is .Some(p) {
+                let vids = media.of_kind(p, "video")
+                let auds = media.of_kind(p, "audio")
+                let subs = media.of_kind(p, "subtitle")
+                let fname = if s.files.len() > 0u64 { media.file_name(s.files[0]) } else { "?" }
+                let light0 = "  ${media.human_size(p.size)}  •  ${media.format_duration(p.duration)}"
+                let tip0 = if s.files.len() > 0u64 { s.files[0].clone() } else { "" }
+                detail_row(mut v, "d0", "📁", text_ink(), fname, text_ink(), light0, muted(), "", .Text, inner_w, tip0)
+
+                let row_n = 1u64
+                if vids.len() > 0u64 {
+                    let vid = vids[0]
+                    let codec = media.codec_label(vid.codec)
+                    let res = "${opt_dim(vid.width)}×${opt_dim(vid.height)}"
+                    let hdr = if vid.color_transfer == "smpte2084" || vid.color_transfer == "arib-std-b67" { "  HDR" } else { "" }
+                    let bold = "${codec}  ${res}${hdr}"
+                    detail_row(mut v, "d${row_n}", "🎬", video(), bold, video(), "", muted(), "", .Text, inner_w, "")
+                }
+                let row_i = row_n + 1u64
+                for i in 0..auds.len() {
+                    let a = auds[i]
+                    let codec = media.codec_label(a.codec)
+                    let ch = media.layout_of(a)
+                    let dflt = if a.is_default { " ★" } else { "" }
+                    let bold = "[${i}] ${codec} ${ch}${dflt}"
+                    let title = media.title_of(a)
+                    let light = if title.len() > 0u64 { "  ${a.language}  «${title}»" } else { "  ${a.language}" }
+                    let flag = if media.is_convertible(a) { "EAC3 candidate" } else { "" }
+                    detail_row(mut v, "d${row_i + i}", "🎧", audio(), bold, audio(), light, muted(), flag, .Audio, inner_w, "")
+                }
+                let row_s = row_i + auds.len()
+                for i in 0..subs.len() {
+                    let sub = subs[i]
+                    let codec = media.codec_label(sub.codec)
+                    let bold = "[${i}] ${codec}"
+                    let title = media.title_of(sub)
+                    let light = if title.len() > 0u64 { "${sub.language}  «${title}»" } else { sub.language.clone() }
+                    let flag = if media.is_ass(sub) { "Convert to SRT" } else { "" }
+                    detail_row(mut v, "d${row_s + i}", "💬", subtitle(), bold, subtitle(), light, muted(), flag, .Subtitle, inner_w, "")
+                }
+            } else {
+                let placeholder = if s.files.len() > 0u64 { "Reading file…" } else { "No file loaded" }
+                v.text("placeholder", placeholder, v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
+            }
+        }
+}
+
+// ---- Tabs and page ---------------------------------------------------------------------------
+
+priv fn tab_entries() -> [TabEntry; 4] {
+    [
+        TabEntry { key: "tab-audio", label: "  🎧  Audio Tool  " },
+        TabEntry { key: "tab-crop", label: "  ✂  Crop Tool  " },
+        TabEntry { key: "tab-subtitle", label: "  💬  Subtitle Tool  " },
+        TabEntry { key: "tab-combined", label: "  🎬  Combined  " },
+    ]
+}
+
+priv fn tabs_bar(s: State, mut v: ui.View<Msg>, win_w: f32) {
+    let inner_w = std.num.max(win_w - 2.0 * EDGE, 120.0)
+    app.tab_bar(mut v, "tabs", inner_w, tab_entries(), tab_index(s.options.tab),
+        { i => .PickTab { tab: tab_of(i) } })
+}
+
+// ---- Result ----------------------------------------------------------------------------------
+
+priv fn result_color(line: str) -> ui.Color {
+    if line.starts_with("Warning:") { return warning() }
+    if line.starts_with("Remove:") { return bad() }
+    if line.starts_with("Dry run:") { return muted() }
+    text_ink()
+}
+
+priv fn result_block(s: State, mut v: ui.View<Msg>, win_w: f32, h: f32) {
+    let inner_w = std.num.max(win_w - 2.0 * EDGE, 60.0)
+    v.text_box("result_label", "RESULT", .Fixed(inner_w), .Fixed(RESULT_LABEL_H),
+        v.style(text_style(10.0, ui.FACE_SEMIBOLD, muted())))
+    let outer = v.style(ui.Style {
+        radius: 8.0, bg: .Some(card_bg()), border_w: 1.0, border: .Some(rgb(0x223055, 1.0)), clip_children: true
+    })
+    v.stack("result", ui.Box {
+        w: .Fixed(inner_w), h: .Fixed(h), style: outer
+    }) { mut v =>
+        v.scroll("result_scroll", ui.Box {
+            w: .Fill, h: .Fill, gap: 2.0,
+            pad: ui.Insets.all(8.0), style: v.style(ui.Style { clip_children: true })
+        }) { mut v =>
+            if s.summary.len() == 0u64 {
+                v.text("empty", "Open a video file to see the planned result.", v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
+            } else {
+                for i in 0..s.summary.len() {
+                    let line = s.summary[i]
+                    v.text("r${i}", line, v.style(text_style(12.0, ui.FACE_REGULAR, result_color(line))))
+                }
+            }
+        }
+    }
+}
+
+// ---- Bottom controls -------------------------------------------------------------------------
+
+priv fn dry_row(s: State, mut v: ui.View<Msg>, win_w: f32) {
+    let inner_w = std.num.max(win_w - 2.0 * EDGE, 120.0)
+    app.check_row(mut v, "dry", "Dry Run (preview command only)", s.options.dry, .ToggleDry, true, inner_w)
+}
+
+priv fn action_bar(s: State, mut v: ui.View<Msg>, win_w: f32) {
+    let inner_w = std.num.max(win_w - 2.0 * EDGE, 120.0)
+    let console_label = if s.console_open { "Hide console ▴" } else { "Show console ▾" }
+    let copy_text = copy_label(s)
+    let process_text = process_label(s)
+    let console_nat = std.num.max(
+        app.button_width(mut v, "Show console ▾"), app.button_width(mut v, "Hide console ▴"))
+    // Keep widths fixed across the flash and run labels so nothing shifts when they change.
+    let copy_natural = std.num.max(
+        app.button_width(mut v, "📋  Copy Command"), app.button_width(mut v, "✅  Copied!"))
+    let process_natural = std.num.max(
+        app.button_width(mut v, "▶  Convert audio"),
+        std.num.max(app.button_width(mut v, "▶  Convert subtitles"),
+            std.num.max(app.button_width(mut v, "▶  Process combined"),
+                std.num.max(app.button_width(mut v, "⏳  Processing…"),
+                    std.num.max(app.button_width(mut v, "⏳  Checking…"),
+                        app.button_width(mut v, "✅  Done!"))))))
+    let cancel_nat = app.button_width(mut v, "⏹  Cancel")
+    let gap: f32 = 8.0
+    let total_natural = console_nat + copy_natural + process_natural + cancel_nat + gap * 3.0
+    let scale = if total_natural > inner_w && total_natural > 0.0 { inner_w / total_natural } else { 1.0 }
+    let console_w = std.num.max(console_nat * scale, 44.0)
+    let copy_w = std.num.max(copy_natural * scale, 44.0)
+    let process_w = std.num.max(process_natural * scale, 44.0)
+    let cancel_w = std.num.max(cancel_nat * scale, 40.0)
+
+    v.row("actions", ui.Box {
+        w: .Fill, h: .Fixed(ACTIONS_H), gap, align: .Center,
+        pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 }
+    }) { mut v =>
+        v.space()
+        app.wide_button(mut v, "console", console_label, .Glass, console_w, .ToggleConsole)
+        app.wide_button(mut v, "copy", copy_text, .Glass, copy_w, .CopyCommand, can_copy(s))
+        tell_tip(mut v, "Copy the last FFmpeg command to clipboard")
+        app.wide_button(mut v, "process", process_text, .Blood, process_w, .Process, can_process(s))
+        tell_tip(mut v, "Run the selected operation on the loaded file")
+        app.wide_button(mut v, "cancel", "⏹  Cancel", .Danger, cancel_w, .Cancel, can_cancel(s))
+        tell_tip(mut v, "Stop the running FFmpeg process")
+    }
+}
+
+priv fn progress_row(s: State, mut v: ui.View<Msg>, win_w: f32) {
+    let inner_w = std.num.max(win_w - 2.0 * EDGE, 80.0)
+    let text = progress_label(s)
+    let label_font = ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+    let label_w = std.num.min(mut_measure(mut v, text, label_font) + 4.0, inner_w * 0.5)
+    let bar_w = std.num.max(inner_w - label_w - 8.0, 24.0)
+    let frac: f32 = std.num.clamp((s.percent / 100.0).to_f32(), 0.0, 1.0)
+    v.row("progress", ui.Box {
+        w: .Fill, h: .Fixed(PROGRESS_H_ROW), gap: 8.0, align: .Center,
+        pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 }
+    }) { mut v =>
+        app.progress(mut v, "bar", bar_w, frac, .Blue)
+        v.text_box("progress_label", text, .Fixed(label_w), .Hug,
+            v.style(text_style(12.0, ui.FACE_SEMIBOLD, muted())))
+    }
+}
+
+priv fn console_block(s: State, mut v: ui.View<Msg>, win_w: f32, body_h: f32) {
+    let inner_w = std.num.max(win_w - 2.0 * EDGE, 80.0)
+    let copy_label = "Copy log"
+    let copy_w = app.button_width(mut v, copy_label)
+    v.row("log_header", ui.Box {
+        w: .Fill, h: .Fixed(LOG_HEAD_H), gap: 8.0, align: .Center,
+        pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 }
+    }) { mut v =>
+        v.text("console_title", "Console Output", v.style(text_style(12.0, ui.FACE_SEMIBOLD, muted())))
+        v.space()
+        app.wide_button(mut v, "copy_log", copy_label, .Glass, copy_w, .CopyLog, can_copy_log(s))
+    }
+    let _ = app.console(mut v, "log", inner_w, body_h, s.log.view_of(), s.log_at,
+        { dy, most => .Some(.ScrollLog { dy, most }) })
+}
+
+priv fn status_bar(s: State, mut v: ui.View<Msg>, win_w: f32) {
+    let inner_w = std.num.max(win_w - 2.0 * EDGE, 80.0)
+    let full = if s.status == "Ready" {
+        "Ready   (drag & drop MKV files onto this window)"
+    } else { s.status.clone() }
+    let shown = fit_text(mut v, full, ui.Font.sized(12.0, ui.FACE_REGULAR), inner_w)
+    v.row("status", ui.Box {
+        w: .Fill, h: .Fixed(STATUS_H), align: .Center,
+        pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 },
+        style: v.style(ui.Style { bg: .Some(surface()) })
+    }) { mut v =>
+        v.text("status_text", shown, v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
+        if shown != full { tell_tip(mut v, full) }
+    }
+}
+
+/// Draws the whole window for `s` and sends every control's `Msg` through `v`.
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let win_w = v.width()
+    let win_h = v.height()
+    let layout = window_layout(s, win_h)
+    let multi = multi_files(s)
+    let det = has_selected_detail(s)
+
+    v.stack("root", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
+        backdrop(mut v)
+        v.col("frame", ui.Box { h: .Fill, w: .Fill, gap: ROOT_GAP, align: .Center }) { mut v =>
+            header_bar(mut v, win_w)
+            file_bar(s, mut v, win_w)
+            if s.details_open { details_card(s, mut v, win_w, layout.details_h) }
+            if multi {
+                files_label(mut v, win_w)
+                queue_block(s, mut v, win_w, layout.queue_rows)
+                if det { queue_detail(s, mut v, win_w) }
+            }
+            tabs_bar(s, mut v, win_w)
+            tab_page(s, mut v, win_w)
+            result_block(s, mut v, win_w, layout.result_h)
+            dry_row(s, mut v, win_w)
+            action_bar(s, mut v, win_w)
+            if running(s) { progress_row(s, mut v, win_w) }
+            if s.console_open { console_block(s, mut v, win_w, layout.console_h) }
+            status_bar(s, mut v, win_w)
+        }
+        if !(s.modal is .Closed) { modal_panel(s, mut v, win_w, win_h) }
+        tip_label(s.hint, mut v)
+    }
+}

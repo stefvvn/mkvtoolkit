@@ -1,0 +1,203 @@
+/// The panels over the page: Settings, the job review before a run, and alerts.
+namespace app
+
+priv fn tone_color(t: Tone) -> ui.Color {
+    match t {
+        .Plain => muted()
+        .Good => good()
+        .Warn => warning()
+        .Bad => bad()
+    }
+}
+
+// ---- Settings --------------------------------------------------------------------------------
+
+priv fn settings_path_row(s: State, mut v: ui.View<Msg>, width: f32, probe: bool) {
+    let label = if probe { "FFprobe:" } else { "FFmpeg:" }
+    let row_key = if probe { "ffprobe_row" } else { "ffmpeg_row" }
+    let label_w = std.num.max(
+        mut_measure(mut v, "FFmpeg:", ui.Font.sized(12.0, ui.FACE_REGULAR)),
+        mut_measure(mut v, "FFprobe:", ui.Font.sized(12.0, ui.FACE_REGULAR))) + 4.0
+    let browse_w = app.button_width(mut v, "Browse…")
+    let field_w = std.num.max(width - label_w - browse_w - 16.0, 80.0)
+    v.row(row_key, ui.Box { w: .Fixed(width), h: .Fixed(30.0), gap: 8.0, align: .Center }) { mut v =>
+        v.text_box("lbl", label, .Fixed(label_w), .Hug, v.style(text_style(12.0, ui.FACE_REGULAR, text_ink())))
+        if probe {
+            app.typing(mut v, "settings_ffprobe", "", s.form.ffprobe, .Fixed(field_w), 28.0,
+                { move c => .EditFfprobe { change: c } })
+        } else {
+            app.typing(mut v, "settings_ffmpeg", "", s.form.ffmpeg, .Fixed(field_w), 28.0,
+                { move c => .EditFfmpeg { change: c } })
+        }
+        app.wide_button(mut v, "browse_exe", "Browse…", .Glass, browse_w, .BrowseExe { probe })
+    }
+}
+
+priv fn settings_paths_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
+    settings_path_row(s, mut v, card_w, false)
+    settings_path_row(s, mut v, card_w, true)
+    v.row("path_buttons", ui.Box { w: .Fixed(card_w), h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
+        app.button(mut v, "save_settings", "Save & Apply", .Blood, .SaveSettings)
+        app.button(mut v, "verify_paths", "Verify Paths", .Glass, .VerifyPaths)
+        app.button(mut v, "reset_settings", "Reset to Defaults", .Glass, .ResetSettings)
+    }
+}
+
+priv fn settings_body(s: State, mut v: ui.View<Msg>, width: f32) {
+    let inner_w = std.num.max(width - 44.0, 100.0)
+    let card_w = std.num.max(inner_w - 2.0 * CARD_PAD, 60.0)
+    v.col("modal", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+        v.text("settings_desc", "Configure tool paths. Changes are saved automatically.",
+            v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
+        app.card(mut v, "settings_paths", "Tool Paths", inner_w, { mut v =>
+            settings_paths_body(s, mut v, card_w)
+        })
+        let note_text = s.form.note.clone()
+        if note_text.len() > 0u64 {
+            v.text("settings_note", note_text, v.style(text_style(12.0, ui.FACE_REGULAR, tone_color(s.form.tone))))
+        } else {
+            v.spacer("settings_note_gap", .Fixed(1.0), .Fixed(2.0))
+        }
+        app.card(mut v, "settings_dnd", "Drag & Drop", inner_w, { mut v =>
+            v.text("dnd_text", "✅  Drag & drop is enabled.",
+                v.style(text_style(12.0, ui.FACE_REGULAR, good())))
+        })
+    }
+}
+
+priv fn settings_modal(s: State, mut v: ui.View<Msg>, win_w: f32) {
+    let width = std.num.min(670.0, win_w - 48.0)
+    app.question(mut v, "Settings · MKV Toolkit", width, .CloseModal, { mut v =>
+        settings_body(s, mut v, width)
+    })
+}
+
+// ---- Review ----------------------------------------------------------------------------------
+
+priv fn review_detail(j: media.Job) -> str {
+    if j.reason.len() > 0u64 { return j.reason.clone() }
+    if j.warning.len() > 0u64 { return j.warning.clone() }
+    if j.state == .Ready { return "Ready" }
+    state_label(j.state)
+}
+
+priv fn ready_count(jobs: [media.Job]) -> u64 {
+    let n: u64 = 0u64
+    for j in jobs {
+        if j.state == .Ready { n += 1u64 }
+    }
+    n
+}
+
+priv fn review_cell(mut v: ui.View<Msg>, key: str, text: str, cell_w: f32, gap_after: f32, full_tip: bool) {
+    let font = ui.Font.sized(11.5, ui.FACE_REGULAR)
+    let shown = fit_text(mut v, text, font, std.num.max(cell_w - gap_after, 0.0))
+    v.text_box(key, shown, .Fixed(cell_w), .Hug, v.style(text_style(11.5, ui.FACE_REGULAR, text_ink())))
+    if full_tip && shown != text { tell_tip(mut v, text) }
+}
+
+priv fn review_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
+        let inner_w = std.num.max(width - 44.0, 100.0)
+        let ready = ready_count(s.jobs.view_of())
+        let total = s.jobs.len()
+        let skipped = total - ready
+        let heading = "${ready} ready · ${skipped} skipped"
+        if s.options.tab == .Crop && s.files.len() > 1u64 {
+            heading.push(" · Crop uses only the first of ${s.files.len()} selected files")
+        }
+        v.col("modal", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+            v.text("review_heading", heading, v.style(text_style(13.0, ui.FACE_SEMIBOLD, text_ink())))
+
+            let head_h: f32 = 22.0
+            let row_h: f32 = 24.0
+            let rows: f32 = total.to_f32()
+            let desired = head_h + rows * row_h + 4.0
+            let room = std.num.max(win_h - 208.0, head_h + 2.0 * row_h + 4.0)
+            let list_h = std.num.min(desired, room)
+            let list_style = v.style(ui.Style {
+                radius: 8.0, bg: .Some(card_bg()), border_w: 1.0,
+                border: .Some(rgb(0x223055, 1.0)), clip_children: true
+            })
+            let content_w = std.num.max(inner_w - 16.0, 60.0)
+            let col0 = content_w * (220.0 / 760.0)
+            let col1 = content_w * (240.0 / 760.0)
+            let col2 = std.num.max(content_w - col0 - col1, 40.0)
+            v.col("review_list", ui.Box { w: .Fixed(inner_w), h: .Fixed(list_h), style: list_style }) { mut v =>
+                v.row("review_head", ui.Box {
+                    w: .Fill, h: .Fixed(head_h), gap: 0.0, align: .Center,
+                    pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 }
+                }) { mut v =>
+                    review_cell(mut v, "h0", "Source", col0, 8.0, false)
+                    review_cell(mut v, "h1", "Planned output", col1, 8.0, false)
+                    review_cell(mut v, "h2", "Status / reason", col2, 0.0, false)
+                }
+                if total > 0u64 {
+                    v.scroll("review_rows", ui.Box {
+                        w: .Fill, h: .Fill, pad: ui.Insets { left: 8.0, top: 2.0, right: 8.0, bottom: 2.0 },
+                        style: v.style(ui.Style { clip_children: true })
+                    }) { mut v =>
+                        for r in 0..total {
+                            let j = s.jobs[r]
+                            let src = media.file_name(j.path)
+                            let out = j.output.clone()
+                            let detail = review_detail(j)
+                            v.row_at("review_row", r, ui.Box { w: .Fill, h: .Fixed(row_h), gap: 0.0, align: .Center }) { mut v =>
+                                review_cell(mut v, "c0", src, col0, 8.0, true)
+                                review_cell(mut v, "c1", out, col1, 8.0, true)
+                                review_cell(mut v, "c2", detail, col2, 0.0, true)
+                            }
+                        }
+                    }
+                }
+            }
+
+            let run_label = if ready == 1u64 { "▶  Run 1 file" } else { "▶  Run ${ready} files" }
+            let run_w = app.button_width(mut v, run_label)
+            let cancel_w = app.button_width(mut v, "Cancel")
+            v.row("review_buttons", ui.Box { w: .Fixed(inner_w), h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
+                v.space()
+                app.wide_button(mut v, "review_run", run_label, .Blood, run_w, .Confirm)
+                app.wide_button(mut v, "review_cancel", "Cancel", .Glass, cancel_w, .CloseModal)
+            }
+        }
+}
+
+priv fn review_modal(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {
+    let width = std.num.min(820.0, win_w - 48.0)
+    app.question(mut v, "Review jobs · MKV Toolkit", width, .CloseModal, { mut v =>
+        review_body(s, mut v, width, win_h)
+    })
+}
+
+// ---- Alerts ----------------------------------------------------------------------------------
+
+priv fn alert_body(mut v: ui.View<Msg>, text: str, width: f32) {
+    let inner_w = std.num.max(width - 44.0, 100.0)
+    v.col("modal", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+        let lines = text.split("\n")
+        for i in 0..lines.len() {
+            v.text("alert_line${i}", lines[i], v.style(text_style(12.5, ui.FACE_REGULAR, text_ink())))
+        }
+        v.row("alert_buttons", ui.Box { w: .Fixed(inner_w), h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
+            v.space()
+            let ok_w = app.button_width(mut v, "OK")
+            app.wide_button(mut v, "alert_ok", "OK", .Blood, ok_w, .CloseModal)
+        }
+    }
+}
+
+priv fn alert_modal(mut v: ui.View<Msg>, title: str, text: str, win_w: f32) {
+    let width = std.num.min(480.0, win_w - 48.0)
+    app.question(mut v, title, width, .CloseModal, { mut v =>
+        alert_body(mut v, text, width)
+    })
+}
+
+priv fn modal_panel(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {
+    match s.modal {
+        .Closed => {}
+        .Settings => settings_modal(s, mut v, win_w)
+        .Review => review_modal(s, mut v, win_w, win_h)
+        .Alert { title, text } => alert_modal(mut v, title, text, win_w)
+    }
+}
