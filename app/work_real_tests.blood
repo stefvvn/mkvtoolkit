@@ -88,6 +88,12 @@ priv fn wr_make_clip(path: str, seconds: str, with_audio: bool) needs { std.sys.
     let _ = work_ffmpeg_quiet(args)
 }
 
+priv fn wr_child(base: str, child: str) -> str {
+    if base.is_empty() { return child.clone() }
+    let last = base.byte(base.len() - 1)
+    if last == '\\' || last == '/' { "${base}${child}" } else { "${base}\\${child}" }
+}
+
 priv fn wr_copy(from: str, to: str) needs { std.sys.Fs } {
     let bytes = try { std.sys.Fs.read(from)? } catch { std.sys.IoError { .. } => { return } }
     let _ = try {
@@ -114,14 +120,14 @@ test "F4 and F11 real runs cover a vanished folder, two same names, numbering, a
         std.sys.Fs.make_dir_all(out_dir)?
         std.sys.Fs.make_dir_all(out_dir2)?
         std.sys.Fs.make_dir_all(gone_dir)?
-        let a = media.beside(a_dir, "Episode.mkv")
-        let b = media.beside(b_dir, "Episode.mkv")
+        let a = wr_child(a_dir, "Episode.mkv")
+        let b = wr_child(b_dir, "Episode.mkv")
         wr_copy(base, a)
         wr_copy(base, b)
 
         let strip = media.Options {
             tab: .Audio,
-            audio: media.AudioChoice { action: .Strip, track: Option<u64>.None },
+            audio: media.AudioChoice { action: .KeepOne, track: Option<u64>.Some(0) },
         }
 
         // A folder that vanished after Prepare skips the job in the run.
@@ -141,7 +147,7 @@ test "F4 and F11 real runs cover a vanished folder, two same names, numbering, a
         assert same.len() == 2
         assert same[0].state == .Ready && same[1].state == .Skipped
         assert same[1].reason == "Output already exists"
-        let one_out = media.beside(out_dir, "Episode.fixed.mkv")
+        let one_out = wr_child(out_dir, "Episode.fixed.mkv")
         let plain_events = wr_run(same, plain_opts, { _ => Option<u64>.None }, true)
         assert work_terminal(plain_events.view_of()) == "Finished"
         assert work_logs_with(plain_events.view_of(), "✅ Checked:")
@@ -155,12 +161,12 @@ test "F4 and F11 real runs cover a vanished folder, two same names, numbering, a
         numbered_opts.folder = out_dir.clone()
         numbered_opts.numbered = true
         let numbered_jobs = wr_prepare(work_two(a.clone(), b.clone()), numbered_opts.clone())?
-        assert numbered_jobs[0].outs[0] == media.beside(out_dir, "Episode.fixed.mkv")
-        assert numbered_jobs[1].outs[0] == media.beside(out_dir, "Episode.fixed (2).mkv")
+        assert numbered_jobs[0].outs[0] == wr_child(out_dir, "Episode.fixed.mkv")
+        assert numbered_jobs[1].outs[0] == wr_child(out_dir, "Episode.fixed (2).mkv")
         let numbered_events = wr_run(numbered_jobs, numbered_opts, { _ => Option<u64>.None }, true)
         assert work_terminal(numbered_events.view_of()) == "Finished"
-        let first_out = media.beside(out_dir, "Episode.fixed.mkv")
-        let second_out = media.beside(out_dir, "Episode.fixed (2).mkv")
+        let first_out = wr_child(out_dir, "Episode.fixed.mkv")
+        let second_out = wr_child(out_dir, "Episode.fixed (2).mkv")
         assert work_file_is(first_out.clone(), true, 1)
         assert work_file_is(second_out.clone(), true, 1)
         let p1 = work_probe_real(first_out)?
@@ -172,7 +178,7 @@ test "F4 and F11 real runs cover a vanished folder, two same names, numbering, a
         full_opts.folder = out_dir2.clone()
         let full_jobs = wr_prepare(work_one(a.clone()), full_opts.clone())?
         let full_events = wr_run(full_jobs, full_opts, { _ => Option<u64>.Some(0) }, true)
-        let out_full = media.beside(out_dir2, "Episode.fixed.mkv")
+        let out_full = wr_child(out_dir2, "Episode.fixed.mkv")
         let reason = ""
         for e in full_events {
             if e is .JobIs { job: 0, state: .Skipped, reason: r } { reason = r.clone() }
@@ -207,7 +213,7 @@ test "F11 a real short output from a stand-in ffmpeg is Failed, kept, and named 
         wr_make_clip(short, "1", true)
         let opts = media.Options {
             tab: .Audio,
-            audio: media.AudioChoice { action: .Strip, track: Option<u64>.None },
+            audio: media.AudioChoice { action: .KeepOne, track: Option<u64>.Some(0) },
         }
         let jobs = wr_prepare(work_one(src.clone()), opts.clone())?
         assert jobs.len() == 1 && jobs[0].state == .Ready
@@ -238,5 +244,99 @@ test "F11 a real short output from a stand-in ffmpeg is Failed, kept, and named 
         assert work_has_job(events.view_of(), 0, .Failed, "Output is incomplete: 0:00:01 instead of 0:00:05")
         assert work_logs_with(events.view_of(), "✅ Checked:") == false
         assert work_file_is(out_path, true, 1)
+    }
+}
+
+priv const WR_ASS: str = r#"[Script Info]
+ScriptType: v4.00+
+PlayResX: 320
+PlayResY: 180
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:00.60,Default,,0,0,0,,Hello
+"#
+
+priv fn wr_make_silent_ass(out: str, ass: str) needs { std.sys.Process } {
+    let args = Vec.new<str>()
+    args.push(work_test_config().ffmpeg.clone())
+    args.push("-hide_banner")
+    args.push("-loglevel")
+    args.push("error")
+    args.push("-y")
+    args.push("-f")
+    args.push("lavfi")
+    args.push("-i")
+    args.push("color=c=black:s=32x18:r=10:d=0.6")
+    args.push("-i")
+    args.push(ass.clone())
+    args.push("-map")
+    args.push("0:v")
+    args.push("-map")
+    args.push("1:s")
+    args.push("-t")
+    args.push("0.6")
+    args.push("-c:v")
+    args.push("mpeg4")
+    args.push("-c:s")
+    args.push("ass")
+    args.push(out.clone())
+    let _ = work_ffmpeg_quiet(args)
+}
+
+test "Combined without audio and with an ASS subtitle runs for Leave and ForTv" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("worknoaudio")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let ass = t.join("subs.ass")?
+        std.sys.write_text(ass, WR_ASS)?
+        let src = t.join("Silent ass.mkv")?
+        wr_make_silent_ass(src, ass)
+        let out_dir = t.join("Out")?
+        std.sys.Fs.make_dir_all(out_dir)?
+
+        let leave = media.Options {
+            tab: .Combined,
+            both_audio: media.AudioChoice { action: .Leave, track: Option<u64>.None },
+            both_sub: media.SubChoice { action: .Copy, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" },
+            folder: out_dir.clone(),
+        }
+        let lj = wr_prepare(work_one(src.clone()), leave.clone())?
+        assert lj.len() == 1 && lj[0].state == .Ready
+        let le = wr_run(lj, leave, { _ => Option<u64>.None }, true)
+        assert work_terminal(le.view_of()) == "Finished"
+        let lout = wr_child(out_dir, "Silent ass.av.mkv")
+        assert work_file_is(lout.clone(), true, 1)
+        let lp = work_probe_real(lout)?
+        assert media.of_kind(lp, "video").len() == 1
+        assert media.of_kind(lp, "audio").len() == 0
+        assert media.of_kind(lp, "subtitle").len() == 1
+        assert work_logs_with(le.view_of(), "✅ Checked: ")
+
+        // ForTv converts the ASS subtitle to SRT when the TV does not take ASS, and maps no audio.
+        let tv = media.TvFormats {}
+        tv.subs = ["subrip", "hdmv_pgs_subtitle", "dvd_subtitle"]
+        let fortv = media.Options {
+            tab: .Combined,
+            tv: tv,
+            both_audio: media.AudioChoice { action: .ForTv, track: Option<u64>.None },
+            both_sub: media.SubChoice { action: .ForTv, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" },
+            folder: out_dir.clone(),
+        }
+        let fj = wr_prepare(work_one(src), fortv.clone())?
+        assert fj.len() == 1 && fj[0].state == .Ready
+        let fe = wr_run(fj, fortv, { _ => Option<u64>.None }, true)
+        assert work_terminal(fe.view_of()) == "Finished"
+        let fout = wr_child(out_dir, "Silent ass.tv.mkv")
+        assert work_file_is(fout.clone(), true, 1)
+        let fp = work_probe_real(fout)?
+        assert media.of_kind(fp, "video").len() == 1
+        assert media.of_kind(fp, "audio").len() == 0
+        let fs = media.of_kind(fp, "subtitle")
+        assert fs.len() == 1 && work_codec_str(fs[0]) == "subrip"
     }
 }

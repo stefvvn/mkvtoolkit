@@ -438,3 +438,55 @@ test "F2 the worker sends smoothed pace at most twice a second and none in a dry
     let pace = for e in dry.events { if e is .Pace { .. } { break true } } else { false }
     assert !pace
 }
+
+priv fn wn_has_audio_map(args: [str]) -> bool {
+    for i in 0..args.len() {
+        if args[i].starts_with("0:a") { return true }
+    }
+    false
+}
+
+test "Combined and Audio Leave and ForTv accept an empty audio plan and map no audio" {
+    let fixtures = work_fixtures()?
+    let json = work_fixture_json(fixtures, "no_audio")
+    let path = "C:\\Videos\\Plain.mkv"
+    let job = work_ready_job(path.clone(), "Plain.av.mkv")
+    let combined_leave = media.Options {
+        tab: .Combined,
+        both_audio: media.AudioChoice { action: .Leave, track: Option<u64>.None },
+        both_sub: media.SubChoice { action: .Copy, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" },
+    }
+    let r1 = wn_run(work_one(path.clone()), work_one(work_probe_fixture(json.clone())), work_one(job.clone()), combined_leave, Vec.new<str>(), work_one(work_ok()), { _ => "" }, { _ => Option<u64>.None }, false)
+    assert r1.used == 1 && r1.commands.len() == 1
+    assert !wn_has_audio_map(r1.commands[0])
+    assert work_has_job(r1.events, 0, .Completed, "")
+
+    let combined_tv = media.Options {
+        tab: .Combined,
+        both_audio: media.AudioChoice { action: .ForTv, track: Option<u64>.None },
+        both_sub: media.SubChoice { action: .Copy, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" },
+    }
+    let r2 = wn_run(work_one(path.clone()), work_one(work_probe_fixture(json.clone())), work_one(job.clone()), combined_tv, Vec.new<str>(), work_one(work_ok()), { _ => "" }, { _ => Option<u64>.None }, false)
+    assert r2.used == 1 && r2.commands.len() == 1
+    assert !wn_has_audio_map(r2.commands[0])
+    assert work_has_job(r2.events, 0, .Completed, "")
+    assert !work_logs_with(r2.events, "No audio tracks in output")
+
+    let audio_leave = media.Options {
+        tab: .Audio,
+        audio: media.AudioChoice { action: .Leave, track: Option<u64>.None },
+    }
+    let r3 = wn_run(work_one(path.clone()), work_one(work_probe_fixture(json.clone())), work_one(work_ready_job(path.clone(), "Plain.fixed.mkv")), audio_leave, Vec.new<str>(), work_one(work_ok()), { _ => "" }, { _ => Option<u64>.None }, false)
+    assert r3.used == 1 && r3.commands.len() == 1
+    assert !wn_has_audio_map(r3.commands[0])
+    assert work_has_job(r3.events, 0, .Completed, "")
+
+    let audio_tv = media.Options {
+        tab: .Audio,
+        audio: media.AudioChoice { action: .ForTv, track: Option<u64>.None },
+    }
+    let r4 = wn_run(work_one(path.clone()), work_one(work_probe_fixture(json)), work_one(work_ready_job(path, "Plain.fixed.mkv")), audio_tv, Vec.new<str>(), work_one(work_ok()), { _ => "" }, { _ => Option<u64>.None }, false)
+    assert r4.used == 1 && r4.commands.len() == 1
+    assert !wn_has_audio_map(r4.commands[0])
+    assert work_has_job(r4.events, 0, .Completed, "")
+}

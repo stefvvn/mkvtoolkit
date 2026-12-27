@@ -449,36 +449,10 @@ priv fn work_place_in_folder(path: str, folder: str) -> str {
     work_join_folder(folder, media.file_name(path))
 }
 
-/// The app's first output names with the chosen folder in front. `Job.outs` from Prepare
-/// already holds these; a run gets the same answer from pure `media.outputs`.
+/// The app's first output names, with the chosen folder in front from `media.outputs`.
 priv fn work_base_outputs(path: str, options: media.Options, probe: media.Probe) -> Vec<str> {
     let subs = media.of_kind(probe, "subtitle")
-    let raw = media.outputs(path, options, subs)
-    let out = Vec.new<str>()
-    for i in 0..raw.len() {
-        out.push(work_place_in_folder(raw[i], options.folder))
-    }
-    out
-}
-
-fn work_numbered_name(path: str, n: u64) -> str {
-    let folder = work_folder_prefix(path)
-    let name = media.file_name(path)
-    let len = name.len()
-    let dot = len
-    while dot > 0 {
-        if name.byte(dot - 1) == '.' { break }
-        dot -= 1
-    }
-    let lead: u64 = 0
-    while lead < len && name.byte(lead) == '.' { lead += 1 }
-    if dot > lead {
-        let stem: view str = name[0..dot - 1]
-        let ext: view str = name[dot - 1..len]
-        "${folder}${stem} (${n})${ext}"
-    } else {
-        "${folder}${name} (${n})"
-    }
+    media.outputs(path, options, subs)
 }
 
 /// Removes a trailing " (2)" numbering before the extension, when there is one.
@@ -520,40 +494,6 @@ priv fn work_path_in(names: [str], path: str) -> bool {
         if names[i] == path { return true }
     }
     false
-}
-
-/// First free names, numbering all outputs of a job with the same number when `numbered`.
-/// To be replaced by `media.free_outputs` when T14's output naming is merged.
-fn free_outputs(names: [str], numbered: bool, exists: str -> bool) -> Vec<str> {
-    let base = Vec.new<str>()
-    for i in 0..names.len() { base.push(names[i].clone()) }
-    if !numbered { return base }
-    let used = false
-    for i in 0..base.len() {
-        if exists(base[i]) { used = true; break }
-    }
-    if !used { return base }
-    let n: u64 = 2
-    while n < 100_000 {
-        let trial = Vec.new<str>()
-        for i in 0..base.len() { trial.push(work_numbered_name(base[i], n)) }
-        let free = true
-        for i in 0..trial.len() {
-            if exists(trial[i]) { free = false; break }
-        }
-        if free { return trial }
-        n += 1
-    }
-    base
-}
-
-priv fn work_names_joined(outs: [str]) -> str {
-    let joined = ""
-    for i in 0..outs.len() {
-        if i > 0 { joined.push(", ") }
-        joined.push(media.file_name(outs[i]))
-    }
-    joined
 }
 
 priv fn work_source_bytes(info: media.Probe) -> Option<u64> {
@@ -655,48 +595,17 @@ priv fn work_prepare_one(
     folder_problem: str -> str,
     mut claimed: Vec<str>,
 ) -> media.Job {
-    // The check inside check_job looks beside the source in media/outputs before T14; when a
-    // folder or numbering is chosen the worker applies the real output check below.
-    let job = if options.folder.is_empty() && !options.numbered {
-        media.check_job(path, p, first, options, exists)
-    } else {
-        media.check_job(path, p, first, options, { _ => false })
-    }
-    let base = work_base_outputs(path, options, p)
-    let final = if options.numbered {
-        free_outputs(base.view_of(), true, { q => exists(q) || work_path_in(claimed.view_of(), q) })
-    } else {
-        base.clone()
-    }
-    job.outs = final.clone()
-    job.output = work_names_joined(final.view_of())
-    if job.reason.is_empty() && final.len() > 0 {
-        let folder = work_folder_prefix(final[0])
-        let fp = folder_problem(folder)
+    // F4.2: outputs already given to earlier jobs of this prepare count as existing.
+    let job = media.check_job(path, p, first, options, { q => exists(q) || work_path_in(claimed.view_of(), q) })
+    if job.reason.is_empty() && job.outs.len() > 0 {
+        let fp = folder_problem(work_folder_prefix(job.outs[0]))
         if !fp.is_empty() {
             job.reason = fp
-        } else if !options.dry && !options.numbered {
-            let hit = false
-            let i: u64 = 0
-            while i < final.len() {
-                if exists(final[i]) || work_path_in(claimed.view_of(), final[i]) {
-                    hit = true
-                    break
-                }
-                i += 1
-            }
-            if hit { job.reason = "Output already exists" }
+            job.state = .Skipped
         }
     }
-    if !job.reason.is_empty() {
-        job.state = .Skipped
-    } else {
-        job.state = .Ready
-        let i: u64 = 0
-        while i < final.len() {
-            claimed.push(final[i].clone())
-            i += 1
-        }
+    if job.reason.is_empty() {
+        for i in 0..job.outs.len() { claimed.push(job.outs[i].clone()) }
     }
     job
 }
@@ -1016,7 +925,7 @@ priv fn RunCtx.start_single(
 ) -> Option<str> {
     let numbered = c.options.numbered
     let stripped = if numbered { work_strip_all(base.view_of()) } else { base.clone() }
-    let picked = free_outputs(stripped.view_of(), numbered, exists)
+    let picked = media.free_outputs(stripped.view_of(), numbered, exists)
     if picked.len() == 0 { return Option<str>.None }
     let out = picked[0].clone()
     let reason = work_start_reason(out, numbered, c.dry, folder_problem, exists, needed, free_space)
@@ -1153,7 +1062,7 @@ priv fn run_one(
             return .Next
         }
         let plan = media.audio_for(audio.view_of(), media.AudioChoice { action, track }, opt.tv)
-        if plan.len() == 0 {
+        if plan.len() == 0 && action != .Leave && action != .ForTv {
             send(outbox, .Log { text: "[${i}/${n}] ⚠ Resulting plan has no audio tracks. Skipping.\n" })
             c.mark(idx, .Skipped, "No audio tracks in output", outbox)
             return .Next
@@ -1191,7 +1100,7 @@ priv fn run_one(
             let commands = media.extract_commands(ffmpeg, path, subs)
             let base = work_job_outs(c.jobs[idx], path, opt, info)
             let stripped = if opt.numbered { work_strip_all(base.view_of()) } else { base.clone() }
-            let final_outs = free_outputs(stripped.view_of(), opt.numbered, exists)
+            let final_outs = media.free_outputs(stripped.view_of(), opt.numbered, exists)
             if final_outs.len() > 0 {
                 let folder = work_folder_prefix(final_outs[0])
                 let fp = folder_problem(folder)
@@ -1349,7 +1258,7 @@ priv fn run_one(
             send(outbox, .Log { text: "[${i}/${n}] ⚠ No DTS, TrueHD, FLAC, or OPUS audio tracks found.\n" })
         }
         let audio_plan = media.audio_for(audio.view_of(), media.AudioChoice { action: audio_choice, track: use_audio_track }, opt.tv)
-        if audio_plan.len() == 0 {
+        if audio_plan.len() == 0 && audio_choice != .Leave && audio_choice != .ForTv {
             send(outbox, .Log { text: "[${i}/${n}] ⚠ Audio plan is empty — skipping.\n" })
             c.mark(idx, .Skipped, "No audio tracks in output", outbox)
             return .Next
@@ -1502,7 +1411,7 @@ priv fn run_crop(
     let base = if !c.jobs[0].outs.is_empty() { c.jobs[0].outs.clone() } else { fallback_placed.clone() }
     let numbered = c.options.numbered
     let stripped = if numbered { work_strip_all(base.view_of()) } else { base.clone() }
-    let picked = free_outputs(stripped.view_of(), numbered, exists)
+    let picked = media.free_outputs(stripped.view_of(), numbered, exists)
     let out = if picked.len() > 0 { picked[0].clone() } else { fallback_placed[0].clone() }
     let dry = c.dry
     let segment_sec = e_sec - s_sec
@@ -1517,7 +1426,7 @@ priv fn run_crop(
             return
         }
         if exists(out.clone()) && numbered {
-            let again = free_outputs(stripped.view_of(), true, exists)
+            let again = media.free_outputs(stripped.view_of(), true, exists)
             if again.len() > 0 { out = again[0].clone() }
         }
         if exists(out.clone()) {
