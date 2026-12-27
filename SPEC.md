@@ -27,6 +27,10 @@ Nothing is implemented yet. The work is cut into tasks T1 to T11 that can each b
 
 ## 1. What is built
 
+**What it is for:** the owner's television plays the results directly. So whatever the app encodes must be a format televisions decode
+themselves: audio is E-AC-3 up to 5.1, never FLAC, DTS, TrueHD or Opus; video is HEVC 4:2:0 in 8 or 10 bit. Keep this in mind for
+every new idea.
+
 One program, `out/mkvtoolkit.exe`. Without arguments it opens the window. With arguments it is the command line.
 
 | Package | Content | May do |
@@ -142,7 +146,6 @@ the user chooses otherwise. Built after T11a. The command line stays as it is.
 - **F3** Preview of a burn: one frame with the subtitle on it, before the long encode.
 - **F4** Output folder, and what happens when the output exists.
 - **F5** The last tab, choices and window size come back.
-- **F6** 7.1 audio can stay 7.1.
 
 ---
 
@@ -529,7 +532,7 @@ Two agents, one after the other. The second must not have written any of the cod
 - **Accept when** the command line's stdout in dry runs equals the original's (D4 aside), exit codes are right, a real `crop` and `audio` make
   good files, and an idle window uses no processor time over 10 s.
 
-**T11b. Audit.** Needs all, T13 to T19 included. Changes nothing, reports findings.
+**T11b. Audit.** Needs all, T13 to T18 included. Changes nothing, reports findings.
 1. Go through section 2 id by id: met or not, with the evidence. Compare every text in quotes in the original from `py:912` on
    with the port, by script, and explain each one missing.
 2. Run all actions on all samples with both programs and compare the streams, tags and dispositions of the outputs by script.
@@ -544,7 +547,7 @@ Two agents, one after the other. The second must not have written any of the cod
   in every golden group they touch, made by the original with only that departure changed.
 - **Accept when** all tests pass, and a DVD, a DVB and a PGS subtitle are really extracted and read back by ffprobe.
 
-### T14 to T19. New features (F1 to F6)
+### T14 to T18. New features (F1 to F5)
 
 They need T11a. The orchestrator first puts all their additions into `types.blood` at once. What belongs to `media` and the worker can be
 done side by side; what belongs to `app/state.blood` and `app/pages.blood` goes one after the other. Each brings tests, pictures of
@@ -585,18 +588,11 @@ names that keyframe in 0.05 s, also in the middle of 480 MB.
 - **Accept when** real runs cover both choices, two sources with one name, Extract with several outputs, and a folder that vanished.
 
 **T18 (F5). Remembering.**
-1. Config gains a key `window` (tab, actions, CQ, crop kind, 7.1 kind, details and console open, size and place). `ffmpeg` and `ffprobe` stay where they are, so the original
+1. Config gains a key `window` (tab, actions, CQ, crop kind, details and console open, size and place). `ffmpeg` and `ffprobe` stay where they are, so the original
    still reads the file; its own Save drops our key, which costs only the memory.
 2. Never remembered: files, tracks, times, Dry Run. A value that makes no sense falls back alone, as in C2.
 3. Written on closing and after Save. A place that lies on no screen any more is not used.
 - **Accept when** a round trip, damaged values and a file from the original are tested.
-
-**T19 (F6). 7.1.** ffmpeg's `eac3` cannot do more than 5.1 (tried). FLAC and AAC take 7.1.
-1. Where audio is converted, on both tabs: "7.1 becomes": "EAC3 5.1" (as now), "FLAC 7.1 (lossless, large)", "AAC 7.1 (768 kb/s)". It is shown only when the file has a
-   convertible track of more than six channels, and touches only those.
-2. Names say what is in the track. The tip says that Atmos and DTS:X are lost each way, that many receivers take FLAC and AAC only as decoded by the player, and
-   that a 7.1 FLAC source is copied when FLAC is chosen.
-- **Accept when** golden data is unchanged for "EAC3 5.1", and real files of the other two have 8 channels in the right order, tried with a different tone in each.
 
 ---
 
@@ -609,7 +605,7 @@ names that keyframe in 0.05 s, also in the middle of 480 MB.
 | 3 | T6 | Merged |
 | 4 | T7, T8, T9, T10, T12 | Merged; look at the pictures |
 | 5 | T11a | Merged; build runs |
-| 6 | T13; the `media` and worker parts of T14 to T19, then their state and view parts | Merged one by one; look at the pictures |
+| 6 | T13; the `media` and worker parts of T14 to T18, then their state and view parts | Merged one by one; look at the pictures |
 | 7 | T11b | Fixes, then the audit again for what was not met |
 
 At most four at a time. Each works in a worktree on a branch `t<number>`; the orchestrator merges, and is the only one to

@@ -28,9 +28,7 @@ pub fn cq_of(text: str) -> u32 {
     acc.to_u32()
 }
 
-// ffprobe's pix_fmt string is all the probe model has; keep 4:2:2/4:4:4 and
-// 10+ bit depth visible to the chain choice, and fall back to 8-bit 4:2:0
-// when a probe has no usable pix_fmt.
+// The bit depth is read from ffprobe's pix_fmt; one that is missing or unknown counts as 8 bit.
 priv fn burn_depth(low: str) -> u64 {
     if low == "nv12" || low == "nv21" { return 8 }
     if low.contains("16") { return 16 }
@@ -41,40 +39,17 @@ priv fn burn_depth(low: str) -> u64 {
     8
 }
 
-priv fn burn_chroma(low: str) -> str {
-    if low.contains("444") { return "444" }
-    if low.contains("422") { return "422" }
-    if low.contains("411") { return "411" }
-    if low.contains("420") { return "420" }
-    if low == "nv12" || low == "nv21" || low == "p010le" || low == "p016le" { return "420" }
-    if low.contains("gray") { return "gray" }
-    if low.contains("rgb") || low.contains("bgr") || low.contains("gbrp") { return "rgb" }
-    ""
-}
-
 priv struct BurnPix {
     target: str,
     base: str,
     overlay: str,
 }
 
+// The film is made for a television, whose HEVC decoder takes 4:2:0 in 8 or 10 bit and nothing else.
+// So 4:2:2 and 4:4:4 sources become 4:2:0, as in the original, and 12 bit becomes 10.
+// NVENC takes p010le for 10 bit; libass and overlay draw in the planar format before it.
 priv fn burn_pix(video: Stream) -> BurnPix {
-    let low = std.text.lower(video.pix_fmt)
-    let depth = burn_depth(low)
-    let chroma = burn_chroma(low)
-    // hevc_nvenc has no 4:2:2 encoder; upsampling to 4:4:4 keeps the extra
-    // chroma columns where libass and overlay can still work at 8 or 10 bit.
-    let wide = chroma == "444" || chroma == "422" || chroma == "411"
-    if wide {
-        if depth >= 10 {
-            return BurnPix { target: "yuv444p10le", base: "yuv444p10le", overlay: "yuv444p10" }
-        }
-        return BurnPix { target: "yuv444p", base: "yuv444p", overlay: "yuv444" }
-    }
-    // NVENC accepts p010le for 10-bit and above 4:2:0, not 12-bit or planar
-    // yuv420p10le; libass and overlay draw in the planar format and the
-    // pack to p010le is lossless in value (tested by raw frame compare).
-    if depth >= 10 {
+    if burn_depth(std.text.lower(video.pix_fmt)) >= 10 {
         return BurnPix { target: "p010le", base: "yuv420p10le", overlay: "yuv420p10" }
     }
     BurnPix { target: "yuv420p", base: "yuv420p", overlay: "yuv420" }
