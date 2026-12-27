@@ -27,7 +27,7 @@ blood build app.main -o out/mkvtoolkit.exe --release
 
 python_bin="${MKVTOOLKIT_PYTHON:-python}"
 if ! "$python_bin" -c 'import sys' >/dev/null 2>&1; then
-    python_bin="/c/Users/Stefan/AppData/Local/Python/pythoncore-3.14-64/python.exe"
+    python_bin="$LOCALAPPDATA/Python/pythoncore-3.14-64/python.exe"
 fi
 "$python_bin" tools/finish.py out/mkvtoolkit.exe "MKV Toolkit" "0.1.0"
 

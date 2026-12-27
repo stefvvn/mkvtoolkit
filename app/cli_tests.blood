@@ -133,15 +133,15 @@ test "cli help, wrong usage and missing files have the right streams and exit co
 }
 
 test "cli dry run logging and a missing ffmpeg follow the original text and D12" {
-    provide { std.sys.SystemProcess, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Stdio.Capture } {
         let args = ct_args(["ffmpeg.exe", "-i", "C:\\a b.mkv", "C:\\a b.fixed.mkv"])
-        assert run_cli_ffmpeg(args.view_of(), true)
+        assert run_cli_ffmpeg(args.view_of(), "C:\\a b.fixed.mkv", true)
         assert std.sys.Stdio.Capture.stdout_text()? == "▶ Command:\n  ffmpeg.exe -i C:\\a b.mkv C:\\a b.fixed.mkv\n\n🧪 DRY RUN — command NOT executed\n\n"
         assert std.sys.Stdio.Capture.stderr_bytes().len() == 0u64
 
         std.sys.Stdio.Capture.clear_stdout()
         let missing = ct_args(["C:\\__mkv_toolkit_missing_ffmpeg__.exe", "-i", "x.mkv", "y.mkv"])
-        assert !run_cli_ffmpeg(missing.view_of(), false)
+        assert !run_cli_ffmpeg(missing.view_of(), "C:\\__mkv_toolkit_missing_output__.mkv", false)
         assert std.sys.Stdio.Capture.stdout_text()? == "▶ Command:\n  C:\\__mkv_toolkit_missing_ffmpeg__.exe -i x.mkv y.mkv\n\n"
         let err = std.sys.Stdio.Capture.stderr_text()?
         assert err.starts_with("❌ ")
@@ -161,4 +161,26 @@ test "cli audio choices and no-convert path through a stand-in probe" {
     let silent = ct_probe("no_audio")?
     assert audio_track_list_text(silent) == "\n🎧 Audio Tracks:\n"
     assert !has_convertible_audio(silent)
+}
+
+test "cli keeps an output that exists, says so, and leaves no half of a new one" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+        let t = std.r#test.TempDir.with_prefix("mkvcli")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let out = t.join("a.fixed.mkv")?
+        // Stands in for ffmpeg: writes something, then fails.
+        let args = ct_args(["cmd.exe", "/d", "/c", "echo half>${out}&exit 3"])
+
+        std.sys.write_text(out, "the user's")?
+        assert !run_cli_ffmpeg(args.view_of(), out, false)
+        assert std.sys.Stdio.Capture.stderr_text()? == "❌ Output already exists: $out\n"
+        assert std.sys.Stdio.Capture.stdout_bytes().len() == 0u64
+        assert std.sys.Fs.read_text(out)? == "the user's"
+
+        std.sys.Stdio.Capture.clear_stderr()
+        std.sys.Fs.remove(out)?
+        assert !run_cli_ffmpeg(args.view_of(), out, false)
+        assert std.sys.Stdio.Capture.stderr_text()? == "❌ FFmpeg failed with exit code 3\n"
+        assert !std.sys.Fs.exists(out)?
+    }
 }

@@ -1,0 +1,90 @@
+// Adapted from Phial (MIT); see LICENSE-THIRD-PARTY.md.
+/// Progress and log go on while the window is moved or resized, or its menu is open. Windows then runs a
+/// loop of its own (see `win/turn.blood`); everything a turn of ours needs is put where its timer finds it.
+namespace app
+
+struct Turn {
+    r: ui.app.Runner<ui.app.Main, Msg>
+    a: App
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>
+    w: f32
+    h: f32
+}
+
+@c_fn("mkv_app_tick")
+pub fn tick_proc(hwnd: u64, _msg: u32, _id: u64, _time: u32) {
+    provide { std.Unsafe } { provide { win.Api, win.Call, std.sys.SystemFs, std.sys.Clock.Live, ui.WindowHost } {
+        let turn = win.turn_of(hwnd)
+        if turn != 0 { std.hot.with_box_mut<Turn, ()>(turn) { mut t => t.go_on() } }
+    } }
+}
+
+pub shareable extern service Tick {
+    @c_symbol("mkv_app_tick")
+    fn address() -> std.ffi.CFn<fn(u64, u32, u64, u32) -> ()>;
+}
+
+/// Hands Windows what waits, and comes back when its loop has ended.
+priv fn let_drag(
+    move r: ui.app.Runner<ui.app.Main, Msg>, move a: App, d: Desk,
+) -> (ui.app.Runner<ui.app.Main, Msg>, App) needs { win.Os, Tick, std.Unsafe } {
+    let window = a.window
+    let (w, h) = win.points(window)
+    let whole = Turn { r: move r, a: move a, outbox: d.outbox.share(), w, h }
+    let back = match move std.hot.try_box_new(move whole) {
+        .Ok(turn) => {
+            win.run_waiting(window, turn, Tick.address().raw())
+            std.hot.box_into_inner<Turn>(turn)
+        }
+        // No memory for it. The window stays where it is, and the program goes on.
+        .Err(same) => { win.run_waiting(window, 0, 0); move same }
+    }
+    let Turn { r: r_, a: a_, outbox, .. } = move back
+    outbox.release_mutex()
+    (move r_, move a_)
+}
+
+/// A turn that asks Windows for no input, which belongs to its own loop now.
+fn Turn.go_on(mut t: Turn) needs { win.Os, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    let events = t.outbox.with_mutex { mut events => std.mem.take(mut events) }
+    for e in events { t.a.hear(.From { event: e.clone() }) }
+    t.a.look_at_clock(std.sys.Clock.now())
+    let (w, h) = win.points(t.a.window)
+    // A minimized window has no inside.
+    if (w != t.w || h != t.h) && w >= 1.0 && h >= 1.0 {
+        t.w = w
+        t.h = h
+        t.resize()
+        t.a.dirty = true
+    }
+    if !t.a.dirty { return }
+    t.a.dirty = false
+    t.r.invalidate(ui.app.MAIN)
+    let next = t.r.begin_step()
+    while next is .Draw(slot) {
+        if t.r.take_slot(slot) is .Some(one_) {
+            let one = move one_
+            app.draw(t.a.s, mut one.session.scene.draft)
+            t.r.restore_slot(slot, move one)
+        }
+        next = t.r.after_step_draw()
+    }
+}
+
+/// Tells the toolkit of the window's new size, which it would hear of only afterwards.
+priv fn Turn.resize(mut t: Turn) needs { ui.WindowHost } {
+    let .Some(slot) = t.r.take_slot(0) else { return }
+    let one = move slot
+    let size = ui.engine.HostEvent {
+        kind: ui.engine.EV_RESIZE, mods: 0
+        a: (t.w * 16.0).to_i32(), b: (t.h * 16.0).to_i32(), t_ns: ui.WindowHost.now_ns()
+    }
+    let (way, next) = ui.engine.RouteDriver.begin_step(mut one.sh, size, mut one.session.scene)
+    while next is .Draw {
+        app.draw(t.a.s, mut one.session.scene.draft)
+        let (on, then) = ui.engine.RouteDriver.after_step_draw(move way, mut one.sh, mut one.session.scene)
+        way = move on
+        next = move then
+    }
+    t.r.restore_slot(0, move one)
+}

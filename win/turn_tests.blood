@@ -1,0 +1,59 @@
+namespace win
+
+/// What `turn_of` gave the test's old procedure while it answered.
+priv const TEST_TURN: [u16; 9] = [77, 107, 118, 84, 84, 117, 114, 110, 0]
+
+test "only what Windows answers with a loop of its own has to wait" {
+    // The title bar, its icon and an edge, but not the window's buttons or its inside.
+    assert has_loop(0xa1, 2) && has_loop(0xa1, 3) && has_loop(0xa1, 10) && has_loop(0xa1, 17)
+    assert !has_loop(0xa1, 1) && !has_loop(0xa1, 8) && !has_loop(0xa1, 9) && !has_loop(0xa1, 18) && !has_loop(0xa1, 20)
+    // Pressed twice it maximizes, at once.
+    assert !has_loop(0xa3, 2)
+    assert has_loop(0x112, 0xf012) && has_loop(0x112, 0xf001) && has_loop(0x112, 0xf100)
+    // Maximizing and closing.
+    assert !has_loop(0x112, 0xf030) && !has_loop(0x112, 0xf060)
+}
+
+test "a move waits for the program and is then handed on with what the timer needs" {
+    provide { std.Unsafe } { provide { Os, WindowProc, OldProc } {
+        let hwnd = test_window()
+        assert hwnd != 0
+        watch_window(hwnd)
+        assert !loop_waits(hwnd) && turn_of(hwnd) == 0
+        assert Api.send_message(hwnd, WM_SYSCOMMAND, 0xf010, 0x0002_0001) == 0
+        assert loop_waits(hwnd)
+        assert Api.get_prop(hwnd, WAITS) == 0x112 | 0xf010 << 16 | 0x0002_0001 << 32
+        // Forgotten, not started: without a turn there is nothing to draw with.
+        run_waiting(hwnd, 0, 0)
+        assert !loop_waits(hwnd)
+
+        // A message without a loop stands in for the move, which would take the user's pointer.
+        let _ = Api.set_prop(hwnd, WAITS, TEST_PING.to_u64() | 0x1234 << 16 | 0x5678 << 32)
+        run_waiting(hwnd, 77, 0)
+        assert Api.get_prop(hwnd, TEST_PING_W) == 0x1234 && Api.get_prop(hwnd, TEST_PING_L) == 0x5678
+        assert Api.get_prop(hwnd, TEST_TURN) == 77
+        assert !loop_waits(hwnd) && turn_of(hwnd) == 0
+        // While Windows' loop runs nothing waits.
+        let _ = Api.set_prop(hwnd, TURN, 77)
+        assert !hold_loop(hwnd, WM_NCLBUTTONDOWN, 2, 0)
+        let _ = Api.remove_prop(hwnd, TURN)
+        let _ = Api.destroy_window(hwnd)
+    } }
+}
+
+test "a window is found by its title, and only when it is this program's" {
+    provide { std.Unsafe } { provide { Os, WindowProc, OldProc } {
+        let hwnd = test_window()
+        let other = own_window_of("MkvWinTestHidden", "mkvWinTest")
+        // Tests beside this one have such windows too.
+        let pid: u32 = 0
+        let _ = Api.window_process(other, mut pid)
+        assert other != 0 && pid == Api.process_id()
+        assert own_window_of("MkvWinTestHidden", "another title") == 0
+        // Windows' own taskbar belongs to Explorer.
+        assert own_window_of("Shell_TrayWnd", "") == 0
+        let (w, h) = points(hwnd)
+        assert w >= 0.0 && h >= 0.0
+        let _ = Api.destroy_window(hwnd)
+    } }
+}

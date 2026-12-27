@@ -1,0 +1,75 @@
+// Adapted from Phial (MIT); see LICENSE-THIRD-PARTY.md.
+/// While a window is moved or resized, or its menu is open, Windows runs a loop of its own and only
+/// returns when that has ended. Started from inside the toolkit, the progress and the log would stand
+/// still meanwhile. So what starts such a loop waits until the toolkit's turn is over, and is handed to
+/// Windows from the program's own loop, with a timer that lets the program draw while it runs.
+namespace win
+
+/// "MkvWaits": the message that waits. "MkvTurn": what the program gave for its timer.
+priv const WAITS: [u16; 9] = [77, 107, 118, 87, 97, 105, 116, 115, 0]
+priv const TURN: [u16; 8] = [77, 107, 118, 84, 117, 114, 110, 0]
+priv const CLOCK: u64 = 0x4d4b
+priv const WM_MOUSEMOVE: u32 = 0x200
+priv const WM_NCLBUTTONDOWN: u32 = 0xa1
+priv const WM_SYSCOMMAND: u32 = 0x112
+
+/// Whether Windows answers this with a loop of its own: the title bar, its icon or an edge was pressed,
+/// or moving, resizing or the window's menu was asked for.
+priv fn has_loop(msg: u32, w: u64) -> bool {
+    match msg {
+        // HTCAPTION, HTSYSMENU, HTLEFT to HTBOTTOMRIGHT.
+        0xa1 => w == 2 || w == 3 || w >= 10 && w <= 17
+        // SC_SIZE, SC_MOVE, SC_MOUSEMENU, SC_KEYMENU, below which Windows keeps bits for itself.
+        0x112 => {
+            let what = w & 0xfff0
+            what == 0xf000 || what == 0xf010 || what == 0xf090 || what == 0xf100 && w >> 16 == 0
+        }
+        _ => false
+    }
+}
+
+/// Keeps a message that would start a loop for later. False while such a loop runs: then all goes on.
+priv fn hold_loop(hwnd: u64, msg: u32, w: u64, l: u64) -> bool needs { Os } {
+    if !has_loop(msg, w) || Api.get_prop(hwnd, TURN) != 0 { return false }
+    let _ = Api.set_prop(hwnd, WAITS, msg.to_u64() | (w & 0xffff) << 16 | (l & 0xffff_ffff) << 32)
+    // The toolkit must end its turn to let it start.
+    let _ = Api.post_message(hwnd, WAKE, 0, 0)
+    true
+}
+
+pub fn loop_waits(hwnd: u64) -> bool needs { Os } { hwnd != 0 && Api.get_prop(hwnd, WAITS) != 0 }
+
+/// Hands Windows what waits, and comes back when its loop has ended. Meanwhile `tick`, a TIMERPROC, is
+/// called every few milliseconds on this thread, and finds `turn` with `turn_of`. With 0 for `turn` it is forgotten.
+pub fn run_waiting(hwnd: u64, turn: u64, tick: u64) needs { Os } {
+    let what = Api.remove_prop(hwnd, WAITS)
+    if what == 0 || turn == 0 { return }
+    let (msg, w, l) = ((what & 0xffff).to_u32(), what >> 16 & 0xffff, what >> 32)
+    // The button may be up again already, and then Windows would wait for it forever.
+    if msg == WM_NCLBUTTONDOWN && Api.key_state(1) >= 0 { return }
+    let _ = Api.set_prop(hwnd, TURN, turn)
+    let _ = Api.set_timer(hwnd, CLOCK, 15, tick)
+    // Windows waits half a second for the pointer to move before its loop starts, and hears nothing else
+    // until then.
+    if msg == WM_NCLBUTTONDOWN && w != 3 {
+        let at = [signed(l & 0xffff), signed(l >> 16 & 0xffff)]
+        let _ = Api.to_client(hwnd, mut at)
+        let _ = Api.post_message(hwnd, WM_MOUSEMOVE, 1, (at[0] & 0xffff).to_u64() | (at[1] & 0xffff).to_u64() << 16)
+    }
+    let _ = Api.call_window_proc(Api.window_long(hwnd, -4), hwnd, msg, w, l)
+    let _ = Api.kill_timer(hwnd, CLOCK)
+    let _ = Api.remove_prop(hwnd, TURN)
+}
+
+/// What `run_waiting` was given; 0 when it does not run.
+pub fn turn_of(hwnd: u64) -> u64 needs { Os } { Api.get_prop(hwnd, TURN) }
+
+priv fn signed(n: u64) -> i32 { if n >= 0x8000 { n.to_i32() - 0x10000 } else { n.to_i32() } }
+
+/// How large the inside of the window is, in the toolkit's points.
+pub fn points(hwnd: u64) -> (f32, f32) needs { Os } {
+    let size = [0i32, 0, 0, 0]
+    let _ = Api.client_rect(hwnd, mut size)
+    let scale = std.num.max(Api.window_dpi(hwnd), 96).to_f32() / 96.0
+    (std.f32.round(size[2].to_f32() / scale), std.f32.round(size[3].to_f32() / scale))
+}

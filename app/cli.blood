@@ -172,7 +172,10 @@ priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
 
 /// Runs ffmpeg as the command line did: every stderr line through `print`, then a final blank
 /// line from the extra newline. False when it did not go well; the one error line is written here.
-priv fn run_cli_ffmpeg(args: [str], dry: bool) -> bool needs { std.sys.Stdio, std.sys.Process } {
+/// ffmpeg gets no input here, so it could not ask about an output that exists: it would keep it and
+/// still end well. As in the window, such a file is left alone, and half a file is not kept (D18).
+priv fn run_cli_ffmpeg(args: [str], out: str, dry: bool) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    if !dry && live_exists(out) { fail_line("Output already exists: $out"); return false }
     py_print("▶ Command:\n  ${media.as_logged(args)}\n")
     if dry {
         py_print("🧪 DRY RUN — command NOT executed\n")
@@ -183,6 +186,7 @@ priv fn run_cli_ffmpeg(args: [str], dry: bool) -> bool needs { std.sys.Stdio, st
         { _job, _pct => () },
         { => false },
         media.ffmpeg_time)
+    if outcome is .Failed { .. } | .Cancelled { live_remove(out) }
     match outcome {
         .Done => true,
         .Failed { code } => { fail_line("FFmpeg failed with exit code $code"); false }
@@ -244,7 +248,7 @@ priv fn cli_audio(mkv: str, dry_run: bool, config_path: str) -> u8 needs { std.s
     }
     let .Some(choice) = audio_choice_from_pick(.Choice(chosen), track) else { return 1 }
     let (out, cmd) = audio_plan_for(mkv, probe, choice, cfg.ffmpeg)
-    if !run_cli_ffmpeg(cmd.view_of(), dry_run) { return 1 }
+    if !run_cli_ffmpeg(cmd.view_of(), out, dry_run) { return 1 }
     if dry_run {
         py_print("\n✅ Dry run complete.")
     } else {
@@ -262,7 +266,7 @@ priv fn cli_crop(mkv: str, start: str, end: str, dry_run: bool, config_path: str
     let out = crop_out_for(mkv, start, end)
     let streams = Vec<u64>.new()
     let cmd = media.crop_command(cfg.ffmpeg, mkv, out, start, end, streams.view_of())
-    if !run_cli_ffmpeg(cmd.view_of(), dry_run) { return 1 }
+    if !run_cli_ffmpeg(cmd.view_of(), out, dry_run) { return 1 }
     if dry_run {
         py_print("\n✅ Dry run complete.")
     } else {

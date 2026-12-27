@@ -86,6 +86,7 @@ priv fn answer(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { Os, std.Unsaf
         if old != 0 { return Api.call_window_proc(old, hwnd, msg, turned, l) }
         return Api.def_window_proc(hwnd, msg, turned, l)
     }
+    if hold_loop(hwnd, msg, w, l) { return 0 }
     if old != 0 { Api.call_window_proc(old, hwnd, msg, w, l) } else { Api.def_window_proc(hwnd, msg, w, l) }
 }
 
@@ -119,6 +120,7 @@ priv fn collect_drop(hwnd: u64, drop: u64) needs { Os, std.Unsafe } {
 }
 
 priv fn finish_window(hwnd: u64, w: u64, l: u64) -> u64 needs { Os, std.Unsafe } {
+    let _ = Api.remove_prop(hwnd, WAITS)
     let old = Api.remove_prop(hwnd, WNDPROC)
     let state = Api.remove_prop(hwnd, DROPS)
     if state != 0 {
@@ -145,4 +147,33 @@ priv fn finish_window(hwnd: u64, w: u64, l: u64) -> u64 needs { Os, std.Unsafe }
 pub fn set_title_colour(hwnd: u64, colour: u32) needs { Os } {
     let bgr = (colour & 0xff) << 16 | colour & 0xff00 | colour >> 16
     let _ = Api.window_attribute(hwnd, 35, mut bgr, 4)
+}
+
+/// This program's own window of the toolkit; 0 when there is none. The toolkit's handle is a number of
+/// its own, and a second copy of the program has a window with the same title.
+pub fn own_window(title: str) -> u64 needs { Os } { own_window_of("BloodUiWindowClass", title) }
+
+priv fn own_window_of(class: str, title: str) -> u64 needs { Os } {
+    let me = Api.process_id()
+    let (class_w, title_w) = (wide(class), wide(title))
+    let hwnd: u64 = 0
+    loop {
+        hwnd = Api.find_window(0, hwnd, class_w.view_of(), title_w.view_of())
+        if hwnd == 0 { return 0 }
+        let pid: u32 = 0
+        let _ = Api.window_process(hwnd, mut pid)
+        if pid == me { return hwnd }
+    }
+}
+
+/// Gives a window the program's own icon, for its title bar and the taskbar, each in its own size.
+pub fn set_window_icon(hwnd: u64) needs { Os } {
+    let dpi = std.num.max(Api.window_dpi(hwnd), 96)
+    // SM_CXSMICON for ICON_SMALL, SM_CXICON for ICON_BIG.
+    for (which, metric) in [(0u64, 49i32), (1u64, 11i32)] {
+        let size = Api.metric_for_dpi(metric, dpi)
+        // IMAGE_ICON, LR_SHARED: Windows frees it with the program.
+        let icon = Api.load_image(Api.module_handle(0), 1, 1, size, size, 0x8000)
+        if icon != 0 { let _ = Api.send_message(hwnd, 0x80, which, icon) }
+    }
 }

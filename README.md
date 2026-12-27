@@ -63,7 +63,8 @@ track to keep. If there is nothing it can convert, it says so and exits 0.
 `<name>.crop_<start>_<end>.mkv` beside the source, replacing `:` with `-` in the
 name. `-n` / `--dry-run` prints the FFmpeg command without running it.
 
-Missing files and invalid choices exit 1; wrong usage exits 2. Output is UTF-8.
+An output that already exists is never overwritten. That, a missing file, an invalid
+choice and a failed FFmpeg exit 1; wrong usage exits 2. Output is UTF-8.
 Use `-h` or `--help` on the program or either command.
 
 ## Where the settings are

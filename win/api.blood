@@ -26,6 +26,17 @@ pub shareable extern service Api {
     fn remove_prop(hwnd: u64, @ptr name: [u16]) -> u64 = "RemovePropW";
     fn get_prop(hwnd: u64, @ptr name: [u16]) -> u64 = "GetPropW";
     fn module_handle(name: u64) -> u64 = "GetModuleHandleW";
+    fn find_window(parent: u64, after: u64, @ptr class: [u16], @ptr title: [u16]) -> u64 = "FindWindowExW";
+    fn window_process(hwnd: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId";
+    fn process_id() -> u32 = "GetCurrentProcessId";
+    fn window_dpi(hwnd: u64) -> u32 = "GetDpiForWindow";
+    fn metric_for_dpi(index: i32, dpi: u32) -> i32 = "GetSystemMetricsForDpi";
+    fn load_image(module: u64, name: u64, kind: u32, w: i32, h: i32, flags: u32) -> u64 = "LoadImageW";
+    fn client_rect(hwnd: u64, @ptr mut rect: [i32]) -> i32 = "GetClientRect";
+    fn to_client(hwnd: u64, @ptr mut point: [i32]) -> i32 = "ScreenToClient";
+    fn key_state(key: i32) -> i16 = "GetKeyState";
+    fn set_timer(hwnd: u64, id: u64, ms: u32, proc_: u64) -> u64 = "SetTimer";
+    fn kill_timer(hwnd: u64, id: u64) -> i32 = "KillTimer";
 
     // drag and drop
     fn drag_accept_files(hwnd: u64, accept: i32) = "DragAcceptFiles";

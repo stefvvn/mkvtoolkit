@@ -14,6 +14,7 @@ pub fn test_old_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 {
         if msg == TEST_PING {
             let _ = Api.set_prop(hwnd, TEST_PING_W, w)
             let _ = Api.set_prop(hwnd, TEST_PING_L, l)
+            let _ = Api.set_prop(hwnd, TEST_TURN, turn_of(hwnd))
             return TEST_PING_RETURN
         }
         if msg == 0x20a {

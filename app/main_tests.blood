@@ -133,6 +133,220 @@ test "every effect becomes the action main carries out" {
 
 // ---- Real hidden window: dry run, real audio, cancel, close ---------------------------------
 
+priv fn hidden_file_exists(path: str) -> bool needs { std.sys.Fs } {
+    let got: Result<bool, std.sys.IoError> = try { std.sys.Fs.exists(path)? }
+    match got {
+        .Ok(v) => v,
+        .Err(_) => false,
+    }
+}
+
+priv fn hidden_log_has(a: App, needle: str) -> bool {
+    for i in 0..a.s.log.len() {
+        if a.s.log[i].contains(needle) { return true }
+    }
+    false
+}
+
+priv fn hidden_say(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+}
+
+priv fn hidden_send(mut a: App, d: Desk, move msg: Msg) needs { win.Os, std.Unsafe, std.sys.Fs, std.sys.Clock } {
+    a.hear(move msg)
+    a.carry_out(d)
+}
+
+/// What Windows' timer does while the window is moved: the worker's news are shown without the toolkit's loop.
+priv fn hidden_ticks(
+    move r: ui.app.Runner<ui.app.Main, Msg>, move a: App, d: Desk,
+) -> (ui.app.Runner<ui.app.Main, Msg>, App, bool) needs { win.Os, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    let before = a.s.log.len()
+    let status = a.s.status.clone()
+    // A size the toolkit has not heard of yet, as when an edge is pulled.
+    let t = Turn { r: move r, a: move a, outbox: d.outbox.share(), w: 1.0, h: 1.0 }
+    send(d.outbox, .Log { text: "news while moving\n" })
+    send(d.outbox, .Status { text: "moving" })
+    t.go_on()
+    let good = t.a.s.log.len() > before && t.a.s.status == "moving" && !t.a.dirty && t.w > 1.0 && t.h > 1.0
+    // Nothing new, nothing drawn.
+    t.go_on()
+    let Turn { r: r_, a: a_, outbox, .. } = move t
+    outbox.release_mutex()
+    let back = move a_
+    back.s.status = status
+    (move r_, move back, good)
+}
+
+priv fn hidden_run(d: Desk, cfg: Config, cfg_path: str, sample: str, long: str) -> u8 needs { win.Os, win.WindowProc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    let a = new_app(cfg, cfg_path, false)
+    let step = 0u64
+    let ticked = false
+    let saw_running = false
+    let saw_running2 = false
+    let saw_running3 = false
+    let saw_running4 = false
+    let mark_ns = 0u64
+    let start_ns = std.sys.Clock.now()
+    let overall = start_ns + 120_000_000_000u64
+    let ok = true
+    let alive = true
+    let short_out = media.beside(sample, ".fixed.mkv")
+    let long_out = media.beside(long, ".fixed.mkv")
+    while alive && ok {
+        let now = std.sys.Clock.now()
+        if now > overall {
+            hidden_say("hidden: timed out at step $step")
+            ok = false
+            break
+        }
+        if !turn(mut r, mut a, d) { alive = false; break }
+
+        if a.window == 0u64 { hidden_say("hidden: no window of ours"); ok = false; break }
+        if !ticked {
+            ticked = true
+            let (r_, a_, good) = hidden_ticks(move r, move a, d)
+            r = move r_
+            a = move a_
+            if !good { hidden_say("hidden: a tick did not show the news"); ok = false; break }
+        }
+        if step == 0u64 {
+            let paths = Vec.new<str>()
+            paths.push(sample.clone())
+            hidden_send(mut a, d, .Chosen { paths })
+            step = 1u64
+        } else if step == 1u64 && a.s.busy == .Idle && a.s.probe is .Some(_) {
+            hidden_send(mut a, d, .ToggleDry)
+            hidden_send(mut a, d, .Process)
+            step = 2u64
+        } else if step == 2u64 && a.s.busy == .Idle && a.s.modal is .Review {
+            hidden_send(mut a, d, .Confirm)
+            saw_running = false
+            step = 3u64
+        } else if step == 3u64 {
+            if a.s.busy == .Running { saw_running = true }
+            if saw_running && a.s.busy == .Idle {
+                if a.s.jobs.len() != 1u64 || a.s.jobs[0].state != .Previewed {
+                    hidden_say("hidden: dry run did not finish as previewed")
+                    ok = false
+                } else if hidden_file_exists(short_out) {
+                    hidden_say("hidden: dry run wrote an output")
+                    ok = false
+                } else if !hidden_log_has(a, "DRY RUN") {
+                    hidden_say("hidden: dry run did not log DRY RUN")
+                    ok = false
+                }
+                if ok {
+                    hidden_say("hidden: dry run ok")
+                    hidden_send(mut a, d, .ToggleDry)
+                    hidden_send(mut a, d, .Process)
+                    step = 4u64
+                }
+            }
+        } else if step == 4u64 && a.s.busy == .Idle && a.s.modal is .Review {
+            hidden_send(mut a, d, .Confirm)
+            saw_running2 = false
+            step = 5u64
+        } else if step == 5u64 {
+            if a.s.busy == .Running { saw_running2 = true }
+            if saw_running2 && a.s.busy == .Idle {
+                if a.s.jobs.len() != 1u64 || a.s.jobs[0].state != .Completed {
+                    hidden_say("hidden: real audio run did not complete")
+                    ok = false
+                } else if !hidden_file_exists(short_out) {
+                    hidden_say("hidden: real audio output missing")
+                    ok = false
+                }
+                if ok {
+                    hidden_say("hidden: real audio ok")
+                    let paths = Vec.new<str>()
+                    paths.push(long.clone())
+                    hidden_send(mut a, d, .Chosen { paths })
+                    step = 6u64
+                }
+            }
+        } else if step == 6u64 {
+            if a.s.busy == .Idle && a.s.probe is .Some(_) && a.s.files.len() == 1u64 && a.s.files[0] == long {
+                hidden_send(mut a, d, .Process)
+                step = 7u64
+            } else if a.s.busy == .Idle && a.s.probe is .None {
+                hidden_say("hidden: long probe failed at step 6")
+                ok = false
+            }
+        } else if step == 7u64 && a.s.busy == .Idle && a.s.modal is .Review {
+            hidden_send(mut a, d, .Confirm)
+            saw_running3 = false
+            mark_ns = 0u64
+            step = 8u64
+        } else if step == 8u64 {
+            let now2 = std.sys.Clock.now()
+            if a.s.busy == .Running && hidden_log_has(a, "▶ Command:") {
+                saw_running3 = true
+                if mark_ns == 0u64 { mark_ns = now2 + 300_000_000u64 }
+            }
+            if a.s.busy != .Running && saw_running3 {
+                hidden_say("hidden: run ended before cancel at step 8")
+                ok = false
+            } else if saw_running3 && mark_ns != 0u64 && now2 >= mark_ns {
+                hidden_send(mut a, d, .Cancel)
+                step = 9u64
+            }
+        } else if step == 9u64 {
+            if a.s.busy == .Idle && a.s.jobs.len() == 1u64 && a.s.jobs[0].state == .Cancelled {
+                if !a.s.status.starts_with("Cancelled") {
+                    hidden_say("hidden: cancel status was ${a.s.status}")
+                    ok = false
+                } else if hidden_file_exists(long_out) {
+                    hidden_say("hidden: cancelled run left an output")
+                    ok = false
+                }
+                if ok {
+                    hidden_say("hidden: cancel ok")
+                    let paths = Vec.new<str>()
+                    paths.push(long.clone())
+                    hidden_send(mut a, d, .Chosen { paths })
+                    step = 10u64
+                }
+            }
+        } else if step == 10u64 {
+            if a.s.busy == .Idle && a.s.probe is .Some(_) && a.s.files.len() == 1u64 && a.s.files[0] == long {
+                hidden_send(mut a, d, .Process)
+                step = 11u64
+            } else if a.s.busy == .Idle && a.s.probe is .None {
+                hidden_say("hidden: second long probe failed")
+                ok = false
+            }
+        } else if step == 11u64 && a.s.busy == .Idle && a.s.modal is .Review {
+            hidden_send(mut a, d, .Confirm)
+            saw_running4 = false
+            mark_ns = 0u64
+            step = 12u64
+        } else if step == 12u64 {
+            let now3 = std.sys.Clock.now()
+            if a.s.busy == .Running && hidden_log_has(a, "▶ Command:") {
+                saw_running4 = true
+                if mark_ns == 0u64 { mark_ns = now3 + 300_000_000u64 }
+            }
+            if a.s.busy != .Running && saw_running4 {
+                hidden_say("hidden: run ended before close at step 12")
+                ok = false
+            } else if mark_ns != 0u64 && now3 >= mark_ns {
+                let _ = win.Api.post_message(a.window, 0x10, 0, 0)
+                step = 13u64
+            }
+        }
+    }
+    r.close()
+    if !ok { return 1u8 }
+    if step != 13u64 {
+        hidden_say("hidden: window closed before the script ended at step $step")
+        return 4u8
+    }
+    hidden_say("hidden: closed during run ok")
+    0u8
+}
+
 priv fn mt_ffmpeg(args: Vec<str>) -> Outcome needs { std.sys.Process } {
     run_command_impl(args.view_of(), Option<f64>.None, 0, { _ => () }, { _j, _p => () }, { => false }, media.ffmpeg_time)
 }

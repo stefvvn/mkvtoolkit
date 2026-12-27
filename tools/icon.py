@@ -50,6 +50,12 @@ def inside_triangle(x, y, ax, ay, bx, by, cx, cy):
     return not (has_neg and has_pos)
 
 
+def near_line(x, y, ax, ay, bx, by):
+    """How far a point is from the line between two others."""
+    t = clamp(((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2))
+    return ((x - mix(ax, bx, t)) ** 2 + (y - mix(ay, by, t)) ** 2) ** 0.5
+
+
 def sample(x, y):
     """RGBA in 0..255 at a point in the unit square, or None outside the tile."""
     margin = 0.035
@@ -67,17 +73,10 @@ def sample(x, y):
         r = mix(r, 255.0, shine)
         g = mix(g, 255.0, shine)
         b = mix(b, 255.0, shine)
-    # White play triangle, slightly rounded by sampling a small circle at each vertex.
-    ax, ay = 0.37, 0.285
-    bx, by = 0.37, 0.715
-    cx, cy = 0.715, 0.5
-    play = inside_triangle(x, y, ax, ay, bx, by, cx, cy)
-    if not play:
-        # Round the three corners a little.
-        for px, py in ((ax, ay), (bx, by), (cx, cy)):
-            if (x - px) ** 2 + (y - py) ** 2 <= 0.012 * 0.012:
-                play = True
-                break
+    # White play mark: a triangle, and everything as near to it as its corners are round.
+    corners = ((0.40, 0.315), (0.40, 0.685), (0.70, 0.5))
+    play = inside_triangle(x, y, *corners[0], *corners[1], *corners[2]) or any(
+        near_line(x, y, *corners[i], *corners[i - 1]) <= 0.035 for i in range(3))
     if play:
         r, g, b = TEXT
     return (r, g, b, 255.0)
