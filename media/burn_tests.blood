@@ -53,7 +53,8 @@ priv fn t2_burn_check_args(label: str, got: [str], want: [str]) needs { std.test
 }
 
 // D1 repairs change the decode/filter chain (-hwaccel_output_format, -vf or
-// -filter_complex), the pixel format and the HDR bitstream flag (-bsf:v).
+// -filter_complex), the pixel format, the HDR bitstream flag (-bsf:v) and the
+// video map, which leaves cover pictures out.
 // Everything else in the old golden command still has to match, so these
 // pairs are removed from both sides before comparing; the new chains, pixel
 // formats and HDR flags are checked by the focused tests below.
@@ -63,7 +64,8 @@ priv fn t10_mask_args(args: [str]) -> Vec<str> {
     while i < args.len() {
         let a = args[i]
         if a == "-hwaccel_output_format" || a == "-vf" || a == "-filter_complex" ||
-           a == "-pix_fmt" || a == "-bsf:v" {
+           a == "-pix_fmt" || a == "-bsf:v" ||
+           (a == "-map" && i + 1 < args.len() && (args[i + 1] == "0:v" || args[i + 1] == "0:V:0")) {
             i += 2
             continue
         }
@@ -177,11 +179,11 @@ test "burn video format chooses chain and pixel format" {
         assert vf.starts_with(prefix)
         assert vf.ends_with(":si=1")
         assert (t10_find(text_cmd, "-pix_fmt") ?? "") == want_target
-        assert (t10_find(text_cmd, "-map") ?? "") == "0:v"
+        assert (t10_find(text_cmd, "-map") ?? "") == "0:V:0"
         assert !t10_has(text_cmd, "-hwaccel_output_format")
 
         let image_cmd = burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\o.mkv", 1, t10_sub("hdmv_pgs_subtitle"), video, 20)
-        let want_graph = "[0:v]format=${want_base}[base];[0:s:1]format=bgra,scale=1920:1080[sub];[base][sub]overlay=shortest=1:format=${want_overlay}[v]"
+        let want_graph = "[0:V:0]format=${want_base}[base];[0:s:1]format=bgra,scale=1920:1080[sub];[base][sub]overlay=shortest=1:format=${want_overlay}[v]"
         assert (t10_find(image_cmd, "-filter_complex") ?? "") == want_graph
         assert (t10_find(image_cmd, "-pix_fmt") ?? "") == want_target
         assert (t10_find(image_cmd, "-map") ?? "") == "[v]"
@@ -191,12 +193,12 @@ test "burn video format chooses chain and pixel format" {
 test "burn image filter scales subtitle canvas and tolerates unknown size" {
     let hdr = t10_video("yuv420p10le", "smpte2084", "bt2020", "bt2020nc", 3840, 2160)
     let cmd = burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\o.mkv", 0, t10_sub("hdmv_pgs_subtitle"), hdr, 20)
-    let want = "[0:v]format=yuv420p10le[base];[0:s:0]format=bgra,scale=3840:2160[sub];[base][sub]overlay=shortest=1:format=yuv420p10[v]"
+    let want = "[0:V:0]format=yuv420p10le[base];[0:s:0]format=bgra,scale=3840:2160[sub];[base][sub]overlay=shortest=1:format=yuv420p10[v]"
     assert (t10_find(cmd, "-filter_complex") ?? "") == want
 
     let unknown = Stream { index: 0, kind: "video", pix_fmt: "yuv420p", color_transfer: "bt709", color_primaries: "bt709", color_space: "bt709" }
     let cmd2 = burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\o.mkv", 2, t10_sub("dvd_subtitle"), unknown, 20)
-    let want2 = "[0:v]format=yuv420p[base];[0:s:2]format=bgra[sub];[base][sub]overlay=shortest=1:format=yuv420[v]"
+    let want2 = "[0:V:0]format=yuv420p[base];[0:s:2]format=bgra[sub];[base][sub]overlay=shortest=1:format=yuv420[v]"
     assert (t10_find(cmd2, "-filter_complex") ?? "") == want2
 }
 
