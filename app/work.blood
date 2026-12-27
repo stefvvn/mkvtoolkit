@@ -308,9 +308,9 @@ priv fn live_folder_problem(folder: str) -> str needs { std.sys.Fs } {
 }
 
 /// Free bytes on the drive that holds `folder`; unknown is None, which counts as enough.
-// The Win32 call in win.Disk is the real implementation; it is wired in work once the
-// window root provides its service (see the task report).
-priv fn live_free_space(_folder: str) -> Option<u64> { Option<u64>.None }
+priv fn live_free_space(folder: str) -> Option<u64> needs { win.Api, win.Call, std.Unsafe } {
+    win.free_space(folder)
+}
 
 priv fn live_clock_ms() -> f64 {
     (std.perf.now_ns() / 1_000_000).to_f64()
@@ -1122,9 +1122,9 @@ priv fn run_one(
                     c.mark(idx, .Skipped, "Output already exists", outbox)
                     return .Next
                 }
-                if c.write(ex_args, Option<f64>.None, false, idx, ex_out.clone(), is_killed, announced, outbox, run, remove, clock_ms) is .Some(step) { return step }
+                if c.write(ex_args, Option<f64>.None, false, idx, ex_out, is_killed, announced, outbox, run, remove, clock_ms) is .Some(step) { return step }
                 if !dry && check_outputs {
-                    if c.checked(idx, ffprobe.clone(), ex_out.clone(), media.expected_extract(), outbox, probe) is .Some(step) { return step }
+                    if c.checked(idx, ffprobe, ex_out, media.expected_extract(), outbox, probe) is .Some(step) { return step }
                 }
                 if !dry { log_size(path, ex_out, outbox, size) }
                 k += 1

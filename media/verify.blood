@@ -6,7 +6,7 @@ namespace media
 /// The planned shape of one output file. `duration` is the length it should have when the
 /// source has one; `longer_by` is the extra time a fast crop may include from the keyframe
 /// before the wanted start (F1).
-pub struct Expected {
+@derive(Copy) pub struct Expected {
     pub video: u64,
     pub audio: u64,
     pub subtitle: u64,

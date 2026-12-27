@@ -53,9 +53,6 @@ priv fn gather_test_has(files: [str], want: str) -> bool {
     false
 }
 
-priv fn gather_test_show(files: [str]) -> str {
-    std.text.join(files, "\n")
-}
 
 test "gather walks subfolders in Explorer order and keeps only the video extensions" {
     provide { std.sys.Host } {

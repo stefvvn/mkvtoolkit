@@ -39,7 +39,7 @@ pub fn parse_speed(line: str) -> Option<f64> {
 }
 
 /// One command's pace while it runs. `Pace.new` marks the start of the command.
-pub struct Pace {
+@derive(Copy) pub struct Pace {
     priv started_ms: f64,
     priv last_emit_ms: f64,
     priv has_emitted: bool,

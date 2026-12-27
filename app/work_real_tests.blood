@@ -340,3 +340,90 @@ test "Combined without audio and with an ASS subtitle runs for Leave and ForTv" 
         assert fs.len() == 1 && work_codec_str(fs[0]) == "subrip"
     }
 }
+
+priv fn wr_make_pace_source(src: str, short: str) needs { std.sys.Process } {
+    let a = Vec.new<str>()
+    a.push(work_test_config().ffmpeg.clone())
+    a.push("-hide_banner")
+    a.push("-loglevel")
+    a.push("error")
+    a.push("-y")
+    a.push("-f")
+    a.push("lavfi")
+    a.push("-i")
+    a.push("color=c=black:s=16x16:r=1:d=1")
+    a.push("-f")
+    a.push("lavfi")
+    a.push("-i")
+    a.push("anullsrc=channel_layout=5.1:sample_rate=48000")
+    a.push("-t")
+    a.push("1")
+    a.push("-c:v")
+    a.push("mpeg4")
+    a.push("-c:a")
+    a.push("flac")
+    a.push(short.clone())
+    let _ = work_ffmpeg_quiet(a)
+    let b = Vec.new<str>()
+    b.push(work_test_config().ffmpeg.clone())
+    b.push("-hide_banner")
+    b.push("-loglevel")
+    b.push("error")
+    b.push("-y")
+    b.push("-stream_loop")
+    b.push("999")
+    b.push("-i")
+    b.push(short.clone())
+    b.push("-t")
+    b.push("1000")
+    b.push("-c")
+    b.push("copy")
+    b.push(src.clone())
+    let _ = work_ffmpeg_quiet(b)
+}
+
+test "F2 real ffmpeg sends a pace reading while it runs" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("workpace")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let src = t.join("long pace.mkv")?
+        let short = t.join("pace short.mkv")?
+        wr_make_pace_source(src.clone(), short)
+        let opts = media.Options {
+            tab: .Audio,
+            audio: media.AudioChoice { action: .OnlyConverted, track: Option<u64>.None },
+        }
+        let jobs = wr_prepare(work_one(src), opts.clone())?
+        assert jobs.len() == 1 && jobs[0].state == .Ready
+        let cfg = work_test_config()
+        let events_out = std.sync.Shared.new_mutex(Vec.new<Event>())
+        defer events_out.release_mutex()
+        let deadline = std.perf.now_ns() + 8_000_000_000u64
+        perform_run(
+            jobs,
+            opts,
+            cfg,
+            { => std.perf.now_ns() >= deadline },
+            events_out,
+            { ffprobe, path, cancelled => live_probe(ffprobe, path, cancelled) },
+            { args, total, job, on_line, on_pct, cancelled =>
+                live_run(args, total, job, on_line, on_pct, cancelled) },
+            { path => live_exists(path) },
+            { path => live_size(path) },
+            { path => live_remove(path) },
+            { folder => live_folder_problem(folder) },
+            { _ => Option<u64>.None },
+            { _p, _a, _c, _k => Option<f64>.None },
+            false,
+            { => live_clock_ms() },
+            { path, out, video, image => keep_mastering(cfg, .None, path, out, video, image) })
+        let events = events_out.with_mutex { mut v => std.mem.take(mut v) }
+        let seen = false
+        for e in events {
+            if e is .Pace { job, left, speed } {
+                if job == 0 && left is .Some(_) && speed is .Some(_) { seen = true }
+            }
+        }
+        assert seen
+    }
+}

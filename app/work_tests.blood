@@ -1769,7 +1769,7 @@ priv fn work_live_prepare_and_run(files: Vec<str>, options: media.Options) -> Li
         { path => live_size(path) },
         { path => live_remove(path) },
         { folder => live_folder_problem(folder) },
-        { folder => live_free_space(folder) },
+        { _folder => Option<u64>.None },
         { p, at, cfg2, killed => look_keyframe(p, at, cfg2, killed) },
         true,
         { => live_clock_ms() },

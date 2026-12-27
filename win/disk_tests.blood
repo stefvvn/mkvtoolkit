@@ -1,14 +1,29 @@
 namespace win
 
 test "free space reports bytes on the system drive and nothing for a missing folder" {
-    provide { Disk.Live } {
-        let root = "C:\\"
-        let got = Disk.free_space(root)
-        assert got is .Some(_)
-        let .Some(bytes) = got else { assert false; return }
-        assert bytes > 0
-        let missing = "C:\\__mkvtoolkit_no_such_folder_for_disk_test__"
-        assert Disk.free_space(missing) is .None
-        assert Disk.free_space("") is .None
+    provide { std.Unsafe } {
+        provide { Api, Call } {
+            let root = "C:\\"
+            let got = free_space(root)
+            assert got is .Some(_)
+            let .Some(bytes) = got else { assert false; return }
+            assert bytes > 0
+            let missing = "C:\\__mkvtoolkit_no_such_folder_for_disk_test__"
+            assert free_space(missing) is .None
+            assert free_space("") is .None
+        }
+    }
+}
+
+test "free space answers more than 0 for a temp folder" {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, Api, Call } {
+            let t = std.r#test.TempDir.with_prefix("diskfree")?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let got = free_space(t.path())
+            assert got is .Some(_)
+            let .Some(bytes) = got else { assert false; return }
+            assert bytes > 0
+        }
     }
 }
