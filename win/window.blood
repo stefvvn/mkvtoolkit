@@ -1,0 +1,148 @@
+// Adapted from Phial (MIT); see LICENSE-THIRD-PARTY.md.
+/// The procedure in front of the window: dropped files, the faster wheel and the title colour.
+namespace win
+
+priv const WM_NCDESTROY: u32 = 0x82
+priv const WM_MOUSEWHEEL: u32 = 0x20a
+priv const WM_DROPFILES: u32 = 0x233
+/// The toolkit's own wake message; a drop posts it so the loop returns without polling.
+priv const WAKE: u32 = 0x8001
+priv const FASTER: i32 = 4
+
+/// NUL-terminated UTF-16 names for the window properties that survive calls without a global.
+priv const WNDPROC: [u16; 14] = [77, 107, 118, 87, 105, 110, 100, 111, 119, 80, 114, 111, 99, 0]
+priv const DROPS: [u16; 13] = [77, 107, 118, 68, 114, 111, 112, 83, 116, 97, 116, 101, 0]
+/// The critical section occupies the first 40 bytes of the drop state; the list head is at 48.
+priv const STATE_BYTES: u64 = 64
+priv const STATE_HEAD: u64 = 48
+priv const NODE_NEXT: u64 = 0
+priv const NODE_LEN: u64 = 8
+priv const NODE_UNITS: u64 = 16
+
+/// The signed wheel turn in the high word, four times as far. Multiplying the raw delta keeps the
+/// fractional steps a touchpad sends; only the top of the signed 16-bit range is clamped.
+priv fn faster(w: u64) -> u64 {
+    let raw = (w >> 16 & 0xffff).to_i32()
+    let turn = std.num.clamp((if raw >= 0x8000 { raw - 0x10000 } else { raw }) * FASTER, -32_760, 32_760)
+    w & 0xffff | (if turn < 0 { turn + 0x10000 } else { turn }).to_u64() << 16
+}
+
+@c_fn("mkv_win_window_proc")
+pub fn window_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 {
+    provide { std.Unsafe } { provide { Os } { answer(hwnd, msg, w, l) } }
+}
+
+pub shareable extern service WindowProc {
+    @c_symbol("mkv_win_window_proc")
+    fn address() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>;
+}
+
+pub fn watch_window(hwnd: u64) needs { Os, WindowProc } {
+    if hwnd == 0 { return }
+    // Already watching this window: keep the first procedure in front.
+    if Api.get_prop(hwnd, WNDPROC) != 0 { return }
+    let _ = Api.drag_accept_files(hwnd, 1)
+    let state = Api.calloc(1, STATE_BYTES)
+    if state == 0 { return }
+    Api.initialize_critical_section(state)
+    // The properties go first: messages arrive as soon as the procedure changes.
+    let _ = Api.set_prop(hwnd, DROPS, state)
+    let _ = Api.set_prop(hwnd, WNDPROC, Api.window_long(hwnd, -4))
+    let _ = Api.set_window_long(hwnd, -4, WindowProc.address().raw())
+}
+
+/// The paths dropped since the last call, in the order Windows gave them; empties the collection.
+pub fn take_dropped(hwnd: u64) -> Vec<str> needs { Os, std.Unsafe } {
+    let out: Vec<str> = []
+    if hwnd == 0 { return out }
+    let state = Api.get_prop(hwnd, DROPS)
+    if state == 0 { return out }
+    Api.enter_critical_section(state)
+    let head = rd64(state, STATE_HEAD)
+    wr64(state, STATE_HEAD, 0)
+    Api.leave_critical_section(state)
+    let cur = head
+    while cur != 0 {
+        let next = rd64(cur, NODE_NEXT)
+        let len = rd64(cur, NODE_LEN)
+        out.push(utf16_at(cur + NODE_UNITS, len))
+        Api.mem_free(cur)
+        cur = next
+    }
+    // Nodes were pushed to the front, so the list held each drop in reverse.
+    out.reverse()
+    out
+}
+
+priv fn answer(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { Os, std.Unsafe } {
+    if msg == WM_NCDESTROY { return finish_window(hwnd, w, l) }
+    let old = Api.get_prop(hwnd, WNDPROC)
+    if msg == WM_DROPFILES {
+        collect_drop(hwnd, w)
+        return 0
+    }
+    if msg == WM_MOUSEWHEEL {
+        let turned = faster(w)
+        if old != 0 { return Api.call_window_proc(old, hwnd, msg, turned, l) }
+        return Api.def_window_proc(hwnd, msg, turned, l)
+    }
+    if old != 0 { Api.call_window_proc(old, hwnd, msg, w, l) } else { Api.def_window_proc(hwnd, msg, w, l) }
+}
+
+priv fn collect_drop(hwnd: u64, drop: u64) needs { Os, std.Unsafe } {
+    let state = Api.get_prop(hwnd, DROPS)
+    let count = Api.drag_query_file(drop, 0xffff_ffff, 0, 0)
+    if state != 0 {
+        let i: u32 = 0
+        while i < count {
+            // Ask for the length first so paths longer than MAX_PATH fit too.
+            let len = Api.drag_query_file(drop, i, 0, 0)
+            if len > 0 {
+                let node = Api.calloc(1, NODE_UNITS + (len.to_u64() + 1) * 2)
+                if node != 0 {
+                    let got = Api.drag_query_file(drop, i, node + NODE_UNITS, len + 1)
+                    if got > 0 {
+                        wr64(node, NODE_LEN, got.to_u64())
+                        Api.enter_critical_section(state)
+                        let head = rd64(state, STATE_HEAD)
+                        wr64(node, NODE_NEXT, head)
+                        wr64(state, STATE_HEAD, node)
+                        Api.leave_critical_section(state)
+                    } else { Api.mem_free(node) }
+                }
+            }
+            i += 1
+        }
+    }
+    Api.drag_finish(drop)
+    let _ = Api.post_message(hwnd, WAKE, 0, 0)
+}
+
+priv fn finish_window(hwnd: u64, w: u64, l: u64) -> u64 needs { Os, std.Unsafe } {
+    let old = Api.remove_prop(hwnd, WNDPROC)
+    let state = Api.remove_prop(hwnd, DROPS)
+    if state != 0 {
+        Api.enter_critical_section(state)
+        let head = rd64(state, STATE_HEAD)
+        wr64(state, STATE_HEAD, 0)
+        Api.leave_critical_section(state)
+        let cur = head
+        while cur != 0 {
+            let next = rd64(cur, NODE_NEXT)
+            Api.mem_free(cur)
+            cur = next
+        }
+        Api.delete_critical_section(state)
+        Api.mem_free(state)
+    }
+    if old != 0 {
+        let _ = Api.set_window_long(hwnd, -4, old)
+        Api.call_window_proc(old, hwnd, WM_NCDESTROY, w, l)
+    } else { Api.def_window_proc(hwnd, WM_NCDESTROY, w, l) }
+}
+
+/// Colours a window's title bar, `0xrrggbb`. Windows 10 cannot, and leaves it as it is.
+pub fn set_title_colour(hwnd: u64, colour: u32) needs { Os } {
+    let bgr = (colour & 0xff) << 16 | colour & 0xff00 | colour >> 16
+    let _ = Api.window_attribute(hwnd, 35, mut bgr, 4)
+}

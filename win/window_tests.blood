@@ -1,0 +1,152 @@
+namespace win
+
+priv const TEST_PING: u32 = 0x8000
+priv const TEST_PING_RETURN: u64 = 0x1234_5678
+priv const TEST_WHEEL_RETURN: u64 = 0x4321
+
+priv const TEST_PING_W: [u16; 13] = [77, 107, 118, 84, 101, 115, 116, 80, 105, 110, 103, 87, 0]
+priv const TEST_PING_L: [u16; 13] = [77, 107, 118, 84, 101, 115, 116, 80, 105, 110, 103, 76, 0]
+priv const TEST_WHEEL: [u16; 13] = [77, 107, 118, 84, 101, 115, 116, 87, 104, 101, 101, 108, 0]
+
+@c_fn("mkv_win_test_old_proc")
+pub fn test_old_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 {
+    provide { std.Unsafe } { provide { Os } {
+        if msg == TEST_PING {
+            let _ = Api.set_prop(hwnd, TEST_PING_W, w)
+            let _ = Api.set_prop(hwnd, TEST_PING_L, l)
+            return TEST_PING_RETURN
+        }
+        if msg == 0x20a {
+            let _ = Api.set_prop(hwnd, TEST_WHEEL, w)
+            return TEST_WHEEL_RETURN
+        }
+        Api.def_window_proc(hwnd, msg, w, l)
+    } }
+}
+
+priv shareable extern service OldProc {
+    @c_symbol("mkv_win_test_old_proc")
+    fn address() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>;
+}
+
+/// A hidden window (style 0, never shown) with the test's old procedure.
+priv fn test_window() -> u64 needs { Os, std.Unsafe, OldProc } {
+    let instance = Api.module_handle(0)
+    let class = wide("MkvWinTestHidden")
+    // The class name must outlive the class registration.
+    let name = zalloc(class.len() * 2)
+    for i in 0..class.len() { wr16(name, i * 2, class[i]) }
+    let c = zalloc(SIZEOF_WNDCLASSEXW)
+    wr32(c, 0, SIZEOF_WNDCLASSEXW.to_u32())
+    wr64(c, WNDCLASSEXW_lpfnWndProc, OldProc.address().raw())
+    wr64(c, WNDCLASSEXW_hInstance, instance)
+    wr64(c, WNDCLASSEXW_lpszClassName, name)
+    let _ = Api.register_class(c)
+    Api.mem_free(c)
+    let title = wide("mkvWinTest")
+    Api.create_window(0, class.view_of(), title.view_of(), 0, 0, 0, 100, 100, 0, 0, instance, 0)
+}
+
+/// A WM_DROPFILES handle carrying `paths`, allocated the way the shell allocates one.
+priv fn drop_block(paths: [str]) -> u64 needs { Os, std.Unsafe } {
+    let bytes: Vec<u8> = []
+    let header: [u8; 20] = [20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]
+    for b in header { bytes.push(b) }
+    for path in paths {
+        for unit in wide(path) {
+            bytes.push((unit & 0xff).to_u8())
+            bytes.push((unit >> 8).to_u8())
+        }
+    }
+    // The list ends with one more NUL after the last path's own NUL.
+    bytes.push(0)
+    bytes.push(0)
+    let memory = Api.global_alloc(2, bytes.len())
+    if memory == 0 { return 0 }
+    let p = Api.global_lock(memory)
+    if p == 0 {
+        let _ = Api.global_free(memory)
+        return 0
+    }
+    let _ = Api.copy_in(p, bytes.view_of(), bytes.len())
+    let _ = Api.global_unlock(memory)
+    memory
+}
+
+priv fn long_test_path() -> str {
+    let path = "C:\\data\\"
+    for i in 0..12 { path.push("0123456789abcdefghijklmnopqrstuvwxyz") }
+    path.push("\\long_clip.mkv")
+    path
+}
+
+test "wheel turns four times with small touchpad steps and keeps direction" {
+    assert faster(120 << 16 | 4) == 480 << 16 | 4
+    assert faster((0x10000 - 120) << 16) == (0x10000 - 480) << 16
+    assert faster(15 << 16 | 7) == 60 << 16 | 7
+    assert faster((0x10000 - 15) << 16) == (0x10000 - 60) << 16
+    assert faster(1 << 16) == 4 << 16
+    assert faster(32767 << 16) == 32760 << 16
+    assert faster(0x8000 << 16) == (0x10000 - 32760) << 16
+}
+
+test "unhandled messages and the wheel reach the old procedure" {
+    provide { std.Unsafe } { provide { Os, WindowProc, OldProc } {
+        let hwnd = test_window()
+        assert hwnd != 0
+        watch_window(hwnd)
+        let r = Api.send_message(hwnd, TEST_PING, 0xabcd, 0x1234)
+        assert r == TEST_PING_RETURN
+        assert Api.get_prop(hwnd, TEST_PING_W) == 0xabcd
+        assert Api.get_prop(hwnd, TEST_PING_L) == 0x1234
+
+        let r2 = Api.send_message(hwnd, 0x20a, (15u64 << 16) | 4, 0)
+        assert r2 == TEST_WHEEL_RETURN
+        assert Api.get_prop(hwnd, TEST_WHEEL) == (60u64 << 16) | 4
+        let r3 = Api.send_message(hwnd, 0x20a, ((0x10000u64 - 120) << 16) | 2, 0)
+        assert r3 == TEST_WHEEL_RETURN
+        assert Api.get_prop(hwnd, TEST_WHEEL) == ((0x10000u64 - 480) << 16) | 2
+        let _ = Api.destroy_window(hwnd)
+    } }
+}
+
+test "a drop of three paths keeps Japanese and very long names in order" {
+    provide { std.Unsafe } { provide { Os, WindowProc, OldProc } {
+        let hwnd = test_window()
+        assert hwnd != 0
+        watch_window(hwnd)
+        let paths = ["C:\\plain.mkv", "C:\\動画\\日本語.mkv", long_test_path()]
+        let drop = drop_block(paths)
+        assert drop != 0
+        let _ = Api.send_message(hwnd, 0x233, drop, 0)
+        let got = take_dropped(hwnd)
+        assert got.len() == 3
+        assert got[0] == "C:\\plain.mkv"
+        assert got[1] == "C:\\動画\\日本語.mkv"
+        assert got[2] == long_test_path()
+        assert got[2].len() > 260
+        assert take_dropped(hwnd).len() == 0
+        let _ = Api.destroy_window(hwnd)
+    } }
+}
+
+test "two drops collect in order and take_dropped empties the collection" {
+    provide { std.Unsafe } { provide { Os, WindowProc, OldProc } {
+        let hwnd = test_window()
+        assert hwnd != 0
+        watch_window(hwnd)
+        let first = drop_block(["C:\\one.mkv", "C:\\two.mkv"])
+        let second = drop_block(["C:\\three.mkv"])
+        assert first != 0 && second != 0
+        let _ = Api.send_message(hwnd, 0x233, first, 0)
+        let _ = Api.send_message(hwnd, 0x233, second, 0)
+        let got = take_dropped(hwnd)
+        assert got.len() == 3
+        assert got[0] == "C:\\one.mkv"
+        assert got[1] == "C:\\two.mkv"
+        assert got[2] == "C:\\three.mkv"
+        assert take_dropped(hwnd).len() == 0
+        assert take_dropped(hwnd).len() == 0
+        let _ = Api.destroy_window(hwnd)
+    } }
+}
