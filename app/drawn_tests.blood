@@ -206,6 +206,8 @@ priv fn dt_audio_name(a: media.AudioAction) -> str {
         .KeepOne => "keepone"
         .OnlyConverted => "onlyconverted"
         .ConvertOne => "convertone"
+        .Leave => "leave"
+        .ForTv => "fortv"
     }
 }
 
@@ -218,6 +220,7 @@ priv fn dt_sub_name(a: media.SubAction) -> str {
         .KeepOne => "keepone"
         .Burn => "burn"
         .RemoveAll => "removeall"
+        .ForTv => "fortv"
     }
 }
 

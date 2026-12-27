@@ -3,7 +3,7 @@
 Port `reference/mkvtoolkit.py` (3637 lines: a Tkinter window, a command line, a wrapper around ffmpeg) to a native
 [Blood](https://blood-lang.org) program, and keep every feature.
 
-The work is cut into tasks T1 to T19 that can each be given to a subagent. Section 8 has their order.
+The work is cut into tasks T1 to T21 that can each be given to a subagent. Section 8 has their order.
 
 **How to read this**
 
@@ -148,6 +148,17 @@ the user chooses otherwise. Built after T11a. The command line stays as it is.
 - **F5** The last tab, choices and window size come back.
 - **F6** An installer, and updates from inside the app, as Phial has them.
 
+Also agreed on 2026-12-27, after the owner said that the original was written haphazardly. These do change what the app does at the
+start, and go before W5, W6, W9, W10 and W17 where they differ. What the original could do must stay possible.
+
+- **F7** "Make it play on my TV": the formats the TV plays are set once; each file shows what will not play; one choice repairs exactly that.
+- **F8** A chosen track is found again in the other files by its language, not by its number.
+- **F9** Several files or whole folders can be dropped and added.
+- **F10** A queue: add, remove, clear, retry what failed; progress on the taskbar and a notification at the end.
+- **F11** Every output is checked against what was asked for, and free space before a start.
+- **F12** Bit rates that fit the channels.
+- **F13** Two pages, Convert and Crop, instead of four tabs.
+
 ---
 
 ## 3. Departures from the original
@@ -178,6 +189,7 @@ The owner confirmed **D1** and **D2** on 2026-12-27. The others are defaults tha
 | **D20** | A converted track keeps words of the old one: "DTS-HD MA 7.1" becomes "7.1 EAC3 7.1", "TrueHD Atmos" becomes "TrueHD Atmos EAC3 7.1", although it is made 5.1 | Words for the old codec and channels go, and more than two channels are named 5.1: "EAC3 5.1" | Wrong label in the film |
 | **D21** | Every converted track is made 5.1; a stereo one gets four silent channels | Mono and stereo stay as they are, everything else becomes 5.1 | The owner asked for it on 2026-12-27; a receiver can then still make surround of stereo |
 | **D22** | CLI: ffmpeg asks on the console whether to overwrite an output that exists | It is left alone: "❌ Output already exists: …", exit 1. D18 holds for the command line too | The window never overwrites either; without an answer ffmpeg would keep the file and still end well |
+| **D23** | Every new track gets 640k, also mono and stereo | 128k, 256k and 640k for 1, 2 and 6 channels | F12 |
 
 The owner said on 2026-12-27: what the original can do is what matters; how it does it may be improved. D18 is T7's; D19 and D20
 are T13 (`media`, with `wanted` values in the golden data), after T12.
@@ -541,7 +553,7 @@ Two agents, one after the other. The second must not have written any of the cod
 - **Accept when** the command line's stdout in dry runs equals the original's (D4 aside), exit codes are right, a real `crop` and `audio` make
   good files, and an idle window uses no processor time over 10 s.
 
-**T11b. Audit.** Needs all, T13 to T19 included. Changes nothing, reports findings.
+**T11b. Audit.** Needs all, T12 to T21 included. Changes nothing, reports findings.
 1. Go through section 2 id by id: met or not, with the evidence. Compare every text in quotes in the original from `py:912` on
    with the port, by script, and explain each one missing.
 2. Run all actions on all samples with both programs and compare the streams, tags and dispositions of the outputs by script.
@@ -556,17 +568,13 @@ Two agents, one after the other. The second must not have written any of the cod
   in every golden group they touch, made by the original with only that departure changed.
 - **Accept when** all tests pass, and a DVD, a DVB and a PGS subtitle are really extracted and read back by ffprobe.
 
-### T14 to T19. New features (F1 to F6)
+### The new features in detail
 
-They need T11a. The orchestrator first puts all their additions into `types.blood` at once. What belongs to `media` and the worker can be
-done side by side; what belongs to `app/state.blood` and `app/pages.blood` goes one after the other. Each brings tests, pictures of
-its part at 700 x 650 and 820 x 780, and tips in the manner of the original.
-
-**T14 (F2). Speed and time left.** ffmpeg's lines carry `speed=3.4x`.
+**F2. Speed and time left.** ffmpeg's lines carry `speed=3.4x`.
 1. The progress reads `i/n · pct % · 12 min left · 3.4×`. Time left is (length - done) / speed, smoothed, so that it does not jump; "less than a minute
    left" at the end. Nothing is said in the first 3 s, for `speed=N/A`, or without a length. It speaks of the file at work, not of the queue.
 
-**T15 (F1). The crop's start.** With `-c copy` a cut starts at the keyframe before the wanted time: 7 s to 12 s gave 12 s of film where
+**F1. The crop's start.** With `-c copy` a cut starts at the keyframe before the wanted time: 7 s to 12 s gave 12 s of film where
 keyframes were 10 s apart. Tried: `ffprobe -v error -select_streams v:0 -show_entries packet=pts_time,flags -read_intervals <t>%+#1 -of csv=p=0`
 names that keyframe in 0.05 s, also in the middle of 480 MB.
 1. Two choices: "Fast, starts at a keyframe" (as now) and "Exact, encodes the video again".
@@ -577,7 +585,7 @@ names that keyframe in 0.05 s, also in the middle of 480 MB.
 4. No video chosen: the choice is off and nothing is looked up.
 - **Accept when** real cuts of both kinds, also of 10 bit HDR10, start where the window said, to one frame.
 
-**T16 (F3). Preview of a burn.** Tried, 0.2 to 0.5 s:
+**F3. Preview of a burn.** Tried, 0.2 to 0.5 s:
 - text: `-ss <t> -copyts -i … -vf <chain of the burn> -map 0:V:0 -frames:v 1`. Without `-copyts` the subtitle is missing.
 - image: reading has to begin *before* the subtitle appears, with `select='gte(t,<t>)'` at the end of the chain; from the time itself it is missing.
 1. "Preview" beside the burn's track picker, on both tabs, once a track is chosen. It shows the frame in a panel with "Earlier" and "Later", which go
@@ -587,7 +595,7 @@ names that keyframe in 0.05 s, also in the middle of 480 MB.
 3. By the worker, cancelled by closing the panel. The picture is a temporary file, deleted afterwards. Nothing is written beside the film.
 - **Accept when** pictures of a text and a PGS track, SDR and HDR10, show the subtitle, and equal the same frame of a real burn but for the encoder's loss.
 
-**T17 (F4). Output folder, and existing outputs.**
+**F4. Output folder, and existing outputs.**
 1. In Settings: "Beside the source" (as now) or a folder; "Skip" (as now) or "Add a number": `Film.fixed (2).mkv`, the first that is free.
    **Overwriting is not offered.**
 2. Two files of one run may want the same name in one folder. The second then counts as existing. That is seen when the jobs are prepared.
@@ -596,15 +604,14 @@ names that keyframe in 0.05 s, also in the middle of 480 MB.
    D18 holds for the name that was really used.
 - **Accept when** real runs cover both choices, two sources with one name, Extract with several outputs, and a folder that vanished.
 
-**T18 (F5). Remembering.**
+**F5. Remembering.**
 1. Config gains a key `window` (tab, actions, CQ, crop kind, details and console open, size and place). `ffmpeg` and `ffprobe` stay where they are, so the original
    still reads the file; its own Save drops our key, which costs only the memory.
 2. Never remembered: files, tracks, times, Dry Run. A value that makes no sense falls back alone, as in C2.
 3. Written on closing and after Save. A place that lies on no screen any more is not used.
 - **Accept when** a round trip, damaged values and a file from the original are tested.
 
-**T19 (F6). Installer and updates.** Needs T11a. Owns `win/http.blood`, `app/update.blood`, `tools/pack.sh`, their tests, and the release section of
-`README.md`; its part of Settings comes after T17's. Phial has all of it and is the pattern: `tools/pack.sh`, `library/update.blood`,
+**F6. Installer and updates.** Phial has all of it and is the pattern: `tools/pack.sh`, `library/update.blood`,
 `win/http.blood`, `recorder/main.blood:18` and `.agents/skills/phial-release/SKILL.md`. The packages come from the GitHub releases of `stefvvn/mkvtoolkit`, which is public.
 1. `tools/pack.sh VERSION FOLDER` builds, finishes and packs with `vpk` (Velopack): `MKVToolkit-Setup.exe`, `MKVToolkit-<version>-full.nupkg`,
    `releases.win.json`. Unsigned, like Phial. `vcruntime140.dll` goes in, since a fresh Windows lacks it. Per user, without administrator rights; a
@@ -624,6 +631,81 @@ names that keyframe in 0.05 s, also in the middle of 480 MB.
   another hash, a name with `..`), and an install, an update from one version to the next with settings kept, and an uninstall
   were done for real, by the orchestrator with the owner's word, since they change this computer. Publishing a release is the owner's decision.
 
+**F7. Make it play on my TV.** `Options.tv` holds the formats the TV plays, by ffprobe's names, as `media.TvFormats`.
+1. Settings lists them with check boxes. Video: H.264, HEVC, AV1, VP9, MPEG-2, Dolby Vision. Audio: AAC, AC-3, MP3, DTS, TrueHD, FLAC, Opus, PCM (every
+   `pcm_*`), Vorbis; E-AC-3 is always on, since that is what is made. Subtitles: SRT, ASS/SSA (both), PGS, DVD. At the start everything is on but DTS, TrueHD, FLAC, Opus, Vorbis
+   and ASS/SSA. What is not in the list does not play.
+2. `AudioAction.ForTv`: every audio track that does not play becomes E-AC-3 (D20, D21, F12), all others are copied, in their order. The track that was
+   default stays it; if none was, the first is. `SubAction.ForTv`: text subtitles that do not play become SRT, all others are copied.
+3. What cannot be repaired without encoding is a warning of the job, not a reason to skip: "PGS subtitles will not show on your TV", "AV1 video will not
+   play on your TV". Dolby Vision off warns only for profile 5 (`dv_profile` in the side data), as the others carry HDR10 or SDR too.
+4. A file in which all audio and text subtitles play is skipped: "Already plays on your TV". With warnings only, "Nothing here can be converted for your TV".
+5. With both actions ForTv the output is `<name>.tv.mkv`. RESULT names what is converted and what stays.
+6. Convert starts with both actions on ForTv. The details card marks each track that does not play.
+
+**F8. Tracks by language.** The choice is made on the first file. In another file the track is `media.find_track(first, here, track)`:
+1. The same number, when `same_track` holds. Else among the tracks of the same language the best by: the same title; commentary or not as the first
+   (`commentary`, `comment` in the title); the same codec; as many channels; at last the first of them. Forced and "signs" subtitles count like commentary: such a track is not
+   taken for a full one, nor the other way round.
+2. A track without a language ("und") is only found under 1's first sentence. Not found: skipped with "No track like the chosen one (eng)".
+3. `check_job` puts the number found into `Job.audio_track` and `Job.sub_track`; the run uses those. The list shows "track 3" when it is another than chosen.
+
+**F9. Several files and folders.** Browse, drop and "Add" give any number of paths to the worker (`Ask.Gather`), which opens folders (with their
+folders, sorted by name as Explorer does, numbers by value), keeps `.mkv .mp4 .avi .ts`, leaves out doubles and the app's own outputs of a file that is also there, and answers once.
+At most 2000 files; more is said. Nothing usable: the status says so and nothing changes. New files are added to the list; those that are Completed leave it then.
+
+**F10. Queue.** The list shows from the first file on. Each row has ✕, "Clear" empties it, "Retry n failed" checks and runs those that failed or were not run.
+Not during a run. The progress is on the taskbar button (green, red after a failure, off afterwards). When a run ends while the window is not in front, the button
+flashes and a Windows notification says "3 completed, 1 failed"; a click brings the window. After a run, "Open folder" shows the output in Explorer.
+
+**F11. Checked outputs.**
+1. Before a start: the free space of the output's drive must be the size of the source, for Crop its share of the time, or the job is skipped with "Not enough free space: 12.0 GB
+   needed, 3.1 GB free". Not for Extract. Unknown counts as enough.
+2. Afterwards ffprobe reads the output. The number of video, audio and subtitle tracks must be the planned one and the length within 2 s or 1 % of the source's, the larger; for a
+   fast crop it may be longer by what F1 found. If not, the job is Failed with "Output is incomplete: 0:43:10 instead of 1:02:05", and **the file is kept**, since the check may be
+   wrong. A source without a length is only checked for tracks. The log says "✅ Checked: 1:02:05, 1 video, 2 audio, 1 subtitle".
+
+**F12. Bit rates.** E-AC-3 is made with 128k for one channel, 256k for two, 640k for 5.1. `media.eac3_bitrate(channels)`. A golden case it touches gets D23.
+
+**F13. Two pages.** Convert has two groups: audio (ForTv, then "Leave as it is" and the seven actions) and subtitles (ForTv, then "Leave as they are" and the six
+actions). Crop stays as it is. The tabs of the original live on beneath: `media.settled(options)` says which of them a page amounts to, so that the
+builders, checks and texts stay the golden ones.
+1. Page Crop: `tab` Crop. Extract: Subtitle, and audio is left. Audio left, subtitles not: Subtitle. Subtitles left, audio not: Audio. Both changed, or one of them
+   ForTv: Combined. The choices for the tab are filled from `both_audio` and `both_sub`. Neither changed: `None`; Process is off and says "Choose something to do".
+2. Picking Extract greys out the audio group and says why: "Extracting writes separate files and no film".
+
+### Tasks for the new features
+
+They follow the layers, not the features, so that several can work at once. Shared types are in place. Each brings tests; the last four also pictures of their part at
+700 x 650 and 820 x 780, and tips in the manner of the original. `app/types.blood` below its line "The window" belongs to whoever has T18 to T21; the rest of
+both `types.blood` stays the orchestrator's.
+
+**First wave, side by side.**
+
+**T14. Plans.** F4.4 and F4.1's names, F7 (but 1 and 6), F8, F12, F13.1. Owns `media/{tv,settle,plan,command,burn,outputs,jobs,summary}.blood`, their tests, `tools/golden.py` and the
+golden data. `media.outputs` keeps its signature and gives the first names; `media.free_outputs(names, numbered, exists)` numbers them, all outputs of one job with the same number.
+Golden cases of the four tabs stay as they are apart from D23. `check_job` and `result_lines` get options that are already settled.
+- **Accept when** all golden tests pass, the rules of F7, F8 and F13 have a test each, and commands made from ForTv plans run on real samples and give what was planned by ffprobe.
+
+**T15. Worker.** F2's numbers, F4.2, F4.3 and F4.4 (the check before a start), F8.3 (the run), F9 (gathering), F11. Owns `app/{work,run,gather}.blood`, `media/{pace,verify}.blood`, `win/disk.blood`, their
+tests. Until T14 is merged `Job.audio_track` is `None`; then the number of the options counts.
+- **Accept when** real runs show each: a pace, a full drive (a stand-in for the function that asks), an output cut short (a stand-in for ffmpeg), a folder of folders, two sources
+  with one output name.
+
+**T16. Looking into a file.** F1 without its window part (keyframe, exact cut) and F3 without its window part (times of the subtitles, picture). Owns `media/{exact,preview}.blood`, `app/look.blood`, their tests. The worker already calls `look_keyframe` and
+`look_preview`. The exact cut is `media.exact_crop_command`; T20 brings it into the run.
+- **Accept when** what F1 and F3 ask for holds on real samples, 8 and 10 bit, text and PGS.
+
+**T17. Windows and updates.** F6 but for its part of the window; for F10 the taskbar and the notification; a folder dialog for F4. Owns `win/{taskbar,notify,http}.blood`, `win/{api,sdk,dialog}.blood`, `app/update.blood`, `tools/pack.sh`,
+their tests, and the release section of `README.md`. `app/main.blood` only for F6.2.
+- **Accept when** what F6 lists without a network is tested, `pack.sh` makes the three files in a temporary folder, and taskbar and notification calls work on a hidden window of the test's own
+  (nothing may appear on the screen).
+
+**Second wave, one after the other**, since they share `app/{state,pages,view,modals,enabled,tips,config,main}.blood`.
+
+**T18. Pages.** F13, F7.1, F7.6, F9's part of the window. **T19. Queue.** F10, F2.1's texts, F4.1's part of Settings, F8.3's and F11's texts. **T20. Crop and preview.** F1 and F3. **T21. Memory
+and updates.** F5, F6's part of Settings.
+
 ---
 
 ## 8. Order, and how to delegate
@@ -635,8 +717,9 @@ names that keyframe in 0.05 s, also in the middle of 480 MB.
 | 3 | T6 | Merged |
 | 4 | T7, T8, T9, T10, T12, T13 | Merged; look at the pictures |
 | 5 | T11a | Merged; build runs |
-| 6 | The `media` and worker parts of T14 to T19, then their state and view parts | Merged one by one; look at the pictures |
-| 7 | T11b | Fixes, then the audit again for what was not met |
+| 6 | T14, T15, T16, T17 | Merged one by one, T14 first |
+| 7 | T18, then T19, then T20, then T21 | Merged each before the next; look at the pictures |
+| 8 | T11b | Fixes, then the audit again for what was not met |
 
 At most four at a time. Each works in a worktree on a branch `t<number>`; the orchestrator merges, and is the only one to
 change `types.blood` and this spec.

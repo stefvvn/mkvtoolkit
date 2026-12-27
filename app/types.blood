@@ -9,8 +9,21 @@ pub enum Ask {
     Probe { path: str, config: Config }
     Prepare { files: Vec<str>, first: media.Probe, options: media.Options, config: Config }
     Run { jobs: Vec<media.Job>, options: media.Options, config: Config }
+    /// F9: files and folders as they were dropped or picked. `mine`: what the list has already.
+    Gather { paths: Vec<str>, mine: Vec<str> }
+    /// F1: where a fast cut at `at` seconds really starts.
+    Keyframe { path: str, at: f64, config: Config }
+    /// F3: the film with the subtitle on it. `from` is the time last shown; without it the first picture is chosen.
+    Preview { path: str, probe: media.Probe, track: u64, from: Option<f64>, seek: Seek, config: Config }
+    /// F6. `asked`: by the user, who then also hears that there is nothing new.
+    CheckUpdate { asked: bool }
+    Update { to: Release }
     Quit
 }
+
+@derive(Copy, Eq) pub enum Seek { Here, Earlier, Later }
+/// A version that can be installed, as the list of releases names it.
+pub struct Release { pub version: str, pub file: str, pub size: u64, pub sha256: str }
 
 pub enum Event {
     Probed { path: str, probe: media.Probe }
@@ -18,6 +31,21 @@ pub enum Event {
     Prepared { jobs: Vec<media.Job> }
     JobIs { job: u64, state: media.JobState, reason: str }
     Percent { job: u64, percent: f64 }
+    /// F2: seconds left and times real speed; `None` while not known.
+    Pace { job: u64, left: Option<f64>, speed: Option<f64> }
+    /// F9. `why` is not empty when something is worth saying, such as that there was nothing usable.
+    Gathered { files: Vec<str>, why: str }
+    /// F1: for the time that was asked, so that a late answer can be told. `None`: not to be found out.
+    KeyframeIs { path: str, at: f64, starts: Option<f64> }
+    /// F3: `image` is a temporary PNG that the window deletes.
+    PreviewIs { image: str, at: f64, mapped: bool, first: bool, last: bool }
+    NoPreview { why: str }
+    /// F6: `to` is `None` when there is nothing newer; then, or on a failure, `why` is for one who asked.
+    UpdateIs { asked: bool, to: Option<Release>, why: str }
+    UpdatePercent { percent: f64 }
+    /// Downloaded and checked; the program ends now and starts again.
+    UpdateReady
+    UpdateFailed { why: str }
     Log { text: str }
     Status { text: str }
     Command { text: str }

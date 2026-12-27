@@ -594,6 +594,9 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                         refresh_summary(mut s)
                     }
                 }
+                // Shown from T18 on.
+                .Pace { .. } | .Gathered { .. } | .KeyframeIs { .. } | .PreviewIs { .. } | .NoPreview { .. }
+                | .UpdateIs { .. } | .UpdatePercent { .. } | .UpdateReady | .UpdateFailed { .. } => ()
             }
         }
     }

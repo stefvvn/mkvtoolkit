@@ -1,0 +1,9 @@
+/// F1 and F3: what is looked up in a file without changing it. T16 fills these in.
+namespace app
+
+/// The keyframe at which a fast cut at `at` starts.
+priv fn look_keyframe(_path: str, _at: f64, _config: Config, _is_killed: () -> bool) -> Option<f64> needs { std.sys.Process } { .None }
+
+priv fn look_preview(
+    _path: str, _probe: media.Probe, _track: u64, _from: Option<f64>, _seek: Seek, _config: Config, _is_killed: () -> bool,
+) -> Event needs { std.sys.Process, std.sys.Fs } { .NoPreview { why: "Not available yet" } }

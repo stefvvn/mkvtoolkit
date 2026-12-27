@@ -1,0 +1,8 @@
+/// F9: the files among what was dropped or picked, folders included. T15 fills this in.
+namespace app
+
+priv fn gather(paths: [str], _mine: [str]) -> Event needs { std.sys.Fs } {
+    let files = Vec.new<str>()
+    for p in paths { files.push(p.clone()) }
+    .Gathered { files, why: "" }
+}

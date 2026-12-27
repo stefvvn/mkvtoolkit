@@ -154,6 +154,8 @@ priv fn work_impl(d: Desk) needs { std.sys.Process, std.sys.Fs } {
             match ask {
                 .Quit => return,
                 .Probe { .. } | .Prepare { .. } => send(d.outbox, .Cancelled),
+                // The window waits for none of these.
+                .Gather { .. } | .Keyframe { .. } | .Preview { .. } | .CheckUpdate { .. } | .Update { .. } => (),
                 .Run { jobs, options, config } => {
                     send(d.outbox, .Status { text: "Cancelling …" })
                     let c = make_run_ctx(jobs, options, config)
@@ -193,6 +195,15 @@ priv fn work_impl(d: Desk) needs { std.sys.Process, std.sys.Fs } {
                 { path => live_size(path) },
                 { path => live_remove(path) },
                 { path, out, video, image => keep_mastering(config, d.program_files, path, out, video, image) }),
+            .Gather { paths, mine } => send(d.outbox, gather(paths, mine)),
+            .Keyframe { path, at, config } => send(d.outbox, .KeyframeIs {
+                path: path.clone(), at, starts: look_keyframe(path, at, config, { => desk_killed(d.state, id) })
+            }),
+            .Preview { path, probe, track, from, seek, config } =>
+                send(d.outbox, look_preview(path, probe, track, from, seek, config, { => desk_killed(d.state, id) })),
+            .CheckUpdate { asked } => send(d.outbox, look_for_update(asked, { => desk_killed(d.state, id) })),
+            .Update { to } =>
+                send(d.outbox, fetch_update(to, { e => send(d.outbox, e.clone()) }, { => desk_killed(d.state, id) })),
         }
         if desk_is_quit(d) { return }
     }
@@ -748,7 +759,7 @@ priv fn run_one(
             c.mark(idx, .Skipped, "No supported audio tracks", outbox)
             return .Next
         }
-        let plan = media.plan_audio(audio.view_of(), media.AudioChoice { action, track })
+        let plan = media.audio_for(audio.view_of(), media.AudioChoice { action, track }, opt.tv)
         if plan.len() == 0 {
             send(outbox, .Log { text: "[${i}/${n}] ⚠ Resulting plan has no audio tracks. Skipping.\n" })
             c.mark(idx, .Skipped, "No audio tracks in output", outbox)
@@ -862,7 +873,7 @@ priv fn run_one(
                 c.mark(idx, .Skipped, "No text subtitles", outbox)
                 return .Next
             }
-            let plan = media.plan_subs(subs.view_of(), action, selected)
+            let plan = media.subs_for(subs.view_of(), action, selected, opt.tv)
             if plan.len() == 0 {
                 send(outbox, .Log { text: "[${i}/${n}] ⚠ Resulting subtitle plan is empty — skipping.\n" })
                 c.mark(idx, .Skipped, "No subtitles in output", outbox)
@@ -897,7 +908,7 @@ priv fn run_one(
         if warns && !has_convertible(audio.view_of()) {
             send(outbox, .Log { text: "[${i}/${n}] ⚠ No DTS, TrueHD, FLAC, or OPUS audio tracks found.\n" })
         }
-        let audio_plan = media.plan_audio(audio.view_of(), opt.both_audio)
+        let audio_plan = media.audio_for(audio.view_of(), opt.both_audio, opt.tv)
         if audio_plan.len() == 0 {
             send(outbox, .Log { text: "[${i}/${n}] ⚠ Audio plan is empty — skipping.\n" })
             c.mark(idx, .Skipped, "No audio tracks in output", outbox)
@@ -948,7 +959,7 @@ priv fn run_one(
                 let empty = Vec.new<media.SubPlan>()
                 media.both_command(ffmpeg, path, out, audio_plan.view_of(), Option<[media.SubPlan]>.Some(empty.view_of()))
             } else {
-                let sp = media.plan_subs(subs.view_of(), sub_action, keep_idx)
+                let sp = media.subs_for(subs.view_of(), sub_action, keep_idx, opt.tv)
                 media.both_command(ffmpeg, path, out, audio_plan.view_of(), Option<[media.SubPlan]>.Some(sp.view_of()))
             }
             if !dry && exists(out.clone()) {

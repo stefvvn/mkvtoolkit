@@ -1,0 +1,11 @@
+/// F6: newer versions. T17 fills this in.
+namespace app
+
+priv fn look_for_update(asked: bool, _is_killed: () -> bool) -> Event needs { std.sys.Process, std.sys.Fs } {
+    .UpdateIs { asked, to: .None, why: "Not available yet" }
+}
+
+/// Reports `UpdatePercent` through `tell` and answers with `UpdateReady` or `UpdateFailed`.
+priv fn fetch_update(_to: Release, _tell: Event -> (), _is_killed: () -> bool) -> Event needs { std.sys.Process, std.sys.Fs } {
+    .UpdateFailed { why: "Not available yet" }
+}

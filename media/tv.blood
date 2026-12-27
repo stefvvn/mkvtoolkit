@@ -1,0 +1,11 @@
+namespace media
+
+// F7 and F8: what the TV plays, and the same track in another file. T14 fills these in.
+
+/// The audio of one file with every action, also `Leave` and `ForTv`.
+pub fn audio_for(audio: [Stream], choice: AudioChoice, _tv: TvFormats) -> Vec<AudioPlan> { plan_audio(audio, choice) }
+
+/// The subtitles of one file with every action that keeps them in the film, also `ForTv`.
+pub fn subs_for(subs: [Stream], action: SubAction, track: Option<u64>, _tv: TvFormats) -> Vec<SubPlan> {
+    plan_subs(subs, action, track)
+}
