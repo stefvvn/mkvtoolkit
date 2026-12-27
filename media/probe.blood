@@ -70,7 +70,8 @@ priv fn parse_side_data(sdc: std.json.Cursor) -> SideData fails { std.json.Bad }
 
 priv fn parse_stream(sc: std.json.Cursor) -> Stream fails { std.json.Bad } {
     let index = json_u64_opt(sc, "index")? ?? 0
-    let kind = json_str(sc, "codec_type")? ?? ""
+    let raw_kind = json_str(sc, "codec_type")? ?? ""
+    let kind = raw_kind
     let codec = json_str(sc, "codec_name")?
     let channels = json_u64_opt(sc, "channels")?
     let width = json_u64_opt(sc, "width")?
@@ -79,6 +80,7 @@ priv fn parse_stream(sc: std.json.Cursor) -> Stream fails { std.json.Bad } {
     let language = "und"
     let title = ""
     let is_default = false
+    let attached_pic = false
     if sc.get_field("tags")? is .Some(tags) {
         if tags.kind()? == .Object {
             if json_str(tags, "language")? is .Some(lang) { language = lang }
@@ -88,8 +90,11 @@ priv fn parse_stream(sc: std.json.Cursor) -> Stream fails { std.json.Bad } {
     if sc.get_field("disposition")? is .Some(disp) {
         if disp.kind()? == .Object {
             is_default = json_bool_field(disp, "default")?
+            attached_pic = json_bool_field(disp, "attached_pic")?
         }
     }
+    // A cover picture is an attached video stream, not part of the film.
+    if kind == "video" && attached_pic { kind = "cover" }
 
     let pix_fmt = json_str(sc, "pix_fmt")? ?? ""
     let color_transfer = json_str(sc, "color_transfer")? ?? ""

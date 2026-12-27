@@ -242,3 +242,85 @@ test "converted mono and stereo keep their channels, everything else becomes 5.1
         std.test.assert_eq_str("title of track $i", plan[i].title, title)
     }
 }
+
+priv fn t22_cmd_has_map(args: [str], spec: str) -> bool {
+    for i in 0..args.len() {
+        if i + 1 < args.len() && args[i] == "-map" && args[i + 1] == spec { return true }
+    }
+    false
+}
+
+priv fn t22_cmd_has_arg(args: [str], token: str) -> bool {
+    for i in 0..args.len() {
+        if args[i] == token { return true }
+    }
+    false
+}
+
+priv fn t22_cmd_has_pair(args: [str], a: str, b: str) -> bool {
+    for i in 0..args.len() {
+        if i + 1 < args.len() && args[i] == a && args[i + 1] == b { return true }
+    }
+    false
+}
+
+test "commands map 0:V and map fonts only when subtitles stay in the film" {
+    let empty_audio = Vec.new<AudioPlan>()
+    let plain = audio_command("ffmpeg", "in.mkv", "out.mkv", empty_audio.view_of(), false)
+    assert t22_cmd_has_map(plain, "0:V")
+    assert !t22_cmd_has_map(plain, "0:v")
+    assert !t22_cmd_has_map(plain, "0:t?")
+    assert !t22_cmd_has_arg(plain, "-c:t")
+
+    let with_subs = audio_command("ffmpeg", "in.mkv", "out.mkv", empty_audio.view_of(), true)
+    assert t22_cmd_has_map(with_subs, "0:V")
+    assert t22_cmd_has_map(with_subs, "0:s?")
+    assert t22_cmd_has_map(with_subs, "0:t?")
+    assert t22_cmd_has_pair(with_subs, "-c:t", "copy")
+
+    let no_subs = no_subs_command("ffmpeg", "in.mkv", "out.mkv")
+    assert t22_cmd_has_map(no_subs, "0:V")
+    assert !t22_cmd_has_map(no_subs, "0:v")
+    assert !t22_cmd_has_map(no_subs, "0:t?")
+    assert !t22_cmd_has_arg(no_subs, "-c:t")
+
+    let empty_subs = Vec.new<SubPlan>()
+    let comb_copy = both_command("ffmpeg", "in.mkv", "out.mkv", empty_audio.view_of(), Option<[SubPlan]>.None)
+    assert t22_cmd_has_map(comb_copy, "0:V")
+    assert t22_cmd_has_map(comb_copy, "0:s?")
+    assert t22_cmd_has_map(comb_copy, "0:t?")
+    assert t22_cmd_has_pair(comb_copy, "-c:t", "copy")
+
+    let comb_remove = both_command("ffmpeg", "in.mkv", "out.mkv", empty_audio.view_of(),
+        Option<[SubPlan]>.Some(empty_subs.view_of()))
+    assert t22_cmd_has_map(comb_remove, "0:V")
+    assert !t22_cmd_has_map(comb_remove, "0:s?") && !t22_cmd_has_map(comb_remove, "0:s:0")
+    assert !t22_cmd_has_map(comb_remove, "0:t?")
+    assert !t22_cmd_has_arg(comb_remove, "-c:t")
+
+    let sub_plan = Vec.new<SubPlan>()
+    sub_plan.push(SubPlan { map: 0, codec: "copy", language: "eng", title: "" })
+    let comb_keep = both_command("ffmpeg", "in.mkv", "out.mkv", empty_audio.view_of(),
+        Option<[SubPlan]>.Some(sub_plan.view_of()))
+    assert t22_cmd_has_map(comb_keep, "0:V")
+    assert t22_cmd_has_map(comb_keep, "0:s:0")
+    assert t22_cmd_has_map(comb_keep, "0:t?")
+    assert t22_cmd_has_pair(comb_keep, "-c:t", "copy")
+
+    let subs_only = subs_command("ffmpeg", "in.mkv", "out.mkv", sub_plan.view_of())
+    assert t22_cmd_has_map(subs_only, "0:V")
+    assert t22_cmd_has_map(subs_only, "0:s:0")
+    assert t22_cmd_has_map(subs_only, "0:t?")
+    assert t22_cmd_has_pair(subs_only, "-c:t", "copy")
+    let subs_empty = subs_command("ffmpeg", "in.mkv", "out.mkv", empty_subs.view_of())
+    assert t22_cmd_has_map(subs_empty, "0:V")
+    assert !t22_cmd_has_map(subs_empty, "0:t?")
+
+    let stream = Stream { index: 0, kind: "subtitle", codec: .Some("subrip"), language: "eng" }
+    let extract = extract_commands("ffmpeg", "in.mkv", [stream])
+    assert extract.len() == 1
+    assert !t22_cmd_has_map(extract[0].args, "0:V")
+    assert !t22_cmd_has_map(extract[0].args, "0:v")
+    assert !t22_cmd_has_map(extract[0].args, "0:t?")
+    assert !t22_cmd_has_arg(extract[0].args, "-c:t")
+}

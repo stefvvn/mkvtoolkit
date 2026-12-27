@@ -76,8 +76,9 @@ orchestrator, because several tasks build on them at once.
   `_prepare_jobs` that no case reached.
 - Samples:
   `& '...\python.exe' tools/samples.py <temp-folder>`
-  makes eight 3-second MKVs, checks them with ffprobe and exits non-zero if any
-  stream, channel count, HDR side data or PGS picture differs.
+  makes nine 3-second MKVs, checks them with ffprobe and exits non-zero if any
+  stream, channel count, HDR side data, PGS picture, cover or font attachment
+  differs.
 
 ## Golden data
 
@@ -93,7 +94,7 @@ Generated files (all UTF-8, LF, same `namespace media`):
 
 | File | Constant | Content |
 | --- | --- | --- |
-| `media/golden_data_probes_tests.blood` | `GOLDEN_PROBES` | 49 probe fixtures: `[{"name":str,"json":str}]` |
+| `media/golden_data_probes_tests.blood` | `GOLDEN_PROBES` | 51 probe fixtures: `[{"name":str,"json":str}]` |
 | `media/golden_data_text_tests.blood` | `GOLDEN_TEXT` | M1 values |
 | `media/golden_data_plan_tests.blood` | `GOLDEN_PLAN` | M2/M3 stream plans |
 | `media/golden_data_command_tests.blood` | `GOLDEN_COMMAND` | M4 command builders |
@@ -128,7 +129,7 @@ large for the compiler; `blood check` and `blood test` compile them in seconds.
   `"D3"`, or an array `["D1","D5"]` when two departures touch it, plus a
   `"wanted"` field holding the port's expected result. Cases without `d` have no
   `wanted` field. The D ids used in golden data are D1, D3, D5, D11, D13, D19,
-  D20, D21, D23, D24:
+  D20, D21, D23, D24, D25:
   - `D3` (only in `transcript`): `result` is the original event list (no size
     line, because the original passes paths to `size_diff_str`); `wanted` is the
     original `_run_*` run with `size_diff_str` given the integers from the
@@ -190,6 +191,13 @@ large for the compiler; `blood check` and `blood test` compile them in seconds.
     channels. It touches every case with a mono or stereo track that is made.
   - `D24` (track by language): `wanted` is `_prepare_jobs` with the generator's
     own `f8_find_track` in place of the original's check of the same number.
+  - `D25` (covers and fonts): one transformation of the M4 argument lists:
+    every `-map 0:v` becomes `-map 0:V`, and a film command that maps subtitles
+    (`0:s?` or `0:s:<n>`) gets `-map 0:t? -c:t copy` before the output path. It
+    touches the `command` cases for audio, combined, subtitle and remove (not
+    extract or crop) and the `transcript` logs for those commands (not extract,
+    crop or burn). Burning and removing subtitles do not map fonts; the port's
+    burn commands already use `0:V:0` under D1/T10.
 
 ### Probe fixtures (`GOLDEN_PROBES`)
 
@@ -455,12 +463,14 @@ for intermediates):
 | `06 SDR 8-bit café.mkv` | h264 yuv420p 8-bit bt709, AC-3 2 ch |
 | `07 No audio file's.mkv` | h264 only |
 | `08 PGS Crème's.mkv` | h264, AC-3 5.1, real PGS (`hdmv_pgs_subtitle`) written byte by byte; one visible 200x100 white rectangle on black from 0 to 2 s, checked by CPU overlay |
+| `09 Cover + ASS font L'été.mkv` | h264, DTS 5.1, AC-3 5.1, ASS subtitle, PNG cover attachment (`attached_pic` 1), and a Windows TTF font copied to the temporary folder and attached as `arial.ttf` (or fallback font); not committed |
 
 `mkvmerge` is required for sample 05; if missing, `samples.py` stops with a
 clear message instead of quietly making a file without mastering data.
 `samples.py` ends by probing every file and checking the expected streams,
-channels, layouts, HDR tags/side data, durations 2–5 s and the PGS picture; any
-difference exits 1.
+channels, layouts, HDR tags/side data, durations 2-5 s, the PGS picture, and
+that sample 09 has one film video, one cover and the font attachment with its
+file name; any difference exits 1.
 
 ## Blood traps we actually hit
 

@@ -514,6 +514,23 @@ FIXTURES["attachments"] = probe([
     st(4, "data", "bin_data", tags=tags()),
 ], duration="88.0", size="123")
 
+FIXTURES["cover_film"] = probe([
+    video(0, "hevc"),
+    audio(1, "ac3", 6, "eng", "Main"),
+    st(2, "video", "png", width=600, height=800,
+       disposition={"attached_pic": 1}, tags={"language": "und", "title": "cover.png"}),
+    sub(3, "ass", "eng", "Dialogue"),
+], duration="120.0", size="800")
+
+FIXTURES["font_attachment"] = probe([
+    video(0, "hevc"),
+    audio(1, "dts", 6, "eng", "DTS"),
+    sub(2, "ass", "eng", "Dialogue"),
+    st(3, "attachment", "ttf",
+       tags={"language": "eng", "title": "Arial", "filename": "arial.ttf"},
+       filename="arial.ttf"),
+], duration="120.0", size="801")
+
 PROBE_ORDER = list(FIXTURES.keys())
 
 
@@ -769,6 +786,53 @@ def d23_plan(plan, streams):
                 changed = True
                 a["bitrate"] = bitrate
     return out, changed
+
+
+def d25_args(args):
+    """D25: every -map 0:v becomes 0:V; a film command that maps subtitles also maps fonts."""
+    out = []
+    i = 0
+    n = len(args)
+    while i < n:
+        if args[i] == "-map" and i + 1 < n and args[i + 1] == "0:v":
+            out.append("-map")
+            out.append("0:V")
+            i += 2
+        else:
+            out.append(args[i])
+            i += 1
+    has_video = any(out[j] == "-map" and j + 1 < len(out) and out[j + 1] == "0:V"
+                    for j in range(len(out) - 1))
+    maps_subs = any(
+        out[j] == "-map" and j + 1 < len(out) and
+        (out[j + 1] == "0:s?" or out[j + 1].startswith("0:s:"))
+        for j in range(len(out) - 1)
+    )
+    if has_video and maps_subs:
+        out = out[:-1] + ["-map", "0:t?", "-c:t", "copy"] + out[-1:]
+    return out
+
+
+_D25_BUILDERS = ("build_audio_command", "build_combined_command",
+                 "build_subtitle_command", "build_subtitle_remove_command")
+
+
+@contextmanager
+def d25_patch():
+    saved = {n: getattr(o, n) for n in _D25_BUILDERS}
+
+    def wrap(build):
+        def run(*args, **kw):
+            return d25_args([str(x) for x in build(*args, **kw)])
+        return run
+
+    for n, b in saved.items():
+        setattr(o, n, wrap(b))
+    try:
+        yield
+    finally:
+        for n, b in saved.items():
+            setattr(o, n, b)
 
 
 def _f8_marked(stream):
@@ -1602,12 +1666,20 @@ def build_command():
         # Every command includes the default ffmpeg path with a space, so D5 always changes copied.
         old_args = res["args"]
         new_list = [str(x) for x in new_args] if new_args is not None else None
-        if new_list is not None and new_list != old_args:
-            c["d"] = add_d(add_d("D5", "D21"), "D23")
-            c["wanted"] = {"args": new_list, "logged": " ".join(new_list),
-                           "copied": subprocess.list2cmdline(new_list)}
+        base_changed = new_list is not None and new_list != old_args
+        base = new_list if base_changed else old_args
+        final_args = d25_args(base)
+        d25_changed = final_args != base
+        ids = "D5"
+        if base_changed:
+            ids = add_d(add_d(ids, "D21"), "D23")
+        if d25_changed:
+            ids = add_d(ids, "D25")
+        c["d"] = ids
+        if base_changed or d25_changed:
+            c["wanted"] = {"args": final_args, "logged": " ".join(final_args),
+                           "copied": subprocess.list2cmdline(final_args)}
         else:
-            c["d"] = "D5"
             c["wanted"] = d5_wanted(res)
         C.append(c)
 
@@ -2590,7 +2662,7 @@ def build_summary():
 # =====================================================================
 def execute_transcript(run, files, first_probe, probes, opts, outcomes, existing, sizes,
                        prepare_probes=None, transform=None, size_fix=False,
-                       extract_flags=None, d20=False, d21=False, d23=False, f8=False):
+                       extract_flags=None, d20=False, d21=False, d23=False, f8=False, d25=False):
     opts_n = norm_options(opts, resolve_probe_entry(first_probe, transform))
     events = []
     info = resolve_probe_entry(first_probe, transform)
@@ -2670,7 +2742,7 @@ def execute_transcript(run, files, first_probe, probes, opts, outcomes, existing
 
     ctx_extract = extract_dep_patch(*extract_flags) if extract_flags else nullcontext()
     ctx_d20 = d20_patch() if d20 else nullcontext()
-    with ctx_d20, (d21_patch() if d21 else nullcontext()), (d23_patch() if d23 else nullcontext()):
+    with ctx_d20, (d21_patch() if d21 else nullcontext()), (d23_patch() if d23 else nullcontext()), (d25_patch() if d25 else nullcontext()):
         with ctx_extract:
             prepared = body()
     return prepared, events
@@ -2772,6 +2844,20 @@ def build_transcript():
                     wanted = wf8
                     if prep_f8 != prepared:
                         c["wanted_jobs"] = prep_f8
+            if run in ("audio", "combined", "subtitle"):
+                if run in ("audio", "combined"):
+                    _, w25 = execute_transcript(
+                        run, files, first_probe, probes, opts_n, outcomes, existing, sizes,
+                        prepare_probes=prepare_probes, transform=transform, size_fix=True,
+                        d20=True, d21=True, d23=True, f8=True, d25=True)
+                else:
+                    _, w25 = execute_transcript(
+                        run, files, first_probe, probes, opts_n, outcomes, existing, sizes,
+                        prepare_probes=prepare_probes, transform=transform, size_fix=True,
+                        extract_flags=(False, True) if has19 else None, f8=True, d25=True)
+                if w25 != wanted:
+                    ids.append("D25")
+                    wanted = w25
             if ids:
                 c["d"] = ids[0] if len(ids) == 1 else ids
                 c["wanted"] = wanted
@@ -2857,12 +2943,19 @@ def build_transcript():
                 ["missing_codec"],
                 {"tab": 0, "audio_action": "5", "audio_track": 0, "dry": True},
                 d="D11", wanted_events=None)
+    opts_d11 = norm_options({"tab": 0, "audio_action": "5", "audio_track": 0, "dry": True},
+                            probe_copy("missing_codec"))
     _, w = execute_transcript(
-        "audio", [PO], "missing_codec", ["missing_codec"],
-        norm_options({"tab": 0, "audio_action": "5", "audio_track": 0, "dry": True},
-                     probe_copy("missing_codec")),
+        "audio", [PO], "missing_codec", ["missing_codec"], opts_d11,
         [], [], {}, transform=d11_normalize)
-    old_c["wanted"] = w
+    _, w25 = execute_transcript(
+        "audio", [PO], "missing_codec", ["missing_codec"], opts_d11,
+        [], [], {}, transform=d11_normalize, d25=True)
+    if w25 != w:
+        old_c["d"] = add_d("D11", "D25")
+        old_c["wanted"] = w25
+    else:
+        old_c["wanted"] = w
     # D11 Extract: missing-codec streams are left out; kept streams keep i.
     for cname, pn in [
         ("ts_subtitle_d11_extract_mixed_dry", "mixed_subtitle_codec"),

@@ -229,6 +229,33 @@ test "burn subtitle paths escape filter option and filtergraph levels" {
     t10_assert_escape("all together", "C:\\Videos\\It's a [Test], Part; 1.mkv", r#"C\\:/Videos/It\\\'s\ a\ \[Test\]\,\ Part\;\ 1.mkv"#)
 }
 
+test "burn commands leave out covers and fonts" {
+    let video = t10_video("yuv420p", "bt709", "bt709", "bt709", 1920, 1080)
+    for codec in ["ass", "hdmv_pgs_subtitle"] {
+        let image = codec == "hdmv_pgs_subtitle"
+        let cmd = burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\o.mkv", 0, t10_sub(codec), video, 20)
+        if image {
+            assert (t10_find(cmd, "-map") ?? "") == "[v]"
+            assert (t10_find(cmd, "-filter_complex") ?? "").starts_with("[0:V:0]")
+        } else {
+            assert (t10_find(cmd, "-map") ?? "") == "0:V:0"
+        }
+        assert !t10_has(cmd, "-c:t")
+        assert !t10_has(cmd, "0:t?")
+        let plan = Vec.new<AudioPlan>()
+        let combined = both_burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\o.mkv",
+            plan.view_of(), 0, t10_sub(codec), video, 20)
+        if image {
+            assert (t10_find(combined, "-map") ?? "") == "[v]"
+            assert (t10_find(combined, "-filter_complex") ?? "").starts_with("[0:V:0]")
+        } else {
+            assert (t10_find(combined, "-map") ?? "") == "0:V:0"
+        }
+        assert !t10_has(combined, "-c:t")
+        assert !t10_has(combined, "0:t?")
+    }
+}
+
 test "burn subtitle filter index tracks subtitle streams" {
     let video = t10_video("yuv420p10le", "smpte2084", "bt2020", "bt2020nc", 1920, 1080)
     let text_cmd = burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\o.mkv", 3, t10_sub("subrip"), video, 20)

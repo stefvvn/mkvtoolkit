@@ -78,7 +78,7 @@ priv fn apply_loaded(mut s: State, total: Option<f64>) {
     if s.probe is .Some(p) {
         let crops = Vec<u64>.new()
         for i in 0..p.streams.len() {
-            crops.push(p.streams[i].index)
+            if p.streams[i].kind != "cover" { crops.push(p.streams[i].index) }
         }
         s.options.crop_streams = crops
     }
@@ -132,6 +132,7 @@ priv fn toggle_stream(mut s: State, index: u64) {
     let was = has_stream(s.options.crop_streams.view_of(), index)
     let next = Vec<u64>.new()
     for i in 0..p.streams.len() {
+        if p.streams[i].kind == "cover" { continue }
         let idx = p.streams[i].index
         let on = if idx == index { !was } else { has_stream(s.options.crop_streams.view_of(), idx) }
         if on { next.push(idx) }

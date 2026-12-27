@@ -18,6 +18,15 @@ FFMPEG = r"E:\DoVi Scripts\tools\ffmpeg.exe"
 FFPROBE = r"E:\DoVi Scripts\tools\ffprobe.exe"
 MKVMERGE = r"E:\DoVi Scripts\tools\mkvtoolnix\mkvmerge.exe"
 
+
+def font_source():
+    fonts = pathlib.Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+    for name in ("arial.ttf", "segoeui.ttf", "calibri.ttf"):
+        candidate = fonts / name
+        if candidate.exists():
+            return candidate
+    raise SystemExit("samples: no Windows font found for the attached-font sample")
+
 DURATION = 3
 
 
@@ -129,6 +138,8 @@ def pgs_bytes():
 def make_all(folder):
     folder = pathlib.Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
+    font = font_source()
+    font_name = font.name
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="mkvtoolkit_samples_"))
     try:
         video = tmp / "video_h264.mkv"
@@ -233,6 +244,30 @@ def make_all(folder):
              "-map", "0:v", "-map", "1:a", "-map", "2:s",
              "-c:v", "copy", "-c:a", "ac3", "-ac:a", "6", "-b:a", "192k",
              "-c:s", "copy", str(f8)])
+
+        # 9. Cover picture + ASS subtitle with an attached font
+        cover = tmp / "cover.png"
+        run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+             "-f", "lavfi", "-i", "color=c=blue:s=320x180:d=1",
+             "-frames:v", "1", str(cover)])
+        attached_font = tmp / font_name
+        shutil.copyfile(font, attached_font)
+        f9 = folder / "09 Cover + ASS font L'été.mkv"
+        run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+             "-i", str(video),
+             "-f", "lavfi", "-i", lavfi_audio(440),
+             "-f", "lavfi", "-i", lavfi_audio(660),
+             "-i", str(ass),
+             "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s",
+             "-c:v", "copy",
+             "-c:a:0", "dca", "-strict", "-2", "-ac:a:0", "6", "-b:a:0", "768k",
+             "-c:a:1", "ac3", "-ac:a:1", "6", "-b:a:1", "192k",
+             "-c:s", "copy",
+             "-attach", str(cover), "-metadata:s:t:0", "mimetype=image/png",
+             "-metadata:s:t:0", "filename=cover.png",
+             "-attach", str(attached_font), "-metadata:s:t:1", "mimetype=font/ttf",
+             "-metadata:s:t:1", f"filename={font_name}",
+             str(f9)])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -252,6 +287,8 @@ def make_all(folder):
         {"name": "07 No audio file's.mkv", "video": 1, "audio": [], "subs": [], "channels": []},
         {"name": "08 PGS Crème's.mkv", "video": 1, "audio": ["ac3"], "subs": ["hdmv_pgs_subtitle"],
          "channels": [6]},
+        {"name": "09 Cover + ASS font L'été.mkv", "video": 1, "cover": 1, "audio": ["dts", "ac3"],
+         "subs": ["ass"], "channels": [6, 6], "fonts": [font_name]},
     ]
     check(folder, expected)
 
@@ -303,20 +340,29 @@ def check(folder, expected):
                 continue
             info = probe(path)
             streams = info.get("streams", [])
-            videos = [s for s in streams if s.get("codec_type") == "video"]
+            videos = [s for s in streams if s.get("codec_type") == "video" and
+                      not s.get("disposition", {}).get("attached_pic")]
+            covers = [s for s in streams if s.get("codec_type") == "video" and
+                      s.get("disposition", {}).get("attached_pic")]
             audio_streams = [s for s in streams if s.get("codec_type") == "audio"]
             a = [s.get("codec_name", "?") for s in audio_streams]
             s = [s.get("codec_name", "?") for s in streams if s.get("codec_type") == "subtitle"]
             ch = [s.get("channels") for s in audio_streams]
+            fonts = [s.get("tags", {}).get("filename", "") for s in streams
+                     if s.get("codec_type") == "attachment"]
             dur = float(info.get("format", {}).get("duration", "0") or 0)
             if len(videos) != e["video"]:
                 errors.append(f"{name}: video streams {len(videos)} != {e['video']}")
+            if len(covers) != e.get("cover", 0):
+                errors.append(f"{name}: cover streams {len(covers)} != {e.get('cover', 0)}")
             if a != e["audio"]:
                 errors.append(f"{name}: audio {a} != {e['audio']}")
             if s != e["subs"]:
                 errors.append(f"{name}: subtitles {s} != {e['subs']}")
             if ch != e["channels"]:
                 errors.append(f"{name}: audio channels {ch} != {e['channels']}")
+            if fonts != e.get("fonts", []):
+                errors.append(f"{name}: font attachments {fonts} != {e.get('fonts', [])}")
             if e.get("layout0") and (not audio_streams or audio_streams[0].get("channel_layout") != e["layout0"]):
                 errors.append(f"{name}: first audio layout != {e['layout0']}")
             if not (2.0 <= dur <= 5.0):
@@ -343,6 +389,8 @@ def check(folder, expected):
                 except Exception as ex:
                     errors.append(f"{name}: {ex}")
             print(f"{name}: video={[v.get('codec_name') for v in videos]} audio={a} channels={ch} subs={s} dur={dur:.2f}s")
+            if e.get("cover") or e.get("fonts"):
+                print(f"{name}: cover={len(covers)} font={fonts}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if errors:

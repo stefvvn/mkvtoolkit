@@ -39,6 +39,18 @@ priv fn t2_probe_json_default(e: std.json.Cursor) -> bool fails { std.json.Bad }
     false
 }
 
+priv fn t2_probe_json_attached(e: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if e.opt_field("disposition")? is .Some(d) {
+        if d.kind()? == .Object {
+            if d.opt_field("attached_pic")? is .Some(f) {
+                if f.kind()? == .Bool { return f.as_bool()? }
+                if f.kind()? == .Number { return f.as_f64()? != 0.0 }
+            }
+        }
+    }
+    false
+}
+
 priv fn t2_probe_cursor_len(root: std.json.Cursor) -> u64 fails { std.json.Bad } {
     let it = root
     let n: u64 = 0
@@ -77,7 +89,8 @@ test "all probe fixtures parse with their stream fields" {
             let s = p.streams[i]
             let want_index = e.opt_u64("index")? ?? 0
             assert s.index == want_index
-            let want_kind = e.opt_str("codec_type")? ?? ""
+            let raw_kind = e.opt_str("codec_type")? ?? ""
+            let want_kind = if raw_kind == "video" && t2_probe_json_attached(e)? { "cover" } else { raw_kind }
             assert s.kind == want_kind
             let want_codec: Option<str> = .None
             if e.opt_field("codec_name")? is .Some(cc) {
@@ -118,7 +131,25 @@ test "all probe fixtures parse with their stream fields" {
             assert s.is_default == want_default
         }
     }
-    assert count == 49
+    assert count == 51
+}
+
+test "cover pictures have kind cover and font attachments stay attachments" {
+    let p = parse_probe(t2_probe_find("cover_film")?)?
+    let videos = of_kind(p, "video")
+    assert videos.len() == 1
+    assert videos[0].codec == .Some("hevc")
+    let covers = of_kind(p, "cover")
+    assert covers.len() == 1
+    assert covers[0].codec == .Some("png")
+    assert of_kind(p, "audio").len() == 1
+    assert of_kind(p, "subtitle").len() == 1
+
+    let f = parse_probe(t2_probe_find("font_attachment")?)?
+    assert of_kind(f, "video").len() == 1
+    let atts = of_kind(f, "attachment")
+    assert atts.len() == 1
+    assert atts[0].codec == .Some("ttf")
 }
 
 test "side data values stay text" {
