@@ -1,4 +1,4 @@
-﻿namespace app
+namespace app
 
 // ---- Golden transcript support ----
 //
@@ -51,6 +51,8 @@ priv struct FakeState {
     sizes: Vec<(str, u64)>,
     removed: Vec<str>,
     problem: str,
+    /// Burns that were handed on for their HDR10 data.
+    kept: Vec<str> = [],
 }
 
 priv struct CaseData {
@@ -374,6 +376,11 @@ priv fn fake_remove(h: std.sync.Shared<std.sync.Mutex<FakeState>>, path: str) {
     h.with_mutex { mut s => s.removed.push(path.clone()) }
 }
 
+priv fn fake_keep(h: std.sync.Shared<std.sync.Mutex<FakeState>>, path: str, out: str, image: bool) -> Option<str> {
+    h.with_mutex { mut s => s.kept.push("$path > $out image=$image") }
+    .Some("⚠ lost\n")
+}
+
 priv fn fake_probe(
     h: std.sync.Shared<std.sync.Mutex<FakeState>>,
     path: str,
@@ -594,11 +601,40 @@ priv fn work_check_commands(name: str, events: [Event]) needs { std.test.Asserts
     }
 }
 
+/// The original's burn commands were repaired (D1), so what `media/burn_tests.blood` leaves out of its
+/// comparison is left out here too. The filter holds the path, spaces and all, so it is cut out whole:
+/// up to the ` -map ` that follows it.
+priv fn work_mask_burn(e: GEvent) -> GEvent {
+    let .Log { text } = e else { return e.clone() }
+    if !text.contains("hevc_nvenc") { return e.clone() }
+    let out = ""
+    let skip = false
+    let shown = text.clone()
+    for flag in [" -vf ", " -filter_complex "] {
+        let parts = shown.split(flag)
+        if parts.len() != 2 { continue }
+        let after = parts[1].split(" -map ")
+        shown = parts[0].clone()
+        for i in 1..after.len() { shown = "$shown -map ${after[i]}" }
+    }
+    let words = shown.split(" ")
+    for i in 0..words.len() {
+        if skip { skip = false; continue }
+        let w = words[i]
+        let next = if i + 1 < words.len() { words[i + 1].clone() } else { "" }
+        if w == "-hwaccel_output_format" || w == "-pix_fmt" || w == "-bsf:v" ||
+           (w == "-map" && (next == "0:v" || next == "0:V:0")) { skip = true; continue }
+        out.push(w)
+        out.push(" ")
+    }
+    .Log { text: out }
+}
+
 priv fn work_compare_events(name: str, got: Vec<GEvent>, want: Vec<GEvent>) needs { std.test.Asserts } {
     let n = if got.len() < want.len() { got.len() } else { want.len() }
     let i: u64 = 0
     while i < n {
-        if !work_same_ge(got[i], want[i]) {
+        if !work_same_ge(work_mask_burn(got[i]), work_mask_burn(want[i])) {
             std.test.assert_eq_str("transcript $name event $i got=${work_show_ge(got[i])} want=${work_show_ge(want[i])}", work_show_ge(got[i]), work_show_ge(want[i]))
             return
         }
@@ -700,7 +736,7 @@ priv fn work_check_case(case: CaseData) -> () needs { std.test.Asserts } fails {
         }
     }
     let expected_jobs = case.wanted_jobs.clone() ?? case.jobs.clone()
-    work_check_prepared(case.name, jobs.clone(), expected_jobs, case.files.clone(), case.options.tab == .Crop)
+    work_check_prepared(case.name, jobs, expected_jobs, case.files, case.options.tab == .Crop)
 
     // Run with the stand-in probes, processes, file answers and sizes.
     let st = std.sync.Shared.new_mutex(FakeState {
@@ -739,7 +775,8 @@ priv fn work_check_case(case: CaseData) -> () needs { std.test.Asserts } fails {
         { args, total, job, on_line, on_pct, cancelled => fake_run(rhr, args, total, job, on_line, on_pct, cancelled) },
         { path => fake_exists(rhe, path) },
         { path => fake_size(rhs, path) },
-        { path => fake_remove(rhm, path) })
+        { path => fake_remove(rhm, path) },
+        { _path, _out, _video, _image => Option<str>.None })
     let events = out.with_mutex { mut v => std.mem.take(mut v) }
     let problem = st.with_mutex { s => s.problem.clone() }
     if !problem.is_empty() {
@@ -757,7 +794,7 @@ priv fn work_check_case(case: CaseData) -> () needs { std.test.Asserts } fails {
         if j.state != .NotInCrop { run_jobs.push(j.clone()) }
     }
     let got = work_translate(events, run_jobs.view_of())
-    let want = work_expected_events(case.expected.clone(), case.run_kind)
+    let want = work_expected_events(case.expected, case.run_kind)
     work_compare_events(case.name, got, want)
 }
 
@@ -784,6 +821,7 @@ priv struct RunResult {
     removed: Vec<str>,
     used: u64,
     problem: str,
+    kept: Vec<str>,
 }
 
 priv fn work_ok() -> FakeOut {
@@ -869,6 +907,8 @@ priv fn work_drive_run(
     defer hs.release_mutex()
     let hm = st.share()
     defer hm.release_mutex()
+    let hx = st.share()
+    defer hx.release_mutex()
     perform_run(
         jobs,
         options,
@@ -879,12 +919,14 @@ priv fn work_drive_run(
         { args, total, job, on_line, on_pct, cancelled => fake_run(hr, args, total, job, on_line, on_pct, cancelled) },
         { path => fake_exists(he, path) },
         { path => fake_size(hs, path) },
-        { path => fake_remove(hm, path) })
+        { path => fake_remove(hm, path) },
+        { path, out, _video, image => fake_keep(hx, path, out, image) })
     let events = out.with_mutex { mut v => std.mem.take(mut v) }
     let removed = st.with_mutex { s => s.removed.clone() }
     let used = st.with_mutex { s => s.outcome_i }
     let problem = st.with_mutex { s => s.problem.clone() }
-    RunResult { events, removed, used, problem }
+    let kept = st.with_mutex { s => s.kept.clone() }
+    RunResult { events, removed, used, problem, kept }
 }
 
 priv fn work_terminal(events: [Event]) -> str {
@@ -1063,25 +1105,25 @@ test "remove, burn, subsfix and combined remove their fresh outputs on fail and 
     let jobs = work_one(work_ready_job("C:\\Videos\\Plain.mkv", "Plain.out"))
 
     let rm = media.Options { tab: .Subtitle, sub: media.SubChoice { action: .RemoveAll, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" } }
-    let r1 = work_drive_run(files.clone(), work_one(work_probe_fixture(hdr.clone())), jobs.clone(), rm.clone(), [], [], work_one(work_fail()))
+    let r1 = work_drive_run(files.clone(), work_one(work_probe_fixture(hdr)), jobs.clone(), rm.clone(), [], [], work_one(work_fail()))
     assert work_removed_list(r1.removed.view_of()) == "C:\\Videos\\Plain.nosubs.mkv"
-    let r2 = work_drive_run(files.clone(), work_one(work_probe_fixture(hdr.clone())), jobs.clone(), rm, [], [], work_one(work_cancel()))
+    let r2 = work_drive_run(files.clone(), work_one(work_probe_fixture(hdr)), jobs.clone(), rm, [], [], work_one(work_cancel()))
     assert work_removed_list(r2.removed.view_of()) == "C:\\Videos\\Plain.nosubs.mkv"
 
     let burn = media.Options { tab: .Subtitle, sub: media.SubChoice { action: .Burn, track: Option<u64>.None, burn: Option<u64>.Some(0), cq: "15" } }
-    let r3 = work_drive_run(files.clone(), work_one(work_probe_fixture(hdr.clone())), jobs.clone(), burn.clone(), [], [], work_one(work_fail()))
+    let r3 = work_drive_run(files.clone(), work_one(work_probe_fixture(hdr)), jobs.clone(), burn.clone(), [], [], work_one(work_fail()))
     assert work_removed_list(r3.removed.view_of()) == "C:\\Videos\\Plain.burned.mkv"
     let r4 = work_drive_run(files.clone(), work_one(work_probe_fixture(hdr)), jobs.clone(), burn, [], [], work_one(work_cancel_at_end()))
     assert work_removed_list(r4.removed.view_of()) == "C:\\Videos\\Plain.burned.mkv"
 
     let subs = media.Options { tab: .Subtitle, sub: media.SubChoice { action: .AssToSrt, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" } }
-    let r5 = work_drive_run(files.clone(), work_one(work_probe_fixture(sub_only.clone())), jobs.clone(), subs.clone(), [], [], work_one(work_fail()))
+    let r5 = work_drive_run(files.clone(), work_one(work_probe_fixture(sub_only)), jobs.clone(), subs.clone(), [], [], work_one(work_fail()))
     assert work_removed_list(r5.removed.view_of()) == "C:\\Videos\\Plain.subsfix.mkv"
     let r6 = work_drive_run(files.clone(), work_one(work_probe_fixture(sub_only)), jobs.clone(), subs, [], [], work_one(work_cancel()))
     assert work_removed_list(r6.removed.view_of()) == "C:\\Videos\\Plain.subsfix.mkv"
 
     let both = media.Options { tab: .Combined }
-    let r7 = work_drive_run(files.clone(), work_one(work_probe_fixture(mixed.clone())), jobs.clone(), both.clone(), [], [], work_one(work_fail()))
+    let r7 = work_drive_run(files.clone(), work_one(work_probe_fixture(mixed)), jobs.clone(), both.clone(), [], [], work_one(work_fail()))
     assert work_removed_list(r7.removed.view_of()) == "C:\\Videos\\Plain.av.mkv"
     let r8 = work_drive_run(files, work_one(work_probe_fixture(mixed)), jobs, both, [], [], work_one(work_cancel()))
     assert work_removed_list(r8.removed.view_of()) == "C:\\Videos\\Plain.av.mkv"
@@ -1187,7 +1229,7 @@ priv fn work_sleep_ms(ms: u64) needs { std.tasks.Tasks } {
 
 test "kill ends asks added before it and not one added right after" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let d = desk_new()
+        let d = desk_new(.None)
         let opts = media.Options { tab: .Crop, crop_start: "", crop_end: "00:00:15", crop_streams: [0] }
         let jobs = work_one(work_ready_job("C:\\Videos\\In.mkv", "In.crop__00-00-15.mkv"))
         desk_add(d, .Run { jobs: jobs.clone(), options: opts.clone(), config: work_test_config() })
@@ -1288,12 +1330,12 @@ test "real cancel and quit stop ffmpeg, remove partial output and return work" {
         let t = std.r#test.TempDir.with_prefix("workcancel")?
         defer std.r#test.TempDir.close_quiet(move t)
         let src = t.join("long café.mkv")?
-        assert work_make_long_mkv(src.clone())
+        assert work_make_long_mkv(src)
         let out = t.join("long café.fixed.mkv")?
         let opts = media.Options { tab: .Audio, audio: media.AudioChoice { action: .AddDefault, track: Option<u64>.None } }
 
         // Cancel mid-ffmpeg while a second job waits.
-        let d = desk_new()
+        let d = desk_new(.None)
         let jobs = Vec.new<media.Job>()
         jobs.push(media.Job { path: src.clone(), state: .Ready, tracks: "0:10:00  A:1 S:0", output: "long café.fixed.mkv" })
         jobs.push(media.Job { path: "C:\\Videos\\Waiting.mkv", state: .Ready, tracks: "0:01:00  A:1 S:0", output: "Waiting.fixed.mkv" })
@@ -1313,7 +1355,7 @@ test "real cancel and quit stop ffmpeg, remove partial output and return work" {
             }
             assert started
             // Wait until ffmpeg has opened its partial output, then cancel.
-            assert work_file_is(out.clone(), true, 1000)
+            assert work_file_is(out, true, 1000)
             desk_kill(d)
             let t0 = std.perf.now_ns()
             let terminal = false
@@ -1335,11 +1377,11 @@ test "real cancel and quit stop ffmpeg, remove partial output and return work" {
         assert work_terminal(events.view_of()) == "Cancelled"
         assert work_has_job(events.view_of(), 0, .Cancelled, "")
         assert work_has_job(events.view_of(), 1, .Skipped, "Not run")
-        assert !work_file_is(out.clone(), true, 1)
+        assert !work_file_is(out, true, 1)
         desk_close(d)
 
         // Quit mid-ffmpeg makes work return at once.
-        let d2 = desk_new()
+        let d2 = desk_new(.None)
         let jobs2 = work_one(media.Job { path: src.clone(), state: .Ready, tracks: "0:10:00  A:1 S:0", output: "long café.fixed.mkv" })
         desk_add(d2, .Run { jobs: jobs2, options: opts, config: work_test_config() })
         scope(max_concurrency = 2) {
@@ -1354,7 +1396,7 @@ test "real cancel and quit stop ffmpeg, remove partial output and return work" {
                 work_sleep_ms(5)
             }
             assert started
-            assert work_file_is(out.clone(), true, 1000)
+            assert work_file_is(out, true, 1000)
             let t0 = std.perf.now_ns()
             desk_quit(d2)
             worker.join_ok()
@@ -1412,7 +1454,7 @@ test "real Desk.kill cancels a running Probe and a running Prepare" {
         let t = std.r#test.TempDir.with_prefix("workprobe")?
         defer std.r#test.TempDir.close_quiet(move t)
         let script = t.join("pipe.py")?
-        let _w = work_write_file(script.clone(), WORK_PIPE_SCRIPT.clone())
+        let _w = work_write_file(script, WORK_PIPE_SCRIPT.clone())
         let ns = "${std.perf.now_ns()}"
         let pipe1 = "\\\\.\\pipe\\mkvtoolkit_t7_p_${ns}"
         let pipe2 = "\\\\.\\pipe\\mkvtoolkit_t7_q_${ns}"
@@ -1426,7 +1468,7 @@ test "real Desk.kill cancels a running Probe and a running Prepare" {
         let first_json = work_fixture_json(fixtures, "mixed_basic")
         let first = media.parse_probe(first_json)?
 
-        let d = desk_new()
+        let d = desk_new(.None)
         scope(max_concurrency = 4) {
             let p1 = pipe1.clone()
             let srv1 = fork { work_run_python_quiet(script.clone(), p1.clone(), ready1.clone(), conn1.clone(), stop1.clone()) }
@@ -1501,7 +1543,7 @@ test "probe answers one event for success, errors and cancellation" {
     let bad_json = work_probe_drive(ProbeEntry { kind: "fixture", text: "{bad", cancel: false, code: 0 }, false)
     assert work_not_probed_why(bad_json) == "Invalid probe JSON"
 
-    let killed_first = work_probe_drive(work_probe_fixture(json.clone()), true)
+    let killed_first = work_probe_drive(work_probe_fixture(json), true)
     assert killed_first.len() == 1
     assert killed_first[0] is .Cancelled
 
@@ -1526,9 +1568,9 @@ test "prepare reuses the first probe, keeps going after a failed file and marks 
     // The first entry would fail if the first file were probed instead of reused.
     probes.push(work_probe_error("should not be used"))
     probes.push(work_probe_error("middle boom"))
-    probes.push(work_probe_fixture(other.clone()))
+    probes.push(work_probe_fixture(other))
     let sentinel = Vec.new<str>()
-    let evs = work_prepare_drive(files, first.clone(), media.Options { tab: .Audio }, sentinel, probes)?
+    let evs = work_prepare_drive(files, first, media.Options { tab: .Audio }, sentinel, probes)?
     assert evs.len() == 1
     assert evs[0] is .Prepared { .. }
     let jobs = work_prepared_jobs(evs)
@@ -1551,7 +1593,7 @@ test "prepare reuses the first probe, keeps going after a failed file and marks 
     let crop_probes = Vec.new<ProbeEntry>()
     crop_probes.push(work_probe_error("should not be used"))
     crop_probes.push(work_probe_error("should not be used either"))
-    let cevs = work_prepare_drive(crop_files, first.clone(), crop_opts, [], crop_probes)?
+    let cevs = work_prepare_drive(crop_files, first, crop_opts, [], crop_probes)?
     let cjobs = work_prepared_jobs(cevs)
     assert cjobs.len() == 2
     assert cjobs[0].state == .Ready
@@ -1570,7 +1612,7 @@ test "prepare reuses the first probe, keeps going after a failed file and marks 
     cancel_probes.push(work_probe_error("unused"))
     cancel_probes.push(work_probe_cancel_error("cancelled probe"))
     cancel_probes.push(work_probe_fixture(other))
-    let xevs = work_prepare_drive(cancel_files, first.clone(), media.Options { tab: .Audio }, [], cancel_probes)?
+    let xevs = work_prepare_drive(cancel_files, first, media.Options { tab: .Audio }, [], cancel_probes)?
     assert xevs.len() == 1
     assert xevs[0] is .Cancelled
 
@@ -1668,7 +1710,8 @@ priv fn work_live_prepare_and_run(files: Vec<str>, options: media.Options) -> Li
             live_run(args, total, job, on_line, on_pct, cancelled) },
         { path => live_exists(path) },
         { path => live_size(path) },
-        { path => live_remove(path) })
+        { path => live_remove(path) },
+        { path, out, video, image => keep_mastering(cfg, .None, path, out, video, image) })
     let events = run_out.with_mutex { mut v => std.mem.take(mut v) }
     LiveResult { jobs: prepared, events }
 }
@@ -1707,8 +1750,8 @@ priv fn work_audio_op(
     langs: [str],
     defaults: [bool],
 ) -> () needs { std.sys.Process, std.sys.Fs, std.test.Asserts } fails { ProbeError, media.BadProbe } {
-    let out = media.beside(src.clone(), ".fixed.mkv")
-    work_remove_quiet(out.clone())
+    let out = media.beside(src, ".fixed.mkv")
+    work_remove_quiet(out)
     let opts = media.Options { tab: .Audio, audio: media.AudioChoice { action, track } }
     let res = work_live_prepare_and_run(work_one(src.clone()), opts)?
     std.test.assert_eq_str("${label} terminal", work_terminal(res.events.view_of()), "Finished")
@@ -1733,8 +1776,8 @@ priv fn work_sub_op(
     langs: [str],
     defaults: [bool],
 ) -> () needs { std.sys.Process, std.sys.Fs, std.test.Asserts } fails { ProbeError, media.BadProbe } {
-    let out = media.beside(src.clone(), suffix.clone())
-    work_remove_quiet(out.clone())
+    let out = media.beside(src, suffix)
+    work_remove_quiet(out)
     let opts = media.Options { tab: .Subtitle, sub: media.SubChoice { action, track, burn: Option<u64>.None, cq: "15" } }
     let res = work_live_prepare_and_run(work_one(src.clone()), opts)?
     std.test.assert_eq_str("${label} terminal", work_terminal(res.events.view_of()), "Finished")
@@ -1764,8 +1807,8 @@ priv fn work_combined_op(
     s_langs: [str],
     s_defaults: [bool],
 ) -> () needs { std.sys.Process, std.sys.Fs, std.test.Asserts } fails { ProbeError, media.BadProbe } {
-    let out = media.beside(src.clone(), ".av.mkv")
-    work_remove_quiet(out.clone())
+    let out = media.beside(src, ".av.mkv")
+    work_remove_quiet(out)
     let opts = media.Options {
         tab: .Combined,
         both_audio: media.AudioChoice { action: a_action, track: a_track },
@@ -1816,8 +1859,8 @@ test "real runs on small files cover audio, subtitle, combined, crop, dry and ex
         defer std.r#test.TempDir.close_quiet(move t)
         let ass = t.join("subs.ass")?
         let srt = t.join("subs.srt")?
-        assert work_write_file(ass.clone(), WORK_ASS_TEXT.clone())
-        assert work_write_file(srt.clone(), WORK_SRT_TEXT.clone())
+        assert work_write_file(ass, WORK_ASS_TEXT.clone())
+        assert work_write_file(srt, WORK_SRT_TEXT.clone())
         let src = t.join("Café clip's.mkv")?
         let args = Vec.new<str>()
         args.push(work_test_config().ffmpeg.clone())
@@ -1892,7 +1935,7 @@ test "real runs on small files cover audio, subtitle, combined, crop, dry and ex
         args.push(src.clone())
         assert work_ffmpeg_quiet(args)
 
-        let sp = work_probe_real(src.clone())?
+        let sp = work_probe_real(src)?
         let sa = media.of_kind(sp, "audio")
         std.test.assert_eq_str("source audio count", "${sa.len()}", "2")
         work_check_stream("source audio 0", sa[0], "flac", "eng", "Main", true)
@@ -1902,74 +1945,74 @@ test "real runs on small files cover audio, subtitle, combined, crop, dry and ex
         work_check_stream("source sub 0", ss[0], "ass", "eng", "Dialogue", false)
         work_check_stream("source sub 1", ss[1], "subrip", "jpn", "Signs", false)
 
-        work_audio_op("audio add", src.clone(), .Add, Option<u64>.None,
+        work_audio_op("audio add", src, .Add, Option<u64>.None,
             ["flac", "eac3", "ac3"], ["Main", "Main EAC3 5.1", "Other"],
             ["eng", "eng", "jpn"], [false, false, false])?
-        work_audio_op("audio replace", src.clone(), .Replace, Option<u64>.None,
+        work_audio_op("audio replace", src, .Replace, Option<u64>.None,
             ["eac3", "ac3"], ["Main EAC3 5.1", "Other"],
             ["eng", "jpn"], [false, false])?
-        work_audio_op("audio add default", src.clone(), .AddDefault, Option<u64>.None,
+        work_audio_op("audio add default", src, .AddDefault, Option<u64>.None,
             ["flac", "eac3", "ac3"], ["Main", "Main EAC3 5.1", "Other"],
             ["eng", "eng", "jpn"], [false, true, false])?
-        work_audio_op("audio strip", src.clone(), .Strip, Option<u64>.None,
+        work_audio_op("audio strip", src, .Strip, Option<u64>.None,
             ["ac3"], ["Other"], ["jpn"], [false])?
-        work_audio_op("audio keep 0", src.clone(), .KeepOne, Option<u64>.Some(0),
+        work_audio_op("audio keep 0", src, .KeepOne, Option<u64>.Some(0),
             ["flac"], ["Main"], ["eng"], [true])?
-        work_audio_op("audio keep 1", src.clone(), .KeepOne, Option<u64>.Some(1),
+        work_audio_op("audio keep 1", src, .KeepOne, Option<u64>.Some(1),
             ["ac3"], ["Other"], ["jpn"], [true])?
-        work_audio_op("audio only converted", src.clone(), .OnlyConverted, Option<u64>.None,
+        work_audio_op("audio only converted", src, .OnlyConverted, Option<u64>.None,
             ["eac3"], ["Main EAC3 5.1"], ["eng"], [true])?
-        work_audio_op("audio convert one", src.clone(), .ConvertOne, Option<u64>.Some(0),
+        work_audio_op("audio convert one", src, .ConvertOne, Option<u64>.Some(0),
             ["eac3"], ["Main EAC3 5.1"], ["eng"], [true])?
 
-        work_sub_op("sub copy", src.clone(), .Copy, Option<u64>.None, ".subsfix.mkv",
+        work_sub_op("sub copy", src, .Copy, Option<u64>.None, ".subsfix.mkv",
             ["ass", "subrip"], ["Dialogue", "Signs"], ["eng", "jpn"], [true, false])?
-        work_sub_op("sub ass to srt", src.clone(), .AssToSrt, Option<u64>.None, ".subsfix.mkv",
+        work_sub_op("sub ass to srt", src, .AssToSrt, Option<u64>.None, ".subsfix.mkv",
             ["subrip", "subrip"], ["Dialogue", "Signs"], ["eng", "jpn"], [true, false])?
-        work_sub_op("sub text to srt", src.clone(), .TextToSrt, Option<u64>.None, ".subsfix.mkv",
+        work_sub_op("sub text to srt", src, .TextToSrt, Option<u64>.None, ".subsfix.mkv",
             ["subrip", "subrip"], ["Dialogue", "Signs"], ["eng", "jpn"], [true, false])?
-        work_sub_op("sub keep 0", src.clone(), .KeepOne, Option<u64>.Some(0), ".subsfix.mkv",
+        work_sub_op("sub keep 0", src, .KeepOne, Option<u64>.Some(0), ".subsfix.mkv",
             ["ass"], ["Dialogue"], ["eng"], [false])?
-        work_sub_op("sub keep 1", src.clone(), .KeepOne, Option<u64>.Some(1), ".subsfix.mkv",
+        work_sub_op("sub keep 1", src, .KeepOne, Option<u64>.Some(1), ".subsfix.mkv",
             ["subrip"], ["Signs"], ["jpn"], [false])?
-        work_sub_op("sub remove all", src.clone(), .RemoveAll, Option<u64>.None, ".nosubs.mkv",
+        work_sub_op("sub remove all", src, .RemoveAll, Option<u64>.None, ".nosubs.mkv",
             [], [], [], [])?
 
         // Extract writes two SRT files, no MKV.
-        let s1 = media.beside(src.clone(), ".eng.0.srt")
-        let s2 = media.beside(src.clone(), ".jpn.1.srt")
-        work_remove_quiet(s1.clone())
-        work_remove_quiet(s2.clone())
+        let s1 = media.beside(src, ".eng.0.srt")
+        let s2 = media.beside(src, ".jpn.1.srt")
+        work_remove_quiet(s1)
+        work_remove_quiet(s2)
         let xopts = media.Options { tab: .Subtitle, sub: media.SubChoice { action: .Extract, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" } }
         let xres = work_live_prepare_and_run(work_one(src.clone()), xopts)?
         std.test.assert_eq_str("extract terminal", work_terminal(xres.events.view_of()), "Finished")
-        let r1 = work_read_text(s1.clone())
-        let r2 = work_read_text(s2.clone())
+        let r1 = work_read_text(s1)
+        let r2 = work_read_text(s2)
         assert r1.contains("Hello")
         assert r2.contains("Hello")
 
-        work_combined_op("combined only converted copy", src.clone(), .OnlyConverted, Option<u64>.None, .Copy, Option<u64>.None,
+        work_combined_op("combined only converted copy", src, .OnlyConverted, Option<u64>.None, .Copy, Option<u64>.None,
             ["eac3"], ["Main EAC3 5.1"], ["eng"], [true],
             ["ass", "subrip"], ["Dialogue", "Signs"], ["eng", "jpn"], [false, false])?
-        work_combined_op("combined strip remove all", src.clone(), .Strip, Option<u64>.None, .RemoveAll, Option<u64>.None,
+        work_combined_op("combined strip remove all", src, .Strip, Option<u64>.None, .RemoveAll, Option<u64>.None,
             ["ac3"], ["Other"], ["jpn"], [false],
             [], [], [], [])?
-        work_combined_op("combined replace keep 0", src.clone(), .Replace, Option<u64>.None, .KeepOne, Option<u64>.Some(0),
+        work_combined_op("combined replace keep 0", src, .Replace, Option<u64>.None, .KeepOne, Option<u64>.Some(0),
             ["eac3", "ac3"], ["Main EAC3 5.1", "Other"], ["eng", "jpn"], [false, false],
             ["ass"], ["Dialogue"], ["eng"], [false])?
-        work_combined_op("combined add default ass to srt", src.clone(), .AddDefault, Option<u64>.None, .AssToSrt, Option<u64>.None,
+        work_combined_op("combined add default ass to srt", src, .AddDefault, Option<u64>.None, .AssToSrt, Option<u64>.None,
             ["flac", "eac3", "ac3"], ["Main", "Main EAC3 5.1", "Other"], ["eng", "eng", "jpn"], [false, true, false],
             ["subrip", "subrip"], ["Dialogue", "Signs"], ["eng", "jpn"], [false, false])?
-        work_combined_op("combined add text to srt", src.clone(), .Add, Option<u64>.None, .TextToSrt, Option<u64>.None,
+        work_combined_op("combined add text to srt", src, .Add, Option<u64>.None, .TextToSrt, Option<u64>.None,
             ["flac", "eac3", "ac3"], ["Main", "Main EAC3 5.1", "Other"], ["eng", "eng", "jpn"], [false, false, false],
             ["subrip", "subrip"], ["Dialogue", "Signs"], ["eng", "jpn"], [false, false])?
-        work_combined_op("combined keep audio 0 keep sub 1", src.clone(), .KeepOne, Option<u64>.Some(0), .KeepOne, Option<u64>.Some(1),
+        work_combined_op("combined keep audio 0 keep sub 1", src, .KeepOne, Option<u64>.Some(0), .KeepOne, Option<u64>.Some(1),
             ["flac"], ["Main"], ["eng"], [true],
             ["subrip"], ["Signs"], ["jpn"], [false])?
 
         // Crop keeps the selected streams.
-        let crop_out = media.beside(src.clone(), ".crop_0_0.3.mkv")
-        work_remove_quiet(crop_out.clone())
+        let crop_out = media.beside(src, ".crop_0_0.3.mkv")
+        work_remove_quiet(crop_out)
         let crop_opts = media.Options { tab: .Crop, crop_start: "0", crop_end: "0.3", crop_streams: [0, 1, 2, 3, 4] }
         let cres = work_live_prepare_and_run(work_one(src.clone()), crop_opts)?
         std.test.assert_eq_str("crop terminal", work_terminal(cres.events.view_of()), "Finished")
@@ -1985,26 +2028,66 @@ test "real runs on small files cover audio, subtitle, combined, crop, dry and ex
         work_check_stream("crop sub 1", cs[1], "subrip", "jpn", "Signs", false)
 
         // Dry run leaves every byte in the folder unchanged and writes nothing.
-        let fixed = media.beside(src.clone(), ".fixed.mkv")
-        work_remove_quiet(fixed.clone())
+        let fixed = media.beside(src, ".fixed.mkv")
+        work_remove_quiet(fixed)
         let before = work_folder_sig(t.path())?
         let dopts = media.Options { tab: .Audio, dry: true, audio: media.AudioChoice { action: .Add, track: Option<u64>.None } }
         let dres = work_live_prepare_and_run(work_one(src.clone()), dopts)?
         let after = work_folder_sig(t.path())?
         std.test.assert_eq_str("dry run folder signature", after, before)
-        assert !work_file_is(fixed.clone(), true, 1)
+        assert !work_file_is(fixed, true, 1)
         assert work_logs_with(dres.events.view_of(), "🧪 DRY RUN")
         std.test.assert_eq_str("dry run terminal", work_terminal(dres.events.view_of()), "Finished")
 
         // An existing output is skipped in Prepare/Run and keeps its bytes.
-        assert work_write_file(fixed.clone(), "KEEP")
+        assert work_write_file(fixed, "KEEP")
         let eopts = media.Options { tab: .Audio, audio: media.AudioChoice { action: .Add, track: Option<u64>.None } }
         let eres = work_live_prepare_and_run(work_one(src.clone()), eopts)?
         assert work_has_job(eres.events.view_of(), 0, .Skipped, "Output already exists") == false
         // Skipped at Prepare: Run receives a Skipped job and never emits JobIs for it.
         assert eres.jobs.len() == 1 && eres.jobs[0].state == .Skipped
         std.test.assert_eq_str("existing job reason", eres.jobs[0].reason, "Output already exists")
-        let kept = work_read_text(fixed.clone())
+        let kept = work_read_text(fixed)
         std.test.assert_eq_str("existing output bytes", kept, "KEEP")
     }
-}
+}
+
+test "a burn that went well is handed on for its HDR10 data, before the size" {
+    let fixtures = work_fixtures()?
+    let hdr = work_fixture_json(fixtures, "hdr10_mastering")
+    let path = "C:\\Videos\\Plain.mkv"
+    let sub = media.SubChoice { action: .Burn, burn: .Some(0) }
+    for (options, name) in [
+        (media.Options { tab: .Subtitle, sub: sub.clone() }, "Plain.burned.mkv"),
+        (media.Options { tab: .Combined, both_sub: sub.clone() }, "Plain.av.burned.mkv"),
+    ] {
+        let out = "C:\\Videos\\$name"
+        let sizes = [(path.clone(), 1000u64), (out.clone(), 500u64)].to_vec()
+        let good = work_drive_run([path.clone()], [work_probe_fixture(hdr)], [work_ready_job(path, name)], options.clone(), [], sizes, [work_ok()])
+        assert good.problem.is_empty()
+        assert good.kept.len() == 1 && good.kept[0].starts_with("$path > $out image=")
+        let lost: Option<u64> = .None
+        let size: Option<u64> = .None
+        for i in 0..good.events.len() {
+            if good.events[i] is .Log { text } {
+                if text == "⚠ lost\n" { lost = .Some(i) }
+                if text.starts_with("📊 Size") { size = .Some(i) }
+            }
+        }
+        let .Some(at) = lost else { assert false; return }
+        // A combined run says nothing about the size, as in the original (`_run_combined`, py:3331, has no such line).
+        if options.tab == .Combined { assert size is .None } else {
+            let .Some(z) = size else { assert false; return }
+            assert at < z
+        }
+        // Not after a failed or cancelled burn, and not in a dry run.
+        for bad in [work_fail(), work_cancel(), work_cancel_at_end()] {
+            let r = work_drive_run([path.clone()], [work_probe_fixture(hdr)], [work_ready_job(path, name)], options.clone(), [], [], [bad.clone()])
+            assert r.kept.len() == 0
+        }
+        let only_shown = options.clone()
+        only_shown.dry = true
+        let dry = work_drive_run([path.clone()], [work_probe_fixture(hdr)], [work_ready_job(path, name)], only_shown, [], [], [])
+        assert dry.kept.len() == 0
+    }
+}

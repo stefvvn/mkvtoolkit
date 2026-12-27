@@ -310,7 +310,7 @@ probe_file(ffprobe, path, is_cancelled) -> str        // the JSON; fails ProbeEr
 work(desk)                                            // the task; Desk.add(Ask), Desk.take() -> Vec<Event>, Desk.kill()
                                                       // kill ends every Ask added before it, and none added after it
 // app/mastering.blood
-keep_mastering(config, path, out, video: Stream, image: bool) -> Option<str>    // after a burn; Some is a line for the log
+keep_mastering(config, program_files, path, out, video: Stream, image: bool) -> Option<str>    // after a burn; Some is a line for the log
 // app/enabled.blood: what can be pressed, and what the buttons say; for the state and the view
 running, can_browse, can_process, can_cancel, can_copy, can_copy_log (s) -> bool
 process_label, copy_label, progress_label (s) -> str

@@ -1,4 +1,4 @@
-﻿/// The worker: probing, preparing and running ffmpeg away from the window.
+/// The worker: probing, preparing and running ffmpeg away from the window.
 ///
 /// Events sent for each Ask (the last event of a run is always exactly one
 /// `Finished` or `Cancelled`):
@@ -30,6 +30,9 @@
 /// for that (D18). Extract removes only the output of the command that was
 /// running; finished earlier outputs stay.
 ///
+/// After a burn that went well `keep_mastering` puts HDR10 data back that ffmpeg dropped; if it cannot,
+/// its one line goes to the log before the size (D17).
+///
 /// `Desk.take` only takes the outbox under a short lock and never waits for
 /// the worker. `Desk.kill` numbers asks: it kills every ask added before it,
 /// running or waiting, and none added afterwards, even immediately after.
@@ -39,7 +42,6 @@ priv struct Queued { id: u64, ask: Ask }
 
 struct DeskState {
     asks: Vec<Queued>,
-    events: Vec<Event>,
     next_id: u64 = 1,
     kill_upto: u64 = 0,
     quit: bool = false,
@@ -52,9 +54,10 @@ pub struct Desk {
     state: std.sync.Mutex<DeskState>,
     outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
     wake: std.sync.Semaphore,
+    program_files: Option<str>,
 }
 
-pub fn Desk.new() -> Desk { desk_new() }
+pub fn Desk.new() -> Desk needs { std.sys.Env } { desk_new(std.sys.Env.var_non_empty("ProgramFiles")) }
 
 pub fn Desk.close(move d: Desk) { desk_close(move d) }
 
@@ -68,17 +71,17 @@ pub fn Desk.quit(d: Desk) { desk_quit(d) }
 /// Events ready for the window; never waits for the worker.
 pub fn Desk.take(d: Desk) -> Vec<Event> { desk_take(d) }
 
-priv fn desk_new() -> Desk {
+priv fn desk_new(program_files: Option<str>) -> Desk {
     Desk {
         state: std.sync.Mutex.new(DeskState {
             asks: Vec<Queued>.new(),
-            events: Vec<Event>.new(),
             next_id: 1,
             kill_upto: 0,
             quit: false,
         }),
         outbox: std.sync.Shared.new_mutex(Vec.new<Event>()),
         wake: std.sync.Semaphore.new(0),
+        program_files: program_files.clone(),
     }
 }
 
@@ -188,7 +191,8 @@ priv fn work_impl(d: Desk) needs { std.sys.Process, std.sys.Fs } {
                     live_run(args, total, job, on_line, on_pct, cancelled) },
                 { path => live_exists(path) },
                 { path => live_size(path) },
-                { path => live_remove(path) }),
+                { path => live_remove(path) },
+                { path, out, video, image => keep_mastering(config, d.program_files, path, out, video, image) }),
         }
         if desk_is_quit(d) { return }
     }
@@ -226,7 +230,8 @@ priv fn live_exists(path: str) -> bool needs { std.sys.Fs } {
     let r: Result<bool, std.sys.IoError> = try { std.sys.Fs.exists(path)? }
     match r {
         .Ok(v) => v,
-        .Err(_) => false,
+        // Not known. As if it were there, since what is not there may be deleted after a failed run.
+        .Err(_) => true,
     }
 }
 
@@ -591,6 +596,45 @@ priv fn execute_command(
     }
 }
 
+/// Runs one command that writes `out`, which was not there before. Nothing when it went well; otherwise
+/// the job is marked, what was written so far is deleted (D18), and the answer is how the run goes on.
+priv fn RunCtx.write(
+    mut c: RunCtx,
+    args: Vec<str>,
+    total: Option<f64>,
+    progress: bool,
+    idx: u64,
+    out: str,
+    is_killed: () -> bool,
+    announced: std.sync.Atomic<bool>,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+    run: ([str], Option<f64>, u64, str -> (), (u64, f64) -> (), () -> bool) -> Outcome,
+    remove: str -> (),
+) -> Option<Step> {
+    let outcome = execute_command(args, total, c.dry, progress, idx, outbox, is_killed, announced, run)
+    // A command that never started wrote nothing.
+    let wrote = !c.dry && !(outcome is .NotStarted { .. })
+    if cancel_seen(is_killed, announced, outbox) || outcome is .Cancelled {
+        if wrote { remove(out) }
+        return .Some(.Cancel)
+    }
+    let tag = "[${idx + 1}/${c.total_files}]"
+    match outcome {
+        .Failed { .. } => {
+            if wrote { remove(out) }
+            send(outbox, .Log { text: "$tag FFmpeg exited with an error. Check the log.\n" })
+            c.mark(idx, .Failed, "FFmpeg error", outbox)
+            .Some(.Next)
+        }
+        .NotStarted { why } => {
+            send(outbox, .Log { text: "$tag Error: $why\n" })
+            c.mark(idx, .Failed, why, outbox)
+            .Some(.Next)
+        }
+        _ => .None
+    }
+}
+
 priv fn perform_run(
     jobs: Vec<media.Job>,
     options: media.Options,
@@ -602,6 +646,7 @@ priv fn perform_run(
     exists: str -> bool,
     size: str -> Option<u64>,
     remove: str -> (),
+    keep: (str, str, media.Stream, bool) -> Option<str>,
 ) {
     let c = make_run_ctx(jobs, options, config)
     let announced = std.sync.Atomic.new(false)
@@ -620,7 +665,7 @@ priv fn perform_run(
             continue
         }
         c.mark(idx, .Running, "", outbox)
-        let step = run_one(mut c, idx, is_killed, announced, outbox, probe, run, exists, size, remove)
+        let step = run_one(mut c, idx, is_killed, announced, outbox, probe, run, exists, size, remove, keep)
         match step {
             .Next => idx += 1,
             .Cancel => {
@@ -651,6 +696,7 @@ priv fn run_one(
     exists: str -> bool,
     size: str -> Option<u64>,
     remove: str -> (),
+    keep: (str, str, media.Stream, bool) -> Option<str>,
 ) -> Step {
     let i = idx + 1
     let n = c.total_files
@@ -675,7 +721,7 @@ priv fn run_one(
         }
         .Failed { why } => {
             send(outbox, .Log { text: "[${i}/${n}] Error: ${why}\n" })
-            c.mark(idx, .Failed, why.clone(), outbox)
+            c.mark(idx, .Failed, why, outbox)
             return .Next
         }
         .Ok { probe: p } => p,
@@ -708,47 +754,22 @@ priv fn run_one(
             c.mark(idx, .Skipped, "No audio tracks in output", outbox)
             return .Next
         }
-        let out = media.beside(path.clone(), ".fixed.mkv")
+        let out = media.beside(path, ".fixed.mkv")
         if !dry && exists(out.clone()) {
             c.mark(idx, .Skipped, "Output already exists", outbox)
             return .Next
         }
-        let fresh = !dry
         send(outbox, .Status { text: "Processing file ${i} of ${n}: ${name}" })
         send(outbox, .Log { text: "\n=== [${i}/${n}] Processing: ${name} ===\n" })
-        let cmd = media.audio_command(ffmpeg, path, out.clone(), plan.view_of(), subs.len() > 0)
-        let outcome = execute_command(cmd, total, dry, true, idx, outbox, is_killed, announced, run)
-        let cancelled = cancel_seen(is_killed, announced, outbox)
-        if cancelled {
-            if fresh { remove(out.clone()) }
-            return .Cancel
-        }
-        match outcome {
-            .Done => {
-                if !dry { log_size(path, out.clone(), outbox, size) }
-                let suffix = if dry { " (dry run)" } else { "" }
-                send(outbox, .Log { text: "[${i}/${n}] Audio processing complete!${suffix}\n" })
-                send(outbox, .Log { text: "Output: ${out}\n" })
-                let st: media.JobState = if dry { .Previewed } else { .Completed }
-                c.mark(idx, st, "", outbox)
-                .Next
-            }
-            .Failed { .. } => {
-                if fresh { remove(out.clone()) }
-                send(outbox, .Log { text: "[${i}/${n}] FFmpeg exited with an error. Check the log.\n" })
-                c.mark(idx, .Failed, "FFmpeg error", outbox)
-                .Next
-            }
-            .Cancelled => {
-                if fresh { remove(out.clone()) }
-                .Cancel
-            }
-            .NotStarted { why } => {
-                send(outbox, .Log { text: "[${i}/${n}] Error: ${why}\n" })
-                c.mark(idx, .Failed, why.clone(), outbox)
-                .Next
-            }
-        }
+        let cmd = media.audio_command(ffmpeg, path, out, plan.view_of(), subs.len() > 0)
+        if c.write(cmd, total, true, idx, out, is_killed, announced, outbox, run, remove) is .Some(step) { return step }
+        if !dry { log_size(path, out, outbox, size) }
+        let suffix = if dry { " (dry run)" } else { "" }
+        send(outbox, .Log { text: "[${i}/${n}] Audio processing complete!${suffix}\n" })
+        send(outbox, .Log { text: "Output: ${out}\n" })
+        let st: media.JobState = if dry { .Previewed } else { .Completed }
+        c.mark(idx, st, "", outbox)
+        .Next
     } else if tab == .Subtitle {
         let action = opt.sub.action
         if subs.len() == 0 && action != .RemoveAll {
@@ -764,39 +785,14 @@ priv fn run_one(
             while k < commands.len() {
                 let ex_args = commands[k].args.clone()
                 let ex_out = commands[k].out.clone()
-                send(outbox, .Log { text: "  Extracting track ${k} → ${media.file_name(ex_out.clone())}\n" })
+                send(outbox, .Log { text: "  Extracting track ${k} → ${media.file_name(ex_out)}\n" })
                 let existed_before = !dry && exists(ex_out.clone())
                 if existed_before {
                     c.mark(idx, .Skipped, "Output already exists", outbox)
                     return .Next
                 }
-                let fresh = !dry
-                let outcome = execute_command(ex_args, Option<f64>.None, dry, false, idx, outbox, is_killed, announced, run)
-                let cancelled = cancel_seen(is_killed, announced, outbox)
-                if cancelled {
-                    if fresh { remove(ex_out.clone()) }
-                    return .Cancel
-                }
-                match outcome {
-                    .Done => {
-                        if !dry { log_size(path, ex_out.clone(), outbox, size) }
-                    }
-                    .Failed { .. } => {
-                        if fresh { remove(ex_out.clone()) }
-                        send(outbox, .Log { text: "[${i}/${n}] FFmpeg exited with an error. Check the log.\n" })
-                        c.mark(idx, .Failed, "FFmpeg error", outbox)
-                        return .Next
-                    }
-                    .Cancelled => {
-                        if fresh { remove(ex_out.clone()) }
-                        return .Cancel
-                    }
-                    .NotStarted { why } => {
-                        send(outbox, .Log { text: "[${i}/${n}] Error: ${why}\n" })
-                        c.mark(idx, .Failed, why.clone(), outbox)
-                        return .Next
-                    }
-                }
+                if c.write(ex_args, Option<f64>.None, false, idx, ex_out, is_killed, announced, outbox, run, remove) is .Some(step) { return step }
+                if !dry { log_size(path, ex_out, outbox, size) }
                 k += 1
             }
             let suffix = if dry { " (dry run)" } else { " — ${commands.len()} file(s)" }
@@ -805,45 +801,20 @@ priv fn run_one(
             c.mark(idx, st, "", outbox)
             .Next
         } else if action == .RemoveAll {
-            let out = media.beside(path.clone(), ".nosubs.mkv")
+            let out = media.beside(path, ".nosubs.mkv")
             if !dry && exists(out.clone()) {
                 c.mark(idx, .Skipped, "Output already exists", outbox)
                 return .Next
             }
-            let fresh = !dry
-            let cmd = media.no_subs_command(ffmpeg, path, out.clone())
-            let outcome = execute_command(cmd, total, dry, true, idx, outbox, is_killed, announced, run)
-            let cancelled = cancel_seen(is_killed, announced, outbox)
-            if cancelled {
-                if fresh { remove(out.clone()) }
-                return .Cancel
-            }
-            match outcome {
-                .Done => {
-                    if !dry { log_size(path, out.clone(), outbox, size) }
-                    let suffix = if dry { " (dry run)" } else { "" }
-                    send(outbox, .Log { text: "[${i}/${n}] Done!${suffix}\n" })
-                    if !dry { send(outbox, .Log { text: "Output: ${out}\n" }) }
-                    let st: media.JobState = if dry { .Previewed } else { .Completed }
-                    c.mark(idx, st, "", outbox)
-                    .Next
-                }
-                .Failed { .. } => {
-                    if fresh { remove(out.clone()) }
-                    send(outbox, .Log { text: "[${i}/${n}] FFmpeg exited with an error. Check the log.\n" })
-                    c.mark(idx, .Failed, "FFmpeg error", outbox)
-                    .Next
-                }
-                .Cancelled => {
-                    if fresh { remove(out.clone()) }
-                    .Cancel
-                }
-                .NotStarted { why } => {
-                    send(outbox, .Log { text: "[${i}/${n}] Error: ${why}\n" })
-                    c.mark(idx, .Failed, why.clone(), outbox)
-                    .Next
-                }
-            }
+            let cmd = media.no_subs_command(ffmpeg, path, out)
+            if c.write(cmd, total, true, idx, out, is_killed, announced, outbox, run, remove) is .Some(step) { return step }
+            if !dry { log_size(path, out, outbox, size) }
+            let suffix = if dry { " (dry run)" } else { "" }
+            send(outbox, .Log { text: "[${i}/${n}] Done!${suffix}\n" })
+            if !dry { send(outbox, .Log { text: "Output: ${out}\n" }) }
+            let st: media.JobState = if dry { .Previewed } else { .Completed }
+            c.mark(idx, st, "", outbox)
+            .Next
         } else if action == .Burn {
             let selected = match opt.sub.burn {
                 .Some(v) if v < subs.len() => v,
@@ -855,45 +826,21 @@ priv fn run_one(
             if media.has_dovi(vs) {
                 send(outbox, .Log { text: "[${i}/${n}] ⚠ Dolby Vision RPU detected — it will NOT be preserved during re-encode.\n" })
             }
-            let out = media.beside(path.clone(), ".burned.mkv")
+            let out = media.beside(path, ".burned.mkv")
             if !dry && exists(out.clone()) {
                 c.mark(idx, .Skipped, "Output already exists", outbox)
                 return .Next
             }
-            let fresh = !dry
-            let cmd = media.burn_command(ffmpeg, path, out.clone(), selected, subs[selected], vs, cq)
-            let outcome = execute_command(cmd, total, dry, true, idx, outbox, is_killed, announced, run)
-            let cancelled = cancel_seen(is_killed, announced, outbox)
-            if cancelled {
-                if fresh { remove(out.clone()) }
-                return .Cancel
-            }
-            match outcome {
-                .Done => {
-                    if !dry { log_size(path, out.clone(), outbox, size) }
-                    let suffix = if dry { " (dry run)" } else { "" }
-                    send(outbox, .Log { text: "[${i}/${n}] Burn complete!${suffix}\n" })
-                    if !dry { send(outbox, .Log { text: "Output: ${out}\n" }) }
-                    let st: media.JobState = if dry { .Previewed } else { .Completed }
-                    c.mark(idx, st, "", outbox)
-                    .Next
-                }
-                .Failed { .. } => {
-                    if fresh { remove(out.clone()) }
-                    send(outbox, .Log { text: "[${i}/${n}] FFmpeg exited with an error. Check the log.\n" })
-                    c.mark(idx, .Failed, "FFmpeg error", outbox)
-                    .Next
-                }
-                .Cancelled => {
-                    if fresh { remove(out.clone()) }
-                    .Cancel
-                }
-                .NotStarted { why } => {
-                    send(outbox, .Log { text: "[${i}/${n}] Error: ${why}\n" })
-                    c.mark(idx, .Failed, why.clone(), outbox)
-                    .Next
-                }
-            }
+            let cmd = media.burn_command(ffmpeg, path, out, selected, subs[selected], vs, cq)
+            if c.write(cmd, total, true, idx, out, is_killed, announced, outbox, run, remove) is .Some(step) { return step }
+            if !dry && keep(path, out, vs, media.is_image_sub(subs[selected])) is .Some(lost) { send(outbox, .Log { text: lost }) }
+            if !dry { log_size(path, out, outbox, size) }
+            let suffix = if dry { " (dry run)" } else { "" }
+            send(outbox, .Log { text: "[${i}/${n}] Burn complete!${suffix}\n" })
+            if !dry { send(outbox, .Log { text: "Output: ${out}\n" }) }
+            let st: media.JobState = if dry { .Previewed } else { .Completed }
+            c.mark(idx, st, "", outbox)
+            .Next
         } else {
             let selected: Option<u64> = if action == .KeepOne {
                 let valid = match opt.sub.track {
@@ -921,43 +868,18 @@ priv fn run_one(
                 c.mark(idx, .Skipped, "No subtitles in output", outbox)
                 return .Next
             }
-            let out = media.beside(path.clone(), ".subsfix.mkv")
+            let out = media.beside(path, ".subsfix.mkv")
             if !dry && exists(out.clone()) {
                 c.mark(idx, .Skipped, "Output already exists", outbox)
                 return .Next
             }
-            let fresh = !dry
-            let cmd = media.subs_command(ffmpeg, path, out.clone(), plan.view_of())
-            let outcome = execute_command(cmd, total, dry, true, idx, outbox, is_killed, announced, run)
-            let cancelled = cancel_seen(is_killed, announced, outbox)
-            if cancelled {
-                if fresh { remove(out.clone()) }
-                return .Cancel
-            }
-            match outcome {
-                .Done => {
-                    let suffix = if dry { " (dry run)" } else { "\nOutput: ${out}" }
-                    send(outbox, .Log { text: "[${i}/${n}] Done!${suffix}\n" })
-                    let st: media.JobState = if dry { .Previewed } else { .Completed }
-                    c.mark(idx, st, "", outbox)
-                    .Next
-                }
-                .Failed { .. } => {
-                    if fresh { remove(out.clone()) }
-                    send(outbox, .Log { text: "[${i}/${n}] FFmpeg exited with an error. Check the log.\n" })
-                    c.mark(idx, .Failed, "FFmpeg error", outbox)
-                    .Next
-                }
-                .Cancelled => {
-                    if fresh { remove(out.clone()) }
-                    .Cancel
-                }
-                .NotStarted { why } => {
-                    send(outbox, .Log { text: "[${i}/${n}] Error: ${why}\n" })
-                    c.mark(idx, .Failed, why.clone(), outbox)
-                    .Next
-                }
-            }
+            let cmd = media.subs_command(ffmpeg, path, out, plan.view_of())
+            if c.write(cmd, total, true, idx, out, is_killed, announced, outbox, run, remove) is .Some(step) { return step }
+            let suffix = if dry { " (dry run)" } else { "\nOutput: ${out}" }
+            send(outbox, .Log { text: "[${i}/${n}] Done!${suffix}\n" })
+            let st: media.JobState = if dry { .Previewed } else { .Completed }
+            c.mark(idx, st, "", outbox)
+            .Next
         }
     } else {
         // Combined
@@ -992,9 +914,8 @@ priv fn run_one(
         } else {
             Option<u64>.None
         }
-        let out = media.beside(path.clone(), ".av.mkv")
-        let burn_out = media.beside(path.clone(), ".av.burned.mkv")
-        let fresh = !dry
+        let out = media.beside(path, ".av.mkv")
+        let burn_out = media.beside(path, ".av.burned.mkv")
         if burn_sub {
             let s_idx = match opt.both_sub.burn {
                 .Some(v) if v < subs.len() => v,
@@ -1012,46 +933,23 @@ priv fn run_one(
             }
             send(outbox, .Status { text: "Processing file ${i} of ${n}: ${name}" })
             send(outbox, .Log { text: "\n=== [${i}/${n}] Processing: ${name} ===\n" })
-            let cmd = media.both_burn_command(ffmpeg, path, burn_out.clone(), audio_plan.view_of(), s_idx, subs[s_idx], vs, cq)
-            let outcome = execute_command(cmd, total, dry, true, idx, outbox, is_killed, announced, run)
-            let cancelled = cancel_seen(is_killed, announced, outbox)
-            if cancelled {
-                if fresh { remove(burn_out.clone()) }
-                return .Cancel
-            }
-            match outcome {
-                .Done => {
-                    let suffix = if dry { " (dry run)" } else { "\nOutput: ${burn_out}" }
-                    send(outbox, .Log { text: "[${i}/${n}] Combined processing complete!${suffix}\n" })
-                    let st: media.JobState = if dry { .Previewed } else { .Completed }
-                    c.mark(idx, st, "", outbox)
-                    .Next
-                }
-                .Failed { .. } => {
-                    if fresh { remove(burn_out.clone()) }
-                    send(outbox, .Log { text: "[${i}/${n}] FFmpeg exited with an error. Check the log.\n" })
-                    c.mark(idx, .Failed, "FFmpeg error", outbox)
-                    .Next
-                }
-                .Cancelled => {
-                    if fresh { remove(burn_out.clone()) }
-                    .Cancel
-                }
-                .NotStarted { why } => {
-                    send(outbox, .Log { text: "[${i}/${n}] Error: ${why}\n" })
-                    c.mark(idx, .Failed, why.clone(), outbox)
-                    .Next
-                }
-            }
+            let cmd = media.both_burn_command(ffmpeg, path, burn_out, audio_plan.view_of(), s_idx, subs[s_idx], vs, cq)
+            if c.write(cmd, total, true, idx, burn_out, is_killed, announced, outbox, run, remove) is .Some(step) { return step }
+            if !dry && keep(path, burn_out, vs, media.is_image_sub(subs[s_idx])) is .Some(lost) { send(outbox, .Log { text: lost }) }
+            let suffix = if dry { " (dry run)" } else { "\nOutput: ${burn_out}" }
+            send(outbox, .Log { text: "[${i}/${n}] Combined processing complete!${suffix}\n" })
+            let st: media.JobState = if dry { .Previewed } else { .Completed }
+            c.mark(idx, st, "", outbox)
+            .Next
         } else {
             let cmd = if sub_action == .Copy {
-                media.both_command(ffmpeg, path, out.clone(), audio_plan.view_of(), Option<[media.SubPlan]>.None)
+                media.both_command(ffmpeg, path, out, audio_plan.view_of(), Option<[media.SubPlan]>.None)
             } else if sub_action == .RemoveAll {
                 let empty = Vec.new<media.SubPlan>()
-                media.both_command(ffmpeg, path, out.clone(), audio_plan.view_of(), Option<[media.SubPlan]>.Some(empty.view_of()))
+                media.both_command(ffmpeg, path, out, audio_plan.view_of(), Option<[media.SubPlan]>.Some(empty.view_of()))
             } else {
                 let sp = media.plan_subs(subs.view_of(), sub_action, keep_idx)
-                media.both_command(ffmpeg, path, out.clone(), audio_plan.view_of(), Option<[media.SubPlan]>.Some(sp.view_of()))
+                media.both_command(ffmpeg, path, out, audio_plan.view_of(), Option<[media.SubPlan]>.Some(sp.view_of()))
             }
             if !dry && exists(out.clone()) {
                 c.mark(idx, .Skipped, "Output already exists", outbox)
@@ -1059,36 +957,12 @@ priv fn run_one(
             }
             send(outbox, .Status { text: "Processing file ${i} of ${n}: ${name}" })
             send(outbox, .Log { text: "\n=== [${i}/${n}] Processing: ${name} ===\n" })
-            let outcome = execute_command(cmd, total, dry, true, idx, outbox, is_killed, announced, run)
-            let cancelled = cancel_seen(is_killed, announced, outbox)
-            if cancelled {
-                if fresh { remove(out.clone()) }
-                return .Cancel
-            }
-            match outcome {
-                .Done => {
-                    let suffix = if dry { " (dry run)" } else { "\nOutput: ${out}" }
-                    send(outbox, .Log { text: "[${i}/${n}] Combined processing complete!${suffix}\n" })
-                    let st: media.JobState = if dry { .Previewed } else { .Completed }
-                    c.mark(idx, st, "", outbox)
-                    .Next
-                }
-                .Failed { .. } => {
-                    if fresh { remove(out.clone()) }
-                    send(outbox, .Log { text: "[${i}/${n}] FFmpeg exited with an error. Check the log.\n" })
-                    c.mark(idx, .Failed, "FFmpeg error", outbox)
-                    .Next
-                }
-                .Cancelled => {
-                    if fresh { remove(out.clone()) }
-                    .Cancel
-                }
-                .NotStarted { why } => {
-                    send(outbox, .Log { text: "[${i}/${n}] Error: ${why}\n" })
-                    c.mark(idx, .Failed, why.clone(), outbox)
-                    .Next
-                }
-            }
+            if c.write(cmd, total, true, idx, out, is_killed, announced, outbox, run, remove) is .Some(step) { return step }
+            let suffix = if dry { " (dry run)" } else { "\nOutput: ${out}" }
+            send(outbox, .Log { text: "[${i}/${n}] Combined processing complete!${suffix}\n" })
+            let st: media.JobState = if dry { .Previewed } else { .Completed }
+            c.mark(idx, st, "", outbox)
+            .Next
         }
     }
 }
@@ -1145,9 +1019,9 @@ priv fn run_crop(
     }
     let safe_start = start.replace(":", "-")
     let safe_end = end.replace(":", "-")
-    let out = media.beside(path.clone(), ".crop_${safe_start}_${safe_end}.mkv")
+    let out = media.beside(path, ".crop_${safe_start}_${safe_end}.mkv")
     let dry = c.dry
-    let cmd = media.crop_command(c.config.ffmpeg.clone(), path, out.clone(), start, end, selected.view_of())
+    let cmd = media.crop_command(c.config.ffmpeg, path, out, start, end, selected.view_of())
     if !dry && exists(out.clone()) {
         c.mark(0, .Skipped, "Output already exists", outbox)
         c.finish(false, Option<str>.None, outbox)
@@ -1178,7 +1052,7 @@ priv fn run_crop(
             c.finish(true, Option<str>.None, outbox)
         }
         .NotStarted { why } => {
-            c.mark(0, .Failed, why.clone(), outbox)
+            c.mark(0, .Failed, why, outbox)
             c.finish(false, Option<str>.Some(why.clone()), outbox)
         }
     }

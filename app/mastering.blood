@@ -1,15 +1,17 @@
 namespace app
 
 /// Puts HDR10 mastering and light level data back into a burned file when the
-/// burn could not carry it. Some is the one log line saying it was lost.
-pub fn keep_mastering(
+/// burn could not carry it. Some is the one log line saying it was lost. `program_files` is the
+/// folder of that name, where MKVToolNix may be; the worker cannot ask for it itself.
+priv fn keep_mastering(
     config: Config,
+    program_files: Option<str>,
     path: str,
     out: str,
     video: media.Stream,
     image: bool,
-) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
-    let folders = mkvpropedit_folders(config.ffmpeg, std.sys.Env.var_non_empty("ProgramFiles"))
+) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let folders = mkvpropedit_folders(config.ffmpeg, program_files)
     keep_mastering_in(config, path, out, video, image, folders.view_of())
 }
 
