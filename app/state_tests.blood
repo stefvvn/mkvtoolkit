@@ -1,0 +1,1195 @@
+namespace app
+
+// ---- Test helpers ---------------------------------------------------------------------------
+
+priv fn t8_state() -> State {
+    State {
+        config: Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" },
+        config_path: "",
+    }
+}
+
+priv fn t8_fixture_json(name: str) -> str fails { std.json.Bad } {
+    let src = std.bytes.of_str(media.GOLDEN_PROBES)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { return "" }
+    while true {
+        let .Some(elem) = root.next_elem()? else { break }
+        if elem.field("name")?.as_str()? == name { return elem.field("json")?.as_str()? }
+    }
+    ""
+}
+
+priv fn t8_probe(name: str) -> media.Probe fails { media.BadProbe, std.json.Bad } {
+    media.parse_probe(t8_fixture_json(name)?)?
+}
+
+priv fn t8_type(text: str) -> ui.FieldChange {
+    ui.FieldChange {
+        operation: ui.FieldOperation.Type,
+        selection: ui.FieldSelection { anchor: 0, caret: 0 },
+        text: text.clone(),
+    }
+}
+
+priv fn t8_replace(text: str, old_len: u64) -> ui.FieldChange {
+    ui.FieldChange {
+        operation: ui.FieldOperation.Type,
+        selection: ui.FieldSelection { anchor: 0, caret: old_len },
+        text: text.clone(),
+    }
+}
+
+priv fn t8_probed(mut s: State, path: str) needs { std.sys.Fs } fails { media.BadProbe, std.json.Bad } {
+    let p = t8_probe("mixed_basic")?
+    let effects = state_on(mut s, .From { event: .Probed { path: path.clone(), probe: p } })
+    assert effects.len() == 0
+}
+
+priv fn t8_chosen(mut s: State, paths: Vec<str>) -> Option<Ask> needs { std.sys.Fs } {
+    let effects = state_on(mut s, .Chosen { paths: paths.clone() })
+    if effects.len() == 1 {
+        if effects[0] is .Tell { ask: .Probe { .. } } {
+            return match effects[0] {
+                .Tell { ask } => .Some(ask.clone()),
+                _ => .None,
+            }
+        }
+    }
+    .None
+}
+
+priv fn t8_start_probed(mut s: State) needs { std.sys.Fs } fails { media.BadProbe, std.json.Bad } {
+    let paths = Vec.new<str>()
+    paths.push("C:\\Videos\\Plain.mkv")
+    let _ = t8_chosen(mut s, paths)
+    t8_probed(mut s, "C:\\Videos\\Plain.mkv")?
+}
+
+priv fn t8_audio_action(s: str) -> media.AudioAction {
+    if s == "1" { return .Add }
+    if s == "2" { return .Replace }
+    if s == "3" { return .AddDefault }
+    if s == "4" { return .Strip }
+    if s == "5" { return .KeepOne }
+    if s == "6" { return .OnlyConverted }
+    .ConvertOne
+}
+
+priv fn t8_sub_action(s: str) -> media.SubAction {
+    if s == "copy" { return .Copy }
+    if s == "ass_to_srt" { return .AssToSrt }
+    if s == "text_to_srt" { return .TextToSrt }
+    if s == "extract" { return .Extract }
+    if s == "keep_one" { return .KeepOne }
+    if s == "burn" { return .Burn }
+    .RemoveAll
+}
+
+priv fn t8_track(c: std.json.Cursor, key: str) -> Option<u64> fails { std.json.Bad } {
+    let .Some(f) = c.opt_field(key)? else { return .None }
+    if f.kind()? == .Null { return .None }
+    let v = f.as_i64()?
+    if v < 0 { return .None }
+    .Some(v.to_u64())
+}
+
+priv fn t8_options(c: std.json.Cursor) -> media.Options fails { std.json.Bad } {
+    let tab_n = c.field("tab")?.as_u64()?
+    let tab = if tab_n == 0 { media.Tab.Audio } else if tab_n == 1 { media.Tab.Crop } else if tab_n == 2 { media.Tab.Subtitle } else { media.Tab.Combined }
+    let dry = c.field("dry")?.as_bool()?
+    let a_action = t8_audio_action(c.field("audio_action")?.as_str()?)
+    let a_track = t8_track(c, "audio_track")?
+    let s_action = t8_sub_action(c.field("subtitle_action")?.as_str()?)
+    let s_track = t8_track(c, "subtitle_track")?
+    let s_burn = t8_track(c, "subtitle_burn_track")?
+    let s_crf = c.field("subtitle_crf")?.as_str()?
+    let ba_action = t8_audio_action(c.field("combined_audio_action")?.as_str()?)
+    let ba_track = t8_track(c, "combined_audio_track")?
+    let bs_action = t8_sub_action(c.field("combined_subtitle_action")?.as_str()?)
+    let bs_track = t8_track(c, "combined_subtitle_track")?
+    let bs_burn = t8_track(c, "combined_burn_track")?
+    let bs_crf = c.field("combined_crf")?.as_str()?
+    let crop_start = c.field("crop_start")?.as_str()?
+    let crop_end = c.field("crop_end")?.as_str()?
+    let crop_streams = Vec.new<u64>()
+    let cs_it = c.field("crop_streams")?
+    while true {
+        let .Some(e) = cs_it.next_elem()? else { break }
+        crop_streams.push(e.as_u64()?)
+    }
+    media.Options {
+        tab,
+        dry,
+        audio: media.AudioChoice { action: a_action, track: a_track },
+        sub: media.SubChoice { action: s_action, track: s_track, burn: s_burn, cq: s_crf },
+        both_audio: media.AudioChoice { action: ba_action, track: ba_track },
+        both_sub: media.SubChoice { action: bs_action, track: bs_track, burn: bs_burn, cq: bs_crf },
+        crop_start,
+        crop_end,
+        crop_streams,
+    }
+}
+
+priv fn t8_state_of_name(s: str) -> media.JobState {
+    if s == "Selected" { return .Selected }
+    if s == "NotInCrop" { return .NotInCrop }
+    if s == "Ready" { return .Ready }
+    if s == "Running" { return .Running }
+    if s == "Previewed" { return .Previewed }
+    if s == "Completed" { return .Completed }
+    if s == "Skipped" { return .Skipped }
+    if s == "Failed" { return .Failed }
+    .Cancelled
+}
+
+priv fn t8_job(c: std.json.Cursor) -> media.Job fails { std.json.Bad } {
+    media.Job {
+        path: c.field("path")?.as_str()?,
+        state: t8_state_of_name(c.field("state")?.as_str()?),
+        reason: c.field("reason")?.as_str()?,
+        warning: c.field("warning")?.as_str()?,
+        tracks: c.field("tracks")?.as_str()?,
+        output: c.field("output")?.as_str()?,
+    }
+}
+
+priv fn t8_jobs(c: std.json.Cursor) -> Vec<media.Job> fails { std.json.Bad } {
+    let out = Vec.new<media.Job>()
+    let it = c
+    while true {
+        let .Some(e) = it.next_elem()? else { break }
+        out.push(t8_job(e)?)
+    }
+    out
+}
+
+priv fn t8_files(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let out = Vec.new<str>()
+    let it = c
+    while true {
+        let .Some(e) = it.next_elem()? else { break }
+        out.push(e.as_str()?)
+    }
+    out
+}
+
+priv fn t8_logs_equal(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv fn t8_join(a: [str], sep: str) -> str {
+    let out = ""
+    for i in 0..a.len() {
+        if i > 0 { out.push(sep) }
+        out.push(a[i].clone())
+    }
+    out
+}
+
+// ---- Choosing files and probing --------------------------------------------------------------
+
+test "browse chosen files and probe events follow the window" {
+    provide { std.sys.Host } {
+        let s = t8_state()
+        // Browse is on while idle and asks for the dialog.
+        let e = state_on(mut s, .Browse)
+        assert e.len() == 1 && e[0] is .PickFiles
+
+        // Three files: list of three, count is the file list length, first probed.
+        let paths = Vec.new<str>()
+        paths.push("C:\\Videos\\One.mkv")
+        paths.push("C:\\Videos\\Two.mkv")
+        paths.push("C:\\Videos\\Three.mkv")
+        let ask = t8_chosen(mut s, paths)
+        assert ask is .Some(.Probe { .. })
+        assert s.files.len() == 3 && s.files[0] == "C:\\Videos\\One.mkv"
+        assert s.jobs.len() == 3 && s.jobs[0].state == .Selected && s.jobs[1].state == .Selected
+        assert s.busy == .Probing && s.status == "Probing One.mkv …"
+        assert s.probe is .None && s.list_scroll == 0.0
+        // The ask carries the config at that moment.
+        assert match ask {
+            .Some(.Probe { path, config }) => path == "C:\\Videos\\One.mkv" && config.ffmpeg == "ffmpeg.exe" && config.ffprobe == "ffprobe.exe",
+            _ => false,
+        }
+
+        // A probe for a path that is no longer the first file is dropped.
+        let p0 = t8_probe("mixed_basic")?
+        let old = state_on(mut s, .From { event: .Probed { path: "C:\\Videos\\Other.mkv", probe: p0.clone() } })
+        assert old.len() == 0 && s.busy == .Probing && s.probe is .None
+
+        // Choosing another file while the first is still being read is allowed and starts a new read.
+        let again = Vec.new<str>()
+        again.push("C:\\Videos\\Two.mkv")
+        let ask2 = t8_chosen(mut s, again)
+        assert ask2 is .Some(.Probe { .. })
+        assert s.files.len() == 1 && s.files[0] == "C:\\Videos\\Two.mkv"
+        assert s.busy == .Probing && s.status == "Probing Two.mkv …"
+
+        // The earlier probe, even for the former first file, is now stale and dropped.
+        let stale = state_on(mut s, .From { event: .Probed { path: "C:\\Videos\\One.mkv", probe: p0 } })
+        assert stale.len() == 0 && s.busy == .Probing && s.probe is .None
+
+        // The current file's probe fills details, timeline, crop streams, pickers and summary.
+        let p = t8_probe("mixed_basic")?
+        let total = media.seconds_of(p) ?? 0.0
+        let effects = state_on(mut s, .From { event: .Probed { path: "C:\\Videos\\Two.mkv", probe: p.clone() } })
+        assert effects.len() == 0
+        assert s.busy == .Idle && s.probe is .Some(_)
+        assert s.status == "File loaded — ready"
+        assert s.range.total == total && s.range.start == 0.0 && s.range.end == total
+        assert s.start.value == "00:00:00" && s.end.value == media.hms(total)
+        assert s.options.crop_start == "00:00:00" && s.options.crop_end == media.hms(total)
+        assert s.options.crop_streams.len() == p.streams.len()
+        for i in 0..p.streams.len() {
+            assert s.options.crop_streams[i] == p.streams[i].index
+        }
+        assert s.active == 0 && s.percent == 0.0
+        assert s.summary.len() > 0 && s.summary[0] != "Open a video file to see the planned result."
+
+        // A later probe in Idle is late and ignored.
+        let late = state_on(mut s, .From { event: .Probed { path: "C:\\Videos\\Two.mkv", probe: p } })
+        assert late.len() == 0 && s.busy == .Idle
+
+        // A failed probe clears the details, shows Probe Error and sets the status.
+        let before = s.probe.clone()
+        let fail_effects = state_on(mut s, .From { event: .NotProbed { path: "C:\\Videos\\Two.mkv", why: "boom" } })
+        assert fail_effects.len() == 0 && s.busy == .Idle
+        // Late NotProbed when not probing is dropped: probe unchanged.
+        assert s.probe is .Some(_)
+
+        // Start a fresh probe and fail it.
+        let one = Vec.new<str>()
+        one.push("C:\\Videos\\Bad.mkv")
+        let _ = t8_chosen(mut s, one)
+        let fail = state_on(mut s, .From { event: .NotProbed { path: "C:\\Videos\\Bad.mkv", why: "bad file" } })
+        assert fail.len() == 0 && s.busy == .Idle && s.probe is .None
+        assert s.status == "Error probing file"
+        assert match s.modal {
+            .Alert { title, text } => title == "Probe Error" && text == "Could not read file:\nbad file",
+            _ => false,
+        }
+        assert s.summary.len() == 1 && s.summary[0] == "Open a video file to see the planned result."
+        let _ = before
+    }
+}
+
+test "dropped files check the extension, take the first and are ignored while processing" {
+    provide { std.sys.Host } {
+        let s = t8_state()
+        let bad = Vec.new<str>()
+        bad.push("C:\\Videos\\note.txt")
+        let e = state_on(mut s, .Dropped { paths: bad })
+        assert e.len() == 0 && s.files.len() == 0 && s.busy == .Idle
+        assert s.status == "Dropped file is not a supported video format."
+
+        let good = Vec.new<str>()
+        good.push("C:\\Videos\\Film.MKV")
+        good.push("C:\\Videos\\Ignored.mkv")
+        let ask = state_on(mut s, .Dropped { paths: good })
+        assert ask.len() == 1 && ask[0] is .Tell { .. }
+        assert s.files.len() == 1 && s.files[0] == "C:\\Videos\\Film.MKV"
+        assert s.busy == .Probing
+
+        // While processing, drops and browsed files do nothing and return nothing.
+        s.busy = .Running
+        let good2 = Vec.new<str>()
+        good2.push("C:\\Videos\\Other.mp4")
+        let e2 = state_on(mut s, .Dropped { paths: good2.clone() })
+        assert e2.len() == 0 && s.files[0] == "C:\\Videos\\Film.MKV"
+        let e3 = state_on(mut s, .Browse)
+        assert e3.len() == 0
+        let e4 = state_on(mut s, .Chosen { paths: good2 })
+        assert e4.len() == 0 && s.files[0] == "C:\\Videos\\Film.MKV"
+    }
+}
+
+// ---- Process, Prepare, Review, Confirm and Cancel -------------------------------------------
+
+test "process alerts without a file and asks Prepare with a copy of the moment" {
+    provide { std.sys.Host } {
+        let s = t8_state()
+        let e = state_on(mut s, .Process)
+        assert e.len() == 0 && s.busy == .Idle
+        assert match s.modal {
+            .Alert { title, text } => title == "No file" && text == "Please open an MKV file first.",
+            _ => false,
+        }
+        let _ = state_on(mut s, .CloseModal)
+        assert s.modal is .Closed
+
+        t8_start_probed(mut s)?
+        s.options.audio.action = .Replace
+        s.config = Config { ffmpeg: "new-ffmpeg.exe", ffprobe: "new-ffprobe.exe" }
+        let e2 = state_on(mut s, .Process)
+        assert e2.len() == 1 && e2[0] is .Tell { .. }
+        assert s.busy == .Preparing
+        assert match e2[0] {
+            .Tell { ask: .Prepare { files, first, options, config } } =>
+                files.len() == 1 && files[0] == "C:\\Videos\\Plain.mkv" &&
+                media.seconds_of(first) is .Some(_) &&
+                options.audio.action == .Replace &&
+                config.ffmpeg == "new-ffmpeg.exe" && config.ffprobe == "new-ffprobe.exe",
+            _ => false,
+        }
+
+        // Process twice in a row: the second is off and does nothing.
+        let again = state_on(mut s, .Process)
+        assert again.len() == 0 && s.busy == .Preparing
+
+        // Cancel during Preparing asks the runner to kill and enters Cancelling.
+        let c = state_on(mut s, .Cancel)
+        assert c.len() == 1 && c[0] is .Kill
+        assert s.busy == .Cancelling && s.status == "Cancelling …"
+        let c2 = state_on(mut s, .Cancel)
+        assert c2.len() == 0 && s.busy == .Cancelling
+        let cancelled = state_on(mut s, .From { event: .Cancelled })
+        assert cancelled.len() == 0 && s.busy == .Idle && s.console_open
+    }
+}
+
+test "prepared jobs open review or the no ready alert, and review dismissal keeps reasons" {
+    provide { std.sys.Host } {
+        let s = t8_state()
+        t8_start_probed(mut s)?
+        let _ = state_on(mut s, .Process)
+        assert s.busy == .Preparing
+
+        // All skipped.
+        let skipped = Vec.new<media.Job>()
+        skipped.push(media.Job { path: "C:\\Videos\\Plain.mkv", state: .Skipped, reason: "Output already exists", tracks: "x", output: "o" })
+        let e = state_on(mut s, .From { event: .Prepared { jobs: skipped.clone() } })
+        assert e.len() == 0 && s.busy == .Idle
+        assert match s.modal {
+            .Alert { title, text } => title == "No ready files" && text == "No files can run. Review the reasons in the file queue.",
+            _ => false,
+        }
+        assert s.jobs.len() == 1 && s.jobs[0].reason == "Output already exists"
+        // Confirm when no review is open changes nothing.
+        assert state_on(mut s, .Confirm).len() == 0 && s.busy == .Idle
+        let _ = state_on(mut s, .CloseModal)
+
+        // Ready plus skipped opens Review; Confirm copies options and jobs into Run (kept in ran).
+        let _ = state_on(mut s, .Process)
+        let mixed = Vec.new<media.Job>()
+        mixed.push(media.Job { path: "C:\\Videos\\Plain.mkv", state: .Ready, tracks: "1 A:1 S:0", output: "Plain.fixed.mkv" })
+        mixed.push(media.Job { path: "C:\\Videos\\Two.mkv", state: .Skipped, reason: "No supported audio tracks" })
+        let _ = state_on(mut s, .From { event: .Prepared { jobs: mixed } })
+        assert s.modal is .Review && s.busy == .Idle
+        // Dismiss Review.
+        let close = state_on(mut s, .CloseModal)
+        assert close.len() == 0 && s.modal is .Closed && s.jobs[1].reason == "No supported audio tracks"
+        assert s.log.len() == 0 && s.ran is .None
+
+        // Again, approve.
+        let _ = state_on(mut s, .Process)
+        let mixed2 = Vec.new<media.Job>()
+        mixed2.push(media.Job { path: "C:\\Videos\\Plain.mkv", state: .Ready, tracks: "1 A:1 S:0", output: "Plain.fixed.mkv" })
+        mixed2.push(media.Job { path: "C:\\Videos\\Two.mkv", state: .Skipped, reason: "No supported audio tracks" })
+        let _ = state_on(mut s, .From { event: .Prepared { jobs: mixed2 } })
+        s.options.dry = true
+        s.config = Config { ffmpeg: "run-ffmpeg.exe", ffprobe: "run-ffprobe.exe" }
+        s.log.push("old log")
+        s.command = "old command"
+        let confirm = state_on(mut s, .Confirm)
+        assert confirm.len() == 1 && confirm[0] is .Tell { .. }
+        assert s.modal is .Closed && s.busy == .Running
+        assert s.status == "Processing …" && s.console_open
+        assert s.log.len() == 0 && s.command == "" && s.active == 0 && s.percent == 0.0
+        assert s.log_at.follow && s.flash == .Off
+        assert s.ran is .Some(_)
+        assert match confirm[0] {
+            .Tell { ask: .Run { jobs, options, config } } =>
+                jobs.len() == 2 && options.dry && options.tab == .Audio &&
+                config.ffmpeg == "run-ffmpeg.exe" && config.ffprobe == "run-ffprobe.exe",
+            _ => false,
+        }
+        // Second Confirm without Review is off.
+        assert state_on(mut s, .Confirm).len() == 0 && s.busy == .Running
+    }
+}
+
+test "events during a run update progress, jobs, logs, command and end states without doubles" {
+    provide { std.sys.Host } {
+        let s = t8_state()
+        t8_start_probed(mut s)?
+        let _ = state_on(mut s, .Process)
+        let jobs = Vec.new<media.Job>()
+        jobs.push(media.Job { path: "C:\\Videos\\Plain.mkv", state: .Ready, tracks: "t", output: "o1" })
+        jobs.push(media.Job { path: "C:\\Videos\\Two.mkv", state: .Ready, tracks: "t2", output: "o2" })
+        let _ = state_on(mut s, .From { event: .Prepared { jobs } })
+        s.options.dry = true
+        let conf = state_on(mut s, .Confirm)
+        assert conf.len() == 1 && s.console_open && s.busy == .Running
+
+        // Options changed while running: the run keeps its copy, and the summary is frozen.
+        s.summary = ["frozen"]
+        let _ = state_on(mut s, .ToggleDry)
+        assert !s.options.dry
+        assert match s.ran { .Some(r) => r.dry, .None => false }
+        assert match conf[0] {
+            .Tell { ask: .Run { options, .. } } => options.dry,
+            _ => false,
+        }
+        assert s.summary.len() == 1 && s.summary[0] == "frozen"
+
+        // Progress, job marks, status and logs arrive as events.
+        let _ = state_on(mut s, .From { event: .Percent { job: 1, percent: 50.0 } })
+        assert s.active == 1 && s.percent == 50.0
+        let high = state_on(mut s, .From { event: .Percent { job: 0, percent: 150.0 } })
+        assert high.len() == 0 && s.active == 0 && s.percent == 100.0
+
+        let _ = state_on(mut s, .From { event: .JobIs { job: 0, state: .Running, reason: "" } })
+        assert s.jobs[0].state == .Running && s.active == 0 && s.percent == 0.0
+        let _ = state_on(mut s, .From { event: .JobIs { job: 0, state: .Previewed, reason: "" } })
+        assert s.jobs[0].state == .Previewed && s.jobs[0].tracks == "t" && s.jobs[0].output == "o1"
+        let _ = state_on(mut s, .From { event: .JobIs { job: 1, state: .Failed, reason: "FFmpeg error" } })
+        assert s.jobs[1].state == .Failed && s.jobs[1].reason == "FFmpeg error"
+
+        let _ = state_on(mut s, .From { event: .Command { text: "ffmpeg -i in out" } })
+        assert s.command == "ffmpeg -i in out" && can_copy(s)
+        let _ = state_on(mut s, .From { event: .Log { text: "\n=== [1/2] Processing: Plain.mkv ===\n" } })
+        let _ = state_on(mut s, .From { event: .Log { text: "▶ Command:\n  ffmpeg -i in out\n" } })
+        let _ = state_on(mut s, .From { event: .Log { text: "\n" } })
+        assert s.log.len() == 5
+        assert s.log[0] == "" && s.log[1] == "=== [1/2] Processing: Plain.mkv ==="
+        assert s.log[2] == "▶ Command:" && s.log[3] == "  ffmpeg -i in out"
+        assert s.log[4] == ""
+
+        // One failed job: status Error, console opens on finish, no Done flash.
+        let _ = state_on(mut s, .From { event: .Status { text: "Error: Audio: 1 completed, 0 skipped, 1 failed." } })
+        s.console_open = false
+        s.flash = .Copied
+        let fin = state_on(mut s, .From { event: .Finished { why: .None } })
+        assert fin.len() == 0 && s.busy == .Idle && s.console_open && s.flash == .Off
+        assert s.status.starts_with("Error: ")
+        // The summary is worked out again once the run is over.
+        assert !(s.summary.len() == 1 && s.summary[0] == "frozen")
+    }
+}
+
+test "dry run success sets Done for two seconds, opens console and enables Copy" {
+    provide { std.sys.Host } {
+        let s = t8_state()
+        t8_start_probed(mut s)?
+        s.options.dry = true
+        let _ = state_on(mut s, .Process)
+        let jobs = Vec.new<media.Job>()
+        jobs.push(media.Job { path: "C:\\Videos\\Plain.mkv", state: .Ready, tracks: "t", output: "o1" })
+        let _ = state_on(mut s, .From { event: .Prepared { jobs } })
+        let _ = state_on(mut s, .Confirm)
+        assert s.console_open && s.command == ""
+        let _ = state_on(mut s, .From { event: .Command { text: "cmd" } })
+        assert can_copy(s)
+        let _ = state_on(mut s, .From { event: .JobIs { job: 0, state: .Previewed, reason: "" } })
+        let _ = state_on(mut s, .From { event: .Status { text: "Audio: 1 previewed, 0 skipped, 0 failed." } })
+        let fin = state_on(mut s, .From { event: .Finished { why: .None } })
+        assert fin.len() == 1 && fin[0] is .Later { .. }
+        assert s.busy == .Idle && s.flash == .Done && s.percent == 100.0
+        assert match fin[0] {
+            .Later { ms, flash } => ms == 2000 && flash == .Done,
+            _ => false,
+        }
+        assert s.status == "Audio: 1 previewed, 0 skipped, 0 failed."
+        // The log has no duplicate closing line: the worker sent it as an event.
+        assert s.log.len() == 0
+        let over = state_on(mut s, .FlashOver { flash: .Done })
+        assert over.len() == 0 && s.flash == .Off
+    }
+}
+
+test "cancel with two jobs waiting marks cancelled and not run, and late terminal events settle" {
+    provide { std.sys.Host } {
+        let s = t8_state()
+        t8_start_probed(mut s)?
+        let _ = state_on(mut s, .Process)
+        let jobs = Vec.new<media.Job>()
+        jobs.push(media.Job { path: "C:\\Videos\\Plain.mkv", state: .Ready, tracks: "t", output: "o1" })
+        jobs.push(media.Job { path: "C:\\Videos\\Two.mkv", state: .Ready, tracks: "t2", output: "o2" })
+        let _ = state_on(mut s, .From { event: .Prepared { jobs } })
+        let _ = state_on(mut s, .Confirm)
+        let c = state_on(mut s, .Cancel)
+        assert c.len() == 1 && c[0] is .Kill && s.busy == .Cancelling && s.status == "Cancelling …"
+        let _ = state_on(mut s, .From { event: .JobIs { job: 0, state: .Running, reason: "" } })
+        let _ = state_on(mut s, .From { event: .Status { text: "Cancelling …" } })
+        let _ = state_on(mut s, .From { event: .JobIs { job: 0, state: .Cancelled, reason: "" } })
+        let _ = state_on(mut s, .From { event: .JobIs { job: 1, state: .Skipped, reason: "Not run" } })
+        let _ = state_on(mut s, .From { event: .Status { text: "Cancelled · 1 completed, 1 not completed" } })
+        let _ = state_on(mut s, .From { event: .Log { text: "\n⚠ Operation cancelled by user.\n" } })
+        let end = state_on(mut s, .From { event: .Cancelled })
+        assert end.len() == 0 && s.busy == .Idle && s.flash == .Off
+        assert s.jobs[0].state == .Cancelled && s.jobs[1].state == .Skipped && s.jobs[1].reason == "Not run"
+        assert s.status == "Cancelled · 1 completed, 1 not completed"
+        assert s.log.len() == 2 && s.log[0] == "" && s.log[1] == "⚠ Operation cancelled by user."
+
+        // A late Cancelled or Finished in Idle changes nothing and returns nothing.
+        let status_before = s.status.clone()
+        let late_c = state_on(mut s, .From { event: .Cancelled })
+        assert late_c.len() == 0 && s.busy == .Idle && s.status == status_before
+        s.flash = .Off
+        let late_f = state_on(mut s, .From { event: .Finished { why: .None } })
+        assert late_f.len() == 0 && s.busy == .Idle && s.flash == .Off
+    }
+}
+
+// ---- Tab, pickers and options ---------------------------------------------------------------
+
+test "changing tab after a run clears jobs and marks crop files after the first" {
+    provide { std.sys.Host } {
+        let s = t8_state()
+        let paths = Vec.new<str>()
+        paths.push("C:\\Videos\\Plain.mkv")
+        paths.push("C:\\Videos\\Two.mkv")
+        paths.push("C:\\Videos\\Three.mkv")
+        let _ = t8_chosen(mut s, paths)
+        t8_probed(mut s, "C:\\Videos\\Plain.mkv")?
+        // Simulate a finished run's jobs.
+        s.jobs[0].state = .Completed
+        s.jobs[0].reason = ""
+        s.jobs[1].state = .Failed
+        s.jobs[1].reason = "FFmpeg error"
+        s.jobs[2].state = .Skipped
+        s.jobs[2].reason = "Not run"
+        s.list_scroll = 40.0
+        let e = state_on(mut s, .PickTab { tab: .Crop })
+        assert e.len() == 0 && s.options.tab == .Crop
+        assert s.jobs.len() == 3
+        assert s.jobs[0].state == .Selected && s.jobs[0].reason == ""
+        assert s.jobs[1].state == .NotInCrop && s.jobs[1].reason == "Not in crop"
+        assert s.jobs[2].state == .NotInCrop && s.jobs[2].reason == "Not in crop"
+        assert s.list_scroll == 0.0
+        let _ = state_on(mut s, .PickTab { tab: .Audio })
+        assert s.jobs[0].state == .Selected && s.jobs[1].state == .Selected && s.jobs[2].state == .Selected
+        assert s.jobs[1].reason == ""
+
+        // A tab change during a run does not clear jobs or update the summary.
+        let _ = state_on(mut s, .Process)
+        let ready = Vec.new<media.Job>()
+        ready.push(media.Job { path: "C:\\Videos\\Plain.mkv", state: .Ready, tracks: "t", output: "o" })
+        let _ = state_on(mut s, .From { event: .Prepared { jobs: ready } })
+        let _ = state_on(mut s, .Confirm)
+        s.summary = ["run summary"]
+        let _ = state_on(mut s, .PickTab { tab: .Subtitle })
+        assert s.options.tab == .Subtitle && s.jobs.len() == 1 && s.jobs[0].state == .Ready
+        assert s.summary.len() == 1 && s.summary[0] == "run summary"
+        let _ = state_on(mut s, .From { event: .JobIs { job: 0, state: .Completed, reason: "" } })
+        let _ = state_on(mut s, .From { event: .Status { text: "Audio: 1 completed, 0 skipped, 0 failed." } })
+        let _ = state_on(mut s, .From { event: .Finished { why: .None } })
+        assert s.busy == .Idle
+        // Once finished, summary catches up with the new tab; jobs stay until the next tab change.
+        assert !(s.summary.len() == 1 && s.summary[0] == "run summary")
+        assert s.jobs.len() == 1 && s.jobs[0].state == .Completed
+    }
+}
+
+test "track pickers start empty, reset on load and action picks, and ignore late track clicks" {
+    provide { std.sys.Host } {
+        let s = t8_state()
+        assert s.options.audio.track is .None && s.options.both_audio.track is .None
+        assert s.options.sub.track is .None && s.options.sub.burn is .None
+        assert s.options.both_sub.track is .None && s.options.both_sub.burn is .None
+
+        // Set values on all pickers; loading resets the active picker actions and leaves inactive ones alone.
+        s.options.audio.action = .KeepOne
+        s.options.audio.track = .Some(1)
+        s.options.sub.action = .KeepOne
+        s.options.sub.track = .Some(2)
+        s.options.sub.burn = .Some(3)
+        s.options.both_audio.action = .ConvertOne
+        s.options.both_audio.track = .Some(4)
+        s.options.both_sub.action = .Burn
+        s.options.both_sub.track = .Some(5)
+        s.options.both_sub.burn = .Some(6)
+        t8_start_probed(mut s)?
+        assert s.options.audio.track is .None
+        assert s.options.sub.track is .None
+        assert s.options.sub.burn == .Some(3)
+        assert s.options.both_audio.track is .None
+        assert s.options.both_sub.burn is .None
+        assert s.options.both_sub.track == .Some(5)
+
+        // PickAudio on a picker action resets its track, including the same action again.
+        let _ = state_on(mut s, .PickAudioTrack { both: false, track: 1 })
+        assert s.options.audio.track == .Some(1)
+        let _ = state_on(mut s, .PickAudio { both: false, action: .KeepOne })
+        assert s.options.audio.track is .None
+        let _ = state_on(mut s, .PickAudioTrack { both: false, track: 2 })
+        assert s.options.audio.track == .Some(2)
+        let _ = state_on(mut s, .PickAudio { both: false, action: .Add })
+        assert s.options.audio.track == .Some(2)
+        let late = state_on(mut s, .PickAudioTrack { both: false, track: 0 })
+        assert late.len() == 0 && s.options.audio.track == .Some(2)
+        let _ = state_on(mut s, .PickAudio { both: false, action: .ConvertOne })
+        assert s.options.audio.track is .None
+
+        // Subtitle keep_one and burn pickers.
+        let _ = state_on(mut s, .PickSubTrack { both: false, track: 1 })
+        assert s.options.sub.track == .Some(1)
+        let _ = state_on(mut s, .PickSub { both: false, action: .KeepOne })
+        assert s.options.sub.track is .None
+        let _ = state_on(mut s, .PickSubTrack { both: false, track: 1 })
+        assert s.options.sub.track == .Some(1)
+        let _ = state_on(mut s, .PickBurnTrack { both: false, track: 0 })
+        assert s.options.sub.burn == .Some(3)
+        let _ = state_on(mut s, .PickSub { both: false, action: .Burn })
+        assert s.options.sub.burn is .None && s.options.sub.track == .Some(1)
+        let _ = state_on(mut s, .PickBurnTrack { both: false, track: 0 })
+        assert s.options.sub.burn == .Some(0)
+        let _ = state_on(mut s, .PickSub { both: false, action: .Burn })
+        assert s.options.sub.burn is .None
+
+        // Combined pickers.
+        let _ = state_on(mut s, .PickAudioTrack { both: true, track: 2 })
+        assert s.options.both_audio.track == .Some(2)
+        let _ = state_on(mut s, .PickAudio { both: true, action: .KeepOne })
+        assert s.options.both_audio.track is .None
+        let _ = state_on(mut s, .PickAudioTrack { both: true, track: 1 })
+        assert s.options.both_audio.track == .Some(1)
+        let _ = state_on(mut s, .PickSub { both: true, action: .KeepOne })
+        assert s.options.both_sub.track is .None
+        let _ = state_on(mut s, .PickSubTrack { both: true, track: 2 })
+        assert s.options.both_sub.track == .Some(2)
+        let _ = state_on(mut s, .PickSub { both: true, action: .KeepOne })
+        assert s.options.both_sub.track is .None
+        let _ = state_on(mut s, .PickSubTrack { both: true, track: 2 })
+        assert s.options.both_sub.track == .Some(2)
+        let _ = state_on(mut s, .PickBurnTrack { both: true, track: 0 })
+        assert s.options.both_sub.burn is .None // not in burn action
+        let _ = state_on(mut s, .PickSub { both: true, action: .Burn })
+        assert s.options.both_sub.burn is .None && s.options.both_sub.track == .Some(2)
+        let _ = state_on(mut s, .PickBurnTrack { both: true, track: 0 })
+        assert s.options.both_sub.burn == .Some(0)
+
+        // With no file loaded, action changes do not reset stale picker values.
+        let s2 = t8_state()
+        s2.options.audio.action = .Add
+        s2.options.audio.track = .Some(7)
+        let _ = state_on(mut s2, .PickAudio { both: false, action: .KeepOne })
+        assert s2.options.audio.track == .Some(7)
+        let late_pick = state_on(mut s2, .PickAudioTrack { both: false, track: 0 })
+        assert late_pick.len() == 0 && s2.options.audio.track == .Some(7)
+    }
+}
+
+// ---- Crop times, streams, dry run and summary -------------------------------------------------
+
+test "CQ text edits reach both tabs' options and leave the run copy alone" {
+    provide { std.sys.Host } {
+        let s = t8_state()
+        let _ = state_on(mut s, .EditCq { both: false, change: t8_replace("20", 2) })
+        assert s.sub_cq.value == "20" && s.options.sub.cq == "20"
+        assert s.both_cq.value == "15" && s.options.both_sub.cq == "15"
+        let _ = state_on(mut s, .EditCq { both: true, change: t8_replace("abc", 2) })
+        assert s.both_cq.value == "abc" && s.options.both_sub.cq == "abc"
+        assert s.sub_cq.value == "20" && s.options.sub.cq == "20"
+    }
+}
+
+test "typed times move handles but stay as typed; dragged handles write HH:MM:SS" {
+    provide { std.sys.Host } {
+        let s = t8_state()
+        t8_start_probed(mut s)?
+        let _ = state_on(mut s, .PickTab { tab: .Crop })
+        let total = s.range.total
+        assert total > 0.0
+
+        let _ = state_on(mut s, .EditStart { change: t8_replace("1:00", 8) })
+        assert s.start.value == "1:00"
+        assert s.range.start == 60.0
+        assert s.options.crop_start == "1:00"
+        let joined = t8_join(s.summary.view_of(), "\n")
+        assert joined.contains("Range: 1:00 to ${media.hms(total)}")
+
+        let _ = state_on(mut s, .EditEnd { change: t8_replace("2:00", 8) })
+        assert s.end.value == "2:00" && s.range.end == 120.0 && s.options.crop_end == "2:00"
+
+        // An invalid or empty text leaves the handle alone but is left in the field and options.
+        let _ = state_on(mut s, .EditStart { change: t8_replace("abc", 4) })
+        assert s.start.value == "abc" && s.range.start == 60.0 && s.options.crop_start == "abc"
+        let s_empty = t8_state()
+        s_empty.range = Range { total: 100.0, start: 42.0, end: 80.0 }
+        let _ = state_on(mut s_empty, .EditStart { change: t8_type("") })
+        assert s_empty.start.value == "" && s_empty.range.start == 42.0 && s_empty.options.crop_start == ""
+
+        // Dragged handles clamp through apply_seconds, write HH:MM:SS, and keep the exact value.
+        let _ = state_on(mut s, .DragTime { end: false, seconds: 30.7 })
+        assert s.range.start == 30.7
+        assert s.start.value == "00:00:30"
+        assert s.options.crop_start == "00:00:30"
+        let _ = state_on(mut s, .DragTime { end: true, seconds: 10.0 })
+        assert s.range.end == 31.7
+        assert s.end.value == "00:00:31"
+        assert s.options.crop_end == "00:00:31"
+        let _ = state_on(mut s, .DragTime { end: true, seconds: total + 100.0 })
+        assert s.range.end == total
+        assert s.end.value == media.hms(total)
+        let _ = state_on(mut s, .DragTime { end: false, seconds: -5.0 })
+        assert s.range.start == 0.0 && s.start.value == "00:00:00"
+
+        // No file: dragging does nothing.
+        let s2 = t8_state()
+        let _ = state_on(mut s2, .DragTime { end: false, seconds: 10.0 })
+        assert s2.range.start == 0.0 && s2.start.value == ""
+    }
+}
+
+test "crop streams, dry run, scrolling and summary timing" {
+    provide { std.sys.Host } {
+        let s = t8_state()
+        t8_start_probed(mut s)?
+        let p = t8_probe("mixed_basic")?
+        assert s.options.crop_streams.len() == p.streams.len()
+        // Toggle removes and adds in stream order, and ignores unknown streams.
+        let _ = state_on(mut s, .ToggleStream { index: 2 })
+        assert s.options.crop_streams.len() == p.streams.len() - 1
+        let has2 = for x in s.options.crop_streams { if x == 2 { break true } } else { false }
+        assert !has2
+        let _ = state_on(mut s, .ToggleStream { index: 2 })
+        assert s.options.crop_streams[2] == 2
+        let _ = state_on(mut s, .ToggleStream { index: 999 })
+        assert s.options.crop_streams.len() == p.streams.len()
+
+        // Summary changes with options, not on scrolling, tips, toggles, selection or progress.
+        let _ = state_on(mut s, .ToggleDry)
+        assert s.options.dry
+        assert s.summary[s.summary.len() - 1] == "Dry run: preview only; no output will be written"
+        s.summary = ["sentinel"]
+        let _ = state_on(mut s, .ScrollList { dy: 20.0, most: 100.0 })
+        assert s.summary[0] == "sentinel"
+        let _ = state_on(mut s, .ScrollLog { dy: 20.0, most: 100.0 })
+        assert s.summary[0] == "sentinel"
+        let _ = state_on(mut s, .ToggleDetails)
+        let _ = state_on(mut s, .ToggleConsole)
+        let _ = state_on(mut s, .SelectJob { job: 0 })
+        let _ = state_on(mut s, .Tell { tip: .Some(Tip { said: "Tip", at: [0.0, 0.0, 10.0, 10.0] }) })
+        let _ = state_on(mut s, .From { event: .Percent { job: 0, percent: 10.0 } })
+        let _ = state_on(mut s, .From { event: .Status { text: "Busy" } })
+        let _ = state_on(mut s, .From { event: .Log { text: "line\n" } })
+        let _ = state_on(mut s, .From { event: .JobIs { job: 0, state: .Running, reason: "" } })
+        assert s.summary.len() == 1 && s.summary[0] == "sentinel"
+
+        // A real change recomputes it.
+        let _ = state_on(mut s, .ToggleDry)
+        assert !s.options.dry && s.summary.len() > 1
+        s.summary = ["sentinel"]
+        let _ = state_on(mut s, .EditStart { change: t8_type("5") })
+        assert s.summary[0] != "sentinel"
+
+        // List and console scrolling go through the parts' functions.
+        s.list_scroll = 0.0
+        let _ = state_on(mut s, .ScrollList { dy: 30.0, most: 100.0 })
+        assert s.list_scroll == 30.0
+        let _ = state_on(mut s, .ScrollList { dy: 200.0, most: 100.0 })
+        assert s.list_scroll == 100.0
+        let _ = state_on(mut s, .ScrollList { dy: -250.0, most: 100.0 })
+        assert s.list_scroll == 0.0
+        s.log_at = ConsoleState { scroll: 0.0, follow: true }
+        let _ = state_on(mut s, .ScrollLog { dy: -40.0, most: 100.0 })
+        assert !s.log_at.follow && s.log_at.scroll == 60.0
+        let _ = state_on(mut s, .ScrollLog { dy: 40.0, most: 100.0 })
+        assert s.log_at.follow && s.log_at.scroll == 100.0
+
+        // A new file list starts at its top; a new run follows the console end again.
+        s.list_scroll = 70.0
+        let next = Vec.new<str>()
+        next.push("C:\\Videos\\Other.mkv")
+        let _ = state_on(mut s, .Chosen { paths: next })
+        assert s.list_scroll == 0.0
+        t8_probed(mut s, "C:\\Videos\\Other.mkv")?
+        s.log_at = ConsoleState { scroll: 40.0, follow: false }
+        let _ = state_on(mut s, .Process)
+        let jobs = Vec.new<media.Job>()
+        jobs.push(media.Job { path: "C:\\Videos\\Other.mkv", state: .Ready, tracks: "t", output: "o" })
+        let _ = state_on(mut s, .From { event: .Prepared { jobs } })
+        let _ = state_on(mut s, .Confirm)
+        assert s.log_at.follow && s.log_at.scroll == 0.0
+    }
+}
+
+// ---- Copy, modals, details, settings and tips -------------------------------------------------
+
+test "copy command and log, flash timers and modal toggles" {
+    provide { std.sys.Host } {
+        let s = t8_state()
+        // Copy when empty is off.
+        assert state_on(mut s, .CopyCommand).len() == 0 && s.flash == .Off
+        assert state_on(mut s, .CopyLog).len() == 0
+        s.command = "ffmpeg -i a b"
+        let e = state_on(mut s, .CopyCommand)
+        assert e.len() == 2 && e[0] is .Copy { .. } && e[1] is .Later { .. }
+        assert match e[0] { .Copy { text } => text == "ffmpeg -i a b", _ => false }
+        assert match e[1] { .Later { ms, flash } => ms == 1500 && flash == .Copied, _ => false }
+        assert s.flash == .Copied
+        let _ = state_on(mut s, .FlashOver { flash: .Done })
+        assert s.flash == .Copied
+        let _ = state_on(mut s, .FlashOver { flash: .Copied })
+        assert s.flash == .Off
+
+        s.log = ["one", "", "two"]
+        let cl = state_on(mut s, .CopyLog)
+        assert cl.len() == 1 && cl[0] is .Copy { .. }
+        assert match cl[0] { .Copy { text } => text == "one\n\ntwo", _ => false }
+        assert s.flash == .Off
+
+        // Toggles and selection.
+        assert s.details_open
+        let _ = state_on(mut s, .ToggleDetails)
+        assert !s.details_open
+        assert !s.console_open
+        let _ = state_on(mut s, .ToggleConsole)
+        assert s.console_open
+        s.jobs = [media.Job { path: "a" }, media.Job { path: "b" }]
+        let _ = state_on(mut s, .SelectJob { job: 1 })
+        assert s.selected == .Some(1)
+        let _ = state_on(mut s, .SelectJob { job: 5 })
+        assert s.selected == .Some(1)
+        let _ = state_on(mut s, .CloseModal)
+        assert s.modal is .Closed
+    }
+}
+
+test "settings follow the original buttons, save and verify, and save affects the next ask" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t8cfg")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cfg_path = t.join("config.json")?
+        let good_ff = t.join("ffmpeg.exe")?
+        let good_fp = t.join("ffprobe.exe")?
+        std.sys.write_text(good_ff, "ff")?
+        std.sys.write_text(good_fp, "fp")?
+
+        let s = t8_state()
+        s.config_path = cfg_path.clone()
+        s.config = Config { ffmpeg: "old-ff.exe", ffprobe: "old-fp.exe" }
+        // Controls in Settings are off while the panel is closed.
+        assert state_on(mut s, .EditFfmpeg { change: t8_type("x") }).len() == 0
+        assert s.form.ffmpeg.value == ""
+        assert state_on(mut s, .BrowseExe { probe: false }).len() == 0
+        let _ = state_on(mut s, .ChosenExe { probe: false, path: "x" })
+        assert s.form.ffmpeg.value == ""
+        let _ = state_on(mut s, .SaveSettings)
+        let _ = state_on(mut s, .VerifyPaths)
+        let _ = state_on(mut s, .ResetSettings)
+        assert s.config.ffmpeg == "old-ff.exe"
+
+        let _ = state_on(mut s, .OpenSettings)
+        assert s.modal is .Settings
+        assert s.form.ffmpeg.value == "old-ff.exe" && s.form.ffprobe.value == "old-fp.exe"
+        assert s.form.note == "" && s.form.tone == .Plain
+        // Edit fields and browse.
+        let _ = state_on(mut s, .EditFfmpeg { change: t8_type("Z") })
+        assert s.form.ffmpeg.value.contains("Z")
+        let _ = state_on(mut s, .EditFfprobe { change: t8_type("Y") })
+        assert s.form.ffprobe.value.contains("Y")
+        let be = state_on(mut s, .BrowseExe { probe: true })
+        assert be.len() == 1 && be[0] is .PickExe { .. }
+        assert match be[0] { .PickExe { probe } => probe, _ => true }
+        let _ = state_on(mut s, .ChosenExe { probe: false, path: good_ff.clone() })
+        assert s.form.ffmpeg.value == good_ff
+        let _ = state_on(mut s, .ChosenExe { probe: true, path: "" })
+        assert s.form.ffprobe.value.contains("Y")
+
+        // Empty path refuses to save.
+        let _ = state_on(mut s, .ChosenExe { probe: true, path: "" })
+        let _ = state_on(mut s, .ChosenExe { probe: false, path: "   " })
+        let empty_save = state_on(mut s, .SaveSettings)
+        assert empty_save.len() == 0 && s.form.note == "⚠ Paths cannot be empty." && s.form.tone == .Bad
+        assert s.config.ffmpeg == "old-ff.exe"
+        assert !path_exists(cfg_path.clone())
+
+        // Save trims paths, writes the file, keeps the typed text and updates config for the next ask.
+        let _ = state_on(mut s, .ChosenExe { probe: false, path: "  ${good_ff}  " })
+        let _ = state_on(mut s, .ChosenExe { probe: true, path: "${good_fp}  " })
+        let saved = state_on(mut s, .SaveSettings)
+        assert saved.len() == 0 && s.form.note == "✅ Settings saved." && s.form.tone == .Good
+        assert s.config.ffmpeg == good_ff && s.config.ffprobe == good_fp
+        assert s.form.ffmpeg.value == "  ${good_ff}  "
+        assert path_exists(cfg_path.clone())
+        let saved_text = std.sys.Fs.read_text(cfg_path.clone())?
+        assert saved_text.contains("ffmpeg") && saved_text.contains("ffprobe")
+
+        // Verify paths: both valid, then both missing.
+        let _ = state_on(mut s, .VerifyPaths)
+        assert s.form.note == "✅ Both paths are valid." && s.form.tone == .Good
+        let miss1 = t.join("no-ff.exe")?
+        let miss2 = t.join("no-fp.exe")?
+        let _ = state_on(mut s, .ChosenExe { probe: false, path: miss1.clone() })
+        let _ = state_on(mut s, .ChosenExe { probe: true, path: miss2.clone() })
+        let _ = state_on(mut s, .VerifyPaths)
+        assert s.form.note == "❌  FFmpeg not found: ${miss1}; FFprobe not found: ${miss2}"
+        assert s.form.tone == .Bad
+        // One valid, one missing: just the missing one.
+        let _ = state_on(mut s, .ChosenExe { probe: false, path: good_ff.clone() })
+        let _ = state_on(mut s, .VerifyPaths)
+        assert s.form.note == "❌  FFprobe not found: ${miss2}"
+
+        // Saving changes the config carried by the next ask.
+        let _ = state_on(mut s, .CloseModal)
+        let files = Vec.new<str>()
+        files.push("C:\\Videos\\Plain.mkv")
+        let ask = t8_chosen(mut s, files)
+        assert match ask {
+            .Some(.Probe { config, .. }) => config.ffmpeg == good_ff && config.ffprobe == good_fp,
+            _ => false,
+        }
+
+        // Opening settings again reloads the current config (and keeps it if already open).
+        let _ = state_on(mut s, .OpenSettings)
+        assert s.form.ffmpeg.value == good_ff && s.form.ffprobe.value == good_fp
+        let _ = state_on(mut s, .ChosenExe { probe: false, path: "changed.exe" })
+        let _ = state_on(mut s, .OpenSettings)
+        assert s.form.ffmpeg.value == "changed.exe"
+
+        // Reset to defaults saves them and writes the note.
+        let _ = state_on(mut s, .ResetSettings)
+        assert s.config.ffmpeg == DEFAULT_FFMPEG && s.config.ffprobe == DEFAULT_FFPROBE
+        assert s.form.ffmpeg.value == DEFAULT_FFMPEG && s.form.ffprobe.value == DEFAULT_FFPROBE
+        assert s.form.note == "✅ Reset to defaults and saved." && s.form.tone == .Good
+        let reset_text = std.sys.Fs.read_text(cfg_path.clone())?
+        assert reset_text.contains("ffmpeg") && reset_text.contains("ffprobe")
+
+        // OpenSettings is off while another panel is open.
+        let _ = state_on(mut s, .CloseModal)
+        let s2 = t8_state()
+        let _ = state_on(mut s2, .Process)
+        assert s2.modal is .Alert { .. }
+        let _ = state_on(mut s2, .OpenSettings)
+        assert s2.modal is .Alert { .. }
+    }
+}
+
+test "tips wait 450 ms, hush on a press, and reset on another control" {
+    provide { std.sys.Host } {
+        let s = t8_state()
+        let tip = Tip { said: "Browse files", at: [10.0, 20.0, 80.0, 32.0] }
+        let _ = state_on(mut s, .Tell { tip: .Some(tip.clone()) })
+        state_wait_to_tell(mut s, 1_000_000_000u64)
+        assert s.hint.since_ns == 1_000_000_000u64 && !s.hint.shown
+        state_wait_to_tell(mut s, 1_449_999_999u64)
+        assert !s.hint.shown
+        state_wait_to_tell(mut s, 1_450_000_000u64)
+        assert s.hint.shown
+
+        // Same control again keeps the wait; a press hushes it until another control.
+        let _ = state_on(mut s, .Tell { tip: .Some(tip.clone()) })
+        assert s.hint.shown && s.hint.since_ns == 1_000_000_000u64
+        let _ = state_on(mut s, .ToggleDetails)
+        assert s.hint.hushed && !s.hint.shown
+        state_wait_to_tell(mut s, 2_000_000_000u64)
+        assert !s.hint.shown
+        let _ = state_on(mut s, .Tell { tip: .Some(tip.clone()) })
+        assert s.hint.hushed
+        let other = Tip { said: "Settings", at: [100.0, 20.0, 32.0, 32.0] }
+        let _ = state_on(mut s, .Tell { tip: .Some(other) })
+        state_wait_to_tell(mut s, 2_000_000_000u64)
+        assert !s.hint.hushed && s.hint.since_ns == 2_000_000_000u64 && !s.hint.shown
+        state_wait_to_tell(mut s, 2_450_000_000u64)
+        assert s.hint.shown
+        let _ = state_on(mut s, .Tell { tip: .None })
+        assert s.hint.tip is .None
+        state_wait_to_tell(mut s, 3_000_000_000u64)
+        assert !s.hint.shown
+    }
+}
+
+// ---- Busy-state walk -------------------------------------------------------------------------
+
+priv fn t8_jobs_ready() -> Vec<media.Job> {
+    let jobs = Vec.new<media.Job>()
+    jobs.push(media.Job { path: "C:\\Videos\\Plain.mkv", state: .Ready, tracks: "t", output: "o" })
+    jobs
+}
+
+test "every namespace event in every busy state leaves a known state and nothing sticks" {
+    provide { std.sys.Host } {
+        let busy_states: [Busy; 5] = [.Idle, .Probing, .Preparing, .Running, .Cancelling]
+        for bi in 0..busy_states.len() {
+            let busy = busy_states[bi]
+
+            // Finished and Cancelled always settle Idle from every busy state.
+            let s = t8_state()
+            s.busy = busy
+            s.files = ["C:\\Videos\\Plain.mkv"]
+            s.jobs = t8_jobs_ready()
+            let _ = state_on(mut s, .From { event: .Finished { why: .None } })
+            assert s.busy == .Idle
+
+            let s2 = t8_state()
+            s2.busy = busy
+            s2.files = ["C:\\Videos\\Plain.mkv"]
+            s2.jobs = t8_jobs_ready()
+            let _ = state_on(mut s2, .From { event: .Cancelled })
+            assert s2.busy == .Idle
+
+            // Progress, job, log, status and command events never change busy.
+            let s3 = t8_state()
+            s3.busy = busy
+            s3.files = ["C:\\Videos\\Plain.mkv"]
+            s3.jobs = t8_jobs_ready()
+            let _ = state_on(mut s3, .From { event: .Percent { job: 0, percent: 25.0 } })
+            assert s3.busy == busy
+            let _ = state_on(mut s3, .From { event: .JobIs { job: 0, state: .Running, reason: "" } })
+            assert s3.busy == busy
+            let _ = state_on(mut s3, .From { event: .Log { text: "x\n" } })
+            assert s3.busy == busy
+            let _ = state_on(mut s3, .From { event: .Status { text: "s" } })
+            assert s3.busy == busy
+            let _ = state_on(mut s3, .From { event: .Command { text: "c" } })
+            assert s3.busy == busy
+
+            // Probed and NotProbed for the loaded path take only while Probing; stale paths never do.
+            let s4 = t8_state()
+            s4.busy = busy
+            s4.files = ["C:\\Videos\\Plain.mkv"]
+            let p = t8_probe("mixed_basic")?
+            let _ = state_on(mut s4, .From { event: .Probed { path: "C:\\Videos\\Other.mkv", probe: p.clone() } })
+            assert s4.busy == busy && s4.probe is .None
+            let _ = state_on(mut s4, .From { event: .Probed { path: "C:\\Videos\\Plain.mkv", probe: p.clone() } })
+            let want = if busy == .Probing { Busy.Idle } else { busy }
+            assert s4.busy == want
+            let s5 = t8_state()
+            s5.busy = busy
+            s5.files = ["C:\\Videos\\Plain.mkv"]
+            let _ = state_on(mut s5, .From { event: .NotProbed { path: "C:\\Videos\\Other.mkv", why: "x" } })
+            assert s5.busy == busy && s5.modal is .Closed
+            let _ = state_on(mut s5, .From { event: .NotProbed { path: "C:\\Videos\\Plain.mkv", why: "x" } })
+            let want2 = if busy == .Probing { Busy.Idle } else { busy }
+            assert s5.busy == want2
+            if busy != .Probing { assert s5.modal is .Closed }
+
+            // Prepared only opens Review or the alert from Preparing; otherwise it is dropped.
+            let s6 = t8_state()
+            s6.busy = busy
+            s6.files = ["C:\\Videos\\Plain.mkv"]
+            let _ = state_on(mut s6, .From { event: .Prepared { jobs: t8_jobs_ready() } })
+            if busy == .Preparing {
+                assert s6.busy == .Idle && s6.modal is .Review
+            } else {
+                assert s6.busy == busy && s6.modal is .Closed && s6.jobs.len() == 0
+            }
+        }
+
+        // Late events in Idle do not cause work or resurrect a finished state.
+        let s = t8_state()
+        let _ = state_on(mut s, .Tell { tip: .Some(Tip { said: "t", at: [0.0, 0.0, 1.0, 1.0] }) })
+        state_wait_to_tell(mut s, 1)
+        let late = state_on(mut s, .From { event: .Finished { why: .None } })
+        assert late.len() == 0 && s.busy == .Idle && s.flash == .Off && !s.console_open
+        let late2 = state_on(mut s, .From { event: .Cancelled })
+        assert late2.len() == 0 && s.busy == .Idle && !s.console_open
+        let late3 = state_on(mut s, .From { event: .Prepared { jobs: t8_jobs_ready() } })
+        assert late3.len() == 0 && s.busy == .Idle && s.modal is .Closed && s.jobs.len() == 0
+        // Tell does not hush the tip.
+        assert !s.hint.hushed
+    }
+}
+
+// ---- Golden transcripts through State --------------------------------------------------------
+
+test "golden transcript events give the original final status, log and jobs" {
+    provide { std.sys.Host } {
+        let src = std.bytes.of_str(media.GOLDEN_TRANSCRIPT)
+        let c = std.json.Cursor.new(src.view_of())
+        let .Some(root) = c.next_doc()? else { assert false; return }
+        let cases: u64 = 0
+        while true {
+            let .Some(elem) = root.next_elem()? else { break }
+            cases += 1
+            let name = elem.field("name")?.as_str()?
+            let files = t8_files(elem.field("files")?)?
+            let first_probe_name = elem.field("first_probe")?.as_str()?
+            let first_probe = t8_probe(first_probe_name)?
+            let opts = t8_options(elem.field("options")?)?
+            let wanted_jobs = elem.opt_field("wanted_jobs")?
+            let jobs = if wanted_jobs is .Some(wj) { t8_jobs(wj)? } else { t8_jobs(elem.field("jobs")?)? }
+            let expected_events = if elem.opt_field("wanted")? is .Some(w) { w } else { elem.field("result")? }
+
+            let s = t8_state()
+            s.files = files.clone()
+            s.probe = .Some(first_probe)
+            s.options = opts.clone()
+            s.jobs = jobs.clone()
+            s.busy = .Running
+            s.ran = .Some(opts.clone())
+            s.status = "Processing …"
+
+            // Expected final values are derived independently from the golden event stream.
+            let expected_jobs = jobs.clone()
+            let expected_log = Vec.new<str>()
+            let terminal_cancel = false
+            let terminal_finish = false
+            let it = expected_events
+            while true {
+                let .Some(ev) = it.next_elem()? else { break }
+                let kind = ev.field("type")?.as_str()?
+                if kind == "pct" {
+                    let job = ev.field("job")?.as_u64()?
+                    let pct = ev.field("percent")?.as_f64()?
+                    let _ = state_on(mut s, .From { event: .Percent { job, percent: pct } })
+                } else if kind == "job" {
+                    let idx = ev.field("index")?.as_u64()?
+                    let tag = ev.field("tag")?.as_str()?
+                    let status = ev.field("status")?.as_str()?
+                    let st = t8_state_of_name(tag)
+                    let reason = if status == tag { "" } else { status.clone() }
+                    expected_jobs[idx].state = st
+                    if reason.len() > 0 { expected_jobs[idx].reason = reason.clone() }
+                    let _ = state_on(mut s, .From { event: .JobIs { job: idx, state: st, reason } })
+                } else if kind == "status" {
+                    let text = ev.field("text")?.as_str()?
+                    let _ = state_on(mut s, .From { event: .Status { text: text.clone() } })
+                } else if kind == "log" {
+                    let text = ev.field("text")?.as_str()?
+                    if text.starts_with("▶ Command:\n") {
+                        let _ = state_on(mut s, .From { event: .Command { text: "cmd" } })
+                    }
+                    let pieces = text.split("\n")
+                    if text.ends_with("\n") {
+                        for i in 0..pieces.len() - 1 {
+                            expected_log.push(pieces[i].clone())
+                        }
+                    } else {
+                        for i in 0..pieces.len() {
+                            expected_log.push(pieces[i].clone())
+                        }
+                    }
+                    let _ = state_on(mut s, .From { event: .Log { text } })
+                }
+                // finish is moved to the end like the worker does.
+                if kind == "finish" {
+                    let msg = ev.field("msg")?.as_str()?
+                    if msg == "Cancelled" {
+                        terminal_cancel = true
+                    } else {
+                        terminal_finish = true
+                    }
+                }
+            }
+            if terminal_cancel {
+                let _ = state_on(mut s, .From { event: .Cancelled })
+            } else if terminal_finish {
+                let why = Option<str>.None
+                let _ = state_on(mut s, .From { event: .Finished { why } })
+            }
+            assert s.busy == .Idle
+            // Log matches the split of every golden log message.
+            assert t8_logs_equal(s.log.view_of(), expected_log.view_of())
+            // Jobs match the golden job rows after every JobIs event.
+            assert s.jobs.len() == expected_jobs.len()
+            for i in 0..s.jobs.len() {
+                assert s.jobs[i].path == expected_jobs[i].path
+                assert s.jobs[i].state == expected_jobs[i].state
+                assert s.jobs[i].reason == expected_jobs[i].reason
+                assert s.jobs[i].tracks == expected_jobs[i].tracks
+                assert s.jobs[i].output == expected_jobs[i].output
+                assert s.jobs[i].warning == expected_jobs[i].warning
+            }
+            let _ = name
+        }
+        assert cases == 88
+    }
+}
