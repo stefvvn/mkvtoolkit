@@ -133,6 +133,7 @@ test "golden jobs cases all match" {
     let total: u64 = 0
     let compared: u64 = 0
     let probe_error_cases: u64 = 0
+    let probe_error_names = ""
     while true {
         let .Some(elem) = root.next_elem()? else { break }
         total += 1
@@ -144,6 +145,8 @@ test "golden jobs cases all match" {
         let existing = t6_jobs_strings(elem.field("existing")?)?
         let got = if elem.opt_field("probe_error")? is .Some(pe) {
             probe_error_cases += 1
+            if !probe_error_names.is_empty() { probe_error_names.push(",") }
+            probe_error_names.push(name.clone())
             let kind = pe.field("kind")?.as_str()?
             let msg = if kind == "error" {
                 pe.field("message")?.as_str()?
@@ -166,6 +169,8 @@ test "golden jobs cases all match" {
     assert total == t6_jobs_count("jobs")?
     assert compared == total
     assert probe_error_cases == 2
+    std.test.assert_eq_str("jobs probe error cases got=$probe_error_names", probe_error_names,
+        "job_audio_probe_error_prepare,job_audio_probe_exit_prepare")
 }
 
 test "jobs later subtitle check overwrites audio reason" {
