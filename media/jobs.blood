@@ -1,0 +1,203 @@
+namespace media
+
+// M7: whether one file can run, and why not. The original checks audio, then
+// subtitles, then crop with separate `if` blocks, so a later reason replaces
+// an earlier one.
+
+priv fn job_py_repr(s: str) -> str {
+    let has_single = s.contains("'")
+    let has_double = s.contains("\"")
+    let quote = if has_single && !has_double { '"' } else { '\'' }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(quote)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '\\' {
+            out.push_byte('\\')
+            out.push_byte('\\')
+        } else if b == quote {
+            out.push_byte('\\')
+            out.push_byte(quote)
+        } else if b == '\n' {
+            out.push_byte('\\')
+            out.push_byte('n')
+        } else if b == '\r' {
+            out.push_byte('\\')
+            out.push_byte('r')
+        } else if b == '\t' {
+            out.push_byte('\\')
+            out.push_byte('t')
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte(quote)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn failed_probe(path: str, why: str) -> Job {
+    Job {
+        path: path.clone(),
+        state: .Skipped,
+        reason: "Cannot inspect file: $why",
+        warning: "",
+        tracks: "",
+        output: "",
+    }
+}
+
+priv fn job_has_convertible(audio: [Stream]) -> bool {
+    for i in 0..audio.len() {
+        if is_convertible(audio[i]) { return true }
+    }
+    false
+}
+
+priv fn job_has_ass(subs: [Stream]) -> bool {
+    for i in 0..subs.len() {
+        if is_ass(subs[i]) { return true }
+    }
+    false
+}
+
+priv fn job_has_text_sub(subs: [Stream]) -> bool {
+    for i in 0..subs.len() {
+        if is_text_sub(subs[i]) { return true }
+    }
+    false
+}
+
+priv fn job_track_valid(track: Option<u64>, len: u64) -> bool {
+    let .Some(idx) = track else { return false }
+    idx < len
+}
+
+priv fn job_parse_duration(probe: Probe) -> (bool, f64, str) {
+    let d = probe.duration
+    let .Some(text) = d else { return (true, 0.0, "") }
+    if text.is_empty() { return (true, 0.0, "") }
+    let t = text.trim()
+    let low = std.text.lower(t)
+    if low == "inf" || low == "+inf" || low == "infinity" || low == "+infinity" {
+        return (true, std.f64.INFINITY, "")
+    }
+    if low == "-inf" || low == "-infinity" {
+        return (true, std.f64.NEG_INFINITY, "")
+    }
+    if low == "nan" || low == "+nan" || low == "-nan" {
+        return (true, std.f64.NAN, "")
+    }
+    let r: Result<f64, std.Malformed> = try { std.num.parse_f64(t)? }
+    match r {
+        .Ok(v) => (true, v, ""),
+        .Err(_) => (false, 0.0, "could not convert string to float: ${job_py_repr(text)}"),
+    }
+}
+
+pub fn check_job(path: str, probe: Probe, first: Probe, options: Options, exists: str -> bool) -> Job {
+    let tab = options.tab
+    let streams = probe.streams
+    let audio = of_kind(probe, "audio")
+    let subs = of_kind(probe, "subtitle")
+    let video = of_kind(probe, "video")
+    let tracks = "${format_duration(probe.duration)}  A:${audio.len()} S:${subs.len()}"
+    let reason = ""
+    let warning = ""
+
+    if tab == .Audio || tab == .Combined {
+        let choice = if tab == .Audio { options.audio } else { options.both_audio }
+        let action = choice.action
+        if action == .KeepOne || action == .ConvertOne {
+            let first_audio = of_kind(first, "audio")
+            if !same_track(first_audio, audio, choice.track) {
+                reason = "Selected audio track differs from the preview"
+            }
+        } else if tab == .Audio && !job_has_convertible(audio) {
+            reason = "No supported audio tracks"
+        } else if plan_audio(audio, choice).len() == 0 {
+            reason = "No audio tracks in output"
+        }
+    }
+
+    if tab == .Subtitle || tab == .Combined {
+        let action = if tab == .Subtitle { options.sub.action } else { options.both_sub.action }
+        let chosen = if tab == .Subtitle { options.sub.track } else { options.both_sub.track }
+        let burn_index = if tab == .Subtitle { options.sub.burn } else { options.both_sub.burn }
+        let first_subs = of_kind(first, "subtitle")
+        let wanted_track = if action == .Burn { burn_index } else { chosen }
+        if (action == .KeepOne || action == .Burn) &&
+           !same_track(first_subs, subs, wanted_track) {
+            reason = "Selected subtitle track differs from the preview"
+        } else if action == .Burn && video.len() == 0 {
+            reason = "No video stream to burn subtitles into"
+        } else if tab == .Subtitle && action != .RemoveAll && subs.len() == 0 {
+            reason = "No subtitle tracks"
+        } else if tab == .Subtitle && action == .AssToSrt && !job_has_ass(subs) {
+            reason = "No ASS/SSA subtitles"
+        } else if tab == .Subtitle && action == .TextToSrt && !job_has_text_sub(subs) {
+            reason = "No text subtitles"
+        }
+        if action == .Burn && video.len() > 0 && has_dovi(video[0]) {
+            warning = "Dolby Vision RPU will not be preserved"
+        }
+    }
+
+    if tab == .Crop {
+        let start_opt = parse_time(options.crop_start.trim())
+        let end_opt = parse_time(options.crop_end.trim())
+        let selected_count: u64 = 0
+        for i in 0..streams.len() {
+            let idx = streams[i].index
+            for j in 0..options.crop_streams.len() {
+                if options.crop_streams[j] == idx { selected_count += 1; break }
+            }
+        }
+        if start_opt is .None || end_opt is .None {
+            reason = "Choose a valid start and end time"
+        } else {
+            let .Some(start) = start_opt else { assert false; return failed_probe(path, "unreachable") }
+            let .Some(end) = end_opt else { assert false; return failed_probe(path, "unreachable") }
+            if end <= start {
+                reason = "Choose a valid start and end time"
+            } else if selected_count == 0 {
+                reason = "Select at least one stream"
+            } else {
+                let (ok, dur, msg) = job_parse_duration(probe)
+                if !ok {
+                    return Job { path: path.clone(), state: .Skipped,
+                        reason: "Cannot inspect file: $msg", warning, tracks, output: "" }
+                }
+                if end > dur {
+                    reason = "End time exceeds file duration"
+                }
+            }
+        }
+    }
+
+    let outs = outputs(path, options, subs)
+    if tab == .Subtitle && options.sub.action == .Extract && outs.len() == 0 && reason.is_empty() {
+        reason = "No extractable subtitles"
+    }
+    let output_names = ""
+    for i in 0..outs.len() {
+        if i > 0 { output_names.push(", ") }
+        output_names.push(file_name(outs[i]))
+    }
+    if reason.is_empty() && !options.dry {
+        for i in 0..outs.len() {
+            if exists(outs[i]) {
+                reason = "Output already exists"
+                break
+            }
+        }
+    }
+    let state = if reason.is_empty() { JobState.Ready } else { JobState.Skipped }
+    Job {
+        path: path.clone(),
+        state,
+        reason: reason.clone(),
+        warning,
+        tracks,
+        output: output_names,
+    }
+}
