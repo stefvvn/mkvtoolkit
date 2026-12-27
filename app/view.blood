@@ -5,8 +5,10 @@ namespace app
 priv const EDGE: f32 = 14.0
 priv const ROOT_GAP: f32 = 4.0
 priv const PAGE_MIN_H: f32 = 90.0
+priv const PAGE_GOOD_H: f32 = 300.0
+priv const DETAIL_STEP: f32 = 22.0
 priv const DETAILS_MIN_H: f32 = 44.0
-priv const RESULT_MIN_H: f32 = 26.0
+priv const RESULT_MIN_H: f32 = 32.0
 priv const CONSOLE_MIN_H: f32 = 28.0
 priv const HEADER_H: f32 = 34.0
 priv const FILE_ROW_H: f32 = 32.0
@@ -40,15 +42,33 @@ priv fn has_selected_detail(s: State) -> bool {
     false
 }
 
-/// How much room the fixed pieces take and what is left for the scrolling tab page. When the
-/// window is short, the console, result, details and list give way in that order before the page
-/// drops under its usable height; the header, tabs, buttons, progress and status never move.
+/// Makes `h` smaller by what is missing, down to `least`. Says by how much.
+priv fn give(mut h: f32, least: f32, missing: f32) -> f32 {
+    let by = std.num.min(missing, h - least)
+    if by <= 0.0 { return 0.0 }
+    h -= by
+    by
+}
+
+/// Makes `h` larger by what is free, up to `most`. Says by how much.
+priv fn take(mut h: f32, most: f32, free: f32) -> f32 {
+    let by = std.num.min(free, most - h)
+    if by <= 0.0 { return 0.0 }
+    h += by
+    by
+}
+
+/// How much room each piece takes; the page of the tab gets what is left and scrolls. In a short window the
+/// details give way first, then the console down to three lines, the result and the list, and the console
+/// down to one line. In a tall one the console, the result and the details show more, as long as the page
+/// keeps `PAGE_GOOD_H`.
 priv fn window_layout(s: State, win_h: f32) -> WindowLayout {
     let multi = multi_files(s)
     let all_rows = if multi { queue_count(s) } else { 0u64 }
-    let mut_rows = std.num.min(all_rows, 4u64)
+    let shown_rows = std.num.min(all_rows, 4u64)
     let min_rows = std.num.min(all_rows, 2u64)
-    let details_h: f32 = if s.details_open { if multi { 88.0 } else { 112.0 } } else { 0.0 }
+    let details_all = std.num.min(detail_rows(s), 10u64).to_f32() * DETAIL_STEP + 22.0
+    let details_h: f32 = if s.details_open { std.num.min(details_all, if multi { 88.0 } else { 112.0 }) } else { 0.0 }
     let result_h: f32 = 64.0
     let console_h: f32 = if s.console_open { 96.0 } else { 0.0 }
     let det = has_selected_detail(s)
@@ -65,26 +85,27 @@ priv fn window_layout(s: State, win_h: f32) -> WindowLayout {
         + (if det { QUEUE_DETAIL_H } else { 0.0 })
         + (if running(s) { PROGRESS_H_ROW } else { 0.0 })
         + (if s.console_open { LOG_HEAD_H } else { 0.0 })
-    let table_h = if multi { TABLE_HEAD + TABLE_ROW * mut_rows.to_f32() } else { 0.0 }
-    let over = fixed + gaps + details_h + table_h + result_h + console_h + PAGE_MIN_H - win_h
+    let table_h = if multi { TABLE_HEAD + TABLE_ROW * shown_rows.to_f32() } else { 0.0 }
+    let used = fixed + gaps + details_h + table_h + result_h + console_h
 
-    if over > 0.0 && s.console_open {
-        let take = std.num.min(over, console_h - CONSOLE_MIN_H)
-        if take > 0.0 { console_h -= take; over -= take }
-    }
-    if over > 0.0 {
-        let take = std.num.min(over, result_h - RESULT_MIN_H)
-        if take > 0.0 { result_h -= take; over -= take }
-    }
-    if over > 0.0 && s.details_open {
-        let take = std.num.min(over, details_h - DETAILS_MIN_H)
-        if take > 0.0 { details_h -= take; over -= take }
-    }
-    while over > 0.0 && mut_rows > min_rows {
-        mut_rows -= 1u64
+    let over = used + PAGE_MIN_H - win_h
+    if s.details_open { over -= give(mut details_h, DETAILS_MIN_H, over) }
+    if s.console_open { over -= give(mut console_h, 62.0, over) }
+    over -= give(mut result_h, RESULT_MIN_H, over)
+    while over > 0.0 && shown_rows > min_rows {
+        shown_rows -= 1u64
         over -= TABLE_ROW
     }
-    WindowLayout { details_h, queue_rows: mut_rows, result_h, console_h }
+    if s.console_open { let _ = give(mut console_h, CONSOLE_MIN_H, over) }
+
+    let free = win_h - used - PAGE_GOOD_H
+    if s.console_open { free -= take(mut console_h, 200.0, free) }
+    free -= take(mut result_h, 122.0, free)
+    // Whole rows only.
+    if s.details_open && free > 0.0 {
+        let _ = take(mut details_h, details_all, (free / DETAIL_STEP).to_u64().to_f32() * DETAIL_STEP)
+    }
+    WindowLayout { details_h, queue_rows: shown_rows, result_h, console_h }
 }
 
 // ---- Small shared helpers --------------------------------------------------------------------
@@ -281,7 +302,7 @@ priv fn queue_detail(s: State, mut v: ui.View<Msg>, win_w: f32) {
     }
     let inner_w = std.num.max(win_w - 2.0 * EDGE, 40.0)
     let shown = fit_text(mut v, full, ui.Font.sized(11.5, ui.FACE_REGULAR), inner_w)
-    v.text_box("queue_detail", shown, .Fill, .Fixed(QUEUE_DETAIL_H),
+    v.text_box("queue_detail", shown, .Fixed(inner_w), .Fixed(QUEUE_DETAIL_H),
         v.style(text_style(11.5, ui.FACE_REGULAR, muted())))
     tell_tip(mut v, full)
 }
@@ -332,6 +353,17 @@ priv fn detail_row(
     }
 }
 
+/// One for the file, one for the picture, one for each other track.
+priv fn detail_rows(s: State) -> u64 {
+    let .Some(p) = s.probe else { return 1u64 }
+    1u64 + std.num.min(media.of_kind(p, "video").len(), 1u64) + media.of_kind(p, "audio").len()
+        + media.of_kind(p, "subtitle").len()
+}
+
+priv fn no_details(s: State) -> str {
+    if s.busy == .Probing { "Reading file…" } else { "No file loaded" }
+}
+
 priv fn details_card(s: State, mut v: ui.View<Msg>, win_w: f32, h: f32) {
     let outer_w = std.num.max(win_w - 2.0 * EDGE, 80.0)
     let inner_w = std.num.max(outer_w - 2.0 * CARD_PAD, 40.0)
@@ -344,12 +376,7 @@ priv fn details_card(s: State, mut v: ui.View<Msg>, win_w: f32, h: f32) {
 
 priv fn details_body(s: State, mut v: ui.View<Msg>, inner_w: f32, body_h: f32, scroll_key: str) {
         // Whole rows only: a scroll viewport that ends mid-row lets a flag peek out below the card.
-        let count: u64 = if s.probe is .Some(p) {
-            let vids = media.of_kind(p, "video")
-            let auds = media.of_kind(p, "audio")
-            let subs = media.of_kind(p, "subtitle")
-            1u64 + (if vids.len() > 0u64 { 1u64 } else { 0u64 }) + auds.len() + subs.len()
-        } else { 1u64 }
+        let count = detail_rows(s)
         let fit0 = std.num.max(((body_h + 2.0) / 22.0).to_u64(), 1u64)
         let rows_fit = std.num.min(fit0, count)
         let used_h = rows_fit.to_f32() * 20.0 + (rows_fit - 1u64).to_f32() * 2.0
@@ -399,8 +426,7 @@ priv fn details_body(s: State, mut v: ui.View<Msg>, inner_w: f32, body_h: f32, s
                     detail_row(mut v, "d${row_s + i}", "💬", subtitle(), bold, subtitle(), light, muted(), flag, .Subtitle, inner_w, "")
                 }
             } else {
-                let placeholder = if s.files.len() > 0u64 { "Reading file…" } else { "No file loaded" }
-                v.text("placeholder", placeholder, v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
+                v.text("placeholder", no_details(s), v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
             }
         }
 }

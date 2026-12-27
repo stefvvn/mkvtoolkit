@@ -343,7 +343,7 @@ priv fn gwin_probe() -> media.Probe {
 priv fn gwin_base() -> app.State {
     app.State {
         config: app.Config { ffmpeg: G_WIN_FMT, ffprobe: G_WIN_PRB }
-        config_path: "C:\\Users\\Stefan\\AppData\\Roaming\\MKV Toolkit\\config.json"
+        config_path: "C:\\Temp\\config.json"
     }
 }
 

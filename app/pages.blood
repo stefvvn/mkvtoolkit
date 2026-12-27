@@ -81,11 +81,13 @@ priv fn both_sub_tips() -> [str; 6] {
     ]
 }
 
-priv fn has_stream(list: [u64], index: u64) -> bool {
-    for x in list {
-        if x == index { return true }
-    }
-    false
+/// The choices above and below the chosen one, for the arrow keys. Round at the ends.
+priv fn above(chosen: Option<u64>, count: u64) -> u64 {
+    if chosen is .Some(i) && i > 0u64 { i - 1u64 } else { count - 1u64 }
+}
+
+priv fn below(chosen: Option<u64>, count: u64) -> u64 {
+    if chosen is .Some(i) && i + 1u64 < count { i + 1u64 } else { 0u64 }
 }
 
 priv fn track_is(opt: Option<u64>, i: u64) -> bool {
@@ -129,7 +131,9 @@ priv fn audio_picker_body(s: State, mut v: ui.View<Msg>, both: bool, card_inner:
             let base = "[${i}] ${codec}  ${ch}  ${a.language}"
             let label = if title.len() > 0u64 { "${base}  «${title}»" } else { base }
             app.radio_row(mut v, "${group}-${i}", label, track_is(chose, i),
-                .PickAudioTrack { both, track: i }, true, card_inner)
+                .PickAudioTrack { both, track: i }, true, card_inner,
+                .Some(.PickAudioTrack { both, track: above(chose, auds.len()) }),
+                .Some(.PickAudioTrack { both, track: below(chose, auds.len()) }))
             maybe_tip(mut v, label, card_inner, 34.0)
         }
     }
@@ -152,6 +156,8 @@ priv fn audio_actions_body(s: State, mut v: ui.View<Msg>, both: bool, card_inner
     let labels = audio_action_labels()
     let tips = audio_action_tips()
     let picked = choose_audio_action(s, both)
+    let at: Option<u64> = .None
+    for i in 0..acts.len() { if acts[i] == picked { at = .Some(i) } }
     let group = if both { "both-audio" } else { "audio" }
     v.col("rows", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
         for i in 0..7u64 {
@@ -159,7 +165,9 @@ priv fn audio_actions_body(s: State, mut v: ui.View<Msg>, both: bool, card_inner
             let label = labels[i]
             let tip = tips[i]
             app.radio_row(mut v, "${group}-${i + 1u64}", label, picked == act,
-                .PickAudio { both, action: act }, true, card_inner)
+                .PickAudio { both, action: act }, true, card_inner,
+                .Some(.PickAudio { both, action: acts[above(at, acts.len())] }),
+                .Some(.PickAudio { both, action: acts[below(at, acts.len())] }))
             tell_tip(mut v, tip)
         }
     }
@@ -173,7 +181,7 @@ priv fn audio_actions_card(s: State, mut v: ui.View<Msg>, both: bool, title: str
 }
 
 priv fn audio_page(s: State, mut v: ui.View<Msg>, win_w: f32) {
-    let page_w = std.num.max(win_w - 24.0, 100.0)
+    let page_w = std.num.max(win_w - 2.0 * EDGE, 100.0)
     let card_inner = std.num.max(page_w - 2.0 * CARD_PAD, 60.0)
     page_desc(mut v, "Convert, replace, or remove DTS audio tracks in MKV files.")
     audio_actions_card(s, mut v, false, "Action", page_w, card_inner)
@@ -244,7 +252,7 @@ priv fn streams_body(s: State, mut v: ui.View<Msg>, card_inner: f32) {
 }
 
 priv fn crop_page(s: State, mut v: ui.View<Msg>, win_w: f32) {
-    let page_w = std.num.max(win_w - 24.0, 100.0)
+    let page_w = std.num.max(win_w - 2.0 * EDGE, 100.0)
     let card_inner = std.num.max(page_w - 2.0 * CARD_PAD, 60.0)
     page_desc(mut v, "Extract a time range from an MKV file without re-encoding.")
 
@@ -270,6 +278,8 @@ priv fn sub_actions_body(s: State, mut v: ui.View<Msg>, both: bool, card_inner: 
     let labels = if both { both_sub_labels() } else { sub_tab_labels() }
     let tips = if both { both_sub_tips() } else { sub_tab_tips() }
     let picked = choose_sub_action(s, both)
+    let at: Option<u64> = .None
+    for i in 0..acts.len() { if acts[i] == picked { at = .Some(i) } }
     let group = if both { "both-sub" } else { "sub" }
     v.col("rows", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
         for i in 0..acts.len() {
@@ -277,7 +287,9 @@ priv fn sub_actions_body(s: State, mut v: ui.View<Msg>, both: bool, card_inner: 
             let label = labels[i]
             let tip = tips[i]
             app.radio_row(mut v, "${group}-${i + 1u64}", label, picked == act,
-                .PickSub { both, action: act }, true, card_inner)
+                .PickSub { both, action: act }, true, card_inner,
+                .Some(.PickSub { both, action: acts[above(at, acts.len())] }),
+                .Some(.PickSub { both, action: acts[below(at, acts.len())] }))
             tell_tip(mut v, tip)
         }
     }
@@ -305,7 +317,9 @@ priv fn sub_picker_body(s: State, mut v: ui.View<Msg>, both: bool, card_inner: f
         for i in 0..subs.len() {
             let label = sub_track_label(subs[i], i)
             app.radio_row(mut v, "${group}-${i}", label, track_is(chose, i),
-                .PickSubTrack { both, track: i }, true, card_inner)
+                .PickSubTrack { both, track: i }, true, card_inner,
+                .Some(.PickSubTrack { both, track: above(chose, subs.len()) }),
+                .Some(.PickSubTrack { both, track: below(chose, subs.len()) }))
             maybe_tip(mut v, label, card_inner, 34.0)
         }
     }
@@ -351,7 +365,9 @@ priv fn burn_body(s: State, mut v: ui.View<Msg>, both: bool, card_inner: f32) {
         for i in 0..subs.len() {
             let label = sub_track_label(subs[i], i)
             app.radio_row(mut v, "${group}-${i}", label, track_is(chosen, i),
-                .PickBurnTrack { both, track: i }, true, card_inner)
+                .PickBurnTrack { both, track: i }, true, card_inner,
+                .Some(.PickBurnTrack { both, track: above(chosen, subs.len()) }),
+                .Some(.PickBurnTrack { both, track: below(chosen, subs.len()) }))
             maybe_tip(mut v, label, card_inner, 34.0)
         }
     }
@@ -370,7 +386,7 @@ priv fn burn_settings(s: State, mut v: ui.View<Msg>, both: bool, page_w: f32, ca
 }
 
 priv fn subtitle_page(s: State, mut v: ui.View<Msg>, win_w: f32) {
-    let page_w = std.num.max(win_w - 24.0, 100.0)
+    let page_w = std.num.max(win_w - 2.0 * EDGE, 100.0)
     let card_inner = std.num.max(page_w - 2.0 * CARD_PAD, 60.0)
     page_desc(mut v, "Convert ASS/SSA subtitle tracks to SRT, extract tracks, or strip subs from MKV files.")
     sub_actions_card(s, mut v, false, "Action", page_w, card_inner)
@@ -381,7 +397,7 @@ priv fn subtitle_page(s: State, mut v: ui.View<Msg>, win_w: f32) {
 // ---- Combined tab ----------------------------------------------------------------------------
 
 priv fn combined_page(s: State, mut v: ui.View<Msg>, win_w: f32) {
-    let page_w = std.num.max(win_w - 24.0, 100.0)
+    let page_w = std.num.max(win_w - 2.0 * EDGE, 100.0)
     let card_inner = std.num.max(page_w - 2.0 * CARD_PAD, 60.0)
     page_desc(mut v, "Fix audio and convert subtitles in a single FFmpeg pass.")
     audio_actions_card(s, mut v, true, "Audio Action", page_w, card_inner)
@@ -394,7 +410,7 @@ priv fn combined_page(s: State, mut v: ui.View<Msg>, win_w: f32) {
 /// The scrolling page of the selected tab. It takes the height left above the result and below
 /// the tabs, and its content scrolls; the frame around it never moves.
 priv fn tab_page(s: State, mut v: ui.View<Msg>, win_w: f32) {
-    app.scroll_page(mut v, "page", 12.0, 8.0, { mut v =>
+    app.scroll_page(mut v, "page", EDGE, 8.0, { mut v =>
         match s.options.tab {
             .Audio => audio_page(s, mut v, win_w)
             .Crop => crop_page(s, mut v, win_w)

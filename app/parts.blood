@@ -116,8 +116,9 @@ pub fn tab_bar<M>(
                 if enabled {
                     v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
                     if n > 0 {
-                        v.on_key(.Left, ui.Mods {}, choose((i + n - 1u64) % n))
-                        v.on_key(.Right, ui.Mods {}, choose((i + 1u64) % n))
+                        // From the open tab, not from this one: the focus stays here when the choice moves on.
+                        v.on_key(.Left, ui.Mods {}, choose((picked + n - 1u64) % n))
+                        v.on_key(.Right, ui.Mods {}, choose((picked + 1u64) % n))
                     }
                 }
                 v.col("words", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
@@ -306,8 +307,9 @@ pub fn table<M>(
                                     v.button_box("hit", first_cell, .Fill, .Fill, hit, on_pick(r))
                                     let flags: u8 = ui.SELECTABLE | (if is_picked { ui.SELECTED } else { 0u8 })
                                     v.describe(flags, "")
-                                    if r > 0u64 { v.on_key(.Up, ui.Mods {}, on_pick(r - 1u64)) }
-                                    if r + 1u64 < rows { v.on_key(.Down, ui.Mods {}, on_pick(r + 1u64)) }
+                                    let from = picked ?? r
+                                    if from > 0u64 { v.on_key(.Up, ui.Mods {}, on_pick(from - 1u64)) }
+                                    if from + 1u64 < rows { v.on_key(.Down, ui.Mods {}, on_pick(from + 1u64)) }
                                     v.on_key(.Home, ui.Mods {}, on_pick(0u64))
                                     v.on_key(.End, ui.Mods {}, on_pick(rows - 1u64))
                                 } else {

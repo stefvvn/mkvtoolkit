@@ -165,8 +165,9 @@ test "controls are pressed, off controls send nothing, and long text is cut with
     pt_press(mut board, mut scene, lx, ly)
     assert board.said[board.said.len() - 1] == .TabLong(0)
     pt_redraw(board, mut scene)
+    // From the open tab, the second, not from the focused first.
     scene.input_with(mut board, .Key { key: .Right }, controls_draw, controls_hear)
-    assert board.said[board.said.len() - 1] == .TabLong(1)
+    assert board.said[board.said.len() - 1] == .TabLong(2)
 
     // Typing takes focus on a press and sends the change.
     let (tx, ty) = pt_center(scene, page.child("typing"))

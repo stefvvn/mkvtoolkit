@@ -587,8 +587,7 @@ test "settings, review and alert panels send their messages and keep focus insid
     assert dt_last_action(b) == "close-modal"
     assert dt_action_count(b) == 1u64
 
-    // Escape closes; tab never reaches a control behind the panel. The scrim that dismisses the
-    // question and the controls inside the sheet are the only focus stops.
+    // Escape closes; tab reaches the controls inside the sheet, and the scrim, where Space does nothing.
     let .Some(pr) = scene.rect_of(q) else { assert false; return }
     let visited = Vec.new<ui.Id>()
     for _ in 0..24u64 {
@@ -600,6 +599,11 @@ test "settings, review and alert panels send their messages and keep focus insid
         let inside = fr.x >= pr.x - 0.5 && fr.y >= pr.y - 0.5 && fr.x + fr.w <= pr.x + pr.w + 0.5 && fr.y + fr.h <= pr.y + pr.h + 0.5
         let scrim = fr.x <= 0.5 && fr.y <= 0.5 && fr.w >= 999.0 && fr.h >= 999.0
         assert inside || scrim
+        if scrim {
+            dt_key(mut b, mut scene, .Space, ui.Mods {})
+            dt_key(mut b, mut scene, .Enter, ui.Mods {})
+            assert dt_action_count(b) == 0u64
+        }
         let seen = false
         for v in visited { if v == f { seen = true } }
         if !seen { visited.push(f) }
@@ -787,9 +791,9 @@ test "window layout with many tracks and 300-character title stays inside and sc
         assert seen_tip
         let tip_text = dt_msg_tag(b.said[0])
         let _ = tip_text
-        // The details card is fixed height and scrolls its 43 rows.
+        // The details card shows ten rows at most and scrolls its 43.
         let .Some(dr) = scene.rect_of(idf("details")) else { assert false; return }
-        assert dr.h <= 120.0
+        assert dr.h <= 10.0 * 22.0 + 22.5
         // Probe with both audio and subtitles absent still draws sensible details.
         for p in [dt_probe_no_video(), dt_probe_no_audio()] {
             let s2 = dt_state()
@@ -870,9 +874,43 @@ test "Tab reaches on controls in reading order, skips off ones, and arrows chang
     dt_key(mut b, mut scene, .Space, ui.Mods {})
     assert dt_last_action(b) == "tab-crop"
     dt_redraw(b, mut scene)
-    // Right arrow moves to the next tab and Left back.
-    det_arrow_tab(mut b, mut scene, .Right, "tab-subtitle")
-    det_arrow_tab(mut b, mut scene, .Left, "tab-audio")
+    // Right arrow moves to the next tab and Left back, counted from the tab that is open: the focus stays
+    // where it was, so a second press must not give the same tab again.
+    b.s.options.tab = .Crop
+    dt_redraw(b, mut scene)
+    det_arrow(mut b, mut scene, .Right, "tab-subtitle")
+    det_arrow(mut b, mut scene, .Left, "tab-audio")
+    b.s.options.tab = .Subtitle
+    dt_redraw(b, mut scene)
+    det_arrow(mut b, mut scene, .Right, "tab-combined")
+
+    // Choices: Up and Down from the one that is chosen, round at the ends; nothing chosen starts at an end.
+    let choices = DTBoard { s: dt_press_prep(dt_one_clean()) }
+    dt_redraw(choices, mut scene)
+    let page = idf("page")
+    let .Some((rx, ry)) = dt_center(scene, page.child("audio_action_card").child("frame").child("rows").child("audio-5")) else { assert false; return }
+    dt_click(mut choices, mut scene, rx, ry)
+    dt_redraw(choices, mut scene)
+    det_arrow(mut choices, mut scene, .Down, "pick-audio:false:onlyconverted")
+    det_arrow(mut choices, mut scene, .Up, "pick-audio:false:strip")
+    choices.s.options.audio.action = .ConvertOne
+    dt_redraw(choices, mut scene)
+    det_arrow(mut choices, mut scene, .Down, "pick-audio:false:add")
+    let .Some((ax, ay)) = dt_center(scene, page.child("audio_track_card").child("frame").child("rows").child("audio-track-1")) else { assert false; return }
+    dt_click(mut choices, mut scene, ax, ay)
+    dt_redraw(choices, mut scene)
+    det_arrow(mut choices, mut scene, .Down, "pick-audio-track:false:0")
+    det_arrow(mut choices, mut scene, .Up, "pick-audio-track:false:1")
+
+    // The list too.
+    let listed = DTBoard { s: dt_three() }
+    dt_redraw(listed, mut scene)
+    let .Some(qr) = scene.rect_of(idf("queue")) else { assert false; return }
+    dt_click(mut listed, mut scene, qr.x + 40.0, qr.y + TABLE_HEAD + 10.0)
+    assert dt_last_action(listed) == "select-job:0"
+    dt_redraw(listed, mut scene)
+    det_arrow(mut listed, mut scene, .Down, "select-job:2")
+    det_arrow(mut listed, mut scene, .Up, "select-job:0")
 
     // Timeline handles take arrow keys.
     let sc = dt_one_clean()
@@ -894,7 +932,7 @@ test "Tab reaches on controls in reading order, skips off ones, and arrows chang
     assert dt_last_action(b4) == "drag:false:590.0"
 }
 
-priv fn det_arrow_tab(mut b: DTBoard, mut scene: ui.Scene<Msg>, key: ui.KeyIn, want: str) {
+priv fn det_arrow(mut b: DTBoard, mut scene: ui.Scene<Msg>, key: ui.KeyIn, want: str) {
     dt_clear(mut b)
     dt_key(mut b, mut scene, key, ui.Mods {})
     assert dt_last_action(b) == want
@@ -1064,5 +1102,62 @@ test "window margins hold at minimum size and panels fit" {
         dt_redraw(ba, mut scene)
         let .Some(ar) = scene.rect_of(q) else { assert false; return }
         assert ar.x >= 0.0 && ar.y >= 0.0 && ar.x + ar.w <= w + 0.5 && ar.y + ar.h <= h + 0.5
+    }
+}
+
+test "a crop review counts the first file only and speaks of the options that were checked" {
+    let s = dt_many_jobs(3u64)
+    s.jobs = [
+        media.Job { path: s.files[0].clone(), state: .Ready },
+        media.Job { path: s.files[1].clone(), state: .NotInCrop, reason: "Not in crop" },
+        media.Job { path: s.files[2].clone(), state: .NotInCrop, reason: "Not in crop" },
+    ]
+    s.ran = .Some(media.Options { tab: .Crop })
+    s.options.tab = .Combined
+    assert review_jobs(s).len() == 1u64
+    assert review_heading(s) == "1 ready · 0 skipped · Crop uses only the first of 3 selected files"
+    let both = dt_many_jobs(3u64)
+    both.ran = .Some(media.Options { tab: .Combined })
+    assert review_heading(both) == "2 ready · 1 skipped"
+}
+
+test "the details say what is going on while there is nothing to show" {
+    let s = dt_state()
+    assert no_details(s) == "No file loaded"
+    s.files = ["C:\\Videos\\a.mkv"]
+    s.busy = .Probing
+    assert no_details(s) == "Reading file…"
+    // It could not be read.
+    s.busy = .Idle
+    assert no_details(s) == "No file loaded"
+}
+
+test "a small window shortens the details before the console, a large one shows more of everything" {
+    // The hardest case: a failed run opens the console to show why.
+    let failed = window_layout(dt_failed_console(), 650.0)
+    assert failed.console_h >= 62.0 && failed.details_h <= 66.0
+    let one = dt_one()
+    let small = window_layout(one, 650.0)
+    assert small.result_h <= 64.0
+    let usual = window_layout(one, 780.0)
+    assert usual.result_h >= 100.0
+    // Six lines: file, video, two audio, two subtitle tracks.
+    let large = window_layout(one, 1000.0)
+    assert large.result_h == 122.0 && large.details_h >= 6.0 * 22.0 + 22.0
+    failed = window_layout(dt_failed_console(), 1000.0)
+    assert failed.console_h >= 130.0
+    failed = window_layout(dt_failed_console(), 1200.0)
+    assert failed.console_h == 200.0 && failed.result_h == 122.0
+}
+
+test "everything under the header keeps the same edge" {
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    let b = DTBoard { s: dt_three() }
+    dt_redraw(b, mut scene)
+    let .Some(tabs) = scene.rect_of(idf("tabs")) else { assert false; return }
+    for id in [idf("details"), idf("queue"), idf("queue_detail"), idf("result"), idf("page").child("audio_action_card")] {
+        let .Some(r) = scene.rect_of(id) else { assert false; return }
+        assert std.f32.abs(r.x - tabs.x) < 0.5 && std.f32.abs(r.x + r.w - tabs.x - tabs.w) < 0.5
     }
 }

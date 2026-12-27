@@ -96,15 +96,31 @@ priv fn review_cell(mut v: ui.View<Msg>, key: str, text: str, cell_w: f32, gap_a
     if full_tip && shown != text { tell_tip(mut v, text) }
 }
 
+/// The files Crop leaves alone are no jobs, and the original does not list them here.
+priv fn review_jobs(s: State) -> Vec<media.Job> {
+    let out = Vec.new<media.Job>()
+    for j in s.jobs { if j.state != .NotInCrop { out.push(j.clone()) } }
+    out
+}
+
+/// `py:2870-2875`. Speaks of the options the jobs were checked with, not of what was clicked since.
+priv fn review_heading(s: State) -> str {
+    let jobs = review_jobs(s)
+    let ready = ready_count(jobs)
+    let out = "$ready ready · ${jobs.len() - ready} skipped"
+    let tab = if s.ran is .Some(ran) { ran.tab } else { s.options.tab }
+    if tab == .Crop && s.files.len() > 1u64 {
+        out.push(" · Crop uses only the first of ${s.files.len()} selected files")
+    }
+    out
+}
+
 priv fn review_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
         let inner_w = std.num.max(width - 44.0, 100.0)
-        let ready = ready_count(s.jobs.view_of())
-        let total = s.jobs.len()
-        let skipped = total - ready
-        let heading = "${ready} ready · ${skipped} skipped"
-        if s.options.tab == .Crop && s.files.len() > 1u64 {
-            heading.push(" · Crop uses only the first of ${s.files.len()} selected files")
-        }
+        let jobs = review_jobs(s)
+        let ready = ready_count(jobs)
+        let total = jobs.len()
+        let heading = review_heading(s)
         v.col("modal", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
             v.text("review_heading", heading, v.style(text_style(13.0, ui.FACE_SEMIBOLD, text_ink())))
 
@@ -137,7 +153,7 @@ priv fn review_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
                         style: v.style(ui.Style { clip_children: true })
                     }) { mut v =>
                         for r in 0..total {
-                            let j = s.jobs[r]
+                            let j = jobs[r]
                             let src = media.file_name(j.path)
                             let out = j.output.clone()
                             let detail = review_detail(j)
