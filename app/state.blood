@@ -137,14 +137,11 @@ priv fn jobs_placeholder(mut s: State, crop: bool) {
 /// New files: the list starts at its top, only the first file is probed, and old details go.
 priv fn choose_files(mut s: State, move paths: Vec<str>) -> bool {
     if paths.len() == 0 { return false }
-    let many = paths.len() > 1u64
     s.files = paths
     s.selected = Option<u64>.None
     s.review_rows = Vec.new<u64>()
     s.prep_retry_rows = Vec.new<u64>()
     s.run_rows = Vec.new<u64>()
-    // The list and the details card would crowd the page with more than one file.
-    s.details_open = !many
     jobs_placeholder(mut s, s.options.page == .Crop)
     probe_first(mut s)
     true
@@ -162,7 +159,6 @@ priv fn probe_first(mut s: State) {
 /// True when that made another file the first one, which must then be probed.
 priv fn append_gathered(mut s: State, move more: Vec<str>) -> bool {
     let crop = s.options.page == .Crop
-    let was_one = s.files.len() <= 1u64
     let first_was = s.files[0].clone()
     let files = Vec.new<str>()
     let jobs = Vec.new<media.Job>()
@@ -200,7 +196,6 @@ priv fn append_gathered(mut s: State, move more: Vec<str>) -> bool {
     if s.modal is .Review { s.modal = .Closed }
     s.review_rows = Vec.new<u64>()
     s.selected = selected
-    if was_one && s.files.len() > 1u64 { s.details_open = false }
     if s.files[0] == first_was { return false }
     if crop && s.jobs[0].state == .NotInCrop {
         s.jobs[0].state = .Selected
@@ -285,7 +280,6 @@ priv fn clear_to_empty(mut s: State) needs { std.sys.Fs } {
     s.pace_left = Option<f64>.None
     s.pace_speed = Option<f64>.None
     s.status = "Ready"
-    s.details_open = true
     if s.modal is .Review { s.modal = .Closed }
     refresh_summary(mut s)
 }
@@ -422,7 +416,7 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
             }
         }
         .ToggleDetails => {
-            s.details_open = !s.details_open
+            if s.files.len() > 1u64 { s.details_many = !s.details_many } else { s.details_open = !s.details_open }
         }
         .PickPage { page } => {
             if page != s.options.page {

@@ -83,6 +83,8 @@ priv fn progress_label(s: State) -> str {
     out
 }
 
+priv fn details_shown(s: State) -> bool { if s.files.len() > 1u64 { s.details_many } else { s.details_open } }
+
 /// F10: the queue may only be changed while no check or run is in progress.
 priv fn can_queue(s: State) -> bool { s.busy == .Idle || s.busy == .Probing }
 

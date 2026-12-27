@@ -1622,8 +1622,8 @@ test "removing files keeps the selection and probes the new first, clearing rese
         let s = t8_state()
         let paths = t19_paths(3)
         let _ = t8_chosen(mut s, paths.clone())
-        // More than one file closes the details card by default; one file opens it.
-        assert !s.details_open
+        // The details card starts closed for several files and open for one.
+        assert !details_shown(s)
         t8_probed(mut s, paths[0].clone())?
         s.selected = .Some(1u64)
         // Removing a middle file keeps the first probe and moves the selection with its file.
@@ -1659,15 +1659,23 @@ test "removing files keeps the selection and probes the new first, clearing rese
         assert b.start.value == "" && b.end.value == "" && b.options.crop_start == ""
         assert b.status == "Ready" && b.summary[0] == "Open a video file to see the planned result."
 
-        // Adding a second file to a one-file list closes the details card by default.
+        // Each of the two keeps its own choice while files come and go.
         let d = t8_state()
         t19_probed_n(mut d, 1)?
-        assert d.details_open
+        assert details_shown(d)
         let more = Vec.new<str>()
         more.push("C:\\Videos\\Other.mkv")
         let _ = state_on(mut d, .Dropped { paths: more.clone() })
         let _ = state_on(mut d, .From { event: .Gathered { files: more, why: "" } })
-        assert d.files.len() == 2 && !d.details_open
+        assert d.files.len() == 2 && !details_shown(d)
+        let _ = state_on(mut d, .ToggleDetails)
+        assert details_shown(d)
+        let _ = state_on(mut d, .RemoveJob { job: 1 })
+        assert d.files.len() == 1 && details_shown(d)
+        let _ = state_on(mut d, .ToggleDetails)
+        assert !details_shown(d)
+        let _ = state_on(mut d, .ClearQueue)
+        assert !details_shown(d)
 
         // None of remove, clear, retry or open folder works during a run.
         let r = t8_state()

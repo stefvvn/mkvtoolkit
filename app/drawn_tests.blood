@@ -146,6 +146,7 @@ priv fn dt_three() -> State {
         media.Job { path: s.files[1].clone(), state: .Skipped, reason: "Output already exists", tracks: "0:02:00  A:1 S:0", output: "episode-two-café.fixed.mkv" },
         media.Job { path: s.files[2].clone(), state: .Ready, tracks: "0:03:00  A:1 S:1", output: "第三話.fixed.mkv" },
     ]
+    s.details_many = true
     s.selected = .Some(1u64)
     s
 }
@@ -702,6 +703,7 @@ test "window layout at 700x650, 820x780 and 1600x1000 keeps chrome and page in v
         s.options.both_audio.action = .Add
         s.options.both_sub.action = .Burn
         s.details_open = true
+        s.details_many = true
         s.console_open = true
         let b = DTBoard { s }
         dt_redraw(b, mut scene)
@@ -822,6 +824,7 @@ test "window layout with many tracks and 300-character title stays inside and sc
             s2.files = [DT_PATH_B]
             s2.probe = .Some(p.clone())
             s2.details_open = true
+            s2.details_many = true
             let b2 = DTBoard { s: s2 }
             dt_redraw(b2, mut scene)
             let .Some(dr2) = scene.rect_of(idf("details")) else { assert false; return }
@@ -1057,6 +1060,7 @@ test "tooltips of the original are attached and long names end in an ellipsis wi
     s2.files = [long_name.clone()]
     s2.probe = .Some(dt_probe_basic())
     s2.details_open = true
+    s2.details_many = true
     let b4 = DTBoard { s: s2 }
     dt_redraw(b4, mut scene)
     let .Some(slot) = scene.rect_of(idf("file_bar").child("file_slot")) else { assert false; return }

@@ -131,6 +131,9 @@ pub struct State {
     pub log_at: ConsoleState = ConsoleState {}
     pub command: str = ""
     pub details_open: bool = true
+    /// The same for a list of several files, where the card would crowd the page. Two choices, so that
+    /// neither undoes the other when files come and go.
+    pub details_many: bool = false
     pub console_open: bool = false
     pub flash: Flash = .Off
     pub modal: Modal = .Closed

@@ -70,13 +70,13 @@ priv fn window_layout(s: State, win_h: f32) -> WindowLayout {
     let shown_rows = std.num.min(all_rows, 4u64)
     let min_rows = std.num.min(all_rows, 2u64)
     let details_all = std.num.min(detail_rows(s), 10u64).to_f32() * DETAIL_STEP + 22.0
-    let details_h: f32 = if s.details_open { std.num.min(details_all, if multi { 88.0 } else { 112.0 }) } else { 0.0 }
+    let details_h: f32 = if details_shown(s) { std.num.min(details_all, if multi { 88.0 } else { 112.0 }) } else { 0.0 }
     let result_h: f32 = 64.0
     let console_h: f32 = if s.console_open { 96.0 } else { 0.0 }
     let det = has_selected_detail(s)
 
     let sections: u64 = 9u64
-        + (if s.details_open { 1u64 } else { 0u64 })
+        + (if details_shown(s) { 1u64 } else { 0u64 })
         + (if listed { 2u64 } else { 0u64 })
         + (if det { 1u64 } else { 0u64 })
         + (if running(s) { 1u64 } else { 0u64 })
@@ -91,7 +91,7 @@ priv fn window_layout(s: State, win_h: f32) -> WindowLayout {
     let used = fixed + gaps + details_h + table_h + result_h + console_h
 
     let over = used + PAGE_MIN_H - win_h
-    if s.details_open { over -= give(mut details_h, DETAILS_MIN_H, over) }
+    if details_shown(s) { over -= give(mut details_h, DETAILS_MIN_H, over) }
     if s.console_open { over -= give(mut console_h, 62.0, over) }
     over -= give(mut result_h, RESULT_MIN_H, over)
     while over > 0.0 && shown_rows > min_rows {
@@ -104,7 +104,7 @@ priv fn window_layout(s: State, win_h: f32) -> WindowLayout {
     if s.console_open { free -= take(mut console_h, 200.0, free) }
     free -= take(mut result_h, 122.0, free)
     // Whole rows only.
-    if s.details_open && free > 0.0 {
+    if details_shown(s) && free > 0.0 {
         let _ = take(mut details_h, details_all, (free / DETAIL_STEP).to_u64().to_f32() * DETAIL_STEP)
     }
     WindowLayout { details_h, queue_rows: shown_rows, result_h, console_h }
@@ -190,7 +190,7 @@ priv fn header_bar(mut v: ui.View<Msg>, win_w: f32) {
 priv fn file_bar(s: State, mut v: ui.View<Msg>, win_w: f32) {
     let inner_w = std.num.max(win_w - 2.0 * EDGE, 40.0)
     let browse_label = "📂  Browse Files"
-    let details_label = if s.details_open { "Details ▴" } else { "Details ▾" }
+    let details_label = if details_shown(s) { "Details ▴" } else { "Details ▾" }
     let browse_w = std.num.min(app.button_width(mut v, browse_label), 220.0)
     let add_label = "Add"
     let add_w = if s.files.len() > 0u64 { app.button_width(mut v, add_label) } else { 0.0 }
@@ -275,12 +275,8 @@ priv fn job_track_note(s: State, j: media.Job) -> str {
         }
     }
     if notes.len() == 0u64 { return "" }
-    let out = ""
-    for i in 0..notes.len() {
-        if i > 0u64 { out.push(" · ") }
-        out.push(notes[i].clone())
-    }
-    out
+    if notes.len() == 1u64 { return notes[0].clone() }
+    "audio ${notes[0]} · subtitle ${notes[1]}"
 }
 
 priv fn job_full_detail(j: media.Job) -> str {
@@ -910,7 +906,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.col("frame", ui.Box { h: .Fill, w: .Fill, gap: ROOT_GAP, align: .Center }) { mut v =>
             header_bar(mut v, win_w)
             file_bar(s, mut v, win_w)
-            if s.details_open { details_card(s, mut v, win_w, layout.details_h) }
+            if details_shown(s) { details_card(s, mut v, win_w, layout.details_h) }
             if listed {
                 files_label(s, mut v, win_w)
                 queue_block(s, mut v, win_w, layout.queue_rows)
