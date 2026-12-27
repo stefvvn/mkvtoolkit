@@ -333,8 +333,8 @@ test "check_job ForTv is ready for what it converts and joins warnings" {
 test "check_job Leave and one-sided ForTv work" {
     let streams = Vec.new<Stream>()
     streams.push(t14_jv("h264"))
-    streams.push(t14_ja("dts", 6, "eng", "DTS", false))
-    streams.push(t14_ja("ac3", 6, "jpn", "AC3", true))
+    streams.push(t14_ja("ac3", 6, "eng", "AC3", false))
+    streams.push(t14_ja("ac3", 6, "jpn", "Alt", true))
     let p = t14_jprobe(streams)
     let opts = Options {
         tab: .Audio,

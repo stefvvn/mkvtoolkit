@@ -127,13 +127,6 @@ test "golden outputs cases all match" {
     assert total == t2_out_count("outputs")?
 }
 
-priv fn t14_out_has(items: [str], value: str) -> bool {
-    for i in 0..items.len() {
-        if items[i] == value { return true }
-    }
-    false
-}
-
 priv fn t14_out_check(label: str, got: [str], want: [str]) needs { std.test.Asserts } {
     std.test.assert_eq_str("$label len got=${got.len()} want=${want.len()}", "${got.len()}", "${want.len()}")
     if got.len() == want.len() {

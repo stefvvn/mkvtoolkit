@@ -41,10 +41,9 @@ pub fn free_outputs(names: [str], numbered: bool, exists: str -> bool) -> Vec<st
         for i in 0..names.len() { out.push(names[i].clone()) }
         return out
     }
-    let plain_free = true
-    for i in 0..names.len() {
-        if exists(names[i].clone()) { plain_free = false; break }
-    }
+    let plain_free = for i in 0..names.len() {
+        if exists(names[i].clone()) { break false }
+    } else { true }
     if plain_free {
         let out = Vec.new<str>()
         for i in 0..names.len() { out.push(names[i].clone()) }
@@ -53,15 +52,11 @@ pub fn free_outputs(names: [str], numbered: bool, exists: str -> bool) -> Vec<st
     let n: u64 = 2
     while true {
         let candidates = Vec.new<str>()
-        let all_free = true
-        for i in 0..names.len() {
+        let all_free = for i in 0..names.len() {
             let cand = numbered_name(names[i], n)
-            if exists(cand.clone()) {
-                all_free = false
-                break
-            }
+            if exists(cand.clone()) { break false }
             candidates.push(cand)
-        }
+        } else { true }
         if all_free { return candidates }
         n += 1
     }

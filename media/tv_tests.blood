@@ -77,6 +77,9 @@ test "starting TV formats are for the owner's LG C5 with Plex" {
     assert t14_has(tv.subs, "subrip") && t14_has(tv.subs, "ass")
     assert t14_has(tv.subs, "hdmv_pgs_subtitle") && t14_has(tv.subs, "dvd_subtitle")
     assert !t14_has(tv.subs, "ssa")
+    let pgs_only = Vec.new<Stream>()
+    pgs_only.push(t14_sub("hdmv_pgs_subtitle", "jpn", "PGS"))
+    assert tv_warnings(Probe { streams: pgs_only }, tv, true).len() == 0
 }
 
 test "tv_plays follows codec rules" {
@@ -296,8 +299,8 @@ test "find_track ranks same language by title, commentary, codec, channels and f
     // Same title beats everything else.
     let here = Vec.new<Stream>()
     here.push(t14_audio("ac3", 6, "jpn", "Dialogue", false))
-    here.push(t14_audio("aac", 2, "eng", "Other", false))
-    here.push(t14_audio("ac3", 6, "eng", "Dialogue", false))
+    here.push(t14_audio("ac3", 6, "eng", "Other", false))
+    here.push(t14_audio("aac", 2, "eng", "Dialogue", false))
     assert find_track(first, here, .Some(0)) == .Some(2)
 
     // Commentary or not as the first.
