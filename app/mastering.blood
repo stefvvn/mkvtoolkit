@@ -79,7 +79,7 @@ priv fn read_frame_side_data(ffprobe: str, path: str) -> Vec<media.SideData> nee
         "-print_format",
         "json",
         "-select_streams",
-        "v:0",
+        "V:0",
         "-show_frames",
         "-read_intervals",
         "%+#1",
