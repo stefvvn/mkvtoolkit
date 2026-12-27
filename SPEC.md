@@ -465,6 +465,11 @@ draw(s: State, mut v: ui.View<Msg>)
 3. HDR10 mastering and light level data: find out whether this ffmpeg can carry them with NVENC. If yes, do it. If not,
    change the text so that it promises only what is true, and say in the report what would be needed.
 4. The two combined and subtitle builders share one chain.
+5. Found out: with this ffmpeg a text subtitle keeps mastering and light level data in the MKV, an image subtitle loses them
+   (`-filter_complex` does not hand them on); the colour tags are always kept. T9 therefore writes, in both tabs:
+   - tip of "burn", in place of the original's "HDR10 metadata is preserved; …": "HDR colours are kept; HDR10 mastering data is
+     kept with text subtitles, but not with image subtitles (PGS, DVB, DVD). Dolby Vision RPU cannot be preserved during re-encode."
+   - note: "ℹ  HDR colours kept. HDR10 mastering data is lost with image subtitles, Dolby Vision RPU always."
 - **Accept when** for HDR10 with and without mastering data, HLG, 8-bit SDR, text and PGS, and a path with `' [ ] , ;` and an accent:
   ffmpeg ends with 0, a frame shows the subtitle (looked at), transfer and primaries are as in the source, and video
   outside the subtitle differs from the source no more than an encode without it does. The report has a table old
