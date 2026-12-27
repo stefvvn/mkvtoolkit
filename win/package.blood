@@ -1,5 +1,4 @@
-/// `win`: Win32, COM and WinRT from Blood. No C: COM methods are called through their vtable slots
-/// (`sdk.blood`, generated from the SDK headers).
+/// `win`: Win32 and COM from Blood. No C: COM methods are called through their vtable slots (`sdk.blood`).
 Package {
     name: "win"
     ffi: Ffi {

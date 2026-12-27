@@ -51,7 +51,6 @@ pub shareable extern service Api {
     fn get_console_output_cp() -> u32 = "GetConsoleOutputCP";
     fn set_console_cp(cp: u32) -> i32 = "SetConsoleCP";
     fn set_console_output_cp(cp: u32) -> i32 = "SetConsoleOutputCP";
-    fn get_console_window() -> u64 = "GetConsoleWindow";
     fn get_console_process_list(@ptr mut list: [u32], count: u32) -> u32 = "GetConsoleProcessList";
     fn free_console() -> i32 = "FreeConsole";
 

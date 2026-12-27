@@ -99,8 +99,8 @@ pub fn pick_files(owner: u64, title: str, kinds: [(str, str)], many: bool) -> Ve
     if filters.count > 0 {
         let _ = Call.i2(method(d, IFileDialog_SetFileTypes), d, filters.count.to_u64(), filters.items)
     }
-    // FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST, and FOS_ALLOWMULTISELECT when asked.
-    let options = 0x1040u64 | (if many { 0x200u64 } else { 0u64 })
+    // FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR, and FOS_ALLOWMULTISELECT when asked.
+    let options = 0x1048u64 | (if many { 0x200u64 } else { 0u64 })
     let _ = Call.i1(method(d, IFileOpenDialog_SetOptions), d, options)
     if Call.i1(method(d, IFileOpenDialog_Show), d, owner) != 0 { return [] }
     let out: Vec<str> = []

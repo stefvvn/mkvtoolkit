@@ -28,13 +28,14 @@ priv fn memory_block(bytes: [u8]) -> u64 needs { Os } {
 
 /// Puts words on the clipboard. False when Windows would not have them.
 pub fn copy_text(text: str) -> bool needs { Os } {
-    if Api.clipboard_open(0) == 0 { return false }
+    // The memory first: what is on the clipboard now is only given up when there is something to take its place.
+    let memory = memory_block(clipboard_text_bytes(text).view_of())
+    if memory == 0 { return false }
+    if Api.clipboard_open(0) == 0 { let _ = Api.global_free(memory); return false }
     let _ = Api.clipboard_empty()
-    let bytes = clipboard_text_bytes(text)
-    let memory = memory_block(bytes.view_of())
     // CF_UNICODETEXT. The clipboard owns the memory once it has taken it; until then it is ours.
-    let done = memory != 0 && Api.clipboard_set(13, memory) != 0
-    if !done && memory != 0 { let _ = Api.global_free(memory) }
+    let done = Api.clipboard_set(13, memory) != 0
+    if !done { let _ = Api.global_free(memory) }
     let _ = Api.clipboard_close()
     done
 }

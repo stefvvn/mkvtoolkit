@@ -1,0 +1,15 @@
+namespace win
+
+test "the console's code pages become UTF-8 and come back" {
+    provide { std.Unsafe } { provide { Os } {
+        // Without a console there is nothing to change, and nothing may be reported as changed.
+        let was = (Api.get_console_cp(), Api.get_console_output_cp())
+        let before = use_utf8()
+        if was.0 == 0 || was.1 == 0 { assert before is .None }
+        else {
+            assert Api.get_console_cp() == CP_UTF8 && Api.get_console_output_cp() == CP_UTF8
+        }
+        end_console(before)
+        assert Api.get_console_cp() == was.0 && Api.get_console_output_cp() == was.1
+    } }
+}
