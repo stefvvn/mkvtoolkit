@@ -1,0 +1,68 @@
+namespace media
+
+@derive(Copy, Eq) pub enum Tab { Audio, Crop, Subtitle, Combined }
+
+/// "1" to "7" in the original, in that order.
+@derive(Copy, Eq) pub enum AudioAction { Add, Replace, AddDefault, Strip, KeepOne, OnlyConverted, ConvertOne }
+
+/// The Subtitle tab has no Copy, the Combined tab no Extract.
+@derive(Copy, Eq) pub enum SubAction { Copy, AssToSrt, TextToSrt, Extract, KeepOne, Burn, RemoveAll }
+
+pub struct SideData { pub kind: str, pub fields: Map<str, str> }
+
+pub struct Stream {
+    pub index: u64
+    /// `codec_type`: "video", "audio", "subtitle", "attachment", "data".
+    pub kind: str
+    pub codec: Option<str> = .None
+    pub channels: Option<u64> = .None
+    pub width: Option<u64> = .None
+    pub height: Option<u64> = .None
+    /// "und" when the file does not say.
+    pub language: str = "und"
+    /// As it is in the file; `media.title_of` trims it.
+    pub title: str = ""
+    pub is_default: bool = false
+    /// "yuv420p10le" and the like; burning depends on it.
+    pub pix_fmt: str = ""
+    pub color_transfer: str = ""
+    pub color_primaries: str = ""
+    pub color_space: str = ""
+    pub side_data: Vec<SideData> = []
+}
+
+/// `size` and `duration` stay text, as ffprobe gives them: the original treats "missing" and "no number" apart.
+pub struct Probe { pub streams: Vec<Stream>, pub size: Option<str> = .None, pub duration: Option<str> = .None }
+
+/// `map` counts among the streams of its kind.
+pub struct AudioPlan { pub map: u64, pub eac3: bool, pub is_default: bool, pub language: str, pub title: str }
+pub struct SubPlan { pub map: u64, pub codec: str, pub language: str, pub title: str }
+
+pub struct AudioChoice { pub action: AudioAction = .Add, pub track: Option<u64> = .None }
+/// `cq` is what was typed; `media.cq_of` makes the number of it.
+pub struct SubChoice { pub action: SubAction, pub track: Option<u64> = .None, pub burn: Option<u64> = .None, pub cq: str = "15" }
+
+/// Everything the window can choose. A run gets a copy, so later clicks do not change it.
+pub struct Options {
+    pub tab: Tab = .Audio
+    pub dry: bool = false
+    pub audio: AudioChoice = AudioChoice {}
+    pub sub: SubChoice = SubChoice { action: .AssToSrt }
+    pub both_audio: AudioChoice = AudioChoice {}
+    pub both_sub: SubChoice = SubChoice { action: .Copy }
+    pub crop_start: str = ""
+    pub crop_end: str = ""
+    /// Indexes in the file (`Stream.index`) that are kept.
+    pub crop_streams: Vec<u64> = []
+}
+
+@derive(Copy, Eq) pub enum JobState { Selected, NotInCrop, Ready, Running, Previewed, Completed, Skipped, Failed, Cancelled }
+
+pub struct Job {
+    pub path: str
+    pub state: JobState = .Selected
+    pub reason: str = ""
+    pub warning: str = ""
+    pub tracks: str = ""
+    pub output: str = ""
+}

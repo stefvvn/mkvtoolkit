@@ -1,0 +1,10 @@
+namespace app
+test "the contract can be made and passed on" {
+    let s = State { config: Config { ffmpeg: "a", ffprobe: "b" }, config_path: "c" }
+    assert s.options.audio.action == .Add && s.options.both_sub.action == .Copy && s.sub_cq.value == "15"
+    let e: Event = .Finished { why: .None }
+    let m: Msg = .From { event: e }
+    assert m is .From { .. }
+    let f: Effect = .Tell { ask: .Run { jobs: [media.Job { path: "x" }], options: s.options.clone() } }
+    assert f is .Tell { .. }
+}
