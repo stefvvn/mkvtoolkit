@@ -175,7 +175,7 @@ The owner confirmed **D1** and **D2** on 2026-12-27. The others are defaults tha
 | **D17** | Burning promises "HDR10 metadata is preserved", which is often untrue | True: `mkvpropedit` writes back what ffmpeg drops (T12). Without MKVToolNix the log says that the data was lost | The owner asked for it on 2026-12-27 |
 | **D18** | A cancelled or failed run leaves its partial file, which later counts as "Output already exists" | The worker deletes the output of a command that did not end well, but only one it started itself after seeing that no such file was there | Otherwise the next try is skipped |
 | **D19** | DVD and DVB subtitles are extracted as `.sup`; ffmpeg fails and leaves an empty file (tried) | Extracted as `.mks` with `-f matroska`. PGS stays `.sup` | Bug |
-| **D20** | The new track of a 7.1 source is named "EAC3 7.1" although `-ac 6` makes it 5.1 | Named "EAC3 5.1" | Wrong label in the film |
+| **D20** | A converted track keeps words of the old one: "DTS-HD MA 7.1" becomes "7.1 EAC3 7.1", "TrueHD Atmos" becomes "TrueHD Atmos EAC3 7.1", although `-ac 6` makes it 5.1 | Words for the old codec and channels go, and more than six channels are named 5.1: "EAC3 5.1" | Wrong label in the film |
 
 The owner said on 2026-12-27: what the original can do is what matters; how it does it may be improved. D18 is T7's; D19 and D20
 are T13 (`media`, with `wanted` values in the golden data), after T12.
