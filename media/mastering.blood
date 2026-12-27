@@ -1,0 +1,206 @@
+namespace media
+
+// T12: the HDR10 mastering and light level values ffprobe reads from a stream
+// or its first frame, and the mkvpropedit command that writes them back after
+// a burn.
+
+/// The side data of the first video frame of `ffprobe -show_frames` output.
+pub fn frame_data(json: str) -> Vec<SideData> fails { BadProbe } {
+    let parsed: Result<Option<Vec<SideData>>, std.json.Bad> = try { parse_frame_data_json(json)? }
+    match parsed {
+        .Ok(.Some(v)) => v,
+        .Ok(.None) => fail BadProbe {},
+        .Err(_) => fail BadProbe {},
+    }
+}
+
+priv fn parse_frame_data_json(json: str) -> Option<Vec<SideData>> fails { std.json.Bad } {
+    let src = std.bytes.of_str(json)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { return .None }
+    if root.kind()? != .Object { return .None }
+    let out = Vec<SideData>.new()
+    let .Some(frames) = root.get_field("frames")? else { return .Some(out) }
+    if frames.kind()? != .Array { return .Some(out) }
+    let .Some(first) = frames.next_elem()? else { return .Some(out) }
+    if first.kind()? != .Object { return .Some(out) }
+    let .Some(list) = first.get_field("side_data_list")? else { return .Some(out) }
+    if list.kind()? != .Array { return .Some(out) }
+    let it = list
+    while true {
+        let .Some(elem) = it.next_elem()? else { break }
+        if elem.kind()? == .Object { out.push(parse_side_data(elem)?) }
+    }
+    .Some(out)
+}
+
+priv fn parse_finite_number(text: str) -> Option<f64> {
+    let t = text.trim()
+    if t.is_empty() { return .None }
+    let r: Result<f64, std.Malformed> = try { std.num.parse_f64(t)? }
+    match r {
+        .Ok(v) => if std.f64.is_finite(v) { .Some(v) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+/// A value is either a plain number or ffprobe's `numerator/denominator` form.
+priv fn parse_number(text: str) -> Option<f64> {
+    let parts = text.split("/")
+    if parts.len() > 2 { return .None }
+    if parts.len() == 2 {
+        let .Some(numerator) = parse_finite_number(parts[0]) else { return .None }
+        let .Some(denominator) = parse_finite_number(parts[1]) else { return .None }
+        if denominator == 0.0 { return .None }
+        let value = numerator / denominator
+        if !std.f64.is_finite(value) { return .None }
+        return .Some(value)
+    }
+    parse_finite_number(parts[0])
+}
+
+priv fn parse_int_text(text: str) -> Option<i64> {
+    let t = text.trim()
+    let n = t.len()
+    if n == 0 { return .None }
+    let neg = t.byte(0) == '-'
+    let plus = t.byte(0) == '+'
+    let i: u64 = if neg || plus { 1 } else { 0 }
+    if i >= n { return .None }
+    let acc: u64 = 0
+    let digits: u64 = 0
+    while i < n {
+        let b = t.byte(i)
+        if b < '0' || b > '9' { return .None }
+        let d = (b - '0').to_u64()
+        if acc > (9223372036854775807 - d) / 10 { return .None }
+        acc = acc * 10 + d
+        digits += 1
+        i += 1
+    }
+    if digits == 0 { return .None }
+    if neg { return .Some(-(acc.to_i64())) }
+    .Some(acc.to_i64())
+}
+
+/// Twelve plain decimals: mkvpropedit rejects exponent notation.
+priv fn decimal12(value: f64) -> str {
+    let v = if value == 0.0 { 0.0 } else { value }
+    std.text.fmt_f64_fixed(v, 12)
+}
+
+priv fn is_mastering_sd(sd: SideData) -> bool {
+    std.text.lower(sd.kind).contains("mastering display")
+}
+
+priv fn is_light_sd(sd: SideData) -> bool {
+    std.text.lower(sd.kind).contains("content light level")
+}
+
+/// All ten mastering values are required together; a bad one drops the whole set.
+priv fn mastering_sets(sd: SideData) -> Option<Vec<str>> {
+    let names = [
+        "chromaticity-coordinates-red-x",
+        "chromaticity-coordinates-red-y",
+        "chromaticity-coordinates-green-x",
+        "chromaticity-coordinates-green-y",
+        "chromaticity-coordinates-blue-x",
+        "chromaticity-coordinates-blue-y",
+        "white-coordinates-x",
+        "white-coordinates-y",
+        "max-luminance",
+        "min-luminance",
+    ]
+    let keys = [
+        "red_x",
+        "red_y",
+        "green_x",
+        "green_y",
+        "blue_x",
+        "blue_y",
+        "white_point_x",
+        "white_point_y",
+        "max_luminance",
+        "min_luminance",
+    ]
+    let out = Vec<str>.new()
+    for i in 0..keys.len() {
+        let .Some(text) = sd.fields.lookup(keys[i]) else { return .None }
+        let .Some(value) = parse_number(text) else { return .None }
+        out.push("${names[i]}=${decimal12(value)}")
+    }
+    .Some(out)
+}
+
+priv fn int_field_or_zero(sd: SideData, key: str) -> Option<i64> {
+    let value = sd.fields.lookup(key)
+    if value is .Some(text) { return parse_int_text(text) }
+    .Some(0)
+}
+
+/// Empty means the two light levels are both zero, which Matroska treats as unknown.
+priv fn light_sets(sd: SideData) -> Option<Vec<str>> {
+    let .Some(max_content) = int_field_or_zero(sd, "max_content") else { return .None }
+    let .Some(max_average) = int_field_or_zero(sd, "max_average") else { return .None }
+    let out = Vec<str>.new()
+    if max_content == 0 && max_average == 0 { return .Some(out) }
+    out.push("max-content-light=${max_content}")
+    out.push("max-frame-light=${max_average}")
+    .Some(out)
+}
+
+pub fn has_mastering_data(data: [SideData]) -> bool {
+    for sd in data {
+        if is_mastering_sd(sd) {
+            if mastering_sets(sd) is .Some(_) { return true }
+        }
+    }
+    false
+}
+
+pub fn has_light_data(data: [SideData]) -> bool {
+    for sd in data {
+        if is_light_sd(sd) {
+            if light_sets(sd) is .Some(sets) {
+                if sets.len() > 0 { return true }
+            }
+        }
+    }
+    false
+}
+
+/// None when the data has neither a complete mastering set nor nonzero light levels.
+pub fn mastering_command(mkvpropedit: str, out: str, data: [SideData]) -> Option<Vec<str>> {
+    let sets = Vec<str>.new()
+    let got_mastering = false
+    let got_light = false
+    for sd in data {
+        if !got_mastering && is_mastering_sd(sd) {
+            if mastering_sets(sd) is .Some(v) {
+                for i in 0..v.len() { sets.push(v[i].clone()) }
+                got_mastering = true
+            }
+        }
+    }
+    for sd in data {
+        if !got_light && is_light_sd(sd) {
+            if light_sets(sd) is .Some(v) {
+                if v.len() > 0 {
+                    for i in 0..v.len() { sets.push(v[i].clone()) }
+                    got_light = true
+                }
+            }
+        }
+    }
+    if sets.len() == 0 { return .None }
+    let cmd = Vec<str>.new()
+    cmd.push(mkvpropedit.clone())
+    cmd.push(out.clone())
+    cmd.push("--edit")
+    cmd.push("track:v1")
+    for i in 0..sets.len() {
+        cmd.push("--set")
+        cmd.push(sets[i].clone())
+    }
+    .Some(cmd)
+}

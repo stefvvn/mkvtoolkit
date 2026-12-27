@@ -1,0 +1,314 @@
+namespace app
+
+priv fn t12_side(kind: str, pairs: [(str, str)]) -> media.SideData {
+    let fields = Map.new<str, str>()
+    for p in pairs {
+        fields.insert(p.0.clone(), p.1.clone())
+    }
+    media.SideData { kind: kind.clone(), fields }
+}
+
+priv fn t12_mastering(red_x: str) -> media.SideData {
+    t12_side("Mastering display metadata", [
+        ("red_x", red_x.clone()),
+        ("red_y", "34500/50000"),
+        ("green_x", "26500/50000"),
+        ("green_y", "69000/50000"),
+        ("blue_x", "7500/50000"),
+        ("blue_y", "3000/50000"),
+        ("white_point_x", "15635/50000"),
+        ("white_point_y", "16450/50000"),
+        ("max_luminance", "10000000/10000"),
+        ("min_luminance", "1/10000"),
+    ])
+}
+
+priv fn t12_light(max_content: str, max_average: str) -> media.SideData {
+    t12_side("Content light level metadata", [
+        ("max_content", max_content.clone()),
+        ("max_average", max_average.clone()),
+    ])
+}
+
+priv fn t12_stream(transfer: str, side_data: [media.SideData]) -> media.Stream {
+    let data = Vec<media.SideData>.new()
+    for sd in side_data { data.push(sd.clone()) }
+    media.Stream {
+        index: 0,
+        kind: "video",
+        color_transfer: transfer.clone(),
+        side_data: data,
+    }
+}
+
+priv fn t12_command(data: Option<Vec<media.SideData>>) -> Option<Vec<str>> {
+    let .Some(side_data) = data else { return .None }
+    media.mastering_command("C:\\Tools\\mkvpropedit.exe", "C:\\Out\\o.mkv", side_data.view_of())
+}
+
+priv fn t12_set_value(args: [str], name: str) -> Option<str> {
+    let i: u64 = 0
+    let prefix = "${name}="
+    while i + 1 < args.len() {
+        if args[i] == "--set" {
+            let kv = args[i + 1]
+            if kv.starts_with(prefix) {
+                let value: view str = kv[prefix.len()..kv.len()]
+                return .Some(value.to_owned())
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn t12_has(args: [str], name: str) -> bool {
+    t12_set_value(args, name) is .Some(_)
+}
+
+priv fn t12_writes(args: [str], name: str, want: str, label: str) needs { std.test.Asserts } {
+    let got = t12_set_value(args, name)
+    let .Some(value) = got else {
+        std.test.assert_eq_str("$label missing $name", "none", want)
+        return
+    }
+    std.test.assert_eq_str("$label $name", value, want)
+}
+
+test "mastering decision ignores non PQ sources even with data" {
+    let data = [t12_mastering("13250/50000"), t12_light("1000", "400")]
+    let hlg = t12_stream("arib-std-b67", data.clone())
+    assert !needs_frame(hlg)
+    assert mastering_to_write(hlg, false, data) is .None
+    assert mastering_to_write(hlg, true, data) is .None
+
+    let sdr = t12_stream("bt709", data.clone())
+    assert !needs_frame(sdr)
+    assert mastering_to_write(sdr, false, data) is .None
+    assert mastering_to_write(sdr, true, data) is .None
+
+    let empty = t12_stream("", data.clone())
+    assert !needs_frame(empty)
+    assert mastering_to_write(empty, true, data) is .None
+}
+
+test "mastering decision for text keeps header data and writes only missing kinds" {
+    let header_master = t12_mastering("13250/50000")
+    let header_light = t12_light("1000", "400")
+    let frame_master = t12_mastering("10000/50000")
+    let frame_light = t12_light("111", "222")
+    let no_frame: [media.SideData] = []
+
+    let both = t12_stream("smpte2084", [header_master.clone(), header_light.clone()])
+    assert !needs_frame(both)
+    assert mastering_to_write(both, false, no_frame) is .None
+    let frame_both = [frame_master.clone(), frame_light.clone()]
+    assert mastering_to_write(both, false, frame_both) is .None
+
+    let header_master_only = t12_stream("smpte2084", [header_master.clone()])
+    assert needs_frame(header_master_only)
+    assert mastering_to_write(header_master_only, false, [frame_master.clone()]) is .None
+    let result = mastering_to_write(header_master_only, false, [frame_master.clone(), frame_light.clone()])
+    let .Some(args) = t12_command(result) else { assert false; return }
+    t12_writes(args, "chromaticity-coordinates-red-x", "0.265000000000", "text header master")
+    t12_writes(args, "max-content-light", "111", "text frame light")
+
+    let no_header = t12_stream("smpte2084", [])
+    assert needs_frame(no_header)
+    let result2 = mastering_to_write(no_header, false, [frame_master.clone(), frame_light.clone()])
+    let .Some(args2) = t12_command(result2) else { assert false; return }
+    t12_writes(args2, "chromaticity-coordinates-red-x", "0.200000000000", "text frame master")
+    t12_writes(args2, "max-content-light", "111", "text frame light only")
+
+    let header_light_only = t12_stream("smpte2084", [header_light.clone()])
+    assert needs_frame(header_light_only)
+    assert mastering_to_write(header_light_only, false, [frame_light.clone()]) is .None
+    let result3 = mastering_to_write(header_light_only, false, [frame_master.clone()])
+    let .Some(args3) = t12_command(result3) else { assert false; return }
+    t12_writes(args3, "chromaticity-coordinates-red-x", "0.200000000000", "text frame master only")
+    t12_writes(args3, "max-content-light", "1000", "text header light")
+}
+
+test "mastering decision for image writes both and prefers header values" {
+    let header_master = t12_mastering("13250/50000")
+    let header_light = t12_light("1000", "400")
+    let frame_master = t12_mastering("10000/50000")
+    let frame_light = t12_light("111", "222")
+    let no_frame: [media.SideData] = []
+
+    let both = t12_stream("smpte2084", [header_master.clone(), header_light.clone()])
+    assert !needs_frame(both)
+    let result = mastering_to_write(both, true, no_frame)
+    let .Some(args) = t12_command(result) else { assert false; return }
+    t12_writes(args, "chromaticity-coordinates-red-x", "0.265000000000", "image header master")
+    t12_writes(args, "max-content-light", "1000", "image header light")
+
+    let header_master_only = t12_stream("smpte2084", [header_master.clone()])
+    let result2 = mastering_to_write(header_master_only, true, [frame_master.clone(), frame_light.clone()])
+    let .Some(args2) = t12_command(result2) else { assert false; return }
+    t12_writes(args2, "chromaticity-coordinates-red-x", "0.265000000000", "image header preferred")
+    t12_writes(args2, "max-content-light", "111", "image frame light")
+
+    let result3 = mastering_to_write(header_master_only, true, [frame_master.clone()])
+    let .Some(args3) = t12_command(result3) else { assert false; return }
+    t12_writes(args3, "chromaticity-coordinates-red-x", "0.265000000000", "image header over frame")
+    assert !t12_has(args3, "max-content-light")
+
+    let no_header = t12_stream("smpte2084", [])
+    let result4 = mastering_to_write(no_header, true, [frame_master.clone(), frame_light.clone()])
+    let .Some(args4) = t12_command(result4) else { assert false; return }
+    t12_writes(args4, "chromaticity-coordinates-red-x", "0.200000000000", "image frame master")
+    t12_writes(args4, "max-content-light", "111", "image frame light")
+
+    let zero_light = t12_light("0", "0")
+    assert mastering_to_write(no_header, true, [zero_light]) is .None
+
+    let broken_header = t12_mastering("1/0")
+    let broken_stream = t12_stream("smpte2084", [broken_header])
+    assert needs_frame(broken_stream)
+    let result5 = mastering_to_write(broken_stream, true, [frame_master.clone()])
+    let .Some(args5) = t12_command(result5) else { assert false; return }
+    t12_writes(args5, "chromaticity-coordinates-red-x", "0.200000000000", "frame replaces broken header")
+
+    let result6 = mastering_to_write(broken_stream, false, [frame_master.clone()])
+    let .Some(args6) = t12_command(result6) else { assert false; return }
+    t12_writes(args6, "chromaticity-coordinates-red-x", "0.200000000000", "text frame replaces broken header")
+}
+
+test "mastering folder search follows the three fixed places" {
+    let ffmpeg = r#"E:\DoVi Scripts\tools\ffmpeg.exe"#
+    let folders = mkvpropedit_folders(ffmpeg, .Some("C:\\Program Files"))
+    assert folders.len() == 3
+    std.test.assert_eq_str("beside ffmpeg", folders[0], "E:\\DoVi Scripts\\tools\\")
+    std.test.assert_eq_str("mkvtoolnix beside", folders[1], "E:\\DoVi Scripts\\tools\\mkvtoolnix")
+    std.test.assert_eq_str("program files", folders[2], "C:\\Program Files\\MKVToolNix")
+
+    let no_pf = mkvpropedit_folders("C:\\Tools\\ffmpeg.exe", .None)
+    assert no_pf.len() == 2
+    std.test.assert_eq_str("plain beside", no_pf[0], "C:\\Tools\\")
+    std.test.assert_eq_str("plain mkvtoolnix", no_pf[1], "C:\\Tools\\mkvtoolnix")
+
+    let blank_pf = mkvpropedit_folders("C:\\Tools\\ffmpeg.exe", .Some("   "))
+    assert blank_pf.len() == 2
+
+    let trailing = mkvpropedit_folders("C:\\Tools\\ffmpeg.exe", .Some("D:\\Apps\\"))
+    std.test.assert_eq_str("trailing program files", trailing[2], "D:\\Apps\\MKVToolNix")
+
+    let relative = mkvpropedit_folders("ffmpeg.exe", .None)
+    assert relative.len() == 0
+}
+
+test "mastering tool search picks the first folder that holds mkvpropedit" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t12find")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a = t.join("a")?
+        let b = t.join("b")?
+        let missing = t.join("missing")?
+        std.sys.Fs.make_dir_all(a)?
+        std.sys.Fs.make_dir_all(b)?
+        let pa = join_path(a, "mkvpropedit.exe")
+        let pb = join_path(b, "mkvpropedit.exe")
+        std.sys.write_text(pa, "fake")?
+        std.sys.write_text(pb, "fake")?
+
+        let found = find_mkvpropedit([a.clone(), b.clone()])
+        let .Some(got) = found else { assert false; return }
+        assert got == pa
+        let found2 = find_mkvpropedit([missing.clone(), b.clone()])
+        let .Some(got2) = found2 else { assert false; return }
+        assert got2 == pb
+        let found_none = find_mkvpropedit([missing.clone()])
+        assert found_none is .None
+    }
+}
+
+test "mastering keep changes nothing without a finished output or a reason" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t12keep")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let out = t.join("out.mkv")?
+        let source = t.join("source.mkv")?
+        let cfg = Config {
+            ffmpeg: r#"E:\DoVi Scripts\tools\ffmpeg.exe"#,
+            ffprobe: t.join("missing-ffprobe.exe")?,
+        }
+        let folders = [join_path(t.path(), "no-such-tool-folder")]
+        let data = [t12_mastering("13250/50000"), t12_light("1000", "400")]
+        let pq_image = t12_stream("smpte2084", data.clone())
+
+        let missing = keep_mastering_in(cfg, source, out, pq_image, true, folders)
+        assert missing is .None
+        assert !(std.sys.Fs.exists(out)?)
+
+        std.sys.write_text(out, "sentinel")?
+        std.sys.write_text(source, "source-sentinel")?
+
+        let hlg = t12_stream("arib-std-b67", data.clone())
+        assert keep_mastering_in(cfg, source, out, hlg, true, folders) is .None
+        let sdr = t12_stream("bt709", data.clone())
+        assert keep_mastering_in(cfg, source, out, sdr, true, folders) is .None
+
+        let pq_text = t12_stream("smpte2084", data.clone())
+        assert keep_mastering_in(cfg, source, out, pq_text, false, folders) is .None
+
+        let no_data = t12_stream("smpte2084", [])
+        assert keep_mastering_in(cfg, source, out, no_data, true, folders) is .None
+        assert keep_mastering_in(cfg, source, out, no_data, false, folders) is .None
+
+        let header_master_only = t12_stream("smpte2084", [t12_mastering("13250/50000")])
+        assert keep_mastering_in(cfg, source, out, header_master_only, false, folders) is .None
+
+        std.test.assert_eq_str("out unchanged so far", std.sys.Fs.read_text(out)?, "sentinel")
+        std.test.assert_eq_str("source unchanged so far", std.sys.Fs.read_text(source)?, "source-sentinel")
+
+        let warned = keep_mastering_in(cfg, source, out, pq_image, true, folders)
+        let .Some(line) = warned else { assert false; return }
+        std.test.assert_eq_str(
+            "missing tool line",
+            line,
+            "⚠ HDR10 mastering data was lost: MKVToolNix (mkvpropedit.exe) was not found.\n",
+        )
+        std.test.assert_eq_str("out still unchanged", std.sys.Fs.read_text(out)?, "sentinel")
+        std.test.assert_eq_str("source still unchanged", std.sys.Fs.read_text(source)?, "source-sentinel")
+    }
+}
+
+test "mastering error reason takes mkvpropedit's first error line or falls back" {
+    let text = "The file is being analyzed.\r\nError: The file 'x.mkv' is bad.\r\nError: another.\r\n"
+    std.test.assert_eq_str("first error stdout", error_reason(text, "", 2), "Error: The file 'x.mkv' is bad.")
+    std.test.assert_eq_str("first error stderr", error_reason("info\n", "Error: on stderr\n", 2), "Error: on stderr")
+    std.test.assert_eq_str("localized first stderr", error_reason("", "Fehler: etwas\n", 2), "Fehler: etwas")
+    std.test.assert_eq_str("stdout fallback", error_reason("Only line\n", "", 2), "Only line")
+    std.test.assert_eq_str("code fallback", error_reason("", "", 2), "mkvpropedit exited with code 2")
+    std.test.assert_eq_str(
+        "warning shape",
+        failure_line("Reason."),
+        "⚠ HDR10 mastering data was lost: Reason.\n",
+    )
+}
+
+test "mastering keep reports a real mkvpropedit error and leaves both files alone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t12err")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let out = t.join("out.mkv")?
+        let source = t.join("source.mkv")?
+        std.sys.write_text(out, "not a matroska file")?
+        std.sys.write_text(source, "source-sentinel")?
+        let cfg = Config {
+            ffmpeg: r#"E:\DoVi Scripts\tools\ffmpeg.exe"#,
+            ffprobe: r#"E:\DoVi Scripts\tools\ffprobe.exe"#,
+        }
+        let video = t12_stream("smpte2084", [t12_mastering("13250/50000"), t12_light("1000", "400")])
+        let folders = [r#"E:\DoVi Scripts\tools\mkvtoolnix"#]
+        let result = keep_mastering_in(cfg, source, out, video, true, folders)
+        let .Some(line) = result else { assert false; return }
+        assert line.starts_with("⚠ HDR10 mastering data was lost: ")
+        assert line.ends_with("\n")
+        assert !line.contains("was not found")
+        assert line.contains("Error:")
+        std.test.assert_eq_str("out unchanged", std.sys.Fs.read_text(out)?, "not a matroska file")
+        std.test.assert_eq_str("source unchanged", std.sys.Fs.read_text(source)?, "source-sentinel")
+    }
+}

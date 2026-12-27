@@ -1,0 +1,195 @@
+namespace app
+
+/// Puts HDR10 mastering and light level data back into a burned file when the
+/// burn could not carry it. Some is the one log line saying it was lost.
+pub fn keep_mastering(
+    config: Config,
+    path: str,
+    out: str,
+    video: media.Stream,
+    image: bool,
+) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let folders = mkvpropedit_folders(config.ffmpeg, std.sys.Env.var_non_empty("ProgramFiles"))
+    keep_mastering_in(config, path, out, video, image, folders.view_of())
+}
+
+priv fn keep_mastering_in(
+    config: Config,
+    path: str,
+    out: str,
+    video: media.Stream,
+    image: bool,
+    folders: [str],
+) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let exists = try { std.sys.Fs.exists(out)? } catch { std.sys.IoError { .. } => false }
+    if !exists { return .None }
+    if video.color_transfer != "smpte2084" { return .None }
+
+    let frame = Vec<media.SideData>.new()
+    if needs_frame(video) {
+        frame = read_frame_side_data(config.ffprobe, path)
+    }
+    let .Some(data) = mastering_to_write(video, image, frame.view_of()) else { return .None }
+    write_mastering(out, data.view_of(), folders)
+}
+
+/// A PQ source with one kind in the header may still carry the other kind in
+/// the first frame; with both in the header no frame read is needed.
+priv fn needs_frame(video: media.Stream) -> bool {
+    if video.color_transfer != "smpte2084" { return false }
+    let has_mastering = media.has_mastering_data(video.side_data)
+    let has_light = media.has_light_data(video.side_data)
+    !(has_mastering && has_light)
+}
+
+/// The data mkvpropedit has to write. Nothing when ffmpeg already carried
+/// everything: for text subtitles it carries the header's data, for image
+/// subtitles it carries neither.
+priv fn mastering_to_write(
+    video: media.Stream,
+    image: bool,
+    frame: [media.SideData],
+) -> Option<Vec<media.SideData>> {
+    if video.color_transfer != "smpte2084" { return .None }
+    let header_mastering = media.has_mastering_data(video.side_data)
+    let header_light = media.has_light_data(video.side_data)
+    let frame_mastering = media.has_mastering_data(frame)
+    let frame_light = media.has_light_data(frame)
+
+    let needed = if image {
+        header_mastering || header_light || frame_mastering || frame_light
+    } else {
+        (!header_mastering && frame_mastering) || (!header_light && frame_light)
+    }
+    if !needed { return .None }
+
+    let out = Vec<media.SideData>.new()
+    for sd in video.side_data { out.push(sd.clone()) }
+    for sd in frame { out.push(sd.clone()) }
+    .Some(out)
+}
+
+priv fn read_frame_side_data(ffprobe: str, path: str) -> Vec<media.SideData> needs { std.sys.Process } {
+    let args: [str] = [
+        ffprobe.clone(),
+        "-v",
+        "error",
+        "-print_format",
+        "json",
+        "-select_streams",
+        "v:0",
+        "-show_frames",
+        "-read_intervals",
+        "%+#1",
+        path.clone(),
+    ]
+    match capture_command(args, { => false }) {
+        .Done { out, code, .. } => {
+            if code != 0 { return Vec.new() }
+            let parsed: Result<Vec<media.SideData>, media.BadProbe> = try { media.frame_data(out)? }
+            match parsed {
+                .Ok(v) => v,
+                .Err(_) => Vec.new(),
+            }
+        }
+        .Cancelled => Vec.new(),
+        .NotStarted { .. } => Vec.new(),
+    }
+}
+
+priv fn write_mastering(target: str, data: [media.SideData], folders: [str]) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    if !media.has_mastering_data(data) && !media.has_light_data(data) { return .None }
+    let found = find_mkvpropedit(folders)
+    let .Some(mkvpropedit) = found else {
+        return .Some(failure_line("MKVToolNix (mkvpropedit.exe) was not found."))
+    }
+    let command = media.mastering_command(mkvpropedit, target, data)
+    let .Some(args) = command else { return .None }
+    match capture_command(args, { => false }) {
+        .Done { out, err, code } => {
+            if code == 0 || code == 1 { return .None }
+            .Some(failure_line(error_reason(out, err, code)))
+        }
+        .Cancelled => .None,
+        .NotStarted { why } => .Some(failure_line("${why}.")),
+    }
+}
+
+/// Searches beside ffmpeg, in mkvtoolnix\ beside ffmpeg, then in Program Files.
+priv fn mkvpropedit_folders(ffmpeg: str, program_files: Option<str>) -> Vec<str> {
+    let folders = Vec<str>.new()
+    let dir = folder_of(ffmpeg)
+    // Without a folder the search would take whatever lies in the current one.
+    if !dir.is_empty() {
+        folders.push(dir.clone())
+        folders.push(join_path(dir, "mkvtoolnix"))
+    }
+    if program_files is .Some(pf) {
+        let root = pf.trim()
+        if !root.is_empty() { folders.push(join_path(root, "MKVToolNix")) }
+    }
+    folders
+}
+
+priv fn find_mkvpropedit(folders: [str]) -> Option<str> needs { std.sys.Fs } {
+    for folder in folders {
+        let candidate = join_path(folder, "mkvpropedit.exe")
+        let exists = try {
+            std.sys.Fs.exists(candidate)?
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if exists { return .Some(candidate) }
+    }
+    .None
+}
+
+priv fn folder_of(path: str) -> str {
+    let n = path.len()
+    let i = n
+    while i > 0 {
+        let b = path.byte(i - 1)
+        if b == '\\' || b == '/' {
+            let part: view str = path[0..i]
+            return part.to_owned()
+        }
+        i -= 1
+    }
+    ""
+}
+
+priv fn join_path(base: str, child: str) -> str {
+    if base.is_empty() { return child.clone() }
+    let last = base.byte(base.len() - 1)
+    if last == '\\' || last == '/' { return "${base}${child}" }
+    "${base}\\${child}"
+}
+
+priv fn failure_line(reason: str) -> str {
+    "⚠ HDR10 mastering data was lost: ${reason}\n"
+}
+
+priv fn error_reason(stdout: str, stderr: str, code: i32) -> str {
+    if first_error_line(stdout) is .Some(line) { return line }
+    if first_error_line(stderr) is .Some(line) { return line }
+    if first_nonempty_line(stderr) is .Some(line) { return line }
+    if first_nonempty_line(stdout) is .Some(line) { return line }
+    "mkvpropedit exited with code ${code}"
+}
+
+priv fn first_error_line(text: str) -> Option<str> {
+    let raw = std.bytes.of_str(text)
+    let lines = split_lines(raw.view_of())
+    for line in lines {
+        let t = line.trim()
+        if t.starts_with("Error:") { return .Some(t) }
+    }
+    .None
+}
+
+priv fn first_nonempty_line(text: str) -> Option<str> {
+    let raw = std.bytes.of_str(text)
+    let lines = split_lines(raw.view_of())
+    if lines.len() > 0 { return .Some(lines[0].clone()) }
+    .None
+}

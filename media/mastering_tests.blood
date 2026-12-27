@@ -1,0 +1,321 @@
+namespace media
+
+priv fn t12_side(kind: str, pairs: [(str, str)]) -> SideData {
+    let fields = Map.new<str, str>()
+    for p in pairs {
+        fields.insert(p.0.clone(), p.1.clone())
+    }
+    SideData { kind: kind.clone(), fields }
+}
+
+priv fn t12_mastering() -> SideData {
+    t12_side("Mastering display metadata", [
+        ("red_x", "13250/50000"),
+        ("red_y", "34500/50000"),
+        ("green_x", "26500/50000"),
+        ("green_y", "69000/50000"),
+        ("blue_x", "7500/50000"),
+        ("blue_y", "3000/50000"),
+        ("white_point_x", "15635/50000"),
+        ("white_point_y", "16450/50000"),
+        ("max_luminance", "10000000/10000"),
+        ("min_luminance", "1/10000"),
+    ])
+}
+
+priv fn t12_light(max_content: str, max_average: str) -> SideData {
+    t12_side("Content light level metadata", [
+        ("max_content", max_content.clone()),
+        ("max_average", max_average.clone()),
+    ])
+}
+
+priv fn t12_sets(args: [str]) -> Vec<str> {
+    let out = Vec<str>.new()
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        if args[i] == "--set" {
+            out.push(args[i + 1].clone())
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn t12_check_sets(got: [str], want: [str], label: str) needs { std.test.Asserts } {
+    std.test.assert_eq_str("$label count got=${got.len()} want=${want.len()}", "${got.len()}", "${want.len()}")
+    if got.len() == want.len() {
+        for i in 0..got.len() {
+            std.test.assert_eq_str("$label[$i] got=${got[i]} want=${want[i]}", got[i], want[i])
+        }
+    }
+}
+
+priv fn t12_check_prefix(args: [str], label: str) needs { std.test.Asserts } {
+    assert args.len() >= 4
+    std.test.assert_eq_str("$label tool", args[0], "C:\\Tools\\mkvpropedit.exe")
+    std.test.assert_eq_str("$label out", args[1], "C:\\Out\\film.mkv")
+    std.test.assert_eq_str("$label edit", args[2], "--edit")
+    std.test.assert_eq_str("$label track", args[3], "track:v1")
+}
+
+priv fn t12_mastering_want() -> Vec<str> {
+    let out = Vec<str>.new()
+    out.push("chromaticity-coordinates-red-x=0.265000000000")
+    out.push("chromaticity-coordinates-red-y=0.690000000000")
+    out.push("chromaticity-coordinates-green-x=0.530000000000")
+    out.push("chromaticity-coordinates-green-y=1.380000000000")
+    out.push("chromaticity-coordinates-blue-x=0.150000000000")
+    out.push("chromaticity-coordinates-blue-y=0.060000000000")
+    out.push("white-coordinates-x=0.312700000000")
+    out.push("white-coordinates-y=0.329000000000")
+    out.push("max-luminance=1000.000000000000")
+    out.push("min-luminance=0.000100000000")
+    out
+}
+
+test "mastering frame data reads only the first frame side data list" {
+    let json = r#"{"frames":[{"side_data_list":[{"side_data_type":"Mastering display metadata","red_x":"1/2","green_x":"26500/50000","max_luminance":"1000/1"},{"side_data_type":"Content light level metadata","max_content":1000,"max_average":400},{"side_data_type":"DOVI configuration record","dv_profile":8}]},{"side_data_list":[]}]}"#
+    let data = frame_data(json)?
+    assert data.len() == 3
+    assert data[0].kind == "Mastering display metadata"
+    let rx = data[0].fields.lookup("red_x")
+    let .Some(rxs) = rx else { assert false; return }
+    assert rxs == "1/2"
+    assert data[1].kind == "Content light level metadata"
+    let mc = data[1].fields.lookup("max_content")
+    let .Some(mcs) = mc else { assert false; return }
+    assert mcs == "1000"
+    assert data[2].kind == "DOVI configuration record"
+
+    let empty_frames = frame_data(r#"{"frames":[]}"#)?
+    assert empty_frames.len() == 0
+    let no_list = frame_data(r#"{"frames":[{"pts":0}]}"#)?
+    assert no_list.len() == 0
+    let no_frames = frame_data(r#"{"streams":[]}"#)?
+    assert no_frames.len() == 0
+}
+
+test "mastering frame data refuses bad json and non object roots" {
+    let bad1: Result<Vec<SideData>, BadProbe> = try { frame_data("not json")? }
+    assert bad1.is_err()
+    let bad2: Result<Vec<SideData>, BadProbe> = try { frame_data("[]")? }
+    assert bad2.is_err()
+    let bad3: Result<Vec<SideData>, BadProbe> = try { frame_data("")? }
+    assert bad3.is_err()
+    let ok: Result<Vec<SideData>, BadProbe> = try { frame_data("{}")? }
+    assert ok.is_ok()
+}
+
+test "mastering command writes fractions and decimal numbers as 12 decimals" {
+    let light = t12_light("1000", "400")
+    let data = [t12_mastering(), light]
+    let cmd = mastering_command("C:\\Tools\\mkvpropedit.exe", "C:\\Out\\film.mkv", data)
+    let .Some(args) = cmd else { assert false; return }
+    t12_check_prefix(args, "fraction case")
+    let sets = t12_sets(args)
+    let want = t12_mastering_want()
+    want.push("max-content-light=1000")
+    want.push("max-frame-light=400")
+    t12_check_sets(sets.view_of(), want.view_of(), "fractions")
+
+    let numbers = t12_side("Mastering display metadata", [
+        ("red_x", "0.708"),
+        ("red_y", "0.292"),
+        ("green_x", "0.17"),
+        ("green_y", "0.797"),
+        ("blue_x", "0.131"),
+        ("blue_y", "0.046"),
+        ("white_point_x", "0.3127"),
+        ("white_point_y", "0.329"),
+        ("max_luminance", "1000"),
+        ("min_luminance", "0.0001"),
+    ])
+    let data2 = [numbers, t12_light("1000", "400")]
+    let cmd2 = mastering_command("C:\\Tools\\mkvpropedit.exe", "C:\\Out\\film.mkv", data2)
+    let .Some(args2) = cmd2 else { assert false; return }
+    t12_check_prefix(args2, "numbers case")
+    let want2: [str] = [
+        "chromaticity-coordinates-red-x=0.708000000000",
+        "chromaticity-coordinates-red-y=0.292000000000",
+        "chromaticity-coordinates-green-x=0.170000000000",
+        "chromaticity-coordinates-green-y=0.797000000000",
+        "chromaticity-coordinates-blue-x=0.131000000000",
+        "chromaticity-coordinates-blue-y=0.046000000000",
+        "white-coordinates-x=0.312700000000",
+        "white-coordinates-y=0.329000000000",
+        "max-luminance=1000.000000000000",
+        "min-luminance=0.000100000000",
+        "max-content-light=1000",
+        "max-frame-light=400",
+    ]
+    let sets2 = t12_sets(args2)
+    t12_check_sets(sets2.view_of(), want2, "numbers")
+}
+
+test "mastering command drops only a broken mastering set and keeps light levels" {
+    for bad in ["1/0", "2/0", "abc", "", "1/2/3", "nan", "inf", "-inf", "None", "1e999"] {
+        let m = t12_mastering()
+        m.fields.insert("red_x", bad.clone())
+        let data = [m, t12_light("1000", "400")]
+        let cmd = mastering_command("C:\\Tools\\mkvpropedit.exe", "C:\\Out\\film.mkv", data)
+        let .Some(args) = cmd else { assert false; return }
+        let sets = t12_sets(args)
+        let want = ["max-content-light=1000", "max-frame-light=400"]
+        t12_check_sets(sets.view_of(), want, "bad mastering $bad")
+    }
+
+    let partial = t12_side("Mastering display metadata", [
+        ("red_x", "1/2"),
+        ("red_y", "3/4"),
+        ("green_x", "1/4"),
+    ])
+    let cmd_partial = mastering_command("C:\\Tools\\mkvpropedit.exe", "C:\\Out\\film.mkv", [partial, t12_light("500", "200")])
+    let .Some(args_partial) = cmd_partial else { assert false; return }
+    let sets_partial = t12_sets(args_partial)
+    t12_check_sets(sets_partial.view_of(), ["max-content-light=500", "max-frame-light=200"], "partial mastering")
+
+    let missing = t12_mastering()
+    let gone = missing.fields.remove("blue_y")
+    assert gone is .Some(_)
+    let cmd_missing = mastering_command("C:\\Tools\\mkvpropedit.exe", "C:\\Out\\film.mkv", [missing, t12_light("0", "300")])
+    let .Some(args_missing) = cmd_missing else { assert false; return }
+    let sets_missing = t12_sets(args_missing)
+    t12_check_sets(sets_missing.view_of(), ["max-content-light=0", "max-frame-light=300"], "missing mastering key")
+}
+
+test "mastering command drops only broken light levels and keeps mastering" {
+    for bad in ["notint", "1000.0", "", "1/2", "nan", "999999999999999999999999", "None"] {
+        let data = [t12_mastering(), t12_light(bad, "400")]
+        let cmd = mastering_command("C:\\Tools\\mkvpropedit.exe", "C:\\Out\\film.mkv", data)
+        let .Some(args) = cmd else { assert false; return }
+        let sets = t12_sets(args)
+        let want = t12_mastering_want()
+        t12_check_sets(sets.view_of(), want.view_of(), "bad light max_content $bad")
+
+        let data2 = [t12_mastering(), t12_light("1000", bad)]
+        let cmd2 = mastering_command("C:\\Tools\\mkvpropedit.exe", "C:\\Out\\film.mkv", data2)
+        let .Some(args2) = cmd2 else { assert false; return }
+        let sets2 = t12_sets(args2)
+        let want2 = t12_mastering_want()
+        t12_check_sets(sets2.view_of(), want2.view_of(), "bad light max_average $bad")
+    }
+}
+
+test "mastering command treats zero, missing and no data as nothing to write" {
+    let zero = mastering_command("C:\\Tools\\mkvpropedit.exe", "C:\\Out\\film.mkv", [t12_light("0", "0")])
+    assert zero is .None
+    let zero_signed = mastering_command("C:\\Tools\\mkvpropedit.exe", "C:\\Out\\film.mkv", [t12_light("-0", "+0")])
+    assert zero_signed is .None
+    let empty: [SideData] = []
+    let none = mastering_command("C:\\Tools\\mkvpropedit.exe", "C:\\Out\\film.mkv", empty)
+    assert none is .None
+    let other = t12_side("DOVI configuration record", [("dv_profile", "8")])
+    let only_other = mastering_command("C:\\Tools\\mkvpropedit.exe", "C:\\Out\\film.mkv", [other])
+    assert only_other is .None
+
+    let partial_light = t12_side("Content light level metadata", [("max_content", "1000")])
+    let cmd = mastering_command("C:\\Tools\\mkvpropedit.exe", "C:\\Out\\film.mkv", [partial_light])
+    let .Some(args) = cmd else { assert false; return }
+    let sets = t12_sets(args)
+    t12_check_sets(sets.view_of(), ["max-content-light=1000", "max-frame-light=0"], "missing light field")
+
+    let missing_both = t12_side("Content light level metadata", [("other", "1")])
+    let none2 = mastering_command("C:\\Tools\\mkvpropedit.exe", "C:\\Out\\film.mkv", [missing_both])
+    assert none2 is .None
+}
+
+test "mastering command prefers the first valid entry of each kind and ignores others" {
+    let dovi = t12_side("DOVI configuration record", [("dv_profile", "8")])
+    let hdr10plus = t12_side("HDR10+ dynamic metadata", [("a", "b")])
+    let captions = t12_side("Closed Captions", [("captions", "x")])
+
+    let first = t12_side("Mastering display metadata", [
+        ("red_x", "1/2"),
+        ("red_y", "2/3"),
+        ("green_x", "3/4"),
+        ("green_y", "4/5"),
+        ("blue_x", "5/6"),
+        ("blue_y", "6/7"),
+        ("white_point_x", "7/8"),
+        ("white_point_y", "8/9"),
+        ("max_luminance", "9/10"),
+        ("min_luminance", "10/11"),
+    ])
+    let second = t12_mastering()
+    let cmd = mastering_command("C:\\Tools\\mkvpropedit.exe", "C:\\Out\\film.mkv", [
+        dovi.clone(), first.clone(), hdr10plus.clone(), second.clone(), captions.clone(),
+        t12_light("111", "222"), t12_light("333", "444"),
+    ])
+    let .Some(args) = cmd else { assert false; return }
+    let sets = t12_sets(args)
+    assert sets.len() == 12
+    std.test.assert_eq_str("first red_x", sets[0], "chromaticity-coordinates-red-x=0.500000000000")
+    std.test.assert_eq_str("first red_y", sets[1], "chromaticity-coordinates-red-y=0.666666666667")
+    std.test.assert_eq_str("first max_lum", sets[8], "max-luminance=0.900000000000")
+    std.test.assert_eq_str("first min_lum", sets[9], "min-luminance=0.909090909091")
+    std.test.assert_eq_str("first max_content", sets[10], "max-content-light=111")
+    std.test.assert_eq_str("first max_average", sets[11], "max-frame-light=222")
+
+    let broken = t12_mastering()
+    broken.fields.insert("red_y", "x")
+    let cmd2 = mastering_command("C:\\Tools\\mkvpropedit.exe", "C:\\Out\\film.mkv", [broken, second])
+    let .Some(args2) = cmd2 else { assert false; return }
+    let sets2 = t12_sets(args2)
+    let want2 = t12_mastering_want()
+    t12_check_sets(sets2.view_of(), want2.view_of(), "second valid mastering")
+}
+
+test "mastering decimal output never uses an exponent" {
+    let m = t12_mastering()
+    m.fields.insert("red_x", "1/3")
+    m.fields.insert("red_y", "1/1000000000000")
+    m.fields.insert("green_x", "1000000000000/1")
+    m.fields.insert("green_y", "1/1000000000000000")
+    let cmd = mastering_command("C:\\Tools\\mkvpropedit.exe", "C:\\Out\\film.mkv", [m])
+    let .Some(args) = cmd else { assert false; return }
+    let sets = t12_sets(args)
+    assert sets.len() == 10
+    std.test.assert_eq_str("one third", sets[0], "chromaticity-coordinates-red-x=0.333333333333")
+    std.test.assert_eq_str("tiny", sets[1], "chromaticity-coordinates-red-y=0.000000000001")
+    std.test.assert_eq_str("huge", sets[2], "chromaticity-coordinates-green-x=1000000000000.000000000000")
+    std.test.assert_eq_str("below place", sets[3], "chromaticity-coordinates-green-y=0.000000000000")
+    for s in sets {
+        let at = try { s.find("=")? } catch { std.NotFound { .. } => 0 }
+        let value: view str = s[at + 1..s.len()]
+        assert !value.contains("e")
+        assert !value.contains("E")
+    }
+
+    let big = t12_mastering()
+    big.fields.insert("red_x", "1e300")
+    let cmd_big = mastering_command("C:\\Tools\\mkvpropedit.exe", "C:\\Out\\film.mkv", [big])
+    let .Some(args_big) = cmd_big else { assert false; return }
+    let sets_big = t12_sets(args_big)
+    assert sets_big.len() == 10
+    let at_big = try { sets_big[0].find("=")? } catch { std.NotFound { .. } => 0 }
+    let big_value: view str = sets_big[0][at_big + 1..sets_big[0].len()]
+    assert !big_value.contains("e")
+    assert !big_value.contains("E")
+    assert big_value.ends_with(".000000000000")
+    assert big_value.len() > 300
+}
+
+test "mastering presence helpers require complete valid data" {
+    let m = t12_mastering()
+    let light = t12_light("1000", "400")
+    assert has_mastering_data([m.clone()])
+    assert !has_light_data([m.clone()])
+    assert has_light_data([light.clone()])
+    let zero = t12_light("0", "0")
+    assert !has_light_data([zero])
+    let bad_m = t12_mastering()
+    bad_m.fields.insert("red_x", "1/0")
+    assert !has_mastering_data([bad_m])
+    let broken_light = t12_light("bad", "400")
+    assert !has_light_data([broken_light])
+    assert !has_mastering_data([])
+    assert !has_light_data([])
+}
