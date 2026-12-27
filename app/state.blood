@@ -542,6 +542,17 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                         }
                     }
                 }
+                .WritesTo { job, outs } => {
+                    if job < s.jobs.len() {
+                        let names = ""
+                        for i in 0..outs.len() {
+                            if i > 0 { names.push(", ") }
+                            names.push(media.file_name(outs[i]))
+                        }
+                        s.jobs[job].output = names
+                        s.jobs[job].outs = outs
+                    }
+                }
                 .Percent { job, percent } => {
                     s.active = job
                     s.percent = std.num.clamp(percent, 0.0, 100.0)

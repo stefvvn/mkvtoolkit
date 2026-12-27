@@ -117,34 +117,18 @@ priv fn gather_natural_cmp(a: str, b: str) -> std.Ordering {
     .Equal
 }
 
-/// Folders before files, both by Explorer's natural order.
+/// Folders before files, both as Explorer orders them. What cannot be used is left out first.
 priv fn gather_sorted(entries: Vec<std.sys.DirEntry>) -> Vec<std.sys.DirEntry> {
-    let dirs = Vec.new<std.sys.DirEntry>()
-    let files = Vec.new<std.sys.DirEntry>()
-    for e in entries {
-        if e.kind == .Dir { dirs.push(e.clone()) } else { files.push(e.clone()) }
-    }
-    let sorted_dirs = gather_sort_one_group(move dirs)
-    let sorted_files = gather_sort_one_group(move files)
     let out = Vec.new<std.sys.DirEntry>()
-    for e in sorted_dirs { out.push(e.clone()) }
-    for e in sorted_files { out.push(e.clone()) }
-    out
-}
-
-priv fn gather_sort_one_group(move items: Vec<std.sys.DirEntry>) -> Vec<std.sys.DirEntry> {
-    let i: u64 = 0
-    while i < items.len() {
-        let least = i
-        let j = i + 1
-        while j < items.len() {
-            if gather_natural_cmp(items[j].name, items[least].name) == .Less { least = j }
-            j += 1
-        }
-        if least != i { items.swap(i, least) }
-        i += 1
+    for e in entries {
+        if e.kind != .File || gather_supported(e.name) { out.push(e.clone()) }
     }
-    items
+    out.sort_by({ a, b =>
+        if (a.kind == .Dir) != (b.kind == .Dir) {
+            if a.kind == .Dir { std.Ordering.Less } else { std.Ordering.Greater }
+        } else { gather_natural_cmp(a.name, b.name) }
+    })
+    out
 }
 
 priv fn gather_kind(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
@@ -354,15 +338,20 @@ fn gather(paths: [str], mine: [str]) -> Event needs { std.sys.Fs } {
         }
         files.push(f.path.clone())
     }
+    let listed = for p in paths {
+        if mine_keys.contains(gather_path_key(p)) { break true }
+    } else { false }
     let why = if files.len() == 0 {
-        if paths.len() == 1 && !had_folder {
+        if listed {
+            if paths.len() == 1 { "That file is already in the list." } else { "No new video files were found." }
+        } else if paths.len() == 1 && !had_folder {
             "Dropped file is not a supported video format."
         } else if paths.len() == 1 && had_folder {
-            "No supported video files were found in the folder."
+            "No new video files were found in the folder."
         } else if had_folder {
-            "No supported video files were found in the folders."
+            "No new video files were found in the folders."
         } else {
-            "No supported video files were found."
+            "No new video files were found."
         }
     } else if truncated || found.len() > GATHER_LIMIT {
         "More than 2000 files were found; only the first 2000 were added."

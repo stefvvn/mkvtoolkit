@@ -1,92 +1,12 @@
 namespace win
 
-// F11: free space on the drive that holds a folder. The worker already has win.Api and
-// win.Call, so this reads kernel32's export table for GetDiskFreeSpaceExW and calls it
-// through Call.i3, rather than needing another root-provided service.
-
-priv fn disk_rd16(p: u64, off: u64) -> u16 needs { std.Unsafe } {
-    std.ffi.Ptr.from_raw<u16>(p + off).read()
-}
-
-priv fn disk_name_eq(p: u64, want: str) -> bool needs { std.Unsafe } {
-    let bytes = std.bytes.of_str(want)
-    let n = bytes.len()
-    let i: u64 = 0
-    while i < n {
-        let b = std.ffi.Ptr.from_raw<u8>(p + i).read()
-        if b != bytes[i] { return false }
-        i += 1
-    }
-    std.ffi.Ptr.from_raw<u8>(p + n).read() == 0
-}
-
-priv fn disk_alloc_wide(text: str) -> u64 needs { Api, std.Unsafe } {
-    let units = wide(text)
-    let memory = Api.calloc(units.len(), 2)
-    if memory == 0 { return 0 }
-    for i in 0..units.len() { wr16(memory, i * 2, units[i]) }
-    memory
-}
-
-/// The address of an exported function in a module that is already loaded (kernel32.dll).
-priv fn disk_function(module_name: str, function_name: str) -> Option<u64> needs { Api, std.Unsafe } {
-    let module_ptr = disk_alloc_wide(module_name)
-    if module_ptr == 0 { return .None }
-    let base = Api.module_handle(module_ptr)
-    Api.mem_free(module_ptr)
-    if base == 0 { return .None }
-    let pe = base + rd32(base, 0x3c).to_u64()
-    if rd32(pe, 0) != 0x0000_4550 { return .None }
-    let optional = pe + 24
-    let magic = disk_rd16(optional, 0)
-    let data_dir = if magic == 0x20b {
-        optional + 112
-    } else if magic == 0x10b {
-        optional + 96
-    } else {
-        return .None
-    }
-    let export_rva = rd32(data_dir, 0)
-    if export_rva == 0 { return .None }
-    let dir = base + export_rva.to_u64()
-    let count = rd32(dir, 24).to_u64()
-    let functions = base + rd32(dir, 28).to_u64()
-    let names = base + rd32(dir, 32).to_u64()
-    let ordinals = base + rd32(dir, 36).to_u64()
-    let i: u64 = 0
-    while i < count {
-        let name_ptr = base + rd32(names, i * 4).to_u64()
-        if disk_name_eq(name_ptr, function_name) {
-            let ord = disk_rd16(ordinals, i * 2).to_u64()
-            let rva = rd32(functions, ord * 4)
-            if rva != 0 { return .Some(base + rva.to_u64()) }
-            return .None
-        }
-        i += 1
-    }
-    .None
-}
-
-/// Bytes available to the caller on the drive that holds `path`, or None when Windows
-/// cannot answer (a missing folder, a disconnected drive).
-pub fn free_space(path: str) -> Option<u64> needs { Api, Call, std.Unsafe } {
-    if path.is_empty() { return .None }
-    let function = disk_function("kernel32.dll", "GetDiskFreeSpaceExW")
-    let .Some(address) = function else { return .None }
-    let path_ptr = disk_alloc_wide(path)
-    if path_ptr == 0 { return .None }
-    let available_ptr = Api.calloc(1, 8)
-    let total_ptr = Api.calloc(1, 8)
-    let total_free_ptr = Api.calloc(1, 8)
-    let result: Option<u64> = if available_ptr != 0 && total_ptr != 0 && total_free_ptr != 0 {
-        let ok = Call.i3(address, path_ptr, available_ptr, total_ptr, total_free_ptr)
-        if ok != 0 { .Some(rd64(available_ptr, 0)) } else { Option<u64>.None }
-    } else {
-        Option<u64>.None
-    }
-    Api.mem_free(path_ptr)
-    if available_ptr != 0 { Api.mem_free(available_ptr) }
-    if total_ptr != 0 { Api.mem_free(total_ptr) }
-    if total_free_ptr != 0 { Api.mem_free(total_free_ptr) }
-    result
+/// F11: bytes free for this user on the drive that holds `folder`. `None` when Windows cannot say,
+/// as for a folder that is not there.
+pub fn free_space(folder: str) -> Option<u64> needs { Api } {
+    if folder.is_empty() { return .None }
+    let free: u64 = 0
+    let total: u64 = 0
+    let all_free: u64 = 0
+    if Api.disk_free_space(wide(folder).view_of(), mut free, mut total, mut all_free) == 0 { return .None }
+    .Some(free)
 }

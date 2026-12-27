@@ -153,6 +153,12 @@ test "gather says why nothing was usable, and handles a missing or deep folder" 
         assert one.files.len() == 0
         assert one.why == "Dropped file is not a supported video format."
 
+        let have = t.join("Have.mkv")?
+        gather_test_mkfile(have)
+        let again = gather_test_result([have.clone()], [have.clone()])
+        assert again.files.len() == 0
+        assert again.why == "That file is already in the list."
+
         let missing = t.join("not there")?
         let miss = gather_test_result([missing], [])
         assert miss.files.len() == 0
@@ -162,13 +168,13 @@ test "gather says why nothing was usable, and handles a missing or deep folder" 
         gather_test_mkfile(two)
         let many = gather_test_result([txt.clone(), two.clone()], [])
         assert many.files.len() == 0
-        assert many.why == "No supported video files were found."
+        assert many.why == "No new video files were found."
 
         let empty = t.join("Empty")?
         gather_test_mkdir(empty)
         let nothing = gather_test_result([empty], [])
         assert nothing.files.len() == 0
-        assert nothing.why == "No supported video files were found in the folder."
+        assert nothing.why == "No new video files were found in the folder."
 
         // A file passed where a folder is expected is not readable as a folder and does not crash.
         let as_folder = gather_test_result([txt], [])

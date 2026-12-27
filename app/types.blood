@@ -30,6 +30,8 @@ pub enum Event {
     NotProbed { path: str, why: str }
     Prepared { jobs: Vec<media.Job> }
     JobIs { job: u64, state: media.JobState, reason: str }
+    /// F4.4: the names a job was prepared with were taken meanwhile.
+    WritesTo { job: u64, outs: Vec<str> }
     Percent { job: u64, percent: f64 }
     /// F2: seconds left and times real speed; `None` while not known.
     Pace { job: u64, left: Option<f64>, speed: Option<f64> }

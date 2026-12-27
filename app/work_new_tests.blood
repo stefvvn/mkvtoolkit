@@ -182,6 +182,48 @@ test "F4 existing output is numbered at the start, D18 removes the name really u
     assert work_has_job(no_folder.events, 0, .Skipped, "Output folder does not exist")
 }
 
+test "F4 a prepared name is kept while it is free, and the window hears of another one" {
+    let fixtures = work_fixtures()?
+    let json = work_fixture_json(fixtures, "mixed_basic")
+    let opts = media.Options {
+        tab: .Audio,
+        audio: media.AudioChoice { action: .Add, track: Option<u64>.None },
+        folder: "C:\\Out",
+        numbered: true,
+    }
+    let job = work_ready_job("C:\\A\\Film.mkv", "Film.fixed (2).mkv")
+    job.outs = work_one("C:\\Out\\Film.fixed (2).mkv")
+    for (existing, wanted, told) in [
+        (work_one("C:\\Out\\Other.mkv"), "C:\\Out\\Film.fixed (2).mkv", false),
+        (work_two("C:\\Out\\Film.fixed.mkv", "C:\\Out\\Film.fixed (2).mkv"), "C:\\Out\\Film.fixed (3).mkv", true),
+    ] {
+        let probes = Vec.new<ProbeEntry>()
+        probes.push(work_probe_fixture(json))
+        let outcomes = Vec.new<FakeOut>()
+        outcomes.push(work_ok())
+        let r = wn_run(work_one("C:\\A\\Film.mkv"), probes, work_one(job.clone()), opts.clone(), existing.clone(), outcomes,
+            { _ => "" }, { _ => Option<u64>.None }, false)
+        assert r.commands.len() == 1
+        std.test.assert_eq_str("written name", r.commands[0][r.commands[0].len() - 1], wanted)
+        let heard = for e in r.events {
+            if e is .WritesTo { job: 0, outs } && outs[0] == wanted { break true }
+        } else { false }
+        assert heard == told
+    }
+}
+
+test "F4 names that differ only in case are one file" {
+    let fixtures = work_fixtures()?
+    let json = work_fixture_json(fixtures, "mixed_basic")
+    let probes = Vec.new<ProbeEntry>()
+    probes.push(work_probe_error("unused first probe"))
+    probes.push(work_probe_fixture(json.clone()))
+    let opts = media.Options { tab: .Audio, folder: "C:\\Out" }
+    let evs = work_prepare_drive_full(work_two("C:\\A\\Film.mkv", "C:\\B\\FILM.mkv"), json, opts, Vec.new<str>(), probes, { _ => "" })?
+    let jobs = work_prepared_jobs(evs)
+    assert jobs[0].state == .Ready && jobs[1].reason == "Output already exists"
+}
+
 test "F4 live folder check sees missing folders and leaves no probe file behind" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("workfolder")?

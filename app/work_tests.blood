@@ -570,7 +570,7 @@ priv fn work_translate(events: Vec<Event>, run_jobs: [media.Job]) -> Vec<GEvent>
             .Cancelled => out.push(.Cancel),
             .Probed { .. } | .NotProbed { .. } | .Prepared { .. } => {},
             .Pace { .. } | .Gathered { .. } | .KeyframeIs { .. } | .PreviewIs { .. } | .NoPreview { .. }
-            | .UpdateIs { .. } | .UpdatePercent { .. } | .UpdateReady | .UpdateFailed { .. } => {},
+            | .WritesTo { .. } | .UpdateIs { .. } | .UpdatePercent { .. } | .UpdateReady | .UpdateFailed { .. } => {},
         }
     }
     out
@@ -986,7 +986,7 @@ priv fn work_terminal(events: [Event]) -> str {
         .NotProbed { .. } => "NotProbed",
         .Prepared { .. } => "Prepared",
         .Pace { .. } | .Gathered { .. } | .KeyframeIs { .. } | .PreviewIs { .. } | .NoPreview { .. }
-        | .UpdateIs { .. } | .UpdatePercent { .. } | .UpdateReady | .UpdateFailed { .. } => "other",
+        | .WritesTo { .. } | .UpdateIs { .. } | .UpdatePercent { .. } | .UpdateReady | .UpdateFailed { .. } => "other",
     }
 }
 

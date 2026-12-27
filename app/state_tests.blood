@@ -1256,3 +1256,13 @@ test "golden transcript events give the original final status, log and jobs" {
         assert cases == 88
     }
 }
+
+test "a job that writes to another name than prepared shows it" {
+    provide { std.sys.Host } {
+        let s = t8_state()
+        s.jobs.push(media.Job { path: "C:\\A\\Film.mkv", output: "Film.fixed.mkv" })
+        let _ = state_on(mut s, .From { event: .WritesTo { job: 0, outs: ["C:\\Out\\Film.fixed (2).mkv"] } })
+        assert s.jobs[0].output == "Film.fixed (2).mkv" && s.jobs[0].outs[0] == "C:\\Out\\Film.fixed (2).mkv"
+        let _ = state_on(mut s, .From { event: .WritesTo { job: 5, outs: [] } })
+    }
+}

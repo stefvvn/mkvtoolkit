@@ -127,7 +127,7 @@ priv fn desk_is_quit(d: Desk) -> bool {
 }
 
 /// The worker task. Runs until `Ask.Quit`, `Desk.quit` or `Desk.add(.Quit)`.
-pub fn work(d: Desk) needs { win.Api, win.Call, std.sys.Process, std.sys.Fs, std.Unsafe } { work_impl(d, { folder => live_free_space(folder) }) }
+pub fn work(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs } { work_impl(d, { folder => win.free_space(folder) }) }
 
 priv fn work_impl(d: Desk, free_space: str -> Option<u64>) needs { win.Api, std.sys.Process, std.sys.Fs } {
     let pending = Vec<Queued>.new()
@@ -307,11 +307,6 @@ priv fn live_folder_problem(folder: str) -> str needs { std.sys.Fs } {
     if closed { "" } else { "Output folder is not writable" }
 }
 
-/// Free bytes on the drive that holds `folder`; unknown is None, which counts as enough.
-priv fn live_free_space(folder: str) -> Option<u64> needs { win.Api, win.Call, std.Unsafe } {
-    win.free_space(folder)
-}
-
 priv fn live_clock_ms() -> f64 {
     (std.perf.now_ns() / 1_000_000).to_f64()
 }
@@ -438,60 +433,11 @@ priv fn work_folder_prefix(path: str) -> str {
     ""
 }
 
-priv fn work_join_folder(folder: str, child: str) -> str {
-    if folder.is_empty() { return child.clone() }
-    let last = folder.byte(folder.len() - 1)
-    if last == '\\' || last == '/' { "${folder}${child}" } else { "${folder}\\${child}" }
-}
-
-priv fn work_place_in_folder(path: str, folder: str) -> str {
-    if folder.is_empty() { return path.clone() }
-    work_join_folder(folder, media.file_name(path))
-}
-
-/// The app's first output names, with the chosen folder in front from `media.outputs`.
-priv fn work_base_outputs(path: str, options: media.Options, probe: media.Probe) -> Vec<str> {
-    let subs = media.of_kind(probe, "subtitle")
-    media.outputs(path, options, subs)
-}
-
-/// Removes a trailing " (2)" numbering before the extension, when there is one.
-priv fn work_strip_number_path(path: str) -> str {
-    let folder = work_folder_prefix(path)
-    let name = media.file_name(path)
-    let len = name.len()
-    let dot = len
-    while dot > 0 {
-        if name.byte(dot - 1) == '.' { break }
-        dot -= 1
-    }
-    let lead: u64 = 0
-    while lead < len && name.byte(lead) == '.' { lead += 1 }
-    if dot <= lead { return path.clone() }
-    let ext_at = dot - 1
-    let stem_len = ext_at
-    if stem_len < 4 || name.byte(stem_len - 1) != ')' { return path.clone() }
-    let close = stem_len - 1
-    let i = close
-    while i > 0 && name.byte(i - 1) >= '0' && name.byte(i - 1) <= '9' { i -= 1 }
-    if i == close || i < 2 { return path.clone() }
-    if name.byte(i - 1) != '(' { return path.clone() }
-    if name.byte(i - 2) != ' ' { return path.clone() }
-    let keep = i - 2
-    let stem: view str = name[0..keep]
-    let ext: view str = name[ext_at..len]
-    "${folder}${stem}${ext}"
-}
-
-priv fn work_strip_all(names: [str]) -> Vec<str> {
-    let out = Vec.new<str>()
-    for i in 0..names.len() { out.push(work_strip_number_path(names[i])) }
-    out
-}
-
+/// Windows does not tell `Film.mkv` and `film.mkv` apart.
 priv fn work_path_in(names: [str], path: str) -> bool {
+    let low = std.text.lower(path)
     for i in 0..names.len() {
-        if names[i] == path { return true }
+        if std.text.lower(names[i]) == low { return true }
     }
     false
 }
@@ -524,7 +470,6 @@ priv fn work_needed_bytes(info: media.Probe, crop_seconds: Option<f64>) -> Optio
 /// Whether a start has to be skipped before ffmpeg is run: folder, existing output, free space.
 priv fn work_start_reason(
     out: str,
-    numbered: bool,
     dry: bool,
     folder_problem: str -> str,
     exists: str -> bool,
@@ -908,27 +853,44 @@ priv fn RunCtx.checked(
     .None
 }
 
-priv fn work_job_outs(job: media.Job, path: str, options: media.Options, info: media.Probe) -> Vec<str> {
-    if !job.outs.is_empty() { return job.outs.clone() }
-    work_base_outputs(path, options, info)
+/// F4.4: the names a job writes to now. Those it was prepared with, or the next free number when one
+/// of them was taken since. The window hears of a change.
+priv fn RunCtx.take_outs(
+    mut c: RunCtx,
+    idx: u64,
+    path: str,
+    subs: [media.Stream],
+    exists: str -> bool,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+) -> Vec<str> {
+    let had = c.jobs[idx].outs.clone()
+    let taken = for i in 0..had.len() {
+        if exists(had[i].clone()) { break true }
+    } else { false }
+    if had.len() > 0 && !(taken && c.options.numbered) { return had }
+    let outs = media.free_outputs(media.outputs(path, c.options, subs).view_of(), c.options.numbered, exists)
+    if had.len() > 0 {
+        c.jobs[idx].outs = outs.clone()
+        send(outbox, .WritesTo { job: idx, outs: outs.clone() })
+    }
+    outs
 }
 
 priv fn RunCtx.start_single(
     mut c: RunCtx,
     idx: u64,
-    base: Vec<str>,
+    path: str,
+    subs: [media.Stream],
     needed: Option<u64>,
     exists: str -> bool,
     folder_problem: str -> str,
     free_space: str -> Option<u64>,
     outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
 ) -> Option<str> {
-    let numbered = c.options.numbered
-    let stripped = if numbered { work_strip_all(base.view_of()) } else { base.clone() }
-    let picked = media.free_outputs(stripped.view_of(), numbered, exists)
-    if picked.len() == 0 { return Option<str>.None }
-    let out = picked[0].clone()
-    let reason = work_start_reason(out, numbered, c.dry, folder_problem, exists, needed, free_space)
+    let outs = c.take_outs(idx, path, subs, exists, outbox)
+    if outs.len() == 0 { return Option<str>.None }
+    let out = outs[0].clone()
+    let reason = work_start_reason(out, c.dry, folder_problem, exists, needed, free_space)
     if !reason.is_empty() {
         c.mark(idx, .Skipped, reason, outbox)
         return Option<str>.None
@@ -1067,9 +1029,8 @@ priv fn run_one(
             c.mark(idx, .Skipped, "No audio tracks in output", outbox)
             return .Next
         }
-        let base = work_job_outs(c.jobs[idx], path, opt, info)
         let need = work_needed_bytes(info, Option<f64>.None)
-        let out = match c.start_single(idx, base, need, exists, folder_problem, free_space, outbox) {
+        let out = match c.start_single(idx, path, subs.view_of(), need, exists, folder_problem, free_space, outbox) {
             .Some(v) => v,
             .None => return .Next,
         }
@@ -1098,9 +1059,8 @@ priv fn run_one(
         send(outbox, .Log { text: "\n=== [${i}/${n}] Processing: ${name} ===\n" })
         if action == .Extract {
             let commands = media.extract_commands(ffmpeg, path, subs)
-            let base = work_job_outs(c.jobs[idx], path, opt, info)
-            let stripped = if opt.numbered { work_strip_all(base.view_of()) } else { base.clone() }
-            let final_outs = media.free_outputs(stripped.view_of(), opt.numbered, exists)
+            // One name for each command, in the same order.
+            let final_outs = c.take_outs(idx, path, subs.view_of(), exists, outbox)
             if final_outs.len() > 0 {
                 let folder = work_folder_prefix(final_outs[0])
                 let fp = folder_problem(folder)
@@ -1112,10 +1072,8 @@ priv fn run_one(
             let k: u64 = 0
             while k < commands.len() {
                 let ex_args = commands[k].args.clone()
-                let ex_out = if k < final_outs.len() { final_outs[k].clone() } else { work_place_in_folder(commands[k].out, opt.folder) }
-                if ex_args.len() > 0 {
-                    ex_args[ex_args.len() - 1] = ex_out.clone()
-                }
+                let ex_out = final_outs[k].clone()
+                ex_args[ex_args.len() - 1] = ex_out.clone()
                 send(outbox, .Log { text: "  Extracting track ${k} → ${media.file_name(ex_out)}\n" })
                 let existed_before = !dry && exists(ex_out.clone())
                 if existed_before {
@@ -1135,9 +1093,8 @@ priv fn run_one(
             c.mark(idx, st, "", outbox)
             .Next
         } else if action == .RemoveAll {
-            let base = work_job_outs(c.jobs[idx], path, opt, info)
             let need = work_needed_bytes(info, Option<f64>.None)
-            let out = match c.start_single(idx, base, need, exists, folder_problem, free_space, outbox) {
+            let out = match c.start_single(idx, path, subs.view_of(), need, exists, folder_problem, free_space, outbox) {
                 .Some(v) => v,
                 .None => return .Next,
             }
@@ -1169,9 +1126,8 @@ priv fn run_one(
             if media.has_dovi(vs) {
                 send(outbox, .Log { text: "[${i}/${n}] ⚠ Dolby Vision RPU detected — it will NOT be preserved during re-encode.\n" })
             }
-            let base = work_job_outs(c.jobs[idx], path, opt, info)
             let need = work_needed_bytes(info, Option<f64>.None)
-            let out = match c.start_single(idx, base, need, exists, folder_problem, free_space, outbox) {
+            let out = match c.start_single(idx, path, subs.view_of(), need, exists, folder_problem, free_space, outbox) {
                 .Some(v) => v,
                 .None => return .Next,
             }
@@ -1220,9 +1176,8 @@ priv fn run_one(
                 c.mark(idx, .Skipped, "No subtitles in output", outbox)
                 return .Next
             }
-            let base = work_job_outs(c.jobs[idx], path, opt, info)
             let need = work_needed_bytes(info, Option<f64>.None)
-            let out = match c.start_single(idx, base, need, exists, folder_problem, free_space, outbox) {
+            let out = match c.start_single(idx, path, subs.view_of(), need, exists, folder_problem, free_space, outbox) {
                 .Some(v) => v,
                 .None => return .Next,
             }
@@ -1293,9 +1248,8 @@ priv fn run_one(
             if media.has_dovi(vs) {
                 send(outbox, .Log { text: "[${i}/${n}] ⚠ Dolby Vision RPU detected — it will NOT be preserved during re-encode.\n" })
             }
-            let base = work_job_outs(c.jobs[idx], path, opt, info)
             let need = work_needed_bytes(info, Option<f64>.None)
-            let burn_out = match c.start_single(idx, base, need, exists, folder_problem, free_space, outbox) {
+            let burn_out = match c.start_single(idx, path, subs.view_of(), need, exists, folder_problem, free_space, outbox) {
                 .Some(v) => v,
                 .None => return .Next,
             }
@@ -1314,9 +1268,8 @@ priv fn run_one(
             c.mark(idx, st, "", outbox)
             .Next
         } else {
-            let base = work_job_outs(c.jobs[idx], path, opt, info)
             let need = work_needed_bytes(info, Option<f64>.None)
-            let out = match c.start_single(idx, base, need, exists, folder_problem, free_space, outbox) {
+            let out = match c.start_single(idx, path, subs.view_of(), need, exists, folder_problem, free_space, outbox) {
                 .Some(v) => v,
                 .None => return .Next,
             }
@@ -1403,16 +1356,8 @@ priv fn run_crop(
         c.finish(false, Option<str>.Some("Select at least one stream to include."), outbox)
         return
     }
-    let safe_start = start.replace(":", "-")
-    let safe_end = end.replace(":", "-")
-    let fallback = media.beside(path, ".crop_${safe_start}_${safe_end}.mkv")
-    let fallback_placed = Vec.new<str>()
-    fallback_placed.push(work_place_in_folder(fallback, c.options.folder))
-    let base = if !c.jobs[0].outs.is_empty() { c.jobs[0].outs.clone() } else { fallback_placed.clone() }
-    let numbered = c.options.numbered
-    let stripped = if numbered { work_strip_all(base.view_of()) } else { base.clone() }
-    let picked = media.free_outputs(stripped.view_of(), numbered, exists)
-    let out = if picked.len() > 0 { picked[0].clone() } else { fallback_placed[0].clone() }
+    let no_subs: [media.Stream] = []
+    let out = c.take_outs(0, path, no_subs, exists, outbox)[0].clone()
     let dry = c.dry
     let segment_sec = e_sec - s_sec
     let source_probe: Option<media.Probe> = .None
@@ -1424,10 +1369,6 @@ priv fn run_crop(
             c.mark(0, .Skipped, fp, outbox)
             c.finish(false, Option<str>.None, outbox)
             return
-        }
-        if exists(out.clone()) && numbered {
-            let again = media.free_outputs(stripped.view_of(), true, exists)
-            if again.len() > 0 { out = again[0].clone() }
         }
         if exists(out.clone()) {
             c.mark(0, .Skipped, "Output already exists", outbox)

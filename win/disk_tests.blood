@@ -2,7 +2,7 @@ namespace win
 
 test "free space reports bytes on the system drive and nothing for a missing folder" {
     provide { std.Unsafe } {
-        provide { Api, Call } {
+        provide { Api } {
             let root = "C:\\"
             let got = free_space(root)
             assert got is .Some(_)
@@ -17,7 +17,7 @@ test "free space reports bytes on the system drive and nothing for a missing fol
 
 test "free space answers more than 0 for a temp folder" {
     provide { std.Unsafe } {
-        provide { std.sys.Host, Api, Call } {
+        provide { std.sys.Host, Api } {
             let t = std.r#test.TempDir.with_prefix("diskfree")?
             defer std.r#test.TempDir.close_quiet(move t)
             let got = free_space(t.path())

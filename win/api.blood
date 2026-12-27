@@ -65,6 +65,8 @@ pub shareable extern service Api {
     fn get_console_process_list(@ptr mut list: [u32], count: u32) -> u32 = "GetConsoleProcessList";
     fn free_console() -> i32 = "FreeConsole";
 
+    fn disk_free_space(@ptr folder: [u16], mut free: u64, mut total: u64, mut all_free: u64) -> i32 = "GetDiskFreeSpaceExW";
+
     // taskbar, notifications and the shell
     fn system_folder(@ptr mut path: [u16], units: u32) -> u32 = "GetSystemDirectoryW";
     fn flash_window_ex(info: u64) -> i32 = "FlashWindowEx";
