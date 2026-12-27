@@ -1232,7 +1232,7 @@ priv fn work_sleep_ms(ms: u64) needs { std.tasks.Tasks } {
 }
 
 test "kill ends asks added before it and not one added right after" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
         let d = desk_new(.None)
         let opts = media.Options { tab: .Crop, crop_start: "", crop_end: "00:00:15", crop_streams: [0] }
         let jobs = work_one(work_ready_job("C:\\Videos\\In.mkv", "In.crop__00-00-15.mkv"))
@@ -1330,7 +1330,7 @@ priv fn work_file_is(path: str, expect: bool, tries: u64) -> bool needs { std.sy
 }
 
 test "real cancel and quit stop ffmpeg, remove partial output and return work" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("workcancel")?
         defer std.r#test.TempDir.close_quiet(move t)
         let src = t.join("long café.mkv")?
@@ -1454,7 +1454,7 @@ priv fn work_run_python_quiet(script: str, a: str, b: str, c: str, d: str) needs
 }
 
 test "real Desk.kill cancels a running Probe and a running Prepare" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("workprobe")?
         defer std.r#test.TempDir.close_quiet(move t)
         let script = t.join("pipe.py")?
@@ -1858,7 +1858,7 @@ priv fn work_folder_sig(dir: str) -> str needs { std.sys.Fs } fails { std.sys.Io
 }
 
 test "real runs on small files cover audio, subtitle, combined, crop, dry and existing outputs" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("workreal")?
         defer std.r#test.TempDir.close_quiet(move t)
         let ass = t.join("subs.ass")?

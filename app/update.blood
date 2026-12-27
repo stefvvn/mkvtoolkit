@@ -291,7 +291,7 @@ priv fn apply_update(package: str) needs { win.Os, std.sys.Process } {
 }
 
 /// Reads the release feed and answers with the newest installable release, or why there is none.
-priv fn look_for_update(asked: bool, is_killed: () -> bool) -> Event needs { std.sys.Process, std.sys.Fs } {
+priv fn look_for_update(asked: bool, is_killed: () -> bool) -> Event needs { win.Api, std.sys.Process, std.sys.Fs } {
     let program = std.sys.Process.self_path() ?? ""
     if program.len() == 0 { return update_unavailable(asked, "Could not find this program.") }
     if install_root(program, { p => disk_exists(p) }).is_none() {
@@ -309,7 +309,7 @@ priv fn look_for_update(asked: bool, is_killed: () -> bool) -> Event needs { std
 
 /// Downloads `to` to the installed copy's packages folder, checks it, and reports `UpdatePercent`.
 /// Reports `UpdateReady` or `UpdateFailed`.
-priv fn fetch_update(to: Release, tell: Event -> (), is_killed: () -> bool) -> Event needs { std.sys.Process, std.sys.Fs } {
+priv fn fetch_update(to: Release, tell: Event -> (), is_killed: () -> bool) -> Event needs { win.Api, std.sys.Process, std.sys.Fs } {
     if !safe_package_name(to.file) { return .UpdateFailed { why: "The update has an unsafe file name." } }
     if !valid_sha256(to.sha256) { return .UpdateFailed { why: "The update has no valid checksum." } }
     if to.size == 0 { return .UpdateFailed { why: "The update has no size." } }

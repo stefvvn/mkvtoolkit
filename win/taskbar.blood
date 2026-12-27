@@ -40,7 +40,7 @@ pub fn Taskbar.show(t: Taskbar, hwnd: u64, progress: TaskProgress) -> bool needs
     match progress {
         .Value { done, total } => {
             let value = Call.i3(method(t.list, ITaskbarList3_SetProgressValue), t.list, hwnd, done, total)
-            if state < 0 { state >= 0 && value >= 0 } else { value >= 0 }
+            state >= 0 && value >= 0
         }
         _ => state >= 0,
     }

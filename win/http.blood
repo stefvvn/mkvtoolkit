@@ -29,11 +29,19 @@ pub fn https_parts(url: str) -> Option<(str, str)> {
     .Some((host.to_owned(), path.to_owned()))
 }
 
+/// Windows' own curl by its full path, so that no other `curl.exe` on the PATH is started.
+priv fn curl_program() -> str needs { Api } {
+    let units: [u16; 260] = [0; 260]
+    let n = Api.system_folder(mut units, 260).to_u64()
+    if n == 0 || n >= 260 { return "C:\\Windows\\System32\\curl.exe" }
+    "${std.utf16.utf16_to_utf8_lossy(units[0..n])}\\curl.exe"
+}
+
 /// The curl arguments for one GET of `url`; `output` writes the body to a file instead of stdout.
-pub fn request_args(url: str, output: Option<str>) -> Option<Vec<str>> {
+pub fn request_args(url: str, output: Option<str>) -> Option<Vec<str>> needs { Api } {
     if https_parts(url) is .None { return .None }
     let args: Vec<str> = []
-    args.push("curl.exe")
+    args.push(curl_program())
     // --disable must come first so a user's .curlrc cannot add headers or cookies.
     args.push("--disable")
     args.push("--silent")
@@ -49,6 +57,11 @@ pub fn request_args(url: str, output: Option<str>) -> Option<Vec<str>> {
     args.push("5")
     args.push("--connect-timeout")
     args.push("15")
+    // A connection that went quiet ends after a minute instead of never.
+    args.push("--speed-limit")
+    args.push("1")
+    args.push("--speed-time")
+    args.push("60")
     args.push("--user-agent")
     args.push(USER_AGENT.clone())
     if output is .Some(path) {
@@ -59,7 +72,7 @@ pub fn request_args(url: str, output: Option<str>) -> Option<Vec<str>> {
     .Some(args)
 }
 
-priv fn text_args(url: str) -> Option<Vec<str>> {
+priv fn text_args(url: str) -> Option<Vec<str>> needs { Api } {
     let .Some(args) = request_args(url, .None) else { return .None }
     // Put the overall timeout before the URL.
     let out: Vec<str> = []
@@ -74,7 +87,7 @@ priv fn text_args(url: str) -> Option<Vec<str>> {
 }
 
 /// Downloads a small text such as the release feed, at most `most` bytes.
-pub fn get_text(url: str, most: u64, is_killed: () -> bool) -> Option<str> needs { std.sys.Process } {
+pub fn get_text(url: str, most: u64, is_killed: () -> bool) -> Option<str> needs { Api, std.sys.Process } {
     let .Some(args) = text_args(url) else { return .None }
     let cmd = command_of(args)
     let c = try {
@@ -159,7 +172,7 @@ pub fn get_text(url: str, most: u64, is_killed: () -> bool) -> Option<str> needs
 
 /// Downloads `url` to `path`, calling `on_bytes` with the size so far. A failed or cancelled
 /// download is deleted.
-pub fn get_file(url: str, path: str, on_bytes: u64 -> (), is_killed: () -> bool) -> bool needs { std.sys.Process, std.sys.Fs } {
+pub fn get_file(url: str, path: str, on_bytes: u64 -> (), is_killed: () -> bool) -> bool needs { Api, std.sys.Process, std.sys.Fs } {
     let .Some(args) = request_args(url, .Some(path.clone())) else { return false }
     let cmd = command_of(args)
     let c = try {

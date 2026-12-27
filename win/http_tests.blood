@@ -38,36 +38,38 @@ test "https addresses split into host and path and nothing else is accepted" {
 }
 
 test "the request is https only and says nothing about the user or the computer" {
-    assert USER_AGENT == "MKV-Toolkit"
-    let .Some(args) = request_args("https://github.com/stefvvn/mkvtoolkit/releases/latest/download/releases.win.json", Option<str>.None) else {
-        assert false
-        return
-    }
-    assert args[0] == "curl.exe" && args[1] == "--disable"
-    assert http_test_has(args.view_of(), "--silent")
-    assert http_test_has(args.view_of(), "--show-error")
-    assert http_test_has(args.view_of(), "--location")
-    assert http_test_has(args.view_of(), "--fail")
-    assert http_test_has(args.view_of(), "--proto")
-    assert http_test_has(args.view_of(), "=https")
-    assert http_test_has(args.view_of(), "--proto-redir")
-    assert !http_test_has(args.view_of(), "--cookie")
-    assert !http_test_has(args.view_of(), "--cookie-jar")
-    assert !http_test_has(args.view_of(), "--header")
-    assert !http_test_has(args.view_of(), "--user")
-    assert !http_test_has(args.view_of(), "--netrc")
-    let agent = http_test_index(args.view_of(), "--user-agent")
-    assert agent != 0xffff_ffff && agent + 1 < args.len() && args[agent + 1] == "MKV-Toolkit"
-    assert args[args.len() - 1] == "https://github.com/stefvvn/mkvtoolkit/releases/latest/download/releases.win.json"
-    assert request_args("http://github.com/x", Option<str>.None).is_none()
+    provide { Api } {
+        assert USER_AGENT == "MKV-Toolkit"
+        let .Some(args) = request_args("https://github.com/stefvvn/mkvtoolkit/releases/latest/download/releases.win.json", Option<str>.None) else {
+            assert false
+            return
+        }
+        assert std.text.lower(args[0]).ends_with(":\\windows\\system32\\curl.exe") && args[1] == "--disable"
+        assert http_test_has(args.view_of(), "--silent")
+        assert http_test_has(args.view_of(), "--show-error")
+        assert http_test_has(args.view_of(), "--location")
+        assert http_test_has(args.view_of(), "--fail")
+        assert http_test_has(args.view_of(), "--proto")
+        assert http_test_has(args.view_of(), "=https")
+        assert http_test_has(args.view_of(), "--proto-redir")
+        assert !http_test_has(args.view_of(), "--cookie")
+        assert !http_test_has(args.view_of(), "--cookie-jar")
+        assert !http_test_has(args.view_of(), "--header")
+        assert !http_test_has(args.view_of(), "--user")
+        assert !http_test_has(args.view_of(), "--netrc")
+        let agent = http_test_index(args.view_of(), "--user-agent")
+        assert agent != 0xffff_ffff && agent + 1 < args.len() && args[agent + 1] == "MKV-Toolkit"
+        assert args[args.len() - 1] == "https://github.com/stefvvn/mkvtoolkit/releases/latest/download/releases.win.json"
+        assert request_args("http://github.com/x", Option<str>.None).is_none()
 
-    let .Some(out) = request_args("https://github.com/a/b.nupkg", .Some("C:\\Temp\\a.nupkg")) else { assert false; return }
-    let at = http_test_index(out.view_of(), "--output")
-    assert at != 0xffff_ffff && at + 1 < out.len() && out[at + 1] == "C:\\Temp\\a.nupkg"
+        let .Some(out) = request_args("https://github.com/a/b.nupkg", .Some("C:\\Temp\\a.nupkg")) else { assert false; return }
+        let at = http_test_index(out.view_of(), "--output")
+        assert at != 0xffff_ffff && at + 1 < out.len() && out[at + 1] == "C:\\Temp\\a.nupkg"
+    }
 }
 
 test "an unsafe url spawns nothing" {
-    provide { std.sys.Host } {
+    provide { Api, std.sys.Host } {
         assert get_text("http://github.com/x", 100, { => false }).is_none()
         let t = std.r#test.TempDir.with_prefix("httpbad")?
         defer std.r#test.TempDir.close_quiet(move t)

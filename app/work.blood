@@ -127,9 +127,9 @@ priv fn desk_is_quit(d: Desk) -> bool {
 }
 
 /// The worker task. Runs until `Ask.Quit`, `Desk.quit` or `Desk.add(.Quit)`.
-pub fn work(d: Desk) needs { std.sys.Process, std.sys.Fs } { work_impl(d) }
+pub fn work(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs } { work_impl(d) }
 
-priv fn work_impl(d: Desk) needs { std.sys.Process, std.sys.Fs } {
+priv fn work_impl(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs } {
     let pending = Vec<Queued>.new()
     loop {
         if pending.len() == 0 {

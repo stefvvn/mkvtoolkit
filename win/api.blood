@@ -66,6 +66,7 @@ pub shareable extern service Api {
     fn free_console() -> i32 = "FreeConsole";
 
     // taskbar, notifications and the shell
+    fn system_folder(@ptr mut path: [u16], units: u32) -> u32 = "GetSystemDirectoryW";
     fn flash_window_ex(info: u64) -> i32 = "FlashWindowEx";
     fn foreground_window() -> u64 = "GetForegroundWindow";
     fn is_iconic(hwnd: u64) -> i32 = "IsIconic";
