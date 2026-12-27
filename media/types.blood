@@ -23,7 +23,7 @@ pub struct SideData { pub kind: str, pub fields: Map<str, str> }
 
 pub struct Stream {
     pub index: u64
-    /// `codec_type`: "video", "audio", "subtitle", "attachment", "data".
+    /// `codec_type`: "video", "audio", "subtitle", "attachment", "data"; "cover" for a video stream that is a picture (F14).
     pub kind: str
     pub codec: Option<str> = .None
     pub channels: Option<u64> = .None

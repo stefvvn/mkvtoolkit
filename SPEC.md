@@ -191,6 +191,7 @@ The owner confirmed **D1** and **D2** on 2026-12-27. The others are defaults tha
 | **D22** | CLI: ffmpeg asks on the console whether to overwrite an output that exists | It is left alone: "❌ Output already exists: …", exit 1. D18 holds for the command line too | The window never overwrites either; without an answer ffmpeg would keep the file and still end well |
 | **D23** | Every new track gets 640k, also mono and stereo | 128k, 256k and 640k for 1, 2 and 6 channels | F12 |
 | **D24** | A file whose tracks are numbered otherwise than in the first is skipped: "Selected … track differs from the preview" | The track is looked for by its language; not found: "No track like the chosen one (eng)" | F8 |
+| **D25** | `-map 0:v` takes a cover picture along, and Matroska then holds it as a second film track; the fonts of ASS subtitles are lost | Covers are left out, fonts are kept | F14 |
 
 The owner said on 2026-12-27: what the original can do is what matters; how it does it may be improved. D18 is T7's; D19 and D20
 are T13 (`media`, with `wanted` values in the golden data), after T12.
@@ -679,6 +680,13 @@ builders, checks and texts stay the golden ones.
    ForTv: Combined. The choices for the tab are filled from `both_audio` and `both_sub`. Neither changed: `None`; Process is off and says "Choose something to do".
 2. Picking Extract greys out the audio group and says why: "Extracting writes separate files and no film".
 
+**F14. Covers and fonts.** Tried: a cover picture is a video stream with `disposition.attached_pic` = 1. Copied by `-map 0:v -c copy` it comes out without that mark, as a second video track of
+one frame, which a player may take for the film. `-map 0:V` leaves it out. Attached fonts are not mapped at all, so ASS subtitles are drawn with a wrong font afterwards.
+1. `parse_probe` gives such a stream the kind "cover". So nobody counts it as video: not the plans, warnings, burning, the checks of F11 or the choice of the video to look at.
+2. Every command that maps `0:v` maps `0:V`. A command that maps subtitles into a film also has `-map 0:t?` and `-c:t copy`; burning and removing do not.
+3. Crop offers a cover no more, and its command never gets one.
+- **Accept when** a sample with a cover and a font gives, for every action, one video track and, where subtitles stay, the font with its file name; golden cases it touches get D25.
+
 ### Tasks for the new features
 
 They follow the layers, not the features, so that several can work at once. Shared types are in place. Each brings tests; the last four also pictures of their part at
@@ -706,6 +714,9 @@ their tests, and the release section of `README.md`. `app/main.blood` only for F
 - **Accept when** what F6 lists without a network is tested, `pack.sh` makes the three files in a temporary folder, and taskbar and notification calls work on a hidden window of the test's own
   (nothing may appear on the screen).
 
+**T22. Covers and fonts.** F14. Owns `media/{probe,plan,command,burn,verify,exact}.blood`, their tests, `tools/golden.py`, `tools/samples.py` and the golden data. In `app/state.blood` only what F14.3 needs.
+- **Accept when** F14's own condition holds.
+
 **Second wave, one after the other**, since they share `app/{state,pages,view,modals,enabled,tips,config,main}.blood`.
 
 **T18. Pages.** F13, F7.1, F7.6, F9's part of the window. **T19. Queue.** F10, F2.1's texts, F4.1's part of Settings, F8.3's and F11's texts. **T20. Crop and preview.** F1 and F3. **T21. Memory
@@ -723,7 +734,7 @@ and updates.** F5, F6's part of Settings.
 | 4 | T7, T8, T9, T10, T12, T13 | Merged; look at the pictures |
 | 5 | T11a | Merged; build runs |
 | 6 | T14, T15, T16, T17 | Merged one by one, T14 first |
-| 7 | T18, then T19, then T20, then T21 | Merged each before the next; look at the pictures |
+| 7 | T22 beside T18; T18, then T19, then T20, then T21 | Merged each before the next; look at the pictures |
 | 8 | T11b | Fixes, then the audit again for what was not met |
 
 At most four at a time. Each works in a worktree on a branch `t<number>`; the orchestrator merges, and is the only one to
