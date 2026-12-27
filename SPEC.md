@@ -132,6 +132,18 @@ Each id is checked by T11. "Golden" means compared with output of the Python ori
 - **L4** Missing file "❌ File not found", exit 1. Nothing to convert: exit 0. Invalid choice: exit 1.
 - **L5** Accents and symbols are right in Windows Terminal, in the old console, and when piped (UTF-8).
 
+### New features
+
+Wanted by the owner on 2026-12-27. The original has none of them. Each starts out so that the app does what the original does until
+the user chooses otherwise. Built after T11a. The command line stays as it is.
+
+- **F1** Crop says where a cut really starts, and can cut exactly.
+- **F2** Speed and time left while running.
+- **F3** Preview of a burn: one frame with the subtitle on it, before the long encode.
+- **F4** Output folder, and what happens when the output exists.
+- **F5** The last tab, choices and window size come back.
+- **F6** 7.1 audio can stay 7.1.
+
 ---
 
 ## 3. Departures from the original
@@ -517,7 +529,7 @@ Two agents, one after the other. The second must not have written any of the cod
 - **Accept when** the command line's stdout in dry runs equals the original's (D4 aside), exit codes are right, a real `crop` and `audio` make
   good files, and an idle window uses no processor time over 10 s.
 
-**T11b. Audit.** Needs all. Changes nothing, reports findings.
+**T11b. Audit.** Needs all, T13 to T19 included. Changes nothing, reports findings.
 1. Go through section 2 id by id: met or not, with the evidence. Compare every text in quotes in the original from `py:912` on
    with the port, by script, and explain each one missing.
 2. Run all actions on all samples with both programs and compare the streams, tags and dispositions of the outputs by script.
@@ -525,6 +537,66 @@ Two agents, one after the other. The second must not have written any of the cod
 3. On the screen, **after the owner said the computer is free**: file dialog, drop from Explorer, clipboard, 100 % and 150 % scale,
    dragging the timeline, cancelling, closing during a run, starting from Explorer without a console.
 - **Accept when** every id has a verdict. Findings go back to the task that owns the file.
+
+### T13. Repairs in `media`
+
+- **Needs** T12. **Owns** `media/{command,plan}.blood`, their tests, `tools/golden.py` and the golden data. D19 and D20, with `d` and `wanted`
+  in every golden group they touch, made by the original with only that departure changed.
+- **Accept when** all tests pass, and a DVD, a DVB and a PGS subtitle are really extracted and read back by ffprobe.
+
+### T14 to T19. New features (F1 to F6)
+
+They need T11a. The orchestrator first puts all their additions into `types.blood` at once. What belongs to `media` and the worker can be
+done side by side; what belongs to `app/state.blood` and `app/pages.blood` goes one after the other. Each brings tests, pictures of
+its part at 700 x 650 and 820 x 780, and tips in the manner of the original.
+
+**T14 (F2). Speed and time left.** ffmpeg's lines carry `speed=3.4x`.
+1. The progress reads `i/n · pct % · 12 min left · 3.4×`. Time left is (length - done) / speed, smoothed, so that it does not jump; "less than a minute
+   left" at the end. Nothing is said in the first 3 s, for `speed=N/A`, or without a length. It speaks of the file at work, not of the queue.
+
+**T15 (F1). The crop's start.** With `-c copy` a cut starts at the keyframe before the wanted time: 7 s to 12 s gave 12 s of film where
+keyframes were 10 s apart. Tried: `ffprobe -v error -select_streams v:0 -show_entries packet=pts_time,flags -read_intervals <t>%+#1 -of csv=p=0`
+names that keyframe in 0.05 s, also in the middle of 480 MB.
+1. Two choices: "Fast, starts at a keyframe" (as now) and "Exact, encodes the video again".
+2. Fast: under the times "Really starts at 00:00:05.4, 1.6 s earlier", and a button that moves the start there. The timeline marks
+   the place. It is looked up by the worker a moment after the last change, and an answer for an older time is dropped.
+3. Exact: `hevc_nvenc` with the pixel format, colour tags and options that burning uses (one place for both), a CQ field, all else copied;
+   mastering data by T12; the Dolby Vision warning. Tried: 7 s to 12 s gives 5.000 s. The RESULT text says "Video: re-encode HEVC (NVENC)".
+4. No video chosen: the choice is off and nothing is looked up.
+- **Accept when** real cuts of both kinds, also of 10 bit HDR10, start where the window said, to one frame.
+
+**T16 (F3). Preview of a burn.** Tried, 0.2 to 0.5 s:
+- text: `-ss <t> -copyts -i … -vf <chain of the burn> -map 0:V:0 -frames:v 1`. Without `-copyts` the subtitle is missing.
+- image: reading has to begin *before* the subtitle appears, with `select='gte(t,<t>)'` at the end of the chain; from the time itself it is missing.
+1. "Preview" beside the burn's track picker, on both tabs, once a track is chosen. It shows the frame in a panel with "Earlier" and "Later", which go
+   to the subtitle before and after; the first is the one nearest to a tenth of the film. Times come from ffprobe's packets of that track; empty
+   PGS packets are the ends, not subtitles.
+2. The chain is the burn's own, from `media/burn.blood`, not a copy. HDR is mapped to SDR for the screen, and a line says so.
+3. By the worker, cancelled by closing the panel. The picture is a temporary file, deleted afterwards. Nothing is written beside the film.
+- **Accept when** pictures of a text and a PGS track, SDR and HDR10, show the subtitle, and equal the same frame of a real burn but for the encoder's loss.
+
+**T17 (F4). Output folder, and existing outputs.**
+1. In Settings: "Beside the source" (as now) or a folder; "Skip" (as now) or "Add a number": `Film.fixed (2).mkv`, the first that is free.
+   **Overwriting is not offered.**
+2. Two files of one run may want the same name in one folder. The second then counts as existing. That is seen when the jobs are prepared.
+3. RESULT, review, list and log show the real path. A folder that is missing or not writable skips the job with a reason.
+4. `media.outputs` stays pure: folder and `exists` are passed in. The check right before a start stays; with numbers, the next free one is taken.
+   D18 holds for the name that was really used.
+- **Accept when** real runs cover both choices, two sources with one name, Extract with several outputs, and a folder that vanished.
+
+**T18 (F5). Remembering.**
+1. Config gains a key `window` (tab, actions, CQ, crop kind, 7.1 kind, details and console open, size and place). `ffmpeg` and `ffprobe` stay where they are, so the original
+   still reads the file; its own Save drops our key, which costs only the memory.
+2. Never remembered: files, tracks, times, Dry Run. A value that makes no sense falls back alone, as in C2.
+3. Written on closing and after Save. A place that lies on no screen any more is not used.
+- **Accept when** a round trip, damaged values and a file from the original are tested.
+
+**T19 (F6). 7.1.** ffmpeg's `eac3` cannot do more than 5.1 (tried). FLAC and AAC take 7.1.
+1. Where audio is converted, on both tabs: "7.1 becomes": "EAC3 5.1" (as now), "FLAC 7.1 (lossless, large)", "AAC 7.1 (768 kb/s)". It is shown only when the file has a
+   convertible track of more than six channels, and touches only those.
+2. Names say what is in the track. The tip says that Atmos and DTS:X are lost each way, that many receivers take FLAC and AAC only as decoded by the player, and
+   that a 7.1 FLAC source is copied when FLAC is chosen.
+- **Accept when** golden data is unchanged for "EAC3 5.1", and real files of the other two have 8 channels in the right order, tried with a different tone in each.
 
 ---
 
@@ -537,7 +609,8 @@ Two agents, one after the other. The second must not have written any of the cod
 | 3 | T6 | Merged |
 | 4 | T7, T8, T9, T10, T12 | Merged; look at the pictures |
 | 5 | T11a | Merged; build runs |
-| 6 | T11b | Fixes, then the audit again for what was not met |
+| 6 | T13; the `media` and worker parts of T14 to T19, then their state and view parts | Merged one by one; look at the pictures |
+| 7 | T11b | Fixes, then the audit again for what was not met |
 
 At most four at a time. Each works in a worktree on a branch `t<number>`; the orchestrator merges, and is the only one to
 change `types.blood` and this spec.
