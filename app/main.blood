@@ -256,6 +256,10 @@ priv fn window_main() needs { win.Os, win.WindowProc, Tick, std.Unsafe, std.sys.
 pub fn main() -> u8 {
     provide { std.Unsafe } { provide { win.Api, win.Call, win.WindowProc, Tick, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
         let args = std.os.args()
+        if args.len() > 0u64 && is_veloapp_flag(args[0]) {
+            if args[0] == "--veloapp-uninstall" { remove_installed_settings() }
+            return 0
+        }
         if args.len() == 0u64 {
             win.leave_console()
             window_main()

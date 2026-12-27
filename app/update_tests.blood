@@ -1,0 +1,277 @@
+namespace app
+
+priv const UPDATE_TEST_SHA_ABC: str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+priv const UPDATE_TEST_SHA_EMPTY: str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+priv const UPDATE_TEST_SHA_FEED: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+priv fn update_test_has(xs: [str], path: str) -> bool {
+    for x in xs { if x == path { return true } }
+    false
+}
+
+priv fn update_test_asset(version: str, kind: str, file: str, sha: str, size: u64) -> str {
+    "{\"PackageId\":\"MKVToolkit\",\"Version\":\"${version}\",\"Type\":\"${kind}\",\"FileName\":\"${file}\",\"SHA256\":\"${sha}\",\"Size\":${size}}"
+}
+
+priv fn update_test_feed(assets: [str]) -> str {
+    let out = "{\"Assets\":["
+    for i in 0..assets.len() {
+        if i > 0 { out.push(",") }
+        out.push(assets[i].clone())
+    }
+    out.push("]}")
+    out
+}
+
+priv fn update_test_newest(feed: str, current: str) -> Option<Release> {
+    try {
+        newest_release(feed, current)?
+    } catch {
+        std.json.Bad { .. } => Option<Release>.None
+    }
+}
+
+test "an installed copy is the program under current with Update.exe beside it" {
+    let program = "C:\\Users\\me\\AppData\\Local\\MKVToolkit\\current\\MKVToolkit.exe"
+    let sq = "C:\\Users\\me\\AppData\\Local\\MKVToolkit\\current\\sq.version"
+    let updater = "C:\\Users\\me\\AppData\\Local\\MKVToolkit\\Update.exe"
+    let both: [str] = [sq.clone(), updater.clone()]
+    let only_sq: [str] = [sq.clone()]
+    let only_updater: [str] = [updater.clone()]
+    let root = install_root(program, { p => update_test_has(both, p) })
+    assert root is .Some(r) && r == "C:\\Users\\me\\AppData\\Local\\MKVToolkit"
+    assert install_root(program, { p => update_test_has(only_sq, p) }).is_none()
+    assert install_root(program, { p => update_test_has(only_updater, p) }).is_none()
+    assert install_root("C:\\Tools\\MKVToolkit.exe", { p => update_test_has(both, p) }).is_none()
+}
+
+test "an installed copy keeps its config under AppData, a plain copy beside the exe" {
+    let appdata = "C:\\Users\\me\\AppData\\Roaming"
+    assert settings_folder(appdata) == "C:\\Users\\me\\AppData\\Roaming\\MKV Toolkit"
+    assert installed_settings_path(appdata) == "C:\\Users\\me\\AppData\\Roaming\\MKV Toolkit\\.mkvtoolkit_config.json"
+    assert installed_settings_path("C:\\Users\\me\\AppData\\Roaming\\") == "C:\\Users\\me\\AppData\\Roaming\\MKV Toolkit\\.mkvtoolkit_config.json"
+    let program = "C:\\Users\\me\\AppData\\Local\\MKVToolkit\\current\\MKVToolkit.exe"
+    let present: [str] = [
+        "C:\\Users\\me\\AppData\\Local\\MKVToolkit\\current\\sq.version",
+        "C:\\Users\\me\\AppData\\Local\\MKVToolkit\\Update.exe",
+    ]
+    assert update_config_path(program, appdata, { p => update_test_has(present, p) }) ==
+        "C:\\Users\\me\\AppData\\Roaming\\MKV Toolkit\\.mkvtoolkit_config.json"
+    assert update_config_path("C:\\Tools\\MKVToolkit.exe", appdata, { p => update_test_has(present, p) }) ==
+        "C:\\Tools\\.mkvtoolkit_config.json"
+    assert update_config_path("MKVToolkit.exe", appdata, { _p => false }) == ".mkvtoolkit_config.json"
+}
+
+test "ffmpeg and ffprobe are looked for on PATH" {
+    let present: [str] = [
+        "C:\\Program Files\\FFmpeg\\bin\\ffmpeg.exe",
+        "C:\\Tools\\ffprobe.exe",
+    ]
+    let path_env = "C:\\Windows;\"C:\\Program Files\\FFmpeg\\bin\";;C:\\Tools\\"
+    assert find_on_path("ffmpeg.exe", path_env, { p => update_test_has(present, p) }) is .Some(p) &&
+        p == "C:\\Program Files\\FFmpeg\\bin\\ffmpeg.exe"
+    assert find_on_path("ffprobe.exe", path_env, { p => update_test_has(present, p) }) is .Some(p) &&
+        p == "C:\\Tools\\ffprobe.exe"
+    let .Some(tools) = programs_on_path(path_env, { p => update_test_has(present, p) }) else { assert false; return }
+    assert tools.ffmpeg == "C:\\Program Files\\FFmpeg\\bin\\ffmpeg.exe"
+    assert tools.ffprobe == "C:\\Tools\\ffprobe.exe"
+    let no_ffprobe: [str] = ["C:\\Program Files\\FFmpeg\\bin\\ffmpeg.exe"]
+    assert programs_on_path(path_env, { p => update_test_has(no_ffprobe, p) }).is_none()
+    assert find_on_path("ffmpeg.exe", "  C:\\Tools  ", { p => update_test_has(["C:\\Tools\\ffmpeg.exe"], p) }) is .Some(p) &&
+        p == "C:\\Tools\\ffmpeg.exe"
+    assert find_on_path("ffmpeg.exe", ";;", { _p => true }).is_none()
+}
+
+test "versions are compared as numbers, not as text" {
+    assert newer_version("0.1.10", "0.1.9")
+    assert newer_version("0.2.0", "0.1.99")
+    assert newer_version("1.0.0", "0.9.9")
+    assert version_numbers("0.1.0.0").is_none()
+    assert !newer_version("0.1.0.0", "0.1.0")
+    assert !newer_version("0.1.9", "0.1.10")
+    assert !newer_version("0.1.10", "0.1.10")
+    assert !newer_version("0.1.8", "0.1.9")
+    assert !newer_version("abc", "0.1.0")
+    assert !newer_version("0.1.0", "")
+    assert newer_version("v0.1.10", "0.1.9")
+}
+
+test "package names cannot leave their folder and need the package ending" {
+    assert safe_package_name("MKVToolkit-0.1.7-full.nupkg")
+    assert !safe_package_name("")
+    assert !safe_package_name("..\\..\\evil.nupkg")
+    assert !safe_package_name("../evil.nupkg")
+    assert !safe_package_name("C:evil.nupkg")
+    assert !safe_package_name("C:\\evil.nupkg")
+    assert !safe_package_name("a/b.nupkg")
+    assert !safe_package_name("MKVToolkit-0.1.7-full.exe")
+    assert !safe_package_name("MKVToolkit-0.1.7-full.nupkg.bak")
+    assert !safe_package_name("a..b-full.nupkg")
+    assert !safe_package_name(".hidden-full.nupkg")
+}
+
+test "the feed picks the newest full package and ignores damaged entries" {
+    let good = update_test_asset("0.1.9", "Full", "MKVToolkit-0.1.9-full.nupkg", UPDATE_TEST_SHA_FEED, 100)
+    let newer = update_test_asset("0.1.10", "Full", "MKVToolkit-0.1.10-full.nupkg", UPDATE_TEST_SHA_FEED, 200)
+    let delta = update_test_asset("0.1.11", "Delta", "MKVToolkit-0.1.11-delta.nupkg", UPDATE_TEST_SHA_FEED, 10)
+    let feed = update_test_feed([good.clone(), delta, newer.clone()])
+    let .Some(r) = update_test_newest(feed, "0.1.8") else { assert false; return }
+    assert r.version == "0.1.10" && r.file == "MKVToolkit-0.1.10-full.nupkg"
+    assert r.size == 200u64 && r.sha256 == UPDATE_TEST_SHA_FEED
+    assert update_test_newest(feed, "0.1.10").is_none()
+    assert update_test_newest(feed, "0.2.0").is_none()
+    assert update_test_newest(feed, "0.1.9") is .Some(r2) && r2.version == "0.1.10"
+
+    let evil = update_test_asset("0.1.12", "Full", "..\\\\..\\\\evil.nupkg", UPDATE_TEST_SHA_FEED, 300)
+    let bad_ending = update_test_asset("0.1.13", "Full", "MKVToolkit-0.1.13-full.exe", UPDATE_TEST_SHA_FEED, 300)
+    let bad_hash = update_test_asset("0.1.14", "Full", "MKVToolkit-0.1.14-full.nupkg", "abc", 300)
+    let bad_hash_chars = update_test_asset("0.1.15", "Full", "MKVToolkit-0.1.15-full.nupkg", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", 300)
+    let damaged = update_test_feed([good.clone(), evil, bad_ending, bad_hash, bad_hash_chars])
+    assert update_test_newest(damaged, "0.1.8") is .Some(r3) && r3.version == "0.1.9"
+    assert update_test_newest("{not json", "0.1.0").is_none()
+}
+
+test "the update decision says why only when the user asked" {
+    let feed = update_test_feed([
+        update_test_asset("0.1.10", "Full", "MKVToolkit-0.1.10-full.nupkg", UPDATE_TEST_SHA_FEED, 200),
+        update_test_asset("0.1.9", "Full", "MKVToolkit-0.1.9-full.nupkg", UPDATE_TEST_SHA_FEED, 100),
+    ])
+    match update_from_feed(feed, "0.1.8", false) {
+        .UpdateIs { asked, to, why } => {
+            assert !asked && why == ""
+            assert to is .Some(r) && r.version == "0.1.10"
+        }
+        _ => assert false,
+    }
+    match update_from_feed(feed, "0.1.10", true) {
+        .UpdateIs { asked, to, why } => {
+            assert asked && to.is_none() && why == "You have the latest version."
+        }
+        _ => assert false,
+    }
+    match update_from_feed(feed, "0.1.10", false) {
+        .UpdateIs { asked, to, why } => assert !asked && to.is_none() && why == "",
+        _ => assert false,
+    }
+    match update_from_feed("{broken", "0.1.0", true) {
+        .UpdateIs { asked, to, why } => assert asked && to.is_none() && why == "Could not read the list of releases.",
+        _ => assert false,
+    }
+    match update_from_feed("{broken", "0.1.0", false) {
+        .UpdateIs { asked, to, why } => assert !asked && to.is_none() && why == "",
+        _ => assert false,
+    }
+    match update_unavailable(false, "Could not check for updates.") {
+        .UpdateIs { asked, to, why } => assert !asked && to.is_none() && why == "",
+        _ => assert false,
+    }
+}
+
+test "sha256 and size must match the feed before an update is kept" {
+    let empty: [u8] = []
+    assert update_sha256_hex(empty) == UPDATE_TEST_SHA_EMPTY
+    let abc = std.bytes.of_str("abc")
+    assert update_sha256_hex(abc.view_of()) == UPDATE_TEST_SHA_ABC
+    let release = Release {
+        version: "0.1.7",
+        file: "MKVToolkit-0.1.7-full.nupkg",
+        size: 3u64,
+        sha256: UPDATE_TEST_SHA_ABC,
+    }
+    assert package_matches(abc.view_of(), release)
+    let wrong_size = Release {
+        version: "0.1.7",
+        file: "MKVToolkit-0.1.7-full.nupkg",
+        size: 4u64,
+        sha256: UPDATE_TEST_SHA_ABC,
+    }
+    assert !package_matches(abc.view_of(), wrong_size)
+    let wrong_hash = Release {
+        version: "0.1.7",
+        file: "MKVToolkit-0.1.7-full.nupkg",
+        size: 3u64,
+        sha256: UPDATE_TEST_SHA_EMPTY,
+    }
+    assert !package_matches(abc.view_of(), wrong_hash)
+    let upper = Release {
+        version: "0.1.7",
+        file: "MKVToolkit-0.1.7-full.nupkg",
+        size: 3u64,
+        sha256: "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
+    }
+    assert package_matches(abc.view_of(), upper)
+}
+
+test "a damaged downloaded file is deleted" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("upd")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("MKVToolkit-0.1.7-full.nupkg")?
+        let release = Release {
+            version: "0.1.7",
+            file: "MKVToolkit-0.1.7-full.nupkg",
+            size: 3u64,
+            sha256: UPDATE_TEST_SHA_ABC,
+        }
+        std.sys.write_text(path, "abc")?
+        assert verify_update_file(path, release)
+        assert std.sys.Fs.exists(path)?
+
+        std.sys.write_text(path, "abd")?
+        assert !verify_update_file(path, release)
+        assert !std.sys.Fs.exists(path)?
+
+        std.sys.write_text(path, "ab")?
+        assert !verify_update_file(path, release)
+        assert !std.sys.Fs.exists(path)?
+
+        assert !verify_update_file(path, release)
+        assert !std.sys.Fs.exists(path)?
+    }
+}
+
+test "sq.version is read from its version tag" {
+    assert parse_sq_version("<package><version>0.1.7</version></package>") is .Some(v) && v == "0.1.7"
+    assert parse_sq_version("<package>\n <version> 2.0.1 </version>\n</package>") is .Some(v) && v == "2.0.1"
+    assert parse_sq_version("<package></package>").is_none()
+    assert parse_sq_version("<package><version></version></package>").is_none()
+    assert parse_sq_version("<package><version>0.1.7</package>").is_none()
+}
+
+test "the package address is https and uses the release tag" {
+    let release = Release {
+        version: "0.1.7",
+        file: "MKVToolkit-0.1.7-full.nupkg",
+        size: 3u64,
+        sha256: UPDATE_TEST_SHA_ABC,
+    }
+    let url = update_package_url(release)
+    assert url == "https://github.com/stefvvn/mkvtoolkit/releases/download/v0.1.7/MKVToolkit-0.1.7-full.nupkg"
+    assert RELEASES_PAGE.starts_with("https://github.com/stefvvn/mkvtoolkit/releases")
+}
+
+test "download percent is clamped to the whole" {
+    assert update_percent(0, 0) == 0.0
+    assert update_percent(0, 100) == 0.0
+    assert update_percent(50, 200) == 25.0
+    assert update_percent(150, 100) == 100.0
+}
+
+test "the updater starts Update.exe beside the program's folder and waits for this pid" {
+    let (exe, args) = update_command(
+        "C:\\Users\\me\\AppData\\Local\\MKVToolkit\\current\\MKVToolkit.exe",
+        "C:\\Users\\me\\AppData\\Local\\MKVToolkit\\packages\\MKVToolkit-0.1.7-full.nupkg",
+        123u32,
+    )
+    assert exe == "C:\\Users\\me\\AppData\\Local\\MKVToolkit\\Update.exe"
+    assert args == "--silent apply --waitPid 123 --package \"C:\\Users\\me\\AppData\\Local\\MKVToolkit\\packages\\MKVToolkit-0.1.7-full.nupkg\""
+}
+
+test "Velopack flags end the program at once" {
+    assert is_veloapp_flag("--veloapp-update")
+    assert is_veloapp_flag("--veloapp-obsolete")
+    assert is_veloapp_flag("--veloapp-")
+    assert !is_veloapp_flag("--dry-run")
+    assert !is_veloapp_flag("audio")
+    assert !is_veloapp_flag("")
+}

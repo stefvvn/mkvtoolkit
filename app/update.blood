@@ -1,11 +1,342 @@
-/// F6: newer versions. T17 fills this in.
+/// F6: newer versions, the installed copy, and the settings path. The feed and packages are on
+/// GitHub releases; `Update.exe`, which the installer puts beside the program's own folder, applies them.
 namespace app
 
-priv fn look_for_update(asked: bool, _is_killed: () -> bool) -> Event needs { std.sys.Process, std.sys.Fs } {
-    .UpdateIs { asked, to: .None, why: "Not available yet" }
+/// Where a copy that was not installed sends the user to look for a release.
+pub const RELEASES_PAGE: str = "https://github.com/stefvvn/mkvtoolkit/releases"
+priv const FEED_URL: str = "https://github.com/stefvvn/mkvtoolkit/releases/latest/download/releases.win.json"
+priv const DOWNLOAD_BASE: str = "https://github.com/stefvvn/mkvtoolkit/releases/download"
+priv const FEED_MOST: u64 = 4_000_000
+priv const APP_SETTINGS_FOLDER: str = "MKV Toolkit"
+priv const CONFIG_NAME: str = ".mkvtoolkit_config.json"
+
+/// F6.2: Velopack starts and stops the program around an install with these arguments; they end
+/// the program at once, before anything else is read.
+priv fn is_veloapp_flag(arg: str) -> bool { arg.starts_with("--veloapp-") }
+
+/// `C:\a\b.exe` to `C:\a`, with slashes made Windows ones.
+priv fn update_folder_of(path: str) -> str {
+    let clean = path.replace("/", "\\")
+    let cut: Option<u64> = .None
+    for i in 0..clean.len() {
+        if clean.byte(i) == '\\' { cut = .Some(i) }
+    }
+    match cut {
+        .Some(i) => clean[0..i].clone(),
+        .None => "",
+    }
 }
 
-/// Reports `UpdatePercent` through `tell` and answers with `UpdateReady` or `UpdateFailed`.
-priv fn fetch_update(_to: Release, _tell: Event -> (), _is_killed: () -> bool) -> Event needs { std.sys.Process, std.sys.Fs } {
-    .UpdateFailed { why: "Not available yet" }
+/// Velopack keeps an installed copy in `...\current` with `Update.exe` and `sq.version` beside it.
+priv fn install_root(program_path: str, exists: |str| -> bool) -> Option<str> {
+    let here = update_folder_of(program_path)
+    if here.len() == 0 { return .None }
+    let root = update_folder_of(here)
+    if root.len() == 0 { return .None }
+    if exists("${here}\\sq.version") && exists("${root}\\Update.exe") { .Some(root) } else { .None }
+}
+
+/// The folder an installed copy keeps its settings in.
+priv fn settings_folder(appdata: str) -> str {
+    let base = appdata.replace("/", "\\")
+    if base.ends_with("\\") { "${base}${APP_SETTINGS_FOLDER}" } else { "${base}\\${APP_SETTINGS_FOLDER}" }
+}
+
+/// F6.3: an installed copy keeps its settings outside the folder that an update replaces.
+priv fn installed_settings_path(appdata: str) -> str {
+    "${settings_folder(appdata)}\\${CONFIG_NAME}"
+}
+
+/// F6.8: the uninstaller removes this folder and nothing else.
+priv fn remove_installed_settings() needs { std.sys.Env, std.sys.Fs } {
+    let .Some(appdata) = std.sys.Env.var_non_empty("APPDATA") else { return }
+    let _ = try {
+        std.sys.Fs.remove_tree(settings_folder(appdata))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// C1 beside the program, or F6.3 in `%APPDATA%\MKV Toolkit\` when installed.
+priv fn update_config_path(program_path: str, appdata: str, exists: |str| -> bool) -> str {
+    if install_root(program_path, exists).is_some() { return installed_settings_path(appdata) }
+    let here = update_folder_of(program_path)
+    if here.len() == 0 { CONFIG_NAME.clone() } else { "${here}\\${CONFIG_NAME}" }
+}
+
+/// Looks for `name` in each entry of a Windows PATH value. Quotes around an entry are ignored.
+priv fn find_on_path(name: str, path_env: str, exists: |str| -> bool) -> Option<str> {
+    let entries = std.text.split(path_env, ";")
+    for entry in entries {
+        let piece = entry.trim()
+        if piece.len() == 0 { continue }
+        let unquoted = if piece.len() >= 2 && piece.starts_with("\"") && piece.ends_with("\"") {
+            piece[1..piece.len() - 1].trim()
+        } else {
+            piece.clone()
+        }
+        if unquoted.len() == 0 { continue }
+        let base = unquoted.replace("/", "\\")
+        let candidate = if base.ends_with("\\") || base.ends_with(":") { "${base}${name}" } else { "${base}\\${name}" }
+        if exists(candidate) { return .Some(candidate) }
+    }
+    .None
+}
+
+/// F6.7: the two programs found on PATH, or `.None` unless both are there.
+priv fn programs_on_path(path_env: str, exists: |str| -> bool) -> Option<Config> {
+    let .Some(ffmpeg) = find_on_path("ffmpeg.exe", path_env, exists) else { return .None }
+    let .Some(ffprobe) = find_on_path("ffprobe.exe", path_env, exists) else { return .None }
+    .Some(Config { ffmpeg, ffprobe })
+}
+
+/// Three numbers compared as numbers, so `0.1.10` is newer than `0.1.9`.
+priv fn version_numbers(v: str) -> Option<[u64; 3]> {
+    if v.len() == 0 { return .None }
+    let text = if v.starts_with("v") || v.starts_with("V") { v[1..].clone() } else { v.clone() }
+    if text.len() == 0 { return .None }
+    let out: [u64; 3] = [0, 0, 0]
+    let part: u64 = 0
+    let digits: u64 = 0
+    for c in text.chars() {
+        if c == '.' {
+            if digits == 0 || part >= 2 { return .None }
+            part += 1
+            digits = 0
+        } else if c >= '0' && c <= '9' {
+            let digit = (c - '0').to_u64()
+            if out[part] > (u64.MAX - digit) / 10 { return .None }
+            out[part] = out[part] * 10 + digit
+            digits += 1
+        } else {
+            return .None
+        }
+    }
+    if digits == 0 { return .None }
+    .Some(out)
+}
+
+priv fn newer_version(a: str, b: str) -> bool {
+    let .Some(x) = version_numbers(a) else { return false }
+    let .Some(y) = version_numbers(b) else { return false }
+    for i in 0..3u64 {
+        if x[i] != y[i] { return x[i] > y[i] }
+    }
+    false
+}
+
+/// The file name becomes part of a path, so it must be a plain name with the package ending.
+priv fn safe_package_name(s: str) -> bool {
+    if s.len() == 0 || s.len() > 255 || !s.ends_with("-full.nupkg") { return false }
+    if s.starts_with(".") || s.contains("..") { return false }
+    for c in s.chars() {
+        let good = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_'
+        if !good { return false }
+    }
+    true
+}
+
+priv fn valid_sha256(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let good = b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F'
+        if !good { return false }
+    }
+    true
+}
+
+/// `MKVToolkit-0.1.7-full.nupkg` from the asset's `Version`, `FileName`, `SHA256` and `Size`.
+priv fn release_of(version: str, file: str, sha256: str, size: u64) -> Release {
+    Release { version: version.clone(), file: file.clone(), size, sha256: std.text.ascii_lower_str(sha256) }
+}
+
+@derive(std.Json) priv struct UpdateFeed { Assets: Vec<UpdateAsset> = [] }
+@derive(std.Json) priv struct UpdateAsset {
+    Version: str = ""
+    Type: str = ""
+    FileName: str = ""
+    SHA256: str = ""
+    Size: u64 = 0
+}
+
+/// The newest full package in a Velopack feed that is newer than `current`.
+priv fn newest_release(feed: str, current: str) -> Option<Release> fails { std.json.Bad } {
+    let parsed = std.json.decode<UpdateFeed>(feed)?
+    let have = current.clone()
+    let best: Option<Release> = .None
+    for a in parsed.Assets {
+        if a.Type != "Full" || a.Size == 0 || !valid_sha256(a.SHA256) || !safe_package_name(a.FileName) { continue }
+        if !newer_version(a.Version, have) { continue }
+        have = a.Version.clone()
+        best = .Some(release_of(a.Version, a.FileName, a.SHA256, a.Size))
+    }
+    best
+}
+
+/// The decision after the feed was read; `why` is only set for someone who asked.
+priv fn update_from_feed(feed: str, current: str, asked: bool) -> Event {
+    let result: Result<Option<Release>, std.json.Bad> = try { newest_release(feed, current)? }
+    match result {
+        .Err(std.json.Bad { .. }) => update_unavailable(asked, "Could not read the list of releases."),
+        .Ok(.Some(release)) => .UpdateIs { asked, to: .Some(release), why: "" },
+        .Ok(.None) => .UpdateIs {
+            asked,
+            to: .None,
+            why: if asked { "You have the latest version." } else { "" },
+        },
+    }
+}
+
+priv fn update_unavailable(asked: bool, why: str) -> Event {
+    let said: str = if asked { why.clone() } else { "" }
+    .UpdateIs { asked, to: .None, why: said }
+}
+
+/// The installed version from the manifest Velopack writes beside the program.
+priv fn parse_sq_version(text: str) -> Option<str> {
+    let from = try { text.find("<version>")? } catch { std.NotFound { .. } => return .None }
+    let rest = text[from + 9..]
+    let to = try { rest.find("</version>")? } catch { std.NotFound { .. } => return .None }
+    if to == 0 { return .None }
+    let version = rest[0..to].trim()
+    if version.len() == 0 { .None } else { .Some(version) }
+}
+
+priv fn disk_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn read_installed_version(program_path: str) -> Option<str> needs { std.sys.Fs } {
+    let here = update_folder_of(program_path)
+    let path = if here.len() == 0 { "sq.version" } else { "${here}\\sq.version" }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return .None
+    }
+    parse_sq_version(text)
+}
+
+priv fn update_delete_quiet(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn update_sha256_hex(bytes: [u8]) -> str {
+    let digest = std.crypto.sha256(bytes)
+    let s = ""
+    for b in digest { s.push(std.text.fmt_hex_u64(b.to_u64(), 2)) }
+    s
+}
+
+/// The size and SHA-256 both have to be the ones the feed named.
+priv fn package_matches(bytes: [u8], r: Release) -> bool {
+    if bytes.len() != r.size { return false }
+    update_sha256_hex(bytes) == std.text.ascii_lower_str(r.sha256)
+}
+
+/// Checks a downloaded package; a damaged one is deleted, as the spec requires.
+priv fn verify_update_file(path: str, r: Release) -> bool needs { std.sys.Fs } {
+    let size_ok = try {
+        std.sys.Fs.stat(path)?.len == r.size
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !size_ok {
+        update_delete_quiet(path)
+        return false
+    }
+    let bytes = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => {
+            update_delete_quiet(path)
+            return false
+        }
+    }
+    if !package_matches(bytes.view_of(), r) {
+        update_delete_quiet(path)
+        return false
+    }
+    true
+}
+
+priv fn update_package_url(r: Release) -> str { "${DOWNLOAD_BASE}/v${r.version}/${r.file}" }
+
+priv fn update_percent(got: u64, total: u64) -> f64 {
+    if total == 0 { return 0.0 }
+    let raw = std.num.min(got, total).to_f64() / total.to_f64() * 100.0
+    std.num.clamp(raw, 0.0, 100.0)
+}
+
+/// Where `Update.exe` is and what it is told: wait for this process to end, apply the package, restart.
+priv fn update_command(program_path: str, package: str, pid: u32) -> (str, str) {
+    let root = update_folder_of(update_folder_of(program_path))
+    let exe = if root.len() == 0 { "Update.exe" } else { "${root}\\Update.exe" }
+    let args = "--silent apply --waitPid ${pid} --package \"${package}\""
+    (exe, args)
+}
+
+/// Ends the program and hands over to `Update.exe`. No test starts this.
+priv fn apply_update(package: str) needs { win.Os, std.sys.Process } {
+    let program = std.sys.Process.self_path() ?? ""
+    if program.len() == 0 { return }
+    let (exe, args) = update_command(program, package, std.sys.Process.pid())
+    let _ = win.open_path(exe, args)
+    std.sys.Process.exit(0)
+}
+
+/// Reads the release feed and answers with the newest installable release, or why there is none.
+priv fn look_for_update(asked: bool, is_killed: () -> bool) -> Event needs { std.sys.Process, std.sys.Fs } {
+    let program = std.sys.Process.self_path() ?? ""
+    if program.len() == 0 { return update_unavailable(asked, "Could not find this program.") }
+    if install_root(program, { p => disk_exists(p) }).is_none() {
+        return update_unavailable(asked, "This copy was not installed.")
+    }
+    let .Some(current) = read_installed_version(program) else {
+        return update_unavailable(asked, "Could not read the installed version.")
+    }
+    let .Some(feed) = win.get_text(FEED_URL, FEED_MOST, is_killed) else {
+        if is_killed() { return update_unavailable(asked, "The check for updates was cancelled.") }
+        return update_unavailable(asked, "Could not check for updates.")
+    }
+    update_from_feed(feed, current, asked)
+}
+
+/// Downloads `to` to the installed copy's packages folder, checks it, and reports `UpdatePercent`.
+/// Reports `UpdateReady` or `UpdateFailed`.
+priv fn fetch_update(to: Release, tell: Event -> (), is_killed: () -> bool) -> Event needs { std.sys.Process, std.sys.Fs } {
+    if !safe_package_name(to.file) { return .UpdateFailed { why: "The update has an unsafe file name." } }
+    if !valid_sha256(to.sha256) { return .UpdateFailed { why: "The update has no valid checksum." } }
+    if to.size == 0 { return .UpdateFailed { why: "The update has no size." } }
+    let program = std.sys.Process.self_path() ?? ""
+    let .Some(root) = install_root(program, { p => disk_exists(p) }) else {
+        return .UpdateFailed { why: "This copy was not installed." }
+    }
+    let dir = "${root}\\packages"
+    let made = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !made { return .UpdateFailed { why: "Could not create the update folder." } }
+    let path = "${dir}\\${to.file}"
+    let url = update_package_url(to)
+    let total = to.size
+    let ok = win.get_file(url, path, { got => tell(.UpdatePercent { percent: update_percent(got, total) }) }, is_killed)
+    if !ok {
+        update_delete_quiet(path)
+        if is_killed() { return .UpdateFailed { why: "The update was cancelled." } }
+        return .UpdateFailed { why: "Could not download the update." }
+    }
+    if !verify_update_file(path, to) {
+        return .UpdateFailed { why: "The downloaded update was damaged and has been deleted." }
+    }
+    tell(.UpdatePercent { percent: 100.0 })
+    .UpdateReady
 }
