@@ -37,6 +37,8 @@ orchestrator, because several tasks build on them at once.
   and one GPU encode at a time; do not skip slow tests.
 - Do not open a window, move the pointer, take focus or change the clipboard.
   Only T11 uses the screen, after the owner says it is free.
+- Put test files in a folder of your own under `E:\mkvtoolkit-test\`, 1 GB at most in
+  all, and delete them afterwards: `C:` is nearly full.
 - Samples come from `tools/samples.py` and live in a temporary folder. Never read
   or write the owner's videos, their `.mkvtoolkit_config.json`, or anything in
   `C:\Users\Stefan\Documents\repos\vial` (read-only reference for layout and

@@ -581,8 +581,8 @@ names that keyframe in 0.05 s, also in the middle of 480 MB.
 1. Two choices: "Fast, starts at a keyframe" (as now) and "Exact, encodes the video again".
 2. Fast: under the times "Really starts at 00:00:05.4, 1.6 s earlier", and a button that moves the start there. The timeline marks
    the place. It is looked up by the worker a moment after the last change, and an answer for an older time is dropped.
-3. Exact: `hevc_nvenc` with the pixel format, colour tags and options that burning uses (one place for both), a CQ field, all else copied;
-   mastering data by T12; the Dolby Vision warning. Tried: 7 s to 12 s gives 5.000 s. The RESULT text says "Video: re-encode HEVC (NVENC)".
+3. Exact: `hevc_nvenc` with the pixel format, colour tags and options that burning uses (one place for both), a CQ field, all else copied, also
+   a cover picture (`-c:v` would encode that too, and fail); mastering data by T12; the Dolby Vision warning. Tried: 7 s to 12 s gives 5.000 s. The RESULT text says "Video: re-encode HEVC (NVENC)".
 4. No video chosen: the choice is off and nothing is looked up.
 - **Accept when** real cuts of both kinds, also of 10 bit HDR10, start where the window said, to one frame.
 
@@ -590,8 +590,9 @@ names that keyframe in 0.05 s, also in the middle of 480 MB.
 - text: `-ss <t> -copyts -i … -vf <chain of the burn> -map 0:V:0 -frames:v 1`. Without `-copyts` the subtitle is missing.
 - image: reading has to begin *before* the subtitle appears, with `select='gte(t,<t>)'` at the end of the chain; from the time itself it is missing.
 1. "Preview" beside the burn's track picker, on both tabs, once a track is chosen. It shows the frame in a panel with "Earlier" and "Later", which go
-   to the subtitle before and after; the first is the one nearest to a tenth of the film. Times come from ffprobe's packets of that track; empty
-   PGS packets are the ends, not subtitles.
+   to the subtitle before and after; the first is the next one after a tenth of the film. Times come from ffprobe's packets of that track; empty
+   PGS packets are the ends, not subtitles. Only the part of the film around the place is read (`-read_intervals`): ffprobe reads every byte of what it passes over,
+   which is minutes for a whole film of 50 GB. "Earlier" and "Later" are only off once nothing was found on that side.
 2. The chain is the burn's own, from `media/burn.blood`, not a copy. HDR is mapped to SDR for the screen, and a line says so.
 3. By the worker, cancelled by closing the panel. The picture is a temporary file, deleted afterwards. Nothing is written beside the film.
 - **Accept when** pictures of a text and a PGS track, SDR and HDR10, show the subtitle, and equal the same frame of a real burn but for the encoder's loss.
