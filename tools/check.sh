@@ -17,7 +17,7 @@ fi
 rest_count=$(grep -vE '^(media|app|win)(\.|/|:)|^ok([ :]|$)' "$lint_log" | grep -c . || true)
 printf 'blood lint: %s finding(s) in fetched packages (not shown)\n' "$rest_count"
 if [ "$lint_code" -ne 0 ]; then
-    printf '%s\n' "$lint_log" >&2
+    cat "$lint_log" >&2
     exit "$lint_code"
 fi
 
