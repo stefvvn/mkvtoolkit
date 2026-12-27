@@ -46,6 +46,21 @@ priv fn dt_probe_basic() -> media.Probe {
     media.Probe { streams, size: .Some("8589934592"), duration: .Some("3725.0") }
 }
 
+priv fn dt_fixture_json(name: str) -> str fails { std.json.Bad } {
+    let src = std.bytes.of_str(media.GOLDEN_PROBES)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { return "" }
+    while true {
+        let .Some(elem) = root.next_elem()? else { break }
+        if elem.field("name")?.as_str()? == name { return elem.field("json")?.as_str()? }
+    }
+    ""
+}
+
+priv fn dt_probe_named(name: str) -> media.Probe fails { media.BadProbe, std.json.Bad } {
+    media.parse_probe(dt_fixture_json(name)?)?
+}
+
 priv fn dt_probe_no_video() -> media.Probe {
     let streams = Vec.new<media.Stream>()
     streams.push(media.Stream { index: 0u64, kind: "audio", codec: .Some("ac3"), channels: .Some(2), language: "eng" })
@@ -190,8 +205,9 @@ priv fn dt_failed_console() -> State {
 
 priv fn dt_press_prep(_s: State) -> State {
     let out = dt_one_clean()
-    out.options.tab = .Audio
-    out.options.audio.action = .KeepOne
+    out.options.page = .Convert
+    out.options.both_audio.action = .KeepOne
+    out.options.both_sub.action = .Copy
     out
 }
 
@@ -224,24 +240,31 @@ priv fn dt_sub_name(a: media.SubAction) -> str {
     }
 }
 
+priv fn dt_tv_group_name(g: TvGroup) -> str {
+    match g {
+        .Video => "video"
+        .Audio => "audio"
+        .Subs => "subs"
+    }
+}
+
 priv fn dt_msg_tag(m: Msg) -> str {
     match m {
         .Browse => "browse"
-        .Chosen { .. } => "chosen"
+        .Add => "add"
+        .Chosen { add, .. } => if add { "chosen-add" } else { "chosen" }
         .Dropped { .. } => "dropped"
         .ToggleDetails => "toggle-details"
-        .PickTab { tab } => match tab {
-            .Audio => "tab-audio"
-            .Crop => "tab-crop"
-            .Subtitle => "tab-subtitle"
-            .Combined => "tab-combined"
+        .PickPage { page } => match page {
+            .Convert => "page-convert"
+            .Crop => "page-crop"
         }
-        .PickAudio { both, action } => "pick-audio:${both}:${dt_audio_name(action)}"
-        .PickAudioTrack { both, track } => "pick-audio-track:${both}:${track}"
-        .PickSub { both, action } => "pick-sub:${both}:${dt_sub_name(action)}"
-        .PickSubTrack { both, track } => "pick-sub-track:${both}:${track}"
-        .PickBurnTrack { both, track } => "pick-burn:${both}:${track}"
-        .EditCq { both, .. } => "edit-cq:${both}"
+        .PickAudio { action } => "pick-audio:${dt_audio_name(action)}"
+        .PickAudioTrack { track } => "pick-audio-track:${track}"
+        .PickSub { action } => "pick-sub:${dt_sub_name(action)}"
+        .PickSubTrack { track } => "pick-sub-track:${track}"
+        .PickBurnTrack { track } => "pick-burn:${track}"
+        .EditCq { .. } => "edit-cq"
         .EditStart { .. } => "edit-start"
         .EditEnd { .. } => "edit-end"
         .DragTime { end, seconds } => "drag:${end}:${std.text.fmt_f64_fixed_ties_even(seconds, 1)}"
@@ -260,6 +283,7 @@ priv fn dt_msg_tag(m: Msg) -> str {
         .OpenSettings => "open-settings"
         .EditFfmpeg { .. } => "edit-ffmpeg"
         .EditFfprobe { .. } => "edit-ffprobe"
+        .ToggleTv { group, codec } => "toggle-tv:${dt_tv_group_name(group)}:${codec}"
         .BrowseExe { probe } => "browse-exe:${probe}"
         .ChosenExe { .. } => "chosen-exe"
         .SaveSettings => "save-settings"
@@ -358,7 +382,14 @@ priv fn dt_edit_field(mut b: DTBoard, mut scene: ui.Scene<Msg>, id: ui.Id, text:
 
 // ---- Press every control ---------------------------------------------------------------------
 
-test "view sends the message of every control across tabs and pickers" {
+priv fn dt_scroll_page(mut b: DTBoard, mut scene: ui.Scene<Msg>, dy: f32) {
+    let .Some(pr) = scene.rect_of(idf("page")) else { assert false; return }
+    dt_clear(mut b)
+    scene.input_with(mut b, .Wheel { x: pr.x + 60.0, y: pr.y + 60.0, dy }, dt_draw, dt_hear)
+    dt_redraw(b, mut scene)
+}
+
+test "view sends the message of every control across pages and pickers" {
     let scene = ui.Scene.open<Msg>(4096, 1000.0, 1000.0)
     scene.prefer(.Instant)
 
@@ -366,6 +397,7 @@ test "view sends the message of every control across tabs and pickers" {
     let b = DTBoard { s: dt_three() }
     dt_redraw(b, mut scene)
     assert press_id(mut b, mut scene, idf("file_bar").child("browse"), "browse")
+    assert press_id(mut b, mut scene, idf("file_bar").child("add"), "add")
     assert press_id(mut b, mut scene, idf("file_bar").child("details"), "toggle-details")
     assert press_id(mut b, mut scene, idf("file_bar").child("settings"), "open-settings")
 
@@ -382,8 +414,8 @@ test "view sends the message of every control across tabs and pickers" {
     assert dt_last_action(b).starts_with("scroll-list:26.0:")
     dt_redraw(b, mut scene)
 
-    for (key, want) in [("tab-audio", "tab-audio"), ("tab-crop", "tab-crop"), ("tab-subtitle", "tab-subtitle"), ("tab-combined", "tab-combined")] {
-        assert press_id(mut b, mut scene, idf("tabs").child(key), want)
+    for (key, want) in [("page-convert", "page-convert"), ("page-crop", "page-crop")] {
+        assert press_id(mut b, mut scene, idf("pages").child(key), want)
     }
     assert press_id(mut b, mut scene, idf("dry"), "toggle-dry")
     assert press_id(mut b, mut scene, idf("actions").child("console"), "toggle-console")
@@ -399,21 +431,21 @@ test "view sends the message of every control across tabs and pickers" {
     assert dt_last_action(b2).starts_with("scroll-log:-16.0:")
     dt_redraw(b2, mut scene)
 
-    // Audio tab actions and track picker.
+    // Convert page: audio actions and track picker.
     let b3 = DTBoard { s: dt_press_prep(dt_one_clean()) }
     dt_redraw(b3, mut scene)
-    let acts = ["add", "replace", "adddefault", "strip", "keepone", "onlyconverted", "convertone"]
-    let audio_card = idf("page").child("audio_action_card").child("frame").child("rows")
-    for i in 0..7u64 {
-        assert press_id(mut b3, mut scene, audio_card.child("audio-${i + 1u64}"), "pick-audio:false:${acts[i]}")
+    let acts = ["fortv", "leave", "add", "replace", "adddefault", "strip", "keepone", "onlyconverted", "convertone"]
+    let audio_card = idf("page").child("audio_group").child("frame").child("rows")
+    for i in 0..9u64 {
+        assert press_id(mut b3, mut scene, audio_card.child("both-audio-${i + 1u64}"), "pick-audio:${acts[i]}")
     }
     for i in 0..2u64 {
-        assert press_id(mut b3, mut scene, idf("page").child("audio_track_card").child("frame").child("rows").child("audio-track-${i}"), "pick-audio-track:false:${i}")
+        assert press_id(mut b3, mut scene, idf("page").child("audio_track_card").child("frame").child("rows").child("both-audio-track-${i}"), "pick-audio-track:${i}")
     }
 
-    // Crop tab: fields, timeline arrows and drag, stream checkboxes.
+    // Crop page: fields, timeline arrows and drag, stream checkboxes.
     let sc = dt_one_clean()
-    sc.options.tab = .Crop
+    sc.options.page = .Crop
     let b4 = DTBoard { s: sc }
     dt_redraw(b4, mut scene)
     let time_frame = idf("page").child("time_range_card").child("frame")
@@ -447,74 +479,31 @@ test "view sends the message of every control across tabs and pickers" {
         assert press_id(mut b4, mut scene, streams_frame.child("rows").child("stream-${i}"), "stream:${i}")
     }
 
-    // Subtitle tab: actions, keep-one picker, burn settings.
+    // Convert page: subtitle actions, keep-one picker and burn settings.
     let sb = dt_one_clean()
-    sb.options.tab = .Subtitle
-    sb.options.sub.action = .KeepOne
+    sb.options.both_audio.action = .Leave
+    sb.options.both_sub.action = .KeepOne
     let b5 = DTBoard { s: sb }
     dt_redraw(b5, mut scene)
-    let sub_acts = ["ass", "text", "extract", "keepone", "burn", "removeall"]
-    let sub_card = idf("page").child("sub_action_card").child("frame").child("rows")
-    for i in 0..6u64 {
-        assert press_id(mut b5, mut scene, sub_card.child("sub-${i + 1u64}"), "pick-sub:false:${sub_acts[i]}")
+    let sub_acts = ["fortv", "copy", "ass", "text", "extract", "keepone", "burn", "removeall"]
+    let sub_card = idf("page").child("sub_group").child("frame").child("rows")
+    for i in 0..8u64 {
+        assert press_id(mut b5, mut scene, sub_card.child("both-sub-${i + 1u64}"), "pick-sub:${sub_acts[i]}")
     }
+    dt_scroll_page(mut b5, mut scene, 500.0)
     for i in 0..2u64 {
-        assert press_id(mut b5, mut scene, idf("page").child("sub_track_card").child("frame").child("rows").child("sub-track-${i}"), "pick-sub-track:false:${i}")
+        assert press_id(mut b5, mut scene, idf("page").child("sub_track_card").child("frame").child("rows").child("both-sub-track-${i}"), "pick-sub-track:${i}")
     }
     let sburn = dt_one_clean()
-    sburn.options.tab = .Subtitle
-    sburn.options.sub.action = .Burn
+    sburn.options.both_audio.action = .Leave
+    sburn.options.both_sub.action = .Burn
     let b6 = DTBoard { s: sburn }
     dt_redraw(b6, mut scene)
     let burn_frame = idf("page").child("sub_burn_card").child("frame")
-    assert dt_edit_field(mut b6, mut scene, burn_frame.child("cq_row").child("sub-cq"), "17", "edit-cq:false")
+    dt_scroll_page(mut b6, mut scene, 500.0)
+    assert dt_edit_field(mut b6, mut scene, burn_frame.child("cq_row").child("both-cq"), "17", "edit-cq")
     for i in 0..2u64 {
-        assert press_id(mut b6, mut scene, burn_frame.child("burn_rows").child("sub-burn-${i}"), "pick-burn:false:${i}")
-    }
-
-    // Combined tab: both audio picker and both subtitle picker, one scene each so both fit.
-    let cba = dt_one_clean()
-    cba.options.tab = .Combined
-    cba.options.both_audio.action = .ConvertOne
-    cba.options.both_sub.action = .Copy
-    let b7 = DTBoard { s: cba }
-    dt_redraw(b7, mut scene)
-    let ba_card = idf("page").child("both_audio_action_card").child("frame").child("rows")
-    for i in 0..7u64 {
-        assert press_id(mut b7, mut scene, ba_card.child("both-audio-${i + 1u64}"), "pick-audio:true:${acts[i]}")
-    }
-    for i in 0..2u64 {
-        assert press_id(mut b7, mut scene, idf("page").child("both_audio_track_card").child("frame").child("rows").child("both-audio-track-${i}"), "pick-audio-track:true:${i}")
-    }
-    let cbs = dt_one_clean()
-    cbs.options.tab = .Combined
-    cbs.options.both_audio.action = .Add
-    cbs.options.both_sub.action = .KeepOne
-    let b7b = DTBoard { s: cbs }
-    dt_redraw(b7b, mut scene)
-    for i in 0..2u64 {
-        assert press_id(mut b7b, mut scene, idf("page").child("both_sub_track_card").child("frame").child("rows").child("both-sub-track-${i}"), "pick-sub-track:true:${i}")
-    }
-    let bs_card = idf("page").child("both_sub_action_card").child("frame").child("rows")
-    let both_acts = ["copy", "ass", "text", "keepone", "burn", "removeall"]
-    for i in 0..6u64 {
-        assert press_id(mut b7b, mut scene, bs_card.child("both-sub-${i + 1u64}"), "pick-sub:true:${both_acts[i]}")
-    }
-    // Combined burn settings, in a scene without the pickers so it shows on the page.
-    let cburn = dt_one_clean()
-    cburn.options.tab = .Combined
-    cburn.options.both_audio.action = .Add
-    cburn.options.both_sub.action = .Burn
-    let b8 = DTBoard { s: cburn }
-    dt_redraw(b8, mut scene)
-    let bburn_frame = idf("page").child("both_burn_card").child("frame")
-    assert dt_edit_field(mut b8, mut scene, bburn_frame.child("cq_row").child("both-cq"), "19", "edit-cq:true")
-    // The combined ban card sits lower than the page; the page scrolls by itself with the wheel.
-    let .Some(pgr) = scene.rect_of(idf("page")) else { assert false; return }
-    scene.input_with(mut b8, .Wheel { x: pgr.x + 60.0, y: pgr.y + 60.0, dy: 420.0 }, dt_draw, dt_hear)
-    dt_redraw(b8, mut scene)
-    for i in 0..2u64 {
-        assert press_id(mut b8, mut scene, bburn_frame.child("burn_rows").child("both-sub-burn-${i}"), "pick-burn:true:${i}")
+        assert press_id(mut b6, mut scene, burn_frame.child("burn_rows").child("both-sub-burn-${i}"), "pick-burn:${i}")
     }
 
     // Cancel is on while running; browse and process are off then and send nothing.
@@ -581,6 +570,20 @@ test "settings, review and alert panels send their messages and keep focus insid
     assert press_id(mut b, mut scene, path_btns.child("save_settings"), "save-settings")
     assert press_id(mut b, mut scene, path_btns.child("verify_paths"), "verify-paths")
     assert press_id(mut b, mut scene, path_btns.child("reset_settings"), "reset-settings")
+    // TV format check boxes: ordinary ones toggle, ASS/SSA toggles its pair, E-AC-3 is off-limits.
+    let tv = modal.child("settings_tv").child("frame").child("tv_groups")
+    assert press_id(mut b, mut scene,
+        tv.child("tv_video").child("grid").child("row0").child("tv-video-h264"), "toggle-tv:video:h264")
+    assert press_id(mut b, mut scene,
+        tv.child("tv_audio").child("grid").child("row0").child("tv-audio-aac"), "toggle-tv:audio:aac")
+    assert press_id(mut b, mut scene,
+        tv.child("tv_subs").child("grid").child("row0").child("tv-subs-ass"), "toggle-tv:subs:ass")
+    let .Some((eacx, eacy)) = dt_center(scene,
+        tv.child("tv_audio").child("grid").child("row1").child("tv-audio-eac3")) else { assert false; return }
+    dt_clear(mut b)
+    dt_click(mut b, mut scene, eacx, eacy)
+    assert dt_action_count(b) == 0u64
+    dt_redraw(b, mut scene)
 
     // The page behind cannot be pressed while a panel is open; clicking outside the sheet only
     // dismisses it, never presses the button underneath.
@@ -680,15 +683,16 @@ test "window layout at 700x650, 820x780 and 1600x1000 keeps chrome and page in v
         scene.prefer(.Instant)
         // The hardest state: details, four-row list, burn settings, console and progress all open.
         let s = dt_running()
-        s.options.tab = .Subtitle
-        s.options.sub.action = .Burn
+        s.options.page = .Convert
+        s.options.both_audio.action = .Add
+        s.options.both_sub.action = .Burn
         s.details_open = true
         s.console_open = true
         let b = DTBoard { s }
         dt_redraw(b, mut scene)
 
         // Chrome and fixed sections never leave the window.
-        for name in ["header", "file_bar", "details", "files_label", "queue", "queue_detail", "tabs", "page", "result_label", "result", "dry", "actions", "progress", "log_header", "log", "status"] {
+        for name in ["header", "file_bar", "details", "files_label", "queue", "queue_detail", "pages", "page", "result_label", "result", "dry", "actions", "progress", "log_header", "log", "status"] {
             let id = idf(name)
             assert rect_known(scene, id)
             assert check_inside(scene, id, w, h, name)
@@ -698,7 +702,7 @@ test "window layout at 700x650, 820x780 and 1600x1000 keeps chrome and page in v
         let .Some(fbr) = scene.rect_of(idf("file_bar")) else { assert false; return }
         let .Some(dr) = scene.rect_of(idf("details")) else { assert false; return }
         let .Some(qr) = scene.rect_of(idf("queue")) else { assert false; return }
-        let .Some(tr) = scene.rect_of(idf("tabs")) else { assert false; return }
+        let .Some(tr) = scene.rect_of(idf("pages")) else { assert false; return }
         let .Some(pr) = scene.rect_of(idf("page")) else { assert false; return }
         let .Some(rr) = scene.rect_of(idf("result")) else { assert false; return }
         let .Some(dryr) = scene.rect_of(idf("dry")) else { assert false; return }
@@ -741,8 +745,8 @@ test "window layout at 700x650, 820x780 and 1600x1000 keeps chrome and page in v
                 assert apart
             }
         }
-        // Tabs sit side by side inside the tab strip.
-        let tab_ids: [ui.Id; 4] = [idf("tabs").child("tab-audio"), idf("tabs").child("tab-crop"), idf("tabs").child("tab-subtitle"), idf("tabs").child("tab-combined")]
+        // The two pages sit side by side inside the page strip.
+        let tab_ids: [ui.Id; 2] = [idf("pages").child("page-convert"), idf("pages").child("page-crop")]
         for i in 0..tab_ids.len() {
             let .Some(ri) = scene.rect_of(tab_ids[i]) else { continue }
             for j in i + 1u64..tab_ids.len() {
@@ -775,7 +779,7 @@ test "window layout with many tracks and 300-character title stays inside and sc
         s.command = ""
         let b = DTBoard { s }
         dt_redraw(b, mut scene)
-        for name in ["header", "file_bar", "details", "tabs", "page", "result", "dry", "actions", "status"] {
+        for name in ["header", "file_bar", "details", "pages", "page", "result", "dry", "actions", "status"] {
             assert rect_known(scene, idf(name))
             assert check_inside(scene, idf(name), w, h, name)
         }
@@ -831,8 +835,9 @@ test "Tab reaches on controls in reading order, skips off ones, and arrows chang
     let scene = ui.Scene.open<Msg>(4096, 1000.0, 1000.0)
     scene.prefer(.Instant)
     let st = dt_running()
-    st.options.tab = .Audio
-    st.options.audio.action = .KeepOne
+    st.options.page = .Convert
+    st.options.both_audio.action = .KeepOne
+    st.options.both_sub.action = .Copy
     st.console_open = true
     let b = DTBoard { s: st }
     dt_redraw(b, mut scene)
@@ -854,10 +859,9 @@ test "Tab reaches on controls in reading order, skips off ones, and arrows chang
         if visited.len() > 75u64 { break }
     }
     // Every on control we can name was reached: details, settings, tabs, dry, console, copy, cancel, radio and picker rows.
-    let wanted: [ui.Id; 10] = [
+    let wanted: [ui.Id; 8] = [
         idf("file_bar").child("details").child("hit"), idf("file_bar").child("settings").child("hit"),
-        idf("tabs").child("tab-audio").child("hit"), idf("tabs").child("tab-crop").child("hit"),
-        idf("tabs").child("tab-subtitle").child("hit"), idf("tabs").child("tab-combined").child("hit"),
+        idf("pages").child("page-convert").child("hit"), idf("pages").child("page-crop").child("hit"),
         idf("dry").child("hit"),
         idf("actions").child("console").child("hit"), idf("actions").child("copy").child("hit"),
         idf("actions").child("cancel").child("hit"),
@@ -867,43 +871,43 @@ test "Tab reaches on controls in reading order, skips off ones, and arrows chang
         for v in visited { if v == want { seen = true } }
         assert seen
     }
-    // Space presses the focused control: focus tab-crop by pressing it, then Space re-picks it.
-    let tab_crop = idf("tabs").child("tab-crop");
-    let .Some((tx, ty)) = dt_center(scene, tab_crop) else { assert false; return }
+    // Space presses the focused control: focus page-crop by pressing it, then Space re-picks it.
+    let page_crop_id = idf("pages").child("page-crop");
+    let .Some((tx, ty)) = dt_center(scene, page_crop_id) else { assert false; return }
     dt_clear(mut b)
     dt_click(mut b, mut scene, tx, ty)
     dt_redraw(b, mut scene)
     dt_clear(mut b)
     dt_key(mut b, mut scene, .Space, ui.Mods {})
-    assert dt_last_action(b) == "tab-crop"
+    assert dt_last_action(b) == "page-crop"
     dt_redraw(b, mut scene)
-    // Right arrow moves to the next tab and Left back, counted from the tab that is open: the focus stays
-    // where it was, so a second press must not give the same tab again.
-    b.s.options.tab = .Crop
+    // Right and Left move between the two pages, counted from the page that is open: the focus
+    // stays where it was, so a second press must not give the same page again.
+    b.s.options.page = .Crop
     dt_redraw(b, mut scene)
-    det_arrow(mut b, mut scene, .Right, "tab-subtitle")
-    det_arrow(mut b, mut scene, .Left, "tab-audio")
-    b.s.options.tab = .Subtitle
+    det_arrow(mut b, mut scene, .Right, "page-convert")
+    det_arrow(mut b, mut scene, .Left, "page-convert")
+    b.s.options.page = .Convert
     dt_redraw(b, mut scene)
-    det_arrow(mut b, mut scene, .Right, "tab-combined")
+    det_arrow(mut b, mut scene, .Right, "page-crop")
 
     // Choices: Up and Down from the one that is chosen, round at the ends; nothing chosen starts at an end.
     let choices = DTBoard { s: dt_press_prep(dt_one_clean()) }
     dt_redraw(choices, mut scene)
     let page = idf("page")
-    let .Some((rx, ry)) = dt_center(scene, page.child("audio_action_card").child("frame").child("rows").child("audio-5")) else { assert false; return }
+    let .Some((rx, ry)) = dt_center(scene, page.child("audio_group").child("frame").child("rows").child("both-audio-7")) else { assert false; return }
     dt_click(mut choices, mut scene, rx, ry)
     dt_redraw(choices, mut scene)
-    det_arrow(mut choices, mut scene, .Down, "pick-audio:false:onlyconverted")
-    det_arrow(mut choices, mut scene, .Up, "pick-audio:false:strip")
-    choices.s.options.audio.action = .ConvertOne
+    det_arrow(mut choices, mut scene, .Down, "pick-audio:onlyconverted")
+    det_arrow(mut choices, mut scene, .Up, "pick-audio:strip")
+    choices.s.options.both_audio.action = .ConvertOne
     dt_redraw(choices, mut scene)
-    det_arrow(mut choices, mut scene, .Down, "pick-audio:false:add")
-    let .Some((ax, ay)) = dt_center(scene, page.child("audio_track_card").child("frame").child("rows").child("audio-track-1")) else { assert false; return }
+    det_arrow(mut choices, mut scene, .Down, "pick-audio:fortv")
+    let .Some((ax, ay)) = dt_center(scene, page.child("audio_track_card").child("frame").child("rows").child("both-audio-track-1")) else { assert false; return }
     dt_click(mut choices, mut scene, ax, ay)
     dt_redraw(choices, mut scene)
-    det_arrow(mut choices, mut scene, .Down, "pick-audio-track:false:0")
-    det_arrow(mut choices, mut scene, .Up, "pick-audio-track:false:1")
+    det_arrow(mut choices, mut scene, .Down, "pick-audio-track:0")
+    det_arrow(mut choices, mut scene, .Up, "pick-audio-track:1")
 
     // The list too.
     let listed = DTBoard { s: dt_three() }
@@ -917,7 +921,7 @@ test "Tab reaches on controls in reading order, skips off ones, and arrows chang
 
     // Timeline handles take arrow keys.
     let sc = dt_one_clean()
-    sc.options.tab = .Crop
+    sc.options.page = .Crop
     let b4 = DTBoard { s: sc }
     dt_redraw(b4, mut scene)
     let tl = idf("page").child("timeline_card").child("frame").child("timeline");
@@ -979,7 +983,7 @@ test "tooltips of the original are attached and long names end in an ellipsis wi
     for m in b.said { if dt_msg_tag(m) == "tell:Settings" { got_settings = true } }
     assert got_settings
     dt_redraw(b, mut scene)
-    let .Some((ax, ay)) = dt_center(scene, idf("page").child("audio_action_card").child("frame").child("rows").child("audio-1")) else { assert false; return }
+    let .Some((ax, ay)) = dt_center(scene, idf("page").child("audio_group").child("frame").child("rows").child("both-audio-3")) else { assert false; return }
     dt_clear(mut b)
     scene.input_with(mut b, .Move { x: ax, y: ay }, dt_draw, dt_hear)
     let got_audio_tip = false
@@ -1003,11 +1007,12 @@ test "tooltips of the original are attached and long names end in an ellipsis wi
 
     // Burn settings note and CQ tip; subtitle burn wording is the corrected one.
     let sb = dt_one_clean()
-    sb.options.tab = .Subtitle
-    sb.options.sub.action = .Burn
+    sb.options.both_audio.action = .Leave
+    sb.options.both_sub.action = .Burn
     let b2 = DTBoard { s: sb }
     dt_redraw(b2, mut scene)
-    let cq_id = idf("page").child("sub_burn_card").child("frame").child("cq_row").child("sub-cq")
+    let cq_id = idf("page").child("sub_burn_card").child("frame").child("cq_row").child("both-cq")
+    dt_scroll_page(mut b2, mut scene, 500.0)
     let .Some((cx, cy)) = dt_center(scene, cq_id) else { assert false; return }
     dt_clear(mut b2)
     scene.input_with(mut b2, .Move { x: cx, y: cy }, dt_draw, dt_hear)
@@ -1018,10 +1023,10 @@ test "tooltips of the original are attached and long names end in an ellipsis wi
     assert got_cq
     // Tip text for the burn action uses the T10 wording.
     let sb3 = dt_one_clean()
-    sb3.options.tab = .Subtitle
     let b3 = DTBoard { s: sb3 }
     dt_redraw(b3, mut scene)
-    let burn_id = idf("page").child("sub_action_card").child("frame").child("rows").child("sub-5")
+    dt_scroll_page(mut b3, mut scene, -2000.0)
+    let burn_id = idf("page").child("sub_group").child("frame").child("rows").child("both-sub-7")
     let .Some((ux, uy)) = dt_center(scene, burn_id) else { assert false; return }
     dt_clear(mut b3)
     scene.input_with(mut b3, .Move { x: ux, y: uy }, dt_draw, dt_hear)
@@ -1116,7 +1121,7 @@ test "a crop review counts the first file only and speaks of the options that we
         media.Job { path: s.files[2].clone(), state: .NotInCrop, reason: "Not in crop" },
     ]
     s.ran = .Some(media.Options { tab: .Crop })
-    s.options.tab = .Combined
+    s.options.page = .Convert
     assert review_jobs(s).len() == 1u64
     assert review_heading(s) == "1 ready · 0 skipped · Crop uses only the first of 3 selected files"
     let both = dt_many_jobs(3u64)
@@ -1153,13 +1158,111 @@ test "a small window shortens the details before the console, a large one shows 
     assert failed.console_h == 200.0 && failed.result_h == 122.0
 }
 
+test "convert page draws both groups, the extract note and the choose-something tip" {
+    let scene = ui.Scene.open<Msg>(4096, 1000.0, 1000.0)
+    scene.prefer(.Instant)
+    // Extract greys the audio group out and says why.
+    let s = dt_one_clean()
+    s.options.both_audio.action = .ForTv
+    s.options.both_sub.action = .Extract
+    let b = DTBoard { s }
+    dt_redraw(b, mut scene)
+    assert rect_known(scene, idf("page").child("audio_group"))
+    assert rect_known(scene, idf("page").child("sub_group"))
+    assert rect_known(scene, idf("page").child("audio_group").child("frame").child("extract_note"))
+    let .Some((ax, ay)) = dt_center(scene,
+        idf("page").child("audio_group").child("frame").child("rows").child("both-audio-3")) else { assert false; return }
+    dt_clear(mut b)
+    dt_click(mut b, mut scene, ax, ay)
+    assert dt_action_count(b) == 0u64
+    dt_redraw(b, mut scene)
+    // The subtitle group stays on and its choices send messages.
+    assert press_id(mut b, mut scene,
+        idf("page").child("sub_group").child("frame").child("rows").child("both-sub-3"), "pick-sub:ass")
+
+    // Neither group chosen: Process is off and its tip says what to do.
+    let none = dt_one_clean()
+    none.options.both_audio.action = .Leave
+    none.options.both_sub.action = .Copy
+    let bn = DTBoard { s: none }
+    dt_redraw(bn, mut scene)
+    let .Some((px, py)) = dt_center(scene, idf("actions").child("process")) else { assert false; return }
+    dt_clear(mut bn)
+    scene.input_with(mut bn, .Move { x: px, y: py }, dt_draw, dt_hear)
+    let got_tip = false
+    for m in bn.said { if dt_msg_tag(m) == "tell:Choose something to do" { got_tip = true } }
+    assert got_tip
+    dt_click(mut bn, mut scene, px, py)
+    assert dt_action_count(bn) == 0u64
+
+    // A one-file list keeps the simple layout: no queue table, and Add is there for more files.
+    let one = dt_one_clean()
+    let bone = DTBoard { s: one }
+    dt_redraw(bone, mut scene)
+    assert !rect_known(scene, idf("queue"))
+    assert rect_known(scene, idf("file_bar").child("add"))
+}
+
+test "details mark tracks the TV does not play in words" {
+    let scene = ui.Scene.open<Msg>(4096, 1000.0, 1000.0)
+    scene.prefer(.Instant)
+    let b = DTBoard { s: dt_one() }
+    dt_redraw(b, mut scene)
+    let tv = media.TvFormats {}
+    let p = dt_probe_basic()
+    let auds = media.of_kind(p, "audio")
+    assert tv_track_note(auds[0], tv.clone()) == "Won't play on TV" // DTS
+    assert tv_track_note(auds[1], tv.clone()) == "" // AC-3
+    let subs = media.of_kind(p, "subtitle")
+    assert tv_track_note(subs[0], tv.clone()) == "" // ASS is on
+    let scroll = idf("details").child("frame").child("details_scroll_${media.file_name(DT_PATH_LONG)}")
+    assert rect_known(scene, scroll.child("d2").child("tv_flag"))
+    assert !rect_known(scene, scroll.child("d3").child("tv_flag"))
+    // H.264 in 10 bit never plays, whatever is ticked.
+    let ten = media.Stream { index: 0u64, kind: "video", codec: .Some("h264"), pix_fmt: "yuv420p10le" }
+    assert tv_track_note(ten, tv.clone()) == "Won't play on TV"
+    // A subtitle the TV format list leaves out is named too.
+    let pgs = media.Stream { index: 0u64, kind: "subtitle", codec: .Some("hdmv_pgs_subtitle") }
+    let no_pgs = tv_set(tv.clone(), .Subs, "hdmv_pgs_subtitle", false)
+    assert tv_track_note(pgs.clone(), tv) == ""
+    assert tv_track_note(pgs, no_pgs) == "Won't play on TV"
+    let _ = dt_probe_basic()
+}
+
+test "crop page and details leave a cover picture out" {
+    let scene = ui.Scene.open<Msg>(4096, 1000.0, 1000.0)
+    scene.prefer(.Instant)
+    let p = dt_probe_named("cover_film")?
+    let s = dt_state()
+    s.files = ["C:\\Videos\\Cover.mkv"]
+    s.probe = .Some(p.clone())
+    s.options.page = .Crop
+    s.options.crop_streams = [0u64, 1u64, 3u64]
+    let b = DTBoard { s }
+    dt_redraw(b, mut scene)
+    let streams = idf("page").child("streams_card").child("frame").child("rows")
+    assert rect_known(scene, streams.child("stream-0"))
+    assert rect_known(scene, streams.child("stream-1"))
+    assert rect_known(scene, streams.child("stream-3"))
+    // The cover (index 2) has no checkbox on the Crop page.
+    assert !rect_known(scene, streams.child("stream-2"))
+    // The details card shows the film, one video, one audio and one subtitle: not the cover.
+    assert detail_rows(b.s) == 4u64
+    let scroll = idf("details").child("frame").child("details_scroll_Cover.mkv")
+    assert rect_known(scene, scroll.child("d3"))
+    assert !rect_known(scene, scroll.child("d4"))
+    let cover = p.streams[2]
+    assert cover.kind == "cover"
+    assert tv_track_note(cover, media.TvFormats {}) == ""
+}
+
 test "everything under the header keeps the same edge" {
     let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
     scene.prefer(.Instant)
     let b = DTBoard { s: dt_three() }
     dt_redraw(b, mut scene)
-    let .Some(tabs) = scene.rect_of(idf("tabs")) else { assert false; return }
-    for id in [idf("details"), idf("queue"), idf("queue_detail"), idf("result"), idf("page").child("audio_action_card")] {
+    let .Some(tabs) = scene.rect_of(idf("pages")) else { assert false; return }
+    for id in [idf("details"), idf("queue"), idf("queue_detail"), idf("result"), idf("page").child("audio_group")] {
         let .Some(r) = scene.rect_of(id) else { assert false; return }
         assert std.f32.abs(r.x - tabs.x) < 0.5 && std.f32.abs(r.x + r.w - tabs.x - tabs.w) < 0.5
     }

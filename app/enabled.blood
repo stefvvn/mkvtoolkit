@@ -8,8 +8,11 @@ priv fn running(s: State) -> bool { s.busy == .Running || s.busy == .Cancelling 
 /// Other files may be chosen while one is still being read, but not while the queue is at work.
 priv fn can_browse(s: State) -> bool { s.busy == .Idle || s.busy == .Probing }
 
-/// Also on without a file: the original answers with the alert "No file".
-priv fn can_process(s: State) -> bool { s.busy == .Idle }
+/// Also on without a file: the original answers with the alert "No file". Off when the choices
+/// amount to nothing to do.
+priv fn can_process(s: State) -> bool {
+    s.busy == .Idle && media.settled(s.options) is .Some(_)
+}
 
 priv fn can_cancel(s: State) -> bool { s.busy == .Preparing || s.busy == .Running }
 
@@ -24,11 +27,14 @@ priv fn process_label(s: State) -> str {
         .Preparing => "⏳  Checking…"
         .Running | .Cancelling => "⏳  Processing…"
         _ => if s.flash == .Done { "✅  Done!" } else {
-            match s.options.tab {
-                .Audio => "▶  Convert audio"
-                .Crop => "▶  Crop file"
-                .Subtitle => "▶  Convert subtitles"
-                .Combined => "▶  Process combined"
+            match media.settled(s.options) {
+                .Some(opts) => match opts.tab {
+                    .Audio => "▶  Convert audio"
+                    .Crop => "▶  Crop file"
+                    .Subtitle => "▶  Convert subtitles"
+                    .Combined => "▶  Process combined"
+                }
+                .None => "Choose something to do"
             }
         }
     }

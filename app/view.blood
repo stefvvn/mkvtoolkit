@@ -58,7 +58,7 @@ priv fn take(mut h: f32, most: f32, free: f32) -> f32 {
     by
 }
 
-/// How much room each piece takes; the page of the tab gets what is left and scrolls. In a short window the
+/// How much room each piece takes; the page gets what is left and scrolls. In a short window the
 /// details give way first, then the console down to three lines, the result and the list, and the console
 /// down to one line. In a tall one the console, the result and the details show more, as long as the page
 /// keeps `PAGE_GOOD_H`.
@@ -150,14 +150,6 @@ priv fn job_detail_text(j: media.Job) -> str {
     state_label(j.state)
 }
 
-priv fn tab_index(t: media.Tab) -> u64 {
-    match t { .Audio => 0u64, .Crop => 1u64, .Subtitle => 2u64, .Combined => 3u64 }
-}
-
-priv fn tab_of(i: u64) -> media.Tab {
-    match i { 0u64 => .Audio, 1u64 => .Crop, 2u64 => .Subtitle, _ => .Combined }
-}
-
 priv fn file_count_text(n: u64) -> str {
     if n == 1u64 { "1 file" } else { "${n} files" }
 }
@@ -198,14 +190,17 @@ priv fn file_bar(s: State, mut v: ui.View<Msg>, win_w: f32) {
     let browse_label = "📂  Browse Files"
     let details_label = if s.details_open { "Details ▴" } else { "Details ▾" }
     let browse_w = std.num.min(app.button_width(mut v, browse_label), 220.0)
+    let add_label = "Add"
+    let add_w = if s.files.len() > 0u64 { app.button_width(mut v, add_label) } else { 0.0 }
     let details_w = std.num.max(
         app.button_width(mut v, "Details ▴"), std.num.max(app.button_width(mut v, "Details ▾"), 80.0))
     let settings_w: f32 = 38.0
     let count = if s.files.len() == 0u64 { "" } else { file_count_text(s.files.len()) }
     let count_font = ui.Font.sized(12.0, ui.FACE_REGULAR)
     let count_w = if count.len() == 0u64 { 0.0 } else { mut_measure(mut v, count, count_font) }
-    let gaps: f32 = 8.0 * 4.0
-    let label_w = std.num.max(inner_w - browse_w - details_w - settings_w - count_w - gaps, 24.0)
+    let show_add = s.files.len() > 0u64
+    let gaps: f32 = 8.0 * (if show_add { 5.0 } else { 4.0 })
+    let label_w = std.num.max(inner_w - browse_w - add_w - details_w - settings_w - count_w - gaps, 24.0)
 
     v.row("file_bar", ui.Box {
         w: .Fill, h: .Fixed(FILE_ROW_H), gap: 8.0, align: .Center,
@@ -213,6 +208,10 @@ priv fn file_bar(s: State, mut v: ui.View<Msg>, win_w: f32) {
     }) { mut v =>
         app.wide_button(mut v, "browse", browse_label, .Glass, browse_w, .Browse, can_browse(s))
         tell_tip(mut v, "Select one or more video files")
+        if show_add {
+            app.wide_button(mut v, "add", add_label, .Glass, add_w, .Add, can_browse(s))
+            tell_tip(mut v, "Add more video files or a folder to the list")
+        }
 
         let summary = file_summary(s)
         let shown = fit_text(mut v, summary, ui.Font.sized(12.0, ui.FACE_REGULAR), label_w)
@@ -313,19 +312,30 @@ priv fn opt_dim(v: Option<u64>) -> str {
     match v { .Some(n) => "${n}", .None => "?" }
 }
 
+/// F7.6: a track the TV does not play is named in words right beside its flags.
+priv fn tv_track_note(st: media.Stream, tv: media.TvFormats) -> str {
+    if st.kind == "video" || st.kind == "audio" || st.kind == "subtitle" {
+        if !media.tv_plays(st, tv) { return "Won't play on TV" }
+    }
+    ""
+}
+
 priv fn detail_row(
     mut v: ui.View<Msg>, key: str, icon: str, icon_color: ui.Color, bold: str, bold_color: ui.Color,
-    light: str, light_color: ui.Color, flag: str, flag_ink: Ink, width: f32, tip: str,
+    light: str, light_color: ui.Color, flag: str, flag_ink: Ink, tv_flag: str, width: f32, tip: str,
 ) {
     let icon_font = ui.Font.sized(12.5, ui.FACE_REGULAR)
     let bold_font = ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
     let light_font = ui.Font.sized(12.0, ui.FACE_REGULAR)
     let flag_font = ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
     let icon_w = std.num.min(mut_measure(mut v, icon, icon_font), 24.0)
-    let flag_nat = mut_measure(mut v, flag, flag_font) + 14.0
-    let flag_w = if flag.len() > 0u64 { std.num.min(flag_nat, std.num.max(width * 0.32, 40.0)) } else { 0.0 }
-    let gaps: f32 = 4.0 + (if flag.len() > 0u64 { 6.0 + 6.0 } else { 0.0 })
-    let text_w = std.num.max(width - icon_w - gaps - flag_w, 20.0)
+    let flag_nat = if flag.len() > 0u64 { mut_measure(mut v, flag, flag_font) + 14.0 } else { 0.0 }
+    let flag_w = if flag.len() > 0u64 { std.num.min(flag_nat, std.num.max(width * 0.27, 36.0)) } else { 0.0 }
+    let tv_nat = if tv_flag.len() > 0u64 { mut_measure(mut v, tv_flag, flag_font) + 14.0 } else { 0.0 }
+    let tv_w = if tv_flag.len() > 0u64 { std.num.min(tv_nat, std.num.max(width * 0.34, 50.0)) } else { 0.0 }
+    let flag_space: f32 = if flag.len() > 0u64 { 12.0 } else { 0.0 }
+    let tv_space: f32 = if tv_flag.len() > 0u64 { 12.0 + (if flag.len() > 0u64 { 4.0 } else { 0.0 }) } else { 0.0 }
+    let text_w = std.num.max(width - icon_w - 4.0 - flag_space - flag_w - tv_space - tv_w, 20.0)
     let bold_nat = mut_measure(mut v, bold, bold_font)
     let light_nat = if light.len() > 0u64 { mut_measure(mut v, light, light_font) } else { 0.0 }
     let bold_cap = if light.len() > 0u64 {
@@ -349,6 +359,14 @@ priv fn detail_row(
         if flag.len() > 0u64 {
             v.space()
             app.flag(mut v, "flag", flag, flag_ink, std.num.max(flag_w, 20.0))
+        }
+        if tv_flag.len() > 0u64 {
+            if flag.len() > 0u64 {
+                v.row("flag_pad", ui.Box { w: .Fixed(4.0) }) { mut v => v.space() }
+            } else {
+                v.space()
+            }
+            app.flag(mut v, "tv_flag", tv_flag, .Warning, std.num.max(tv_w, 20.0))
         }
     }
 }
@@ -392,7 +410,7 @@ priv fn details_body(s: State, mut v: ui.View<Msg>, inner_w: f32, body_h: f32, s
                 let fname = if s.files.len() > 0u64 { media.file_name(s.files[0]) } else { "?" }
                 let light0 = "  ${media.human_size(p.size)}  •  ${media.format_duration(p.duration)}"
                 let tip0 = if s.files.len() > 0u64 { s.files[0].clone() } else { "" }
-                detail_row(mut v, "d0", "📁", text_ink(), fname, text_ink(), light0, muted(), "", .Text, inner_w, tip0)
+                detail_row(mut v, "d0", "📁", text_ink(), fname, text_ink(), light0, muted(), "", .Text, "", inner_w, tip0)
 
                 let row_n = 1u64
                 if vids.len() > 0u64 {
@@ -401,7 +419,8 @@ priv fn details_body(s: State, mut v: ui.View<Msg>, inner_w: f32, body_h: f32, s
                     let res = "${opt_dim(vid.width)}×${opt_dim(vid.height)}"
                     let hdr = if vid.color_transfer == "smpte2084" || vid.color_transfer == "arib-std-b67" { "  HDR" } else { "" }
                     let bold = "${codec}  ${res}${hdr}"
-                    detail_row(mut v, "d${row_n}", "🎬", video(), bold, video(), "", muted(), "", .Text, inner_w, "")
+                    let tv_note = tv_track_note(vid, s.options.tv.clone())
+                    detail_row(mut v, "d${row_n}", "🎬", video(), bold, video(), "", muted(), "", .Text, tv_note, inner_w, "")
                 }
                 let row_i = row_n + 1u64
                 for i in 0..auds.len() {
@@ -413,7 +432,8 @@ priv fn details_body(s: State, mut v: ui.View<Msg>, inner_w: f32, body_h: f32, s
                     let title = media.title_of(a)
                     let light = if title.len() > 0u64 { "  ${a.language}  «${title}»" } else { "  ${a.language}" }
                     let flag = if media.is_convertible(a) { "EAC3 candidate" } else { "" }
-                    detail_row(mut v, "d${row_i + i}", "🎧", audio(), bold, audio(), light, muted(), flag, .Audio, inner_w, "")
+                    let tv_note = tv_track_note(a, s.options.tv.clone())
+                    detail_row(mut v, "d${row_i + i}", "🎧", audio(), bold, audio(), light, muted(), flag, .Audio, tv_note, inner_w, "")
                 }
                 let row_s = row_i + auds.len()
                 for i in 0..subs.len() {
@@ -423,7 +443,8 @@ priv fn details_body(s: State, mut v: ui.View<Msg>, inner_w: f32, body_h: f32, s
                     let title = media.title_of(sub)
                     let light = if title.len() > 0u64 { "${sub.language}  «${title}»" } else { sub.language.clone() }
                     let flag = if media.is_ass(sub) { "Convert to SRT" } else { "" }
-                    detail_row(mut v, "d${row_s + i}", "💬", subtitle(), bold, subtitle(), light, muted(), flag, .Subtitle, inner_w, "")
+                    let tv_note = tv_track_note(sub, s.options.tv.clone())
+                    detail_row(mut v, "d${row_s + i}", "💬", subtitle(), bold, subtitle(), light, muted(), flag, .Subtitle, tv_note, inner_w, "")
                 }
             } else {
                 v.text("placeholder", no_details(s), v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
@@ -431,21 +452,20 @@ priv fn details_body(s: State, mut v: ui.View<Msg>, inner_w: f32, body_h: f32, s
         }
 }
 
-// ---- Tabs and page ---------------------------------------------------------------------------
+// ---- Page bar and page -----------------------------------------------------------------------
 
-priv fn tab_entries() -> [TabEntry; 4] {
+priv fn page_entries() -> [TabEntry; 2] {
     [
-        TabEntry { key: "tab-audio", label: "  🎧  Audio Tool  " },
-        TabEntry { key: "tab-crop", label: "  ✂  Crop Tool  " },
-        TabEntry { key: "tab-subtitle", label: "  💬  Subtitle Tool  " },
-        TabEntry { key: "tab-combined", label: "  🎬  Combined  " },
+        TabEntry { key: "page-convert", label: "  🎬  Convert  " },
+        TabEntry { key: "page-crop", label: "  ✂  Crop  " },
     ]
 }
 
-priv fn tabs_bar(s: State, mut v: ui.View<Msg>, win_w: f32) {
+priv fn pages_bar(s: State, mut v: ui.View<Msg>, win_w: f32) {
     let inner_w = std.num.max(win_w - 2.0 * EDGE, 120.0)
-    app.tab_bar(mut v, "tabs", inner_w, tab_entries(), tab_index(s.options.tab),
-        { i => .PickTab { tab: tab_of(i) } })
+    let picked = if s.options.page == .Crop { 1u64 } else { 0u64 }
+    app.tab_bar(mut v, "pages", inner_w, page_entries(), picked,
+        { i => .PickPage { page: if i == 1u64 { .Crop } else { .Convert } } })
 }
 
 // ---- Result ----------------------------------------------------------------------------------
@@ -504,9 +524,10 @@ priv fn action_bar(s: State, mut v: ui.View<Msg>, win_w: f32) {
         app.button_width(mut v, "▶  Convert audio"),
         std.num.max(app.button_width(mut v, "▶  Convert subtitles"),
             std.num.max(app.button_width(mut v, "▶  Process combined"),
-                std.num.max(app.button_width(mut v, "⏳  Processing…"),
-                    std.num.max(app.button_width(mut v, "⏳  Checking…"),
-                        app.button_width(mut v, "✅  Done!"))))))
+                std.num.max(app.button_width(mut v, "Choose something to do"),
+                    std.num.max(app.button_width(mut v, "⏳  Processing…"),
+                        std.num.max(app.button_width(mut v, "⏳  Checking…"),
+                            app.button_width(mut v, "✅  Done!")))))))
     let cancel_nat = app.button_width(mut v, "⏹  Cancel")
     let gap: f32 = 8.0
     let total_natural = console_nat + copy_natural + process_natural + cancel_nat + gap * 3.0
@@ -525,7 +546,11 @@ priv fn action_bar(s: State, mut v: ui.View<Msg>, win_w: f32) {
         app.wide_button(mut v, "copy", copy_text, .Glass, copy_w, .CopyCommand, can_copy(s))
         tell_tip(mut v, "Copy the last FFmpeg command to clipboard")
         app.wide_button(mut v, "process", process_text, .Blood, process_w, .Process, can_process(s))
-        tell_tip(mut v, "Run the selected operation on the loaded file")
+        if media.settled(s.options) is .None {
+            tell_tip(mut v, "Choose something to do")
+        } else {
+            tell_tip(mut v, "Run the selected operation on the loaded file")
+        }
         app.wide_button(mut v, "cancel", "⏹  Cancel", .Danger, cancel_w, .Cancel, can_cancel(s))
         tell_tip(mut v, "Stop the running FFmpeg process")
     }
@@ -566,7 +591,9 @@ priv fn console_block(s: State, mut v: ui.View<Msg>, win_w: f32, body_h: f32) {
 
 priv fn status_bar(s: State, mut v: ui.View<Msg>, win_w: f32) {
     let inner_w = std.num.max(win_w - 2.0 * EDGE, 80.0)
-    let full = if s.status == "Ready" {
+    let full = if s.busy == .Idle && media.settled(s.options) is .None {
+        "Choose something to do"
+    } else if s.status == "Ready" {
         "Ready   (drag & drop MKV files onto this window)"
     } else { s.status.clone() }
     let shown = fit_text(mut v, full, ui.Font.sized(12.0, ui.FACE_REGULAR), inner_w)
@@ -599,8 +626,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 queue_block(s, mut v, win_w, layout.queue_rows)
                 if det { queue_detail(s, mut v, win_w) }
             }
-            tabs_bar(s, mut v, win_w)
-            tab_page(s, mut v, win_w)
+            pages_bar(s, mut v, win_w)
+            selected_page(s, mut v, win_w)
             result_block(s, mut v, win_w, layout.result_h)
             dry_row(s, mut v, win_w)
             action_bar(s, mut v, win_w)

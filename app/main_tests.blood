@@ -105,8 +105,10 @@ test "wait time is 33 ms while busy, long while idle, sooner for timers and tips
 
 test "every effect becomes the action main carries out" {
     let now = 5_000_000_000u64
-    let a = action_of(.PickFiles, now)
-    assert a is .PickFiles
+    let a = action_of(.PickFiles { add: false }, now)
+    assert a is .PickFiles { add: false }
+    let a_add = action_of(.PickFiles { add: true }, now)
+    assert a_add is .PickFiles { add: true }
     let b = action_of(.PickExe { probe: true }, now)
     if b is .PickExe { probe } { assert probe } else { assert false }
     let c = action_of(.PickExe { probe: false }, now)
@@ -214,9 +216,12 @@ priv fn hidden_run(d: Desk, cfg: Config, cfg_path: str, sample: str, long: str) 
         if step == 0u64 {
             let paths = Vec.new<str>()
             paths.push(sample.clone())
-            hidden_send(mut a, d, .Chosen { paths })
+            hidden_send(mut a, d, .Chosen { paths: paths.clone(), add: false })
+            hidden_send(mut a, d, .From { event: .Gathered { files: paths.clone(), why: "" } })
             step = 1u64
         } else if step == 1u64 && a.s.busy == .Idle && a.s.probe is .Some(_) {
+            hidden_send(mut a, d, .PickAudio { action: .Add })
+            hidden_send(mut a, d, .PickSub { action: .Copy })
             hidden_send(mut a, d, .ToggleDry)
             hidden_send(mut a, d, .Process)
             step = 2u64
@@ -262,7 +267,8 @@ priv fn hidden_run(d: Desk, cfg: Config, cfg_path: str, sample: str, long: str) 
                     hidden_say("hidden: real audio ok")
                     let paths = Vec.new<str>()
                     paths.push(long.clone())
-                    hidden_send(mut a, d, .Chosen { paths })
+                    hidden_send(mut a, d, .Chosen { paths: paths.clone(), add: false })
+                    hidden_send(mut a, d, .From { event: .Gathered { files: paths.clone(), why: "" } })
                     step = 6u64
                 }
             }
@@ -305,7 +311,8 @@ priv fn hidden_run(d: Desk, cfg: Config, cfg_path: str, sample: str, long: str) 
                     hidden_say("hidden: cancel ok")
                     let paths = Vec.new<str>()
                     paths.push(long.clone())
-                    hidden_send(mut a, d, .Chosen { paths })
+                    hidden_send(mut a, d, .Chosen { paths: paths.clone(), add: false })
+                    hidden_send(mut a, d, .From { event: .Gathered { files: paths.clone(), why: "" } })
                     step = 10u64
                 }
             }

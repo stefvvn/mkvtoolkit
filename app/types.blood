@@ -66,7 +66,12 @@ pub enum Modal { Closed, Settings, Review, Alert { title: str, text: str } }
 /// The two handles of the timeline, in seconds.
 @derive(Copy) pub struct Range { pub total: f64 = 0.0, pub start: f64 = 0.0, pub end: f64 = 0.0 }
 
-pub struct SettingsForm { pub ffmpeg: ui.TextField, pub ffprobe: ui.TextField, pub note: str = "", pub tone: Tone = .Plain }
+pub struct SettingsForm {
+    pub ffmpeg: ui.TextField, pub ffprobe: ui.TextField, pub tv: media.TvFormats = media.TvFormats {}
+    pub note: str = "", pub tone: Tone = .Plain
+}
+
+@derive(Copy, Eq) pub enum TvGroup { Video, Audio, Subs }
 
 /// What is said of the control under the pointer, and where that is in the window.
 @derive(Eq) pub struct Tip { pub said: str, pub at: [f32; 4] }
@@ -82,14 +87,18 @@ pub struct State {
     pub selected: Option<u64> = .None
     /// How far the list is scrolled, for `table`.
     pub list_scroll: f32 = 0.0
-    pub options: media.Options = media.Options {}
+    /// Convert starts with both groups on ForTv (F7.6); Crop keeps its own page.
+    pub options: media.Options = media.Options {
+        page: .Convert,
+        both_audio: media.AudioChoice { action: .ForTv },
+        both_sub: media.SubChoice { action: .ForTv },
+    }
     /// What the jobs were checked with, from Process on. The review shows these and the run gets them, whatever
     /// is clicked meanwhile.
     pub ran: Option<media.Options> = .None
     pub start: ui.TextField = ui.TextField {}
     pub end: ui.TextField = ui.TextField {}
-    pub sub_cq: ui.TextField = ui.TextField { value: "15" }
-    pub both_cq: ui.TextField = ui.TextField { value: "15" }
+    pub cq: ui.TextField = ui.TextField { value: "15" }
     pub range: Range = Range {}
     pub busy: Busy = .Idle
     pub active: u64 = 0
@@ -105,21 +114,25 @@ pub struct State {
     pub modal: Modal = .Closed
     pub hint: Hint = Hint {}
     pub form: SettingsForm = SettingsForm { ffmpeg: ui.TextField {}, ffprobe: ui.TextField {} }
+    /// Whether each gather still in flight adds to the list (F9); one entry for every Ask.Gather sent.
+    pub gather_modes: Vec<bool> = []
+    pub gather_next: u64 = 0
 }
 
 pub enum Msg {
     Browse
-    Chosen { paths: Vec<str> }
+    /// F9: add files to the list that is already there.
+    Add
+    Chosen { paths: Vec<str>, add: bool }
     Dropped { paths: Vec<str> }
     ToggleDetails
-    PickTab { tab: media.Tab }
-    /// `both` is the Combined tab, otherwise the tab of its own.
-    PickAudio { both: bool, action: media.AudioAction }
-    PickAudioTrack { both: bool, track: u64 }
-    PickSub { both: bool, action: media.SubAction }
-    PickSubTrack { both: bool, track: u64 }
-    PickBurnTrack { both: bool, track: u64 }
-    EditCq { both: bool, change: ui.FieldChange }
+    PickPage { page: media.Page }
+    PickAudio { action: media.AudioAction }
+    PickAudioTrack { track: u64 }
+    PickSub { action: media.SubAction }
+    PickSubTrack { track: u64 }
+    PickBurnTrack { track: u64 }
+    EditCq { change: ui.FieldChange }
     EditStart { change: ui.FieldChange }
     EditEnd { change: ui.FieldChange }
     DragTime { end: bool, seconds: f64 }
@@ -140,6 +153,7 @@ pub enum Msg {
     OpenSettings
     EditFfmpeg { change: ui.FieldChange }
     EditFfprobe { change: ui.FieldChange }
+    ToggleTv { group: TvGroup, codec: str }
     BrowseExe { probe: bool }
     ChosenExe { probe: bool, path: str }
     SaveSettings
@@ -153,7 +167,7 @@ pub enum Msg {
 
 /// What `State.on` cannot do itself. `app.main` does it, tests look at it.
 pub enum Effect {
-    PickFiles
+    PickFiles { add: bool }
     PickExe { probe: bool }
     Tell { ask: Ask }
     /// Kills the running ffmpeg. Not an `Ask`: the worker is busy and would only read it afterwards.

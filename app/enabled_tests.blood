@@ -20,11 +20,32 @@ test "buttons are on as in the original" {
     assert can_copy(s) && can_copy_log(s)
 }
 
-test "button and progress texts follow tab, run and flash" {
+test "button and progress texts follow the settled page, run and flash" {
     let s = plain_state()
-    assert process_label(s) == "▶  Convert audio" && copy_label(s) == "📋  Copy Command"
-    s.options.tab = .Combined
-    assert process_label(s) == "▶  Process combined"
+    // Convert starts on ForTv for both groups, which settles to the original's Combined tab.
+    assert process_label(s) == "▶  Process combined" && copy_label(s) == "📋  Copy Command"
+
+    s.options.page = .Crop
+    assert process_label(s) == "▶  Crop file"
+    s.options.page = .Convert
+    s.options.both_audio.action = .Replace
+    s.options.both_sub.action = .Copy
+    assert process_label(s) == "▶  Convert audio"
+    s.options.both_audio.action = .Leave
+    s.options.both_sub.action = .AssToSrt
+    assert process_label(s) == "▶  Convert subtitles"
+
+    // Neither group changes anything: Process is off and says what to do.
+    s.options.both_sub.action = .Copy
+    assert media.settled(s.options) is .None
+    assert !can_process(s)
+    assert process_label(s) == "Choose something to do"
+    s.busy = .Probing
+    assert !can_process(s)
+    s.busy = .Idle
+
+    s.options.both_audio.action = .ForTv
+    s.options.both_sub.action = .ForTv
     s.flash = .Done
     assert process_label(s) == "✅  Done!"
     s.busy = .Running

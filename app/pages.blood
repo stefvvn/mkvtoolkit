@@ -1,12 +1,15 @@
-/// The four tab pages. Each lives in the scrolling `page` and reads only `State`.
+/// The two pages: Convert (audio and subtitles for the TV or the original's actions) and Crop.
+/// Each lives in the scrolling `page` and reads only `State`.
 namespace app
 
-priv fn audio_action_list() -> [media.AudioAction; 7] {
-    [.Add, .Replace, .AddDefault, .Strip, .KeepOne, .OnlyConverted, .ConvertOne]
+priv fn audio_actions() -> [media.AudioAction; 9] {
+    [.ForTv, .Leave, .Add, .Replace, .AddDefault, .Strip, .KeepOne, .OnlyConverted, .ConvertOne]
 }
 
-priv fn audio_action_labels() -> [str; 7] {
+priv fn audio_labels() -> [str; 9] {
     [
+        "Make it play on my TV",
+        "Leave as it is",
         "Add EAC3 alongside original tracks",
         "Replace supported audio with EAC3",
         "Add EAC3 and make it default",
@@ -17,8 +20,10 @@ priv fn audio_action_labels() -> [str; 7] {
     ]
 }
 
-priv fn audio_action_tips() -> [str; 7] {
+priv fn audio_tips() -> [str; 9] {
     [
+        "Converts only the audio tracks your TV cannot play to E-AC-3; the rest are copied unchanged",
+        "Copies every audio track unchanged",
         "Keeps original DTS, TrueHD, FLAC, and OPUS tracks and adds a new E-AC-3 640 kbps track for each",
         "Removes DTS, TrueHD, FLAC, and OPUS tracks, replaces them with E-AC-3 640 kbps",
         "Keeps DTS, TrueHD, FLAC, and OPUS tracks, adds E-AC-3 and marks it as default for playback",
@@ -29,12 +34,14 @@ priv fn audio_action_tips() -> [str; 7] {
     ]
 }
 
-priv fn sub_tab_actions() -> [media.SubAction; 6] {
-    [.AssToSrt, .TextToSrt, .Extract, .KeepOne, .Burn, .RemoveAll]
+priv fn sub_actions() -> [media.SubAction; 8] {
+    [.ForTv, .Copy, .AssToSrt, .TextToSrt, .Extract, .KeepOne, .Burn, .RemoveAll]
 }
 
-priv fn sub_tab_labels() -> [str; 6] {
+priv fn sub_labels() -> [str; 8] {
     [
+        "Make it play on my TV",
+        "Leave as they are",
         "Convert ASS/SSA to SRT",
         "Convert text subtitles to SRT",
         "Extract subtitles to files",
@@ -44,39 +51,15 @@ priv fn sub_tab_labels() -> [str; 6] {
     ]
 }
 
-priv fn sub_tab_tips() -> [str; 6] {
+priv fn sub_tips() -> [str; 8] {
     [
+        "Converts only the text subtitles your TV cannot play to SRT; the rest are copied unchanged",
+        "Copies all subtitle streams to the output without modification",
         "Converts ASS and SSA text subtitle streams to SRT format; PGS image-based tracks and other formats are copied unchanged",
         "Converts all text-based subtitle streams (ASS, SSA, WebVTT, …) to SRT; PGS image-based tracks are copied unchanged",
         "Saves each subtitle stream as a separate file alongside the MKV: text tracks become .srt, PGS tracks become .sup",
         "Select a single subtitle track to retain; all others are discarded",
         "Permanently renders the subtitle graphics/text into the video frames. Re-encodes with HEVC NVENC. HDR10 metadata is preserved (some files need MKVToolNix for it); Dolby Vision RPU cannot be preserved during re-encode.",
-        "Strips every subtitle stream from the output MKV",
-    ]
-}
-
-priv fn both_sub_actions() -> [media.SubAction; 6] {
-    [.Copy, .AssToSrt, .TextToSrt, .KeepOne, .Burn, .RemoveAll]
-}
-
-priv fn both_sub_labels() -> [str; 6] {
-    [
-        "Keep all subtitle tracks unchanged",
-        "Convert ASS/SSA to SRT",
-        "Convert text subtitles to SRT",
-        "Keep only one subtitle track",
-        "Burn a subtitle into video",
-        "Remove all subtitle tracks",
-    ]
-}
-
-priv fn both_sub_tips() -> [str; 6] {
-    [
-        "Copies all subtitle streams to the output without modification",
-        "Converts ASS and SSA text subtitle streams to SRT; PGS tracks are copied unchanged",
-        "Converts all text-based subtitle streams to SRT; PGS tracks are copied unchanged",
-        "Select a single subtitle track to retain; all others are discarded",
-        "Permanently renders the subtitle into video frames. Re-encodes with HEVC NVENC. HDR10 metadata is preserved (some files need MKVToolNix for it); Dolby Vision RPU cannot be preserved during re-encode.",
         "Strips every subtitle stream from the output MKV",
     ]
 }
@@ -98,10 +81,10 @@ priv fn page_desc(mut v: ui.View<Msg>, text: str) {
     v.text("desc", text, v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
 }
 
-// ---- Audio tab -------------------------------------------------------------------------------
-
-priv fn choose_audio_action(s: State, both: bool) -> media.AudioAction {
-    if both { s.options.both_audio.action } else { s.options.audio.action }
+priv fn group_desc(mut v: ui.View<Msg>, key: str, text: str) {
+    v.row(key, ui.Box { w: .Fill, pad: ui.Insets { left: 30.0, top: 0.0, right: 8.0, bottom: 2.0 } }) { mut v =>
+        v.text("text", text, v.style(text_style(11.5, ui.FACE_REGULAR, muted())))
+    }
 }
 
 priv fn audio_streams(s: State) -> Vec<media.Stream> {
@@ -118,10 +101,11 @@ priv fn maybe_tip(mut v: ui.View<Msg>, text: str, width: f32, reserve: f32) {
     }
 }
 
-priv fn audio_picker_body(s: State, mut v: ui.View<Msg>, both: bool, card_inner: f32) {
+// ---- Convert page: audio group ---------------------------------------------------------------
+
+priv fn audio_picker_body(s: State, mut v: ui.View<Msg>, card_inner: f32) {
     let auds = audio_streams(s)
-    let group = if both { "both-audio-track" } else { "audio-track" }
-    let chose = if both { s.options.both_audio.track } else { s.options.audio.track }
+    let chose = s.options.both_audio.track
     v.col("rows", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
         for i in 0..auds.len() {
             let a = auds[i]
@@ -130,65 +114,190 @@ priv fn audio_picker_body(s: State, mut v: ui.View<Msg>, both: bool, card_inner:
             let title = media.title_of(a)
             let base = "[${i}] ${codec}  ${ch}  ${a.language}"
             let label = if title.len() > 0u64 { "${base}  «${title}»" } else { base }
-            app.radio_row(mut v, "${group}-${i}", label, track_is(chose, i),
-                .PickAudioTrack { both, track: i }, true, card_inner,
-                .Some(.PickAudioTrack { both, track: above(chose, auds.len()) }),
-                .Some(.PickAudioTrack { both, track: below(chose, auds.len()) }))
+            app.radio_row(mut v, "both-audio-track-${i}", label, track_is(chose, i),
+                .PickAudioTrack { track: i }, true, card_inner,
+                .Some(.PickAudioTrack { track: above(chose, auds.len()) }),
+                .Some(.PickAudioTrack { track: below(chose, auds.len()) }))
             maybe_tip(mut v, label, card_inner, 34.0)
         }
     }
 }
 
-priv fn audio_picker(s: State, mut v: ui.View<Msg>, both: bool, page_w: f32, card_inner: f32) {
-    let action = choose_audio_action(s, both)
+priv fn audio_picker(s: State, mut v: ui.View<Msg>, page_w: f32, card_inner: f32) {
+    if s.options.both_sub.action == .Extract { return }
+    let action = s.options.both_audio.action
     if action != .KeepOne && action != .ConvertOne { return }
     if s.probe.is_none() { return }
     let auds = audio_streams(s)
     if auds.len() == 0u64 { return }
-    let card_key = if both { "both_audio_track_card" } else { "audio_track_card" }
-    app.card(mut v, card_key, "Select Audio Track", page_w, { mut v =>
-        audio_picker_body(s, mut v, both, card_inner)
+    app.card(mut v, "audio_track_card", "Select Audio Track", page_w, { mut v =>
+        audio_picker_body(s, mut v, card_inner)
     })
 }
 
-priv fn audio_actions_body(s: State, mut v: ui.View<Msg>, both: bool, card_inner: f32) {
-    let acts = audio_action_list()
-    let labels = audio_action_labels()
-    let tips = audio_action_tips()
-    let picked = choose_audio_action(s, both)
+priv fn audio_group_body(s: State, mut v: ui.View<Msg>, card_inner: f32) {
+    let acts = audio_actions()
+    let labels = audio_labels()
+    let tips = audio_tips()
+    let picked = s.options.both_audio.action
     let at: Option<u64> = .None
     for i in 0..acts.len() { if acts[i] == picked { at = .Some(i) } }
-    let group = if both { "both-audio" } else { "audio" }
+    let extract = s.options.both_sub.action == .Extract
+    if extract {
+        v.row("extract_note_row", ui.Box {
+            w: .Fill, pad: ui.Insets { left: 6.0, top: 0.0, right: 8.0, bottom: 0.0 }
+        }) { mut v =>
+            v.text("extract_note", "Extracting writes separate files and no film",
+                v.style(text_style(12.0, ui.FACE_SEMIBOLD, warning())))
+        }
+    }
     v.col("rows", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-        for i in 0..7u64 {
+        for i in 0..acts.len() {
             let act = acts[i]
             let label = labels[i]
             let tip = tips[i]
-            app.radio_row(mut v, "${group}-${i + 1u64}", label, picked == act,
-                .PickAudio { both, action: act }, true, card_inner,
-                .Some(.PickAudio { both, action: acts[above(at, acts.len())] }),
-                .Some(.PickAudio { both, action: acts[below(at, acts.len())] }))
+            app.radio_row(mut v, "both-audio-${i + 1u64}", label, picked == act,
+                .PickAudio { action: act }, !extract, card_inner,
+                .Some(.PickAudio { action: acts[above(at, acts.len())] }),
+                .Some(.PickAudio { action: acts[below(at, acts.len())] }))
             tell_tip(mut v, tip)
+            if act == .ForTv {
+                group_desc(mut v, "audio_fortv_desc",
+                    "Converts only the audio your TV cannot play to E-AC-3; the rest stays as it is.")
+            }
         }
     }
 }
 
-priv fn audio_actions_card(s: State, mut v: ui.View<Msg>, both: bool, title: str, page_w: f32, card_inner: f32) {
-    let card_key = if both { "both_audio_action_card" } else { "audio_action_card" }
-    app.card(mut v, card_key, title, page_w, { mut v =>
-        audio_actions_body(s, mut v, both, card_inner)
+priv fn audio_group(s: State, mut v: ui.View<Msg>, page_w: f32, card_inner: f32) {
+    app.card(mut v, "audio_group", "Audio", page_w, { mut v =>
+        audio_group_body(s, mut v, card_inner)
     })
 }
 
-priv fn audio_page(s: State, mut v: ui.View<Msg>, win_w: f32) {
-    let page_w = std.num.max(win_w - 2.0 * EDGE, 100.0)
-    let card_inner = std.num.max(page_w - 2.0 * CARD_PAD, 60.0)
-    page_desc(mut v, "Convert, replace, or remove DTS audio tracks in MKV files.")
-    audio_actions_card(s, mut v, false, "Action", page_w, card_inner)
-    audio_picker(s, mut v, false, page_w, card_inner)
+priv fn convert_audio(s: State, mut v: ui.View<Msg>, page_w: f32, card_inner: f32) {
+    audio_group(s, mut v, page_w, card_inner)
+    audio_picker(s, mut v, page_w, card_inner)
 }
 
-// ---- Crop tab --------------------------------------------------------------------------------
+// ---- Convert page: subtitle group ------------------------------------------------------------
+
+priv fn sub_track_label(sub: media.Stream, i: u64) -> str {
+    let codec = media.codec_label(sub.codec)
+    let title = media.title_of(sub)
+    let base = "[${i}] ${codec}  ${sub.language}"
+    if title.len() > 0u64 { "${base}  «${title}»" } else { base }
+}
+
+priv fn sub_picker_body(s: State, mut v: ui.View<Msg>, card_inner: f32) {
+    let subs = sub_streams(s)
+    let chose = s.options.both_sub.track
+    v.col("rows", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+        for i in 0..subs.len() {
+            let label = sub_track_label(subs[i], i)
+            app.radio_row(mut v, "both-sub-track-${i}", label, track_is(chose, i),
+                .PickSubTrack { track: i }, true, card_inner,
+                .Some(.PickSubTrack { track: above(chose, subs.len()) }),
+                .Some(.PickSubTrack { track: below(chose, subs.len()) }))
+            maybe_tip(mut v, label, card_inner, 34.0)
+        }
+    }
+}
+
+priv fn sub_picker(s: State, mut v: ui.View<Msg>, page_w: f32, card_inner: f32) {
+    if s.options.both_sub.action != .KeepOne { return }
+    if s.probe.is_none() { return }
+    let subs = sub_streams(s)
+    if subs.len() == 0u64 { return }
+    app.card(mut v, "sub_track_card", "Select Subtitle Track", page_w, { mut v =>
+        sub_picker_body(s, mut v, card_inner)
+    })
+}
+
+priv fn burn_cq_row(s: State, mut v: ui.View<Msg>) {
+    v.row("cq_row", ui.Box { w: .Fill, h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
+        v.text("cq_lbl", "Video quality (CQ):", v.style(text_style(12.0, ui.FACE_REGULAR, text_ink())))
+        app.typing(mut v, "both-cq", "", s.cq, .Fixed(64.0), 28.0, { move c => .EditCq { change: c } })
+        tell_tip(mut v, "NVENC CQ: lower values prioritize quality and larger files")
+        v.text("cq_hint", "Lower = higher quality / larger file",
+            v.style(text_style(11.0, ui.FACE_REGULAR, muted())))
+    }
+}
+
+priv fn burn_body(s: State, mut v: ui.View<Msg>, card_inner: f32) {
+    let chosen = s.options.both_sub.burn
+    let subs = sub_streams(s)
+    burn_cq_row(s, mut v)
+    v.text("burn_note", "ℹ  HDR10 metadata preserved.  Dolby Vision RPU cannot be preserved during re-encode.",
+        v.style(text_style(11.0, ui.FACE_REGULAR, warning())))
+    v.text("burn_lbl", "Select subtitle track to burn:",
+        v.style(text_style(12.0, ui.FACE_SEMIBOLD, accent())))
+    v.col("burn_rows", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+        for i in 0..subs.len() {
+            let label = sub_track_label(subs[i], i)
+            app.radio_row(mut v, "both-sub-burn-${i}", label, track_is(chosen, i),
+                .PickBurnTrack { track: i }, true, card_inner,
+                .Some(.PickBurnTrack { track: above(chosen, subs.len()) }),
+                .Some(.PickBurnTrack { track: below(chosen, subs.len()) }))
+            maybe_tip(mut v, label, card_inner, 34.0)
+        }
+    }
+}
+
+priv fn burn_settings(s: State, mut v: ui.View<Msg>, page_w: f32, card_inner: f32) {
+    if s.options.both_sub.action != .Burn { return }
+    if s.probe.is_none() { return }
+    let subs = sub_streams(s)
+    if subs.len() == 0u64 { return }
+    app.card(mut v, "sub_burn_card", "Burn Settings", page_w, { mut v =>
+        burn_body(s, mut v, card_inner)
+    })
+}
+
+priv fn sub_group_body(s: State, mut v: ui.View<Msg>, card_inner: f32) {
+    let acts = sub_actions()
+    let labels = sub_labels()
+    let tips = sub_tips()
+    let picked = s.options.both_sub.action
+    let at: Option<u64> = .None
+    for i in 0..acts.len() { if acts[i] == picked { at = .Some(i) } }
+    v.col("rows", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+        for i in 0..acts.len() {
+            let act = acts[i]
+            let label = labels[i]
+            let tip = tips[i]
+            app.radio_row(mut v, "both-sub-${i + 1u64}", label, picked == act,
+                .PickSub { action: act }, true, card_inner,
+                .Some(.PickSub { action: acts[above(at, acts.len())] }),
+                .Some(.PickSub { action: acts[below(at, acts.len())] }))
+            tell_tip(mut v, tip)
+            if act == .ForTv {
+                group_desc(mut v, "sub_fortv_desc",
+                    "Converts only the text subtitles your TV cannot play to SRT; the rest stays as they are.")
+            }
+        }
+    }
+}
+
+priv fn sub_group(s: State, mut v: ui.View<Msg>, page_w: f32, card_inner: f32) {
+    app.card(mut v, "sub_group", "Subtitles", page_w, { mut v =>
+        sub_group_body(s, mut v, card_inner)
+    })
+}
+
+// ---- Convert page ----------------------------------------------------------------------------
+
+priv fn convert_page(s: State, mut v: ui.View<Msg>, win_w: f32) {
+    let page_w = std.num.max(win_w - 2.0 * EDGE, 100.0)
+    let card_inner = std.num.max(page_w - 2.0 * CARD_PAD, 60.0)
+    page_desc(mut v, "Make your file play on your TV, or change its audio and subtitles.")
+    convert_audio(s, mut v, page_w, card_inner)
+    sub_group(s, mut v, page_w, card_inner)
+    sub_picker(s, mut v, page_w, card_inner)
+    burn_settings(s, mut v, page_w, card_inner)
+}
+
+// ---- Crop page -------------------------------------------------------------------------------
 
 priv fn crop_segment_text(s: State) -> (str, ui.Color) {
     let st = media.parse_time(s.start.value)
@@ -238,6 +347,7 @@ priv fn streams_body(s: State, mut v: ui.View<Msg>, card_inner: f32) {
         v.col("rows", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
             for i in 0..p.streams.len() {
                 let st = p.streams[i]
+                if st.kind == "cover" { continue }
                 let label = crop_stream_label(st)
                 let checked = has_stream(s.options.crop_streams, st.index)
                 app.check_row(mut v, "stream-${st.index}", label, checked,
@@ -267,155 +377,13 @@ priv fn crop_page(s: State, mut v: ui.View<Msg>, win_w: f32) {
     })
 }
 
-// ---- Subtitle tab ----------------------------------------------------------------------------
-
-priv fn choose_sub_action(s: State, both: bool) -> media.SubAction {
-    if both { s.options.both_sub.action } else { s.options.sub.action }
-}
-
-priv fn sub_actions_body(s: State, mut v: ui.View<Msg>, both: bool, card_inner: f32) {
-    let acts = if both { both_sub_actions() } else { sub_tab_actions() }
-    let labels = if both { both_sub_labels() } else { sub_tab_labels() }
-    let tips = if both { both_sub_tips() } else { sub_tab_tips() }
-    let picked = choose_sub_action(s, both)
-    let at: Option<u64> = .None
-    for i in 0..acts.len() { if acts[i] == picked { at = .Some(i) } }
-    let group = if both { "both-sub" } else { "sub" }
-    v.col("rows", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-        for i in 0..acts.len() {
-            let act = acts[i]
-            let label = labels[i]
-            let tip = tips[i]
-            app.radio_row(mut v, "${group}-${i + 1u64}", label, picked == act,
-                .PickSub { both, action: act }, true, card_inner,
-                .Some(.PickSub { both, action: acts[above(at, acts.len())] }),
-                .Some(.PickSub { both, action: acts[below(at, acts.len())] }))
-            tell_tip(mut v, tip)
-        }
-    }
-}
-
-priv fn sub_actions_card(s: State, mut v: ui.View<Msg>, both: bool, title: str, page_w: f32, card_inner: f32) {
-    let card_key = if both { "both_sub_action_card" } else { "sub_action_card" }
-    app.card(mut v, card_key, title, page_w, { mut v =>
-        sub_actions_body(s, mut v, both, card_inner)
-    })
-}
-
-priv fn sub_track_label(sub: media.Stream, i: u64) -> str {
-    let codec = media.codec_label(sub.codec)
-    let title = media.title_of(sub)
-    let base = "[${i}] ${codec}  ${sub.language}"
-    if title.len() > 0u64 { "${base}  «${title}»" } else { base }
-}
-
-priv fn sub_picker_body(s: State, mut v: ui.View<Msg>, both: bool, card_inner: f32) {
-    let subs = sub_streams(s)
-    let chose = if both { s.options.both_sub.track } else { s.options.sub.track }
-    let group = if both { "both-sub-track" } else { "sub-track" }
-    v.col("rows", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-        for i in 0..subs.len() {
-            let label = sub_track_label(subs[i], i)
-            app.radio_row(mut v, "${group}-${i}", label, track_is(chose, i),
-                .PickSubTrack { both, track: i }, true, card_inner,
-                .Some(.PickSubTrack { both, track: above(chose, subs.len()) }),
-                .Some(.PickSubTrack { both, track: below(chose, subs.len()) }))
-            maybe_tip(mut v, label, card_inner, 34.0)
-        }
-    }
-}
-
-priv fn sub_picker(s: State, mut v: ui.View<Msg>, both: bool, page_w: f32, card_inner: f32) {
-    let action = choose_sub_action(s, both)
-    if action != .KeepOne { return }
-    if s.probe.is_none() { return }
-    let subs = sub_streams(s)
-    if subs.len() == 0u64 { return }
-    let card_key = if both { "both_sub_track_card" } else { "sub_track_card" }
-    app.card(mut v, card_key, "Select Subtitle Track", page_w, { mut v =>
-        sub_picker_body(s, mut v, both, card_inner)
-    })
-}
-
-priv fn burn_cq_row(s: State, mut v: ui.View<Msg>, both: bool, field_key: str) {
-    v.row("cq_row", ui.Box { w: .Fill, h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
-        v.text("cq_lbl", "Video quality (CQ):", v.style(text_style(12.0, ui.FACE_REGULAR, text_ink())))
-        if both {
-            app.typing(mut v, field_key, "", s.both_cq, .Fixed(64.0), 28.0, { move c => .EditCq { both: true, change: c } })
-        } else {
-            app.typing(mut v, field_key, "", s.sub_cq, .Fixed(64.0), 28.0, { move c => .EditCq { both: false, change: c } })
-        }
-        tell_tip(mut v, "NVENC CQ: lower values prioritize quality and larger files")
-        v.text("cq_hint", "Lower = higher quality / larger file",
-            v.style(text_style(11.0, ui.FACE_REGULAR, muted())))
-    }
-}
-
-priv fn burn_body(s: State, mut v: ui.View<Msg>, both: bool, card_inner: f32) {
-    let field_key = if both { "both-cq" } else { "sub-cq" }
-    let group = if both { "both-sub-burn" } else { "sub-burn" }
-    let chosen = if both { s.options.both_sub.burn } else { s.options.sub.burn }
-    let subs = sub_streams(s)
-    burn_cq_row(s, mut v, both, field_key)
-    v.text("burn_note", "ℹ  HDR10 metadata preserved.  Dolby Vision RPU cannot be preserved during re-encode.",
-        v.style(text_style(11.0, ui.FACE_REGULAR, warning())))
-    v.text("burn_lbl", "Select subtitle track to burn:",
-        v.style(text_style(12.0, ui.FACE_SEMIBOLD, accent())))
-    v.col("burn_rows", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-        for i in 0..subs.len() {
-            let label = sub_track_label(subs[i], i)
-            app.radio_row(mut v, "${group}-${i}", label, track_is(chosen, i),
-                .PickBurnTrack { both, track: i }, true, card_inner,
-                .Some(.PickBurnTrack { both, track: above(chosen, subs.len()) }),
-                .Some(.PickBurnTrack { both, track: below(chosen, subs.len()) }))
-            maybe_tip(mut v, label, card_inner, 34.0)
-        }
-    }
-}
-
-priv fn burn_settings(s: State, mut v: ui.View<Msg>, both: bool, page_w: f32, card_inner: f32) {
-    let action = choose_sub_action(s, both)
-    if action != .Burn { return }
-    if s.probe.is_none() { return }
-    let subs = sub_streams(s)
-    if subs.len() == 0u64 { return }
-    let card_key = if both { "both_burn_card" } else { "sub_burn_card" }
-    app.card(mut v, card_key, "Burn Settings", page_w, { mut v =>
-        burn_body(s, mut v, both, card_inner)
-    })
-}
-
-priv fn subtitle_page(s: State, mut v: ui.View<Msg>, win_w: f32) {
-    let page_w = std.num.max(win_w - 2.0 * EDGE, 100.0)
-    let card_inner = std.num.max(page_w - 2.0 * CARD_PAD, 60.0)
-    page_desc(mut v, "Convert ASS/SSA subtitle tracks to SRT, extract tracks, or strip subs from MKV files.")
-    sub_actions_card(s, mut v, false, "Action", page_w, card_inner)
-    sub_picker(s, mut v, false, page_w, card_inner)
-    burn_settings(s, mut v, false, page_w, card_inner)
-}
-
-// ---- Combined tab ----------------------------------------------------------------------------
-
-priv fn combined_page(s: State, mut v: ui.View<Msg>, win_w: f32) {
-    let page_w = std.num.max(win_w - 2.0 * EDGE, 100.0)
-    let card_inner = std.num.max(page_w - 2.0 * CARD_PAD, 60.0)
-    page_desc(mut v, "Fix audio and convert subtitles in a single FFmpeg pass.")
-    audio_actions_card(s, mut v, true, "Audio Action", page_w, card_inner)
-    audio_picker(s, mut v, true, page_w, card_inner)
-    sub_actions_card(s, mut v, true, "Subtitle Action", page_w, card_inner)
-    sub_picker(s, mut v, true, page_w, card_inner)
-    burn_settings(s, mut v, true, page_w, card_inner)
-}
-
-/// The scrolling page of the selected tab. It takes the height left above the result and below
-/// the tabs, and its content scrolls; the frame around it never moves.
-priv fn tab_page(s: State, mut v: ui.View<Msg>, win_w: f32) {
+/// The scrolling page of the selected page. It takes the height left above the result and below
+/// the page bar, and its content scrolls; the frame around it never moves.
+priv fn selected_page(s: State, mut v: ui.View<Msg>, win_w: f32) {
     app.scroll_page(mut v, "page", EDGE, 8.0, { mut v =>
-        match s.options.tab {
-            .Audio => audio_page(s, mut v, win_w)
+        match s.options.page {
+            .Convert => convert_page(s, mut v, win_w)
             .Crop => crop_page(s, mut v, win_w)
-            .Subtitle => subtitle_page(s, mut v, win_w)
-            .Combined => combined_page(s, mut v, win_w)
         }
     })
 }

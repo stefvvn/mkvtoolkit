@@ -43,11 +43,60 @@ priv fn settings_paths_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
     }
 }
 
+priv fn tv_group(
+    s: State, mut v: ui.View<Msg>, key: str, title: str, group: TvGroup,
+    codes: [str], labels: [str], cols: u64, total_w: f32,
+) {
+    let gkey = match group { .Video => "video", .Audio => "audio", .Subs => "subs" }
+    let n = codes.len()
+    let rows = (n + cols - 1u64) / cols
+    let gap: f32 = 4.0
+    let col_w = (total_w - gap * (cols - 1u64).to_f32()) / cols.to_f32()
+    v.col(key, ui.Box { w: .Fixed(total_w), gap: 2.0 }) { mut v =>
+        v.text("title", title, v.style(text_style(11.0, ui.FACE_SEMIBOLD, muted())))
+        v.col("grid", ui.Box { w: .Fixed(total_w), gap: 0.0 }) { mut v =>
+            for r in 0..rows {
+                v.row("row${r}", ui.Box { w: .Fixed(total_w), h: .Fixed(ROW_H), gap, align: .Center }) { mut v =>
+                    for c in 0..cols {
+                        let idx = r * cols + c
+                        if idx < n {
+                            let codec = codes[idx]
+                            let label = labels[idx]
+                            let always = group == .Audio && codec == "eac3"
+                            let on = tv_on(s.form.tv.clone(), group, codec)
+                            app.check_row(mut v, "tv-${gkey}-${codec}", label, on,
+                                .ToggleTv { group, codec: codec.clone() }, !always, col_w)
+                            if always {
+                                tell_tip(mut v, "E-AC-3 is what this app makes, so it is always played.")
+                            } else if codec == "ass" {
+                                tell_tip(mut v, "Covers both ASS and SSA subtitles.")
+                            }
+                        } else {
+                            v.spacer("pad_${c}", .Fixed(col_w), .Fixed(1.0))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn settings_tv_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
+    v.col("tv_groups", ui.Box { w: .Fixed(card_w), gap: 4.0 }) { mut v =>
+        tv_group(s, mut v, "tv_video", "Video", .Video,
+            tv_video_codes(), tv_video_labels(), 4u64, card_w)
+        tv_group(s, mut v, "tv_audio", "Audio", .Audio,
+            tv_audio_codes(), tv_audio_labels(), 5u64, card_w)
+        tv_group(s, mut v, "tv_subs", "Subtitles", .Subs,
+            tv_sub_codes(), tv_sub_labels(), 4u64, card_w)
+    }
+}
+
 priv fn settings_body(s: State, mut v: ui.View<Msg>, width: f32) {
     let inner_w = std.num.max(width - 44.0, 100.0)
     let card_w = std.num.max(inner_w - 2.0 * CARD_PAD, 60.0)
-    v.col("modal", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
-        v.text("settings_desc", "Configure tool paths. Changes are saved automatically.",
+    v.col("modal", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        v.text("settings_desc", "Configure tool paths and what your TV can play. Changes are saved with Save & Apply.",
             v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
         app.card(mut v, "settings_paths", "Tool Paths", inner_w, { mut v =>
             settings_paths_body(s, mut v, card_w)
@@ -58,6 +107,9 @@ priv fn settings_body(s: State, mut v: ui.View<Msg>, width: f32) {
         } else {
             v.spacer("settings_note_gap", .Fixed(1.0), .Fixed(2.0))
         }
+        app.card(mut v, "settings_tv", "TV Formats", inner_w, { mut v =>
+            settings_tv_body(s, mut v, card_w)
+        })
         app.card(mut v, "settings_dnd", "Drag & Drop", inner_w, { mut v =>
             v.text("dnd_text", "✅  Drag & drop is enabled.",
                 v.style(text_style(12.0, ui.FACE_REGULAR, good())))
@@ -108,7 +160,12 @@ priv fn review_heading(s: State) -> str {
     let jobs = review_jobs(s)
     let ready = ready_count(jobs)
     let out = "$ready ready · ${jobs.len() - ready} skipped"
-    let tab = if s.ran is .Some(ran) { ran.tab } else { s.options.tab }
+    let tab = if s.ran is .Some(ran) { ran.tab } else {
+        match media.settled(s.options) {
+            .Some(opts) => opts.tab,
+            .None => s.options.tab,
+        }
+    }
     if tab == .Crop && s.files.len() > 1u64 {
         out.push(" · Crop uses only the first of ${s.files.len()} selected files")
     }

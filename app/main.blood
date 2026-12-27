@@ -6,7 +6,7 @@ pub struct LaterTimer { pub due_ns: u64, pub flash: Flash }
 
 /// The effect turned into what the program does about it. `Later` already carries its deadline.
 priv enum Action {
-    PickFiles
+    PickFiles { add: bool }
     PickExe { probe: bool }
     Tell { ask: Ask }
     Kill
@@ -120,7 +120,7 @@ priv fn wait_ms(busy: Busy, timers: [LaterTimer], hint: Hint, now_ns: u64) -> u6
 
 priv fn action_of(move e: Effect, now_ns: u64) -> Action {
     match move e {
-        .PickFiles => .PickFiles,
+        .PickFiles { add } => .PickFiles { add },
         .PickExe { probe } => .PickExe { probe },
         .Tell { ask } => .Tell { ask },
         .Kill => .Kill,
@@ -147,9 +147,9 @@ fn App.carry_out(mut a: App, d: Desk) needs { win.Os, std.Unsafe, std.sys.Fs, st
     while a.effects.len() > 0u64 {
         for e in std.mem.take(mut a.effects) {
             match action_of(e.clone(), std.sys.Clock.now()) {
-                .PickFiles => {
+                .PickFiles { add } => {
                     let paths = win.pick_files(a.window, files_title(), files_kinds(), true)
-                    if paths.len() > 0u64 { a.hear(.Chosen { paths }) }
+                    if paths.len() > 0u64 { a.hear(.Chosen { paths, add }) }
                 }
                 .PickExe { probe } => {
                     let got = win.pick_files(a.window, exe_title(), exe_kinds(), false)
@@ -195,9 +195,11 @@ priv fn App.take_window(mut a: App) needs { win.Os, win.WindowProc } {
     win.set_title_colour(a.window, top_ink())
 }
 
-priv fn new_app(cfg: Config, cfg_path: str, visible: bool) -> App {
+priv fn new_app(cfg: Config, cfg_path: str, visible: bool) -> App needs { std.sys.Fs } {
+    let state = State { config: cfg.clone(), config_path: cfg_path.clone() }
+    state.options.tv = load_tv(cfg_path)
     App {
-        s: State { config: cfg.clone(), config_path: cfg_path.clone() },
+        s: state,
         messages: Vec.new<Msg>(),
         timers: Vec.new<LaterTimer>(),
         effects: Vec.new<Effect>(),

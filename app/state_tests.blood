@@ -46,13 +46,20 @@ priv fn t8_probed(mut s: State, path: str) needs { std.sys.Fs } fails { media.Ba
     assert effects.len() == 0
 }
 
+/// Presses Browse's outcome and lets the fake worker gather the same files straight away, so
+/// the older tests below can keep speaking of "chosen files" while the gather flow has its own test.
 priv fn t8_chosen(mut s: State, paths: Vec<str>) -> Option<Ask> needs { std.sys.Fs } {
-    let effects = state_on(mut s, .Chosen { paths: paths.clone() })
+    let effects = state_on(mut s, .Chosen { paths: paths.clone(), add: false })
     if effects.len() == 1 {
-        if effects[0] is .Tell { ask: .Probe { .. } } {
-            return match effects[0] {
-                .Tell { ask } => .Some(ask.clone()),
-                _ => .None,
+        if effects[0] is .Tell { ask: .Gather { .. } } {
+            let gathered = state_on(mut s, .From { event: .Gathered { files: paths.clone(), why: "" } })
+            if gathered.len() == 1 {
+                if gathered[0] is .Tell { ask: .Probe { .. } } {
+                    return match gathered[0] {
+                        .Tell { ask } => .Some(ask.clone()),
+                        _ => .None,
+                    }
+                }
             }
         }
     }
@@ -198,7 +205,7 @@ test "browse chosen files and probe events follow the window" {
         let s = t8_state()
         // Browse is on while idle and asks for the dialog.
         let e = state_on(mut s, .Browse)
-        assert e.len() == 1 && e[0] is .PickFiles
+        assert e.len() == 1 && e[0] is .PickFiles { add: false }
 
         // Three files: list of three, count is the file list length, first probed.
         let paths = Vec.new<str>()
@@ -278,21 +285,29 @@ test "browse chosen files and probe events follow the window" {
     }
 }
 
-test "dropped files check the extension, take the first and are ignored while processing" {
+test "dropped files and folders are gathered and ignored while processing" {
     provide { std.sys.Host } {
         let s = t8_state()
         let bad = Vec.new<str>()
         bad.push("C:\\Videos\\note.txt")
         let e = state_on(mut s, .Dropped { paths: bad })
-        assert e.len() == 0 && s.files.len() == 0 && s.busy == .Idle
-        assert s.status == "Dropped file is not a supported video format."
+        assert e.len() == 1 && e[0] is .Tell { ask: .Gather { .. } }
+        assert s.files.len() == 0 && s.busy == .Idle
+        let _ = state_on(mut s, .From { event: .Gathered { files: [], why: "Dropped file is not a supported video format." } })
+        assert s.files.len() == 0 && s.status == "Dropped file is not a supported video format."
 
         let good = Vec.new<str>()
         good.push("C:\\Videos\\Film.MKV")
-        good.push("C:\\Videos\\Ignored.mkv")
-        let ask = state_on(mut s, .Dropped { paths: good })
+        good.push("C:\\Videos\\Second.mkv")
+        let ask = state_on(mut s, .Dropped { paths: good.clone() })
         assert ask.len() == 1 && ask[0] is .Tell { .. }
-        assert s.files.len() == 1 && s.files[0] == "C:\\Videos\\Film.MKV"
+        assert match ask[0] {
+            .Tell { ask: .Gather { mine, .. } } => mine.len() == 0,
+            _ => false,
+        }
+        let after = state_on(mut s, .From { event: .Gathered { files: good.clone(), why: "" } })
+        assert after.len() == 1 && after[0] is .Tell { ask: .Probe { .. } }
+        assert s.files.len() == 2 && s.files[0] == "C:\\Videos\\Film.MKV"
         assert s.busy == .Probing
 
         // While processing, drops and browsed files do nothing and return nothing.
@@ -303,7 +318,7 @@ test "dropped files check the extension, take the first and are ignored while pr
         assert e2.len() == 0 && s.files[0] == "C:\\Videos\\Film.MKV"
         let e3 = state_on(mut s, .Browse)
         assert e3.len() == 0
-        let e4 = state_on(mut s, .Chosen { paths: good2 })
+        let e4 = state_on(mut s, .Chosen { paths: good2, add: false })
         assert e4.len() == 0 && s.files[0] == "C:\\Videos\\Film.MKV"
     }
 }
@@ -323,7 +338,8 @@ test "process alerts without a file and asks Prepare with a copy of the moment" 
         assert s.modal is .Closed
 
         t8_start_probed(mut s)?
-        s.options.audio.action = .Replace
+        s.options.both_audio.action = .Replace
+        s.options.both_sub.action = .Copy
         s.config = Config { ffmpeg: "new-ffmpeg.exe", ffprobe: "new-ffprobe.exe" }
         let e2 = state_on(mut s, .Process)
         assert e2.len() == 1 && e2[0] is .Tell { .. }
@@ -332,7 +348,7 @@ test "process alerts without a file and asks Prepare with a copy of the moment" 
             .Tell { ask: .Prepare { files, first, options, config } } =>
                 files.len() == 1 && files[0] == "C:\\Videos\\Plain.mkv" &&
                 media.seconds_of(first) is .Some(_) &&
-                options.audio.action == .Replace &&
+                options.tab == .Audio && options.audio.action == .Replace &&
                 config.ffmpeg == "new-ffmpeg.exe" && config.ffprobe == "new-ffprobe.exe",
             _ => false,
         }
@@ -371,18 +387,19 @@ test "a run gets the options its jobs were checked with" {
     provide { std.sys.Host } {
         let s = t8_state()
         t8_start_probed(mut s)?
-        s.options.audio.action = .Replace
+        s.options.both_audio.action = .Replace
+        s.options.both_sub.action = .Copy
         let _ = state_on(mut s, .Process)
-        let _ = state_on(mut s, .PickAudio { both: false, action: .Strip })
+        let _ = state_on(mut s, .PickAudio { action: .Strip })
         let _ = state_on(mut s, .ToggleDry)
-        let _ = state_on(mut s, .PickTab { tab: .Combined })
+        let _ = state_on(mut s, .PickPage { page: .Crop })
         let _ = state_on(mut s, .From { event: .Prepared { jobs: t8_jobs_ready() } })
         let e = state_on(mut s, .Confirm)
         assert match e[0] {
             .Tell { ask: .Run { options, .. } } => options.tab == .Audio && options.audio.action == .Replace && !options.dry,
             _ => false,
         }
-        assert !s.console_open && s.options.tab == .Combined
+        assert !s.console_open && s.options.page == .Crop && s.options.both_audio.action == .Strip
     }
 }
 
@@ -394,7 +411,12 @@ test "new files or another tab close a review whose jobs are gone" {
             let _ = state_on(mut s, .Process)
             let _ = state_on(mut s, .From { event: .Prepared { jobs: t8_jobs_ready() } })
             assert s.modal is .Review
-            let _ = if tab { state_on(mut s, .PickTab { tab: .Subtitle }) } else { state_on(mut s, .Dropped { paths: ["C:\\Videos\\Plain.mkv"] }) }
+            let _ = if tab {
+                state_on(mut s, .PickPage { page: .Crop })
+            } else {
+                let _ = state_on(mut s, .Dropped { paths: ["C:\\Videos\\Plain.mkv"] })
+                state_on(mut s, .From { event: .Gathered { files: ["C:\\Videos\\Plain.mkv"], why: "" } })
+            }
             assert s.modal is .Closed
             let _ = state_on(mut s, .From { event: .Probed { path: "C:\\Videos\\Plain.mkv", probe: t8_probe("mixed_basic")? } })
             assert state_on(mut s, .Confirm).len() == 0
@@ -407,7 +429,10 @@ test "a file that cannot be read leaves no timeline of the one before" {
         let s = t8_state()
         t8_start_probed(mut s)?
         assert s.range.total > 0.0
-        let _ = state_on(mut s, .Dropped { paths: ["C:\\Videos\\Broken.mkv"] })
+        let next = Vec.new<str>()
+        next.push("C:\\Videos\\Broken.mkv")
+        let _ = state_on(mut s, .Chosen { paths: next.clone(), add: false })
+        let _ = state_on(mut s, .From { event: .Gathered { files: next, why: "" } })
         let _ = state_on(mut s, .From { event: .NotProbed { path: "C:\\Videos\\Broken.mkv", why: "x" } })
         assert s.range.total == 0.0 && s.options.crop_streams.len() == 0
     }
@@ -417,6 +442,8 @@ test "prepared jobs open review or the no ready alert, and review dismissal keep
     provide { std.sys.Host } {
         let s = t8_state()
         t8_start_probed(mut s)?
+        s.options.both_audio.action = .Replace
+        s.options.both_sub.action = .Copy
         let _ = state_on(mut s, .Process)
         assert s.busy == .Preparing
 
@@ -597,9 +624,9 @@ test "cancel with two jobs waiting marks cancelled and not run, and late termina
     }
 }
 
-// ---- Tab, pickers and options ---------------------------------------------------------------
+// ---- Pages, pickers and options --------------------------------------------------------------
 
-test "changing tab after a run clears jobs and marks crop files after the first" {
+test "changing page after a run clears jobs and marks crop files after the first" {
     provide { std.sys.Host } {
         let s = t8_state()
         let paths = Vec.new<str>()
@@ -616,32 +643,32 @@ test "changing tab after a run clears jobs and marks crop files after the first"
         s.jobs[2].state = .Skipped
         s.jobs[2].reason = "Not run"
         s.list_scroll = 40.0
-        let e = state_on(mut s, .PickTab { tab: .Crop })
-        assert e.len() == 0 && s.options.tab == .Crop
+        let e = state_on(mut s, .PickPage { page: .Crop })
+        assert e.len() == 0 && s.options.page == .Crop
         assert s.jobs.len() == 3
         assert s.jobs[0].state == .Selected && s.jobs[0].reason == ""
         assert s.jobs[1].state == .NotInCrop && s.jobs[1].reason == "Not in crop"
         assert s.jobs[2].state == .NotInCrop && s.jobs[2].reason == "Not in crop"
         assert s.list_scroll == 0.0
-        let _ = state_on(mut s, .PickTab { tab: .Audio })
+        let _ = state_on(mut s, .PickPage { page: .Convert })
         assert s.jobs[0].state == .Selected && s.jobs[1].state == .Selected && s.jobs[2].state == .Selected
         assert s.jobs[1].reason == ""
 
-        // A tab change during a run does not clear jobs or update the summary.
+        // A page change during a run does not clear jobs or update the summary.
         let _ = state_on(mut s, .Process)
         let ready = Vec.new<media.Job>()
         ready.push(media.Job { path: "C:\\Videos\\Plain.mkv", state: .Ready, tracks: "t", output: "o" })
         let _ = state_on(mut s, .From { event: .Prepared { jobs: ready } })
         let _ = state_on(mut s, .Confirm)
         s.summary = ["run summary"]
-        let _ = state_on(mut s, .PickTab { tab: .Subtitle })
-        assert s.options.tab == .Subtitle && s.jobs.len() == 1 && s.jobs[0].state == .Ready
+        let _ = state_on(mut s, .PickPage { page: .Crop })
+        assert s.options.page == .Crop && s.jobs.len() == 1 && s.jobs[0].state == .Ready
         assert s.summary.len() == 1 && s.summary[0] == "run summary"
         let _ = state_on(mut s, .From { event: .JobIs { job: 0, state: .Completed, reason: "" } })
         let _ = state_on(mut s, .From { event: .Status { text: "Audio: 1 completed, 0 skipped, 0 failed." } })
         let _ = state_on(mut s, .From { event: .Finished { why: .None } })
         assert s.busy == .Idle
-        // Once finished, summary catches up with the new tab; jobs stay until the next tab change.
+        // Once finished, summary catches up with the new page; jobs stay until the next page change.
         assert !(s.summary.len() == 1 && s.summary[0] == "run summary")
         assert s.jobs.len() == 1 && s.jobs[0].state == .Completed
     }
@@ -650,103 +677,76 @@ test "changing tab after a run clears jobs and marks crop files after the first"
 test "track pickers start empty, reset on load and action picks, and ignore late track clicks" {
     provide { std.sys.Host } {
         let s = t8_state()
-        assert s.options.audio.track is .None && s.options.both_audio.track is .None
-        assert s.options.sub.track is .None && s.options.sub.burn is .None
-        assert s.options.both_sub.track is .None && s.options.both_sub.burn is .None
+        assert s.options.both_audio.track is .None && s.options.both_sub.track is .None
+        assert s.options.both_sub.burn is .None
 
-        // Set values on all pickers; loading resets the active picker actions and leaves inactive ones alone.
-        s.options.audio.action = .KeepOne
-        s.options.audio.track = .Some(1)
-        s.options.sub.action = .KeepOne
-        s.options.sub.track = .Some(2)
-        s.options.sub.burn = .Some(3)
+        // Loading resets the active picker actions and leaves inactive ones alone.
         s.options.both_audio.action = .ConvertOne
         s.options.both_audio.track = .Some(4)
         s.options.both_sub.action = .Burn
         s.options.both_sub.track = .Some(5)
         s.options.both_sub.burn = .Some(6)
         t8_start_probed(mut s)?
-        assert s.options.audio.track is .None
-        assert s.options.sub.track is .None
-        assert s.options.sub.burn == .Some(3)
         assert s.options.both_audio.track is .None
         assert s.options.both_sub.burn is .None
         assert s.options.both_sub.track == .Some(5)
 
-        // PickAudio on a picker action resets its track, including the same action again.
-        let _ = state_on(mut s, .PickAudioTrack { both: false, track: 1 })
-        assert s.options.audio.track == .Some(1)
-        let _ = state_on(mut s, .PickAudio { both: false, action: .KeepOne })
-        assert s.options.audio.track is .None
-        let _ = state_on(mut s, .PickAudioTrack { both: false, track: 2 })
-        assert s.options.audio.track == .Some(2)
-        let _ = state_on(mut s, .PickAudio { both: false, action: .Add })
-        assert s.options.audio.track == .Some(2)
-        let late = state_on(mut s, .PickAudioTrack { both: false, track: 0 })
-        assert late.len() == 0 && s.options.audio.track == .Some(2)
-        let _ = state_on(mut s, .PickAudio { both: false, action: .ConvertOne })
-        assert s.options.audio.track is .None
+        // Audio pickers.
+        let _ = state_on(mut s, .PickAudioTrack { track: 1 })
+        assert s.options.both_audio.track == .Some(1)
+        let _ = state_on(mut s, .PickAudio { action: .KeepOne })
+        assert s.options.both_audio.track is .None
+        let _ = state_on(mut s, .PickAudioTrack { track: 2 })
+        assert s.options.both_audio.track == .Some(2)
+        let _ = state_on(mut s, .PickAudio { action: .Add })
+        assert s.options.both_audio.track == .Some(2)
+        let late = state_on(mut s, .PickAudioTrack { track: 0 })
+        assert late.len() == 0 && s.options.both_audio.track == .Some(2)
+        let _ = state_on(mut s, .PickAudio { action: .ConvertOne })
+        assert s.options.both_audio.track is .None
 
         // Subtitle keep_one and burn pickers.
-        let _ = state_on(mut s, .PickSubTrack { both: false, track: 1 })
-        assert s.options.sub.track == .Some(1)
-        let _ = state_on(mut s, .PickSub { both: false, action: .KeepOne })
-        assert s.options.sub.track is .None
-        let _ = state_on(mut s, .PickSubTrack { both: false, track: 1 })
-        assert s.options.sub.track == .Some(1)
-        let _ = state_on(mut s, .PickBurnTrack { both: false, track: 0 })
-        assert s.options.sub.burn == .Some(3)
-        let _ = state_on(mut s, .PickSub { both: false, action: .Burn })
-        assert s.options.sub.burn is .None && s.options.sub.track == .Some(1)
-        let _ = state_on(mut s, .PickBurnTrack { both: false, track: 0 })
-        assert s.options.sub.burn == .Some(0)
-        let _ = state_on(mut s, .PickSub { both: false, action: .Burn })
-        assert s.options.sub.burn is .None
-
-        // Combined pickers.
-        let _ = state_on(mut s, .PickAudioTrack { both: true, track: 2 })
-        assert s.options.both_audio.track == .Some(2)
-        let _ = state_on(mut s, .PickAudio { both: true, action: .KeepOne })
-        assert s.options.both_audio.track is .None
-        let _ = state_on(mut s, .PickAudioTrack { both: true, track: 1 })
-        assert s.options.both_audio.track == .Some(1)
-        let _ = state_on(mut s, .PickSub { both: true, action: .KeepOne })
+        let _ = state_on(mut s, .PickSubTrack { track: 1 })
+        assert s.options.both_sub.track == .Some(5) // not in KeepOne
+        let _ = state_on(mut s, .PickSub { action: .KeepOne })
         assert s.options.both_sub.track is .None
-        let _ = state_on(mut s, .PickSubTrack { both: true, track: 2 })
-        assert s.options.both_sub.track == .Some(2)
-        let _ = state_on(mut s, .PickSub { both: true, action: .KeepOne })
-        assert s.options.both_sub.track is .None
-        let _ = state_on(mut s, .PickSubTrack { both: true, track: 2 })
-        assert s.options.both_sub.track == .Some(2)
-        let _ = state_on(mut s, .PickBurnTrack { both: true, track: 0 })
-        assert s.options.both_sub.burn is .None // not in burn action
-        let _ = state_on(mut s, .PickSub { both: true, action: .Burn })
-        assert s.options.both_sub.burn is .None && s.options.both_sub.track == .Some(2)
-        let _ = state_on(mut s, .PickBurnTrack { both: true, track: 0 })
+        let _ = state_on(mut s, .PickSubTrack { track: 1 })
+        assert s.options.both_sub.track == .Some(1)
+        let _ = state_on(mut s, .PickBurnTrack { track: 0 })
+        assert s.options.both_sub.burn is .None // not in Burn
+        let _ = state_on(mut s, .PickSub { action: .Burn })
+        assert s.options.both_sub.burn is .None && s.options.both_sub.track == .Some(1)
+        let _ = state_on(mut s, .PickBurnTrack { track: 0 })
         assert s.options.both_sub.burn == .Some(0)
+        let _ = state_on(mut s, .PickSub { action: .Burn })
+        assert s.options.both_sub.burn is .None
+
+        // Extract turns the audio group off, so its actions and tracks do nothing.
+        let _ = state_on(mut s, .PickSub { action: .Extract })
+        let audio_before = s.options.both_audio.action
+        let _ = state_on(mut s, .PickAudio { action: .KeepOne })
+        let _ = state_on(mut s, .PickAudioTrack { track: 0 })
+        assert s.options.both_audio.action == audio_before && s.options.both_audio.track is .None
 
         // With no file loaded, action changes do not reset stale picker values.
         let s2 = t8_state()
-        s2.options.audio.action = .Add
-        s2.options.audio.track = .Some(7)
-        let _ = state_on(mut s2, .PickAudio { both: false, action: .KeepOne })
-        assert s2.options.audio.track == .Some(7)
-        let late_pick = state_on(mut s2, .PickAudioTrack { both: false, track: 0 })
-        assert late_pick.len() == 0 && s2.options.audio.track == .Some(7)
+        s2.options.both_audio.track = .Some(7)
+        let _ = state_on(mut s2, .PickAudio { action: .KeepOne })
+        assert s2.options.both_audio.track == .Some(7)
+        let late_pick = state_on(mut s2, .PickAudioTrack { track: 0 })
+        assert late_pick.len() == 0 && s2.options.both_audio.track == .Some(7)
     }
 }
 
 // ---- Crop times, streams, dry run and summary -------------------------------------------------
 
-test "CQ text edits reach both tabs' options and leave the run copy alone" {
+test "CQ text edits reach the options and leave the run copy alone" {
     provide { std.sys.Host } {
         let s = t8_state()
-        let _ = state_on(mut s, .EditCq { both: false, change: t8_replace("20", 2) })
-        assert s.sub_cq.value == "20" && s.options.sub.cq == "20"
-        assert s.both_cq.value == "15" && s.options.both_sub.cq == "15"
-        let _ = state_on(mut s, .EditCq { both: true, change: t8_replace("abc", 2) })
-        assert s.both_cq.value == "abc" && s.options.both_sub.cq == "abc"
-        assert s.sub_cq.value == "20" && s.options.sub.cq == "20"
+        let _ = state_on(mut s, .EditCq { change: t8_replace("20", 2) })
+        assert s.cq.value == "20" && s.options.both_sub.cq == "20"
+        let _ = state_on(mut s, .EditCq { change: t8_replace("abc", 2) })
+        assert s.cq.value == "abc" && s.options.both_sub.cq == "abc"
     }
 }
 
@@ -754,7 +754,7 @@ test "typed times move handles but stay as typed; dragged handles write HH:MM:SS
     provide { std.sys.Host } {
         let s = t8_state()
         t8_start_probed(mut s)?
-        let _ = state_on(mut s, .PickTab { tab: .Crop })
+        let _ = state_on(mut s, .PickPage { page: .Crop })
         let total = s.range.total
         assert total > 0.0
 
@@ -802,6 +802,7 @@ test "crop streams, dry run, scrolling and summary timing" {
     provide { std.sys.Host } {
         let s = t8_state()
         t8_start_probed(mut s)?
+        let _ = state_on(mut s, .PickPage { page: .Crop })
         let p = t8_probe("mixed_basic")?
         assert s.options.crop_streams.len() == p.streams.len()
         // Toggle removes and adds in stream order, and ignores unknown streams.
@@ -858,7 +859,7 @@ test "crop streams, dry run, scrolling and summary timing" {
         s.list_scroll = 70.0
         let next = Vec.new<str>()
         next.push("C:\\Videos\\Other.mkv")
-        let _ = state_on(mut s, .Chosen { paths: next })
+        let _ = t8_chosen(mut s, next)
         assert s.list_scroll == 0.0
         t8_probed(mut s, "C:\\Videos\\Other.mkv")?
         s.log_at = ConsoleState { scroll: 40.0, follow: false }
@@ -1264,5 +1265,304 @@ test "a job that writes to another name than prepared shows it" {
         let _ = state_on(mut s, .From { event: .WritesTo { job: 0, outs: ["C:\\Out\\Film.fixed (2).mkv"] } })
         assert s.jobs[0].output == "Film.fixed (2).mkv" && s.jobs[0].outs[0] == "C:\\Out\\Film.fixed (2).mkv"
         let _ = state_on(mut s, .From { event: .WritesTo { job: 5, outs: [] } })
+    }
+}
+
+// ---- F13 pages, F7 TV formats and F9 gathering -----------------------------------------------
+
+priv fn t8_opts_same(a: media.Options, b: media.Options) -> bool {
+    a.tab == b.tab && a.dry == b.dry && a.page == b.page &&
+    a.audio.action == b.audio.action && a.audio.track == b.audio.track &&
+    a.sub.action == b.sub.action && a.sub.track == b.sub.track && a.sub.burn == b.sub.burn && a.sub.cq == b.sub.cq &&
+    a.both_audio.action == b.both_audio.action && a.both_audio.track == b.both_audio.track &&
+    a.both_sub.action == b.both_sub.action && a.both_sub.track == b.both_sub.track &&
+    a.both_sub.burn == b.both_sub.burn && a.both_sub.cq == b.both_sub.cq &&
+    a.crop_start == b.crop_start && a.crop_end == b.crop_end && a.crop_streams.len() == b.crop_streams.len()
+}
+
+priv fn t8_prepare_and_run_check(mut s: State, exp: media.Options) needs { std.sys.Fs } {
+    let e = state_on(mut s, .Process)
+    assert e.len() == 1
+    assert match e[0] {
+        .Tell { ask: .Prepare { options, .. } } => t8_opts_same(options, exp),
+        _ => false,
+    }
+    let _ = state_on(mut s, .From { event: .Prepared { jobs: t8_jobs_ready() } })
+    assert s.modal is .Review
+    let run = state_on(mut s, .Confirm)
+    assert run.len() == 1
+    assert match run[0] {
+        .Tell { ask: .Run { options, .. } } => t8_opts_same(options, exp),
+        _ => false,
+    }
+}
+
+test "convert starts with both groups on ForTv and sends the Combined tab options" {
+    provide { std.sys.Host } {
+        let s = t8_state()
+        assert s.options.page == .Convert
+        assert s.options.both_audio.action == .ForTv && s.options.both_sub.action == .ForTv
+        t8_start_probed(mut s)?
+        let joined = t8_join(s.summary.view_of(), "\n")
+        assert joined.contains("Output:") && joined.contains(".tv.mkv")
+        let .Some(exp) = media.settled(s.options.clone()) else { assert false; return }
+        assert exp.tab == .Combined && exp.audio.action == .ForTv && exp.sub.action == .ForTv
+        t8_prepare_and_run_check(mut s, exp)
+    }
+}
+
+test "every audio action of the convert page sends the original tab's options" {
+    provide { std.sys.Host } {
+        let actions: [media.AudioAction; 9] = [.ForTv, .Leave, .Add, .Replace, .AddDefault, .Strip, .KeepOne, .OnlyConverted, .ConvertOne]
+        for ai in 0..9u64 {
+            let action = actions[ai]
+            let s = t8_state()
+            t8_start_probed(mut s)?
+            let _ = state_on(mut s, .PickSub { action: .Copy })
+            let _ = state_on(mut s, .PickAudio { action })
+            if action == .KeepOne || action == .ConvertOne {
+                let _ = state_on(mut s, .PickAudioTrack { track: 1 })
+            }
+            if action == .Leave {
+                assert media.settled(s.options.clone()) is .None
+                assert !can_process(s) && state_on(mut s, .Process).len() == 0
+                continue
+            }
+            let .Some(exp) = media.settled(s.options.clone()) else { assert false; return }
+            let want_tab = if action == .ForTv { media.Tab.Combined } else { media.Tab.Audio }
+            assert exp.tab == want_tab
+            assert exp.audio.action == action && exp.sub.action == .Copy
+            if action == .KeepOne || action == .ConvertOne { assert exp.audio.track == .Some(1) }
+            t8_prepare_and_run_check(mut s, exp)
+        }
+    }
+}
+
+test "every subtitle action of the convert page sends the original tab's options" {
+    provide { std.sys.Host } {
+        let actions: [media.SubAction; 8] = [.ForTv, .Copy, .AssToSrt, .TextToSrt, .Extract, .KeepOne, .Burn, .RemoveAll]
+        for si in 0..8u64 {
+            let action = actions[si]
+            let s = t8_state()
+            t8_start_probed(mut s)?
+            let _ = state_on(mut s, .PickAudio { action: .Leave })
+            let _ = state_on(mut s, .PickSub { action })
+            if action == .KeepOne { let _ = state_on(mut s, .PickSubTrack { track: 1 }) }
+            if action == .Burn {
+                let _ = state_on(mut s, .PickBurnTrack { track: 1 })
+                let _ = state_on(mut s, .EditCq { change: t8_replace("22", 2) })
+            }
+            if action == .Copy {
+                assert media.settled(s.options.clone()) is .None
+                assert !can_process(s) && state_on(mut s, .Process).len() == 0
+                continue
+            }
+            let .Some(exp) = media.settled(s.options.clone()) else { assert false; return }
+            let want_tab = if action == .ForTv { media.Tab.Combined } else { media.Tab.Subtitle }
+            assert exp.tab == want_tab
+            assert exp.sub.action == action
+            if action == .Extract { assert exp.audio.action == .Leave }
+            if action == .KeepOne { assert exp.sub.track == .Some(1) }
+            if action == .Burn { assert exp.sub.burn == .Some(1) && exp.sub.cq == "22" }
+            t8_prepare_and_run_check(mut s, exp)
+        }
+    }
+}
+
+test "both groups changed and Extract send the Combined and Subtitle tabs" {
+    provide { std.sys.Host } {
+        // Both groups changed: Combined with both choices kept.
+        let s = t8_state()
+        t8_start_probed(mut s)?
+        let _ = state_on(mut s, .PickAudio { action: .Replace })
+        let _ = state_on(mut s, .PickSub { action: .Burn })
+        let _ = state_on(mut s, .PickBurnTrack { track: 1 })
+        let _ = state_on(mut s, .EditCq { change: t8_replace("18", 2) })
+        let .Some(exp) = media.settled(s.options.clone()) else { assert false; return }
+        assert exp.tab == .Combined && exp.audio.action == .Replace && exp.sub.action == .Burn
+        assert exp.sub.burn == .Some(1) && exp.sub.cq == "18"
+        t8_prepare_and_run_check(mut s, exp)
+
+        // Extract is the Subtitle tab with audio left, and it ignores the audio group.
+        let e = t8_state()
+        t8_start_probed(mut e)?
+        let _ = state_on(mut e, .PickSub { action: .Extract })
+        let _ = state_on(mut e, .PickAudio { action: .KeepOne })
+        let _ = state_on(mut e, .PickAudioTrack { track: 1 })
+        assert e.options.both_audio.action == .ForTv && e.options.both_audio.track is .None
+        let .Some(ext) = media.settled(e.options.clone()) else { assert false; return }
+        assert ext.tab == .Subtitle && ext.audio.action == .Leave && ext.sub.action == .Extract
+        assert t8_join(e.summary.view_of(), "\n").contains("Extract:")
+        t8_prepare_and_run_check(mut e, ext)
+    }
+}
+
+test "choosing neither group turns Process off and says what to do" {
+    provide { std.sys.Host } {
+        let s = t8_state()
+        t8_start_probed(mut s)?
+        let _ = state_on(mut s, .PickAudio { action: .Leave })
+        let _ = state_on(mut s, .PickSub { action: .Copy })
+        assert media.settled(s.options.clone()) is .None
+        assert !can_process(s)
+        assert process_label(s) == "Choose something to do"
+        assert s.status == "Choose something to do"
+        assert s.summary.len() == 1 && s.summary[0] == "Choose something to do"
+        assert state_on(mut s, .Process).len() == 0 && s.busy == .Idle && s.modal is .Closed
+
+        let _ = state_on(mut s, .PickSub { action: .AssToSrt })
+        assert media.settled(s.options.clone()) is .Some(_)
+        assert can_process(s) && process_label(s) == "▶  Convert subtitles"
+        assert s.status == "Ready" && s.summary[0] != "Choose something to do"
+
+        let _ = state_on(mut s, .PickAudio { action: .Leave })
+        let _ = state_on(mut s, .PickSub { action: .Copy })
+        assert media.settled(s.options.clone()) is .None && !can_process(s)
+        // Crop is a page of its own and always has something to do.
+        let _ = state_on(mut s, .PickPage { page: .Crop })
+        assert media.settled(s.options.clone()) is .Some(_)
+        assert can_process(s) && process_label(s) == "▶  Crop file" && s.status == "Ready"
+    }
+}
+
+test "TV format check boxes edit the settings form, save with the config, and reset" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t8tv")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cfg_path = t.join("config.json")?
+        let s = t8_state()
+        s.config_path = cfg_path.clone()
+        // Toggling is off while Settings is closed.
+        let _ = state_on(mut s, .ToggleTv { group: .Video, codec: "mpeg2video" })
+        assert !tv_on(s.form.tv.clone(), .Video, "mpeg2video")
+        assert !tv_on(s.options.tv.clone(), .Video, "mpeg2video")
+
+        let _ = state_on(mut s, .OpenSettings)
+        assert s.modal is .Settings && tv_on(s.form.tv.clone(), .Video, "h264")
+        let _ = state_on(mut s, .ToggleTv { group: .Video, codec: "mpeg2video" })
+        assert tv_on(s.form.tv.clone(), .Video, "mpeg2video")
+        assert !tv_on(s.options.tv.clone(), .Video, "mpeg2video") // applied on Save only
+        // E-AC-3 cannot be unticked, and ASS/SSA moves together.
+        let audio_before = s.form.tv.clone()
+        let _ = state_on(mut s, .ToggleTv { group: .Audio, codec: "eac3" })
+        assert tv_on(s.form.tv.clone(), .Audio, "eac3")
+        assert s.form.tv.audio.len() == audio_before.audio.len()
+        let _ = state_on(mut s, .ToggleTv { group: .Subs, codec: "ass" })
+        assert !tv_on(s.form.tv.clone(), .Subs, "ass")
+        let _ = state_on(mut s, .ToggleTv { group: .Subs, codec: "ass" })
+        assert tv_on(s.form.tv.clone(), .Subs, "ass")
+        assert s.form.tv.subs.contains("ssa")
+
+        let _ = state_on(mut s, .SaveSettings)
+        assert s.form.tone == .Good
+        assert tv_on(s.options.tv.clone(), .Video, "mpeg2video")
+        assert tv_on(s.options.tv.clone(), .Subs, "ass")
+        let stored = load_tv(cfg_path)
+        assert tv_on(stored, .Video, "mpeg2video") && stored.subs.contains("ssa")
+        let cfg = load_config(cfg_path)
+        assert cfg.ffmpeg == "ffmpeg.exe" && cfg.ffprobe == "ffprobe.exe"
+
+        // Reset restores the starting formats in the form, options and file.
+        let _ = state_on(mut s, .ResetSettings)
+        assert !tv_on(s.form.tv.clone(), .Video, "mpeg2video")
+        assert !tv_on(s.options.tv.clone(), .Video, "mpeg2video")
+        assert !load_tv(cfg_path).video.contains("mpeg2video")
+        let _ = state_on(mut s, .CloseModal)
+    }
+}
+
+test "gathered files replace or extend the list, and why goes to the status" {
+    provide { std.sys.Host } {
+        let s = t8_state()
+        let paths = Vec.new<str>()
+        paths.push("C:\\Videos\\One.mkv")
+        paths.push("C:\\Videos\\Two.mkv")
+        let e = state_on(mut s, .Chosen { paths: paths.clone(), add: false })
+        assert e.len() == 1
+        assert match e[0] {
+            .Tell { ask: .Gather { mine, .. } } => mine.len() == 0,
+            _ => false,
+        }
+        let g = state_on(mut s, .From { event: .Gathered { files: paths.clone(), why: "" } })
+        assert g.len() == 1 && g[0] is .Tell { ask: .Probe { .. } }
+        assert s.files.len() == 2 && s.busy == .Probing && s.probe is .None
+        t8_probed(mut s, "C:\\Videos\\One.mkv")?
+        let total_before = s.range.total
+
+        // Add asks for a dialog, then gathers with the current list as mine and appends.
+        let pick = state_on(mut s, .Add)
+        assert pick.len() == 1 && pick[0] is .PickFiles { add: true }
+        let extra = Vec.new<str>()
+        extra.push("C:\\Videos\\Three.mkv")
+        let ch = state_on(mut s, .Chosen { paths: extra.clone(), add: true })
+        assert ch.len() == 1
+        assert match ch[0] {
+            .Tell { ask: .Gather { mine, .. } } => mine.len() == 2 && mine[0] == "C:\\Videos\\One.mkv" && mine[1] == "C:\\Videos\\Two.mkv",
+            _ => false,
+        }
+        let added = state_on(mut s, .From { event: .Gathered { files: extra.clone(), why: "" } })
+        assert added.len() == 0
+        assert s.files.len() == 3 && s.files[2] == "C:\\Videos\\Three.mkv"
+        assert s.jobs.len() == 3 && s.jobs[2].state == .Selected
+        assert s.probe is .Some(_) && s.range.total == total_before && s.busy == .Idle
+
+        // A drop on a list adds; a Completed file leaves the list as new ones join.
+        s.jobs[1].state = .Completed
+        s.jobs[1].reason = ""
+        let drop = Vec.new<str>()
+        drop.push("C:\\Videos\\Four.mkv")
+        let de = state_on(mut s, .Dropped { paths: drop.clone() })
+        assert match de[0] {
+            .Tell { ask: .Gather { mine, .. } } => mine.len() == 3,
+            _ => false,
+        }
+        let _ = state_on(mut s, .From { event: .Gathered { files: drop.clone(), why: "" } })
+        assert s.files.len() == 3
+        let has_two = false
+        let has_four = false
+        for f in s.files {
+            if f == "C:\\Videos\\Two.mkv" { has_two = true }
+            if f == "C:\\Videos\\Four.mkv" { has_four = true }
+        }
+        assert !has_two && has_four && s.jobs.len() == 3
+
+        // Nothing usable: the reason goes to the status and nothing changes.
+        let nothing = state_on(mut s, .Dropped { paths: ["C:\\Videos\\note.txt"] })
+        assert nothing.len() == 1
+        let _ = state_on(mut s, .From { event: .Gathered { files: [], why: "Dropped file is not a supported video format." } })
+        assert s.files.len() == 3 && s.status == "Dropped file is not a supported video format."
+
+        // More than 2000 files: the files are added and the explanation stays in the status.
+        let more = Vec.new<str>()
+        more.push("C:\\Videos\\Five.mkv")
+        let _ = state_on(mut s, .Dropped { paths: more.clone() })
+        let _ = state_on(mut s, .From { event: .Gathered { files: more, why: "More than 2000 files were found; only the first 2000 were added." } })
+        assert s.files.len() == 4 && s.status.starts_with("More than 2000 files")
+
+        // A drop on an empty list replaces it and probes the first file.
+        let e2 = t8_state()
+        let one = Vec.new<str>()
+        one.push("C:\\Videos\\New.mkv")
+        let de2 = state_on(mut e2, .Dropped { paths: one.clone() })
+        assert match de2[0] {
+            .Tell { ask: .Gather { mine, .. } } => mine.len() == 0,
+            _ => false,
+        }
+        let first = state_on(mut e2, .From { event: .Gathered { files: one.clone(), why: "" } })
+        assert first.len() == 1 && first[0] is .Tell { ask: .Probe { .. } }
+        assert e2.files.len() == 1 && e2.files[0] == "C:\\Videos\\New.mkv" && e2.busy == .Probing
+
+        // Browse on a nonempty list replaces it too.
+        t8_probed(mut e2, "C:\\Videos\\New.mkv")?
+        let repl = Vec.new<str>()
+        repl.push("C:\\Videos\\Other.mkv")
+        let ce = state_on(mut e2, .Chosen { paths: repl.clone(), add: false })
+        assert match ce[0] {
+            .Tell { ask: .Gather { mine, .. } } => mine.len() == 0,
+            _ => false,
+        }
+        let _ = state_on(mut e2, .From { event: .Gathered { files: repl, why: "" } })
+        assert e2.files.len() == 1 && e2.files[0] == "C:\\Videos\\Other.mkv"
+        assert e2.probe is .None && e2.busy == .Probing
     }
 }
