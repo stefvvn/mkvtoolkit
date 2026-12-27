@@ -177,6 +177,7 @@ The owner confirmed **D1** and **D2** on 2026-12-27. The others are defaults tha
 | **D19** | DVD and DVB subtitles are extracted as `.sup`; ffmpeg fails and leaves an empty file (tried) | Extracted as `.mks` with `-f matroska`. PGS stays `.sup` | Bug |
 | **D20** | A converted track keeps words of the old one: "DTS-HD MA 7.1" becomes "7.1 EAC3 7.1", "TrueHD Atmos" becomes "TrueHD Atmos EAC3 7.1", although it is made 5.1 | Words for the old codec and channels go, and more than two channels are named 5.1: "EAC3 5.1" | Wrong label in the film |
 | **D21** | Every converted track is made 5.1; a stereo one gets four silent channels | Mono and stereo stay as they are, everything else becomes 5.1 | The owner asked for it on 2026-12-27; a receiver can then still make surround of stereo |
+| **D22** | CLI: ffmpeg asks on the console whether to overwrite an output that exists | It is left alone: "❌ Output already exists: …", exit 1. D18 holds for the command line too | The window never overwrites either; without an answer ffmpeg would keep the file and still end well |
 
 The owner said on 2026-12-27: what the original can do is what matters; how it does it may be improved. D18 is T7's; D19 and D20
 are T13 (`media`, with `wanted` values in the golden data), after T12.
