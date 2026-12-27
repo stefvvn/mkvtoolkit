@@ -47,18 +47,30 @@ pub fn check_job(path: str, probe: Probe, first: Probe, options: Options, exists
     let tracks = "${format_duration(probe.duration)}  A:${audio.len()} S:${subs.len()}"
     let reason = ""
     let warning = ""
+    let resolved_audio: Option<u64> = .None
+    let resolved_sub: Option<u64> = .None
 
     if tab == .Audio || tab == .Combined {
         let choice = if tab == .Audio { options.audio } else { options.both_audio }
         let action = choice.action
         if action == .KeepOne || action == .ConvertOne {
             let first_audio = of_kind(first, "audio")
-            if !same_track(first_audio, audio, choice.track) {
-                reason = "Selected audio track differs from the preview"
+            let found = find_track(first_audio, audio, choice.track)
+            if found is .Some(_) {
+                resolved_audio = found
+            } else {
+                if choice.track is .Some(t) && t < first_audio.len() {
+                    let lang = first_audio[t].language.clone()
+                    let shown = if lang.is_empty() { "und" } else { lang }
+                    reason = "No track like the chosen one (${shown})"
+                } else {
+                    reason = "Selected audio track differs from the preview"
+                }
             }
-        } else if tab == .Audio && !job_has_convertible(audio) {
+        } else if tab == .Audio && action != .Leave && action != .ForTv &&
+                  !job_has_convertible(audio) {
             reason = "No supported audio tracks"
-        } else if plan_audio(audio, choice).len() == 0 {
+        } else if audio_for(audio, choice, options.tv).len() == 0 {
             reason = "No audio tracks in output"
         }
     }
@@ -69,17 +81,32 @@ pub fn check_job(path: str, probe: Probe, first: Probe, options: Options, exists
         let burn_index = if tab == .Subtitle { options.sub.burn } else { options.both_sub.burn }
         let first_subs = of_kind(first, "subtitle")
         let wanted_track = if action == .Burn { burn_index } else { chosen }
-        if (action == .KeepOne || action == .Burn) &&
-           !same_track(first_subs, subs, wanted_track) {
-            reason = "Selected subtitle track differs from the preview"
-        } else if action == .Burn && video.len() == 0 {
-            reason = "No video stream to burn subtitles into"
-        } else if tab == .Subtitle && action != .RemoveAll && subs.len() == 0 {
-            reason = "No subtitle tracks"
-        } else if tab == .Subtitle && action == .AssToSrt && !job_has_ass(subs) {
-            reason = "No ASS/SSA subtitles"
-        } else if tab == .Subtitle && action == .TextToSrt && !job_has_text_sub(subs) {
-            reason = "No text subtitles"
+        let track_failed = false
+        if action == .KeepOne || action == .Burn {
+            let found = find_track(first_subs, subs, wanted_track)
+            if found is .Some(_) {
+                resolved_sub = found
+            } else {
+                track_failed = true
+                if wanted_track is .Some(t) && t < first_subs.len() {
+                    let lang = first_subs[t].language.clone()
+                    let shown = if lang.is_empty() { "und" } else { lang }
+                    reason = "No track like the chosen one (${shown})"
+                } else {
+                    reason = "Selected subtitle track differs from the preview"
+                }
+            }
+        }
+        if !track_failed {
+            if action == .Burn && video.len() == 0 {
+                reason = "No video stream to burn subtitles into"
+            } else if tab == .Subtitle && action != .RemoveAll && subs.len() == 0 {
+                reason = "No subtitle tracks"
+            } else if tab == .Subtitle && action == .AssToSrt && !job_has_ass(subs) {
+                reason = "No ASS/SSA subtitles"
+            } else if tab == .Subtitle && action == .TextToSrt && !job_has_text_sub(subs) {
+                reason = "No text subtitles"
+            }
         }
         if action == .Burn && video.len() > 0 && has_dovi(video[0]) {
             warning = "Dolby Vision RPU will not be preserved"
@@ -118,18 +145,50 @@ pub fn check_job(path: str, probe: Probe, first: Probe, options: Options, exists
         }
     }
 
-    let outs = outputs(path, options, subs)
+    let tv_audio_action = if tab == .Audio { options.audio.action } else if tab == .Combined { options.both_audio.action } else { AudioAction.Add }
+    let tv_sub_action = if tab == .Subtitle { options.sub.action } else if tab == .Combined { options.both_sub.action } else { SubAction.Copy }
+    let tv_mode = tv_audio_action == .ForTv || tv_sub_action == .ForTv
+    if tv_mode {
+        let sub_repaired = tv_sub_action == .ForTv
+        let tv_warns = tv_warnings(probe, options.tv, sub_repaired)
+        if tv_warns.len() > 0 {
+            let joined = warning.clone()
+            for i in 0..tv_warns.len() {
+                if !joined.is_empty() { joined.push("; ") }
+                joined.push(tv_warns[i].clone())
+            }
+            warning = joined
+        }
+        let all_audio = for i in 0..audio.len() {
+            if !tv_plays(audio[i], options.tv) { break false }
+        } else { true }
+        let all_text = for i in 0..subs.len() {
+            let s = subs[i]
+            if is_text_sub(s) && !tv_plays(s, options.tv) { break false }
+        } else { true }
+        if all_audio && all_text &&
+           (reason.is_empty() || reason == "No audio tracks in output" || reason == "No subtitle tracks") {
+            if warning.is_empty() {
+                reason = "Already plays on your TV"
+            } else {
+                reason = "Nothing here can be converted for your TV"
+            }
+        }
+    }
+
+    let first_outs = outputs(path, options, subs)
+    let outs = free_outputs(first_outs, options.numbered, exists)
     if tab == .Subtitle && options.sub.action == .Extract && outs.len() == 0 && reason.is_empty() {
         reason = "No extractable subtitles"
     }
     let output_names = ""
     for i in 0..outs.len() {
         if i > 0 { output_names.push(", ") }
-        output_names.push(file_name(outs[i]))
+        output_names.push(file_name(outs[i].clone()))
     }
     if reason.is_empty() && !options.dry {
         for i in 0..outs.len() {
-            if exists(outs[i]) {
+            if exists(outs[i].clone()) {
                 reason = "Output already exists"
                 break
             }
@@ -143,5 +202,8 @@ pub fn check_job(path: str, probe: Probe, first: Probe, options: Options, exists
         warning,
         tracks,
         output: output_names,
+        audio_track: resolved_audio,
+        sub_track: resolved_sub,
+        outs,
     }
 }

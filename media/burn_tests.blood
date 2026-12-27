@@ -38,7 +38,8 @@ priv fn t2_burn_parse_audio(c: std.json.Cursor) -> Vec<AudioPlan> fails { std.js
         let def = e.field("default")?.as_bool()?
         let language = e.field("language")?.as_str()?
         let title = e.field("title")?.as_str()?
-        out.push(AudioPlan { map, eac3: codec == "eac3", is_default: def, language, title })
+        let channels: u64 = if e.opt_field("channels")? is .Some(n) { n.as_u64()? } else { 6 }
+        out.push(AudioPlan { map, eac3: codec == "eac3", is_default: def, language, title, channels })
     }
     out
 }
@@ -144,7 +145,15 @@ test "golden burn cases all match after D1 repairs" {
                 burn_command(ffmpeg, path, out, track, sub, video, cq_u64.to_u32())
             }
             let res = elem.field("result")?
-            let want_args = t2_burn_args(res.field("args")?)?
+            let want_args = if elem.opt_field("wanted")? is .Some(w) {
+                if w.opt_field("args")? is .Some(ac) {
+                    t2_burn_args(ac)?
+                } else {
+                    t2_burn_args(res.field("args")?)?
+                }
+            } else {
+                t2_burn_args(res.field("args")?)?
+            }
             let got_masked = t10_mask_args(got)
             let want_masked = t10_mask_args(want_args)
             t2_burn_check_args("burn $name D1 args", got_masked, want_masked)

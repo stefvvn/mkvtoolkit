@@ -1,11 +1,279 @@
 namespace media
 
-// F7 and F8: what the TV plays, and the same track in another file. T14 fills these in.
+// F7 and F8: what the TV plays, and the same track in another file.
+
+priv fn tv_has(formats: [str], codec: str) -> bool {
+    let low = std.text.lower(codec)
+    for i in 0..formats.len() {
+        if std.text.lower(formats[i]) == low { return true }
+    }
+    false
+}
+
+priv fn dv_profile_of(video: Stream) -> Option<str> {
+    for i in 0..video.side_data.len() {
+        let sd = video.side_data[i]
+        if std.text.lower(sd.kind).contains("dovi") {
+            if sd.fields.lookup("dv_profile") is .Some(v) { return .Some(v.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn dv_is_profile5(video: Stream) -> bool {
+    let prof = dv_profile_of(video)
+    if prof is .Some(p) {
+        let t = p.trim()
+        return t == "5"
+    }
+    false
+}
+
+priv fn h264_is_ten_bit(s: Stream) -> bool {
+    if s.codec is .Some(c) {
+        if std.text.lower(c) == "h264" {
+            return std.text.lower(s.pix_fmt).contains("10")
+        }
+    }
+    false
+}
+
+/// Whether the TV plays `s`, by its ffprobe codec name and the formats it accepts.
+pub fn tv_plays(s: Stream, tv: TvFormats) -> bool {
+    let opt = s.codec
+    let .Some(codec_opt) = opt else { return false }
+    let codec = std.text.lower(codec_opt)
+    if codec.is_empty() { return false }
+    if s.kind == "audio" {
+        // E-AC-3 is what the app makes, so the TV is always taken to play it.
+        if codec == "eac3" { return true }
+        if codec == "pcm" || codec.starts_with("pcm_") {
+            if tv_has(tv.audio, "pcm") { return true }
+        }
+        return tv_has(tv.audio, codec)
+    }
+    if s.kind == "subtitle" {
+        if codec == "ass" || codec == "ssa" {
+            return tv_has(tv.subs, "ass") || tv_has(tv.subs, "ssa")
+        }
+        return tv_has(tv.subs, codec)
+    }
+    if s.kind == "video" {
+        if h264_is_ten_bit(s) { return false }
+        if !tv_has(tv.video, codec) { return false }
+        if dv_is_profile5(s) && !tv_has(tv.video, "dolby_vision") { return false }
+        return true
+    }
+    false
+}
 
 /// The audio of one file with every action, also `Leave` and `ForTv`.
-pub fn audio_for(audio: [Stream], choice: AudioChoice, _tv: TvFormats) -> Vec<AudioPlan> { plan_audio(audio, choice) }
+pub fn audio_for(audio: [Stream], choice: AudioChoice, tv: TvFormats) -> Vec<AudioPlan> {
+    let action = choice.action
+    if action == .Leave {
+        let out = Vec.new<AudioPlan>()
+        for i in 0..audio.len() {
+            let s = audio[i]
+            out.push(AudioPlan {
+                map: i,
+                eac3: false,
+                is_default: s.is_default,
+                language: s.language.clone(),
+                title: title_of(s),
+            })
+        }
+        return out
+    }
+    if action == .ForTv {
+        let out = Vec.new<AudioPlan>()
+        let any_default = for i in 0..audio.len() {
+            if audio[i].is_default { break true }
+        } else { false }
+        for i in 0..audio.len() {
+            let s = audio[i]
+            let is_default = if any_default { s.is_default } else { i == 0 }
+            if tv_plays(s, tv) {
+                out.push(AudioPlan {
+                    map: i,
+                    eac3: false,
+                    is_default,
+                    language: s.language.clone(),
+                    title: title_of(s),
+                })
+            } else {
+                out.push(AudioPlan {
+                    map: i,
+                    eac3: true,
+                    is_default,
+                    language: s.language.clone(),
+                    title: smart_title(s, "eac3"),
+                    channels: made_channels(s),
+                })
+            }
+        }
+        return out
+    }
+    plan_audio(audio, choice)
+}
 
 /// The subtitles of one file with every action that keeps them in the film, also `ForTv`.
-pub fn subs_for(subs: [Stream], action: SubAction, track: Option<u64>, _tv: TvFormats) -> Vec<SubPlan> {
-    plan_subs(subs, action, track)
+pub fn subs_for(subs: [Stream], action: SubAction, track: Option<u64>, tv: TvFormats) -> Vec<SubPlan> {
+    if action != .ForTv { return plan_subs(subs, action, track) }
+    let out = Vec.new<SubPlan>()
+    for i in 0..subs.len() {
+        let s = subs[i]
+        let target = if tv_plays(s, tv) {
+            "copy"
+        } else if is_text_sub(s) {
+            "subrip"
+        } else {
+            "copy"
+        }
+        out.push(SubPlan {
+            map: i,
+            codec: target.clone(),
+            language: s.language.clone(),
+            title: title_of(s),
+        })
+    }
+    out
+}
+
+priv fn tv_sub_label(codec: Option<str>) -> str {
+    let .Some(c) = codec else { return "?" }
+    let low = std.text.lower(c)
+    if low == "hdmv_pgs_subtitle" { return "PGS" }
+    if low == "dvd_subtitle" { return "DVD" }
+    if low == "dvb_subtitle" { return "DVB" }
+    if low == "subrip" || low == "srt" { return "SRT" }
+    if low == "ass" || low == "ssa" { return "ASS/SSA" }
+    codec_label(.Some(c.clone()))
+}
+
+priv fn tv_video_label(s: Stream, tv: TvFormats) -> str {
+    if h264_is_ten_bit(s) { return "10-bit H.264" }
+    if dv_is_profile5(s) && !tv_has(tv.video, "dolby_vision") { return "Dolby Vision profile 5" }
+    codec_label(s.codec)
+}
+
+/// F7.3: warnings for streams that cannot be repaired without encoding. One for each kind of codec.
+pub fn tv_warnings(probe: Probe, tv: TvFormats, subs_repaired: bool) -> Vec<str> {
+    let out = Vec.new<str>()
+    let seen = Vec.new<str>()
+    for i in 0..probe.streams.len() {
+        let s = probe.streams[i]
+        if s.kind == "video" {
+            if !tv_plays(s, tv) {
+                let label = tv_video_label(s, tv)
+                let key = "v:$label"
+                let known = for k in 0..seen.len() {
+                    if seen[k] == key { break true }
+                } else { false }
+                if !known {
+                    seen.push(key)
+                    out.push("${label} video will not play on your TV")
+                }
+            }
+        } else if s.kind == "subtitle" {
+            if tv_plays(s, tv) { continue }
+            let is_text = is_text_sub(s)
+            let warn = true
+            let mut_label = ""
+            if is_text && subs_repaired {
+                if tv_has(tv.subs, "subrip") {
+                    warn = false
+                } else {
+                    mut_label = "SRT"
+                }
+            } else {
+                mut_label = tv_sub_label(s.codec)
+            }
+            if warn {
+                let key = "s:${mut_label}"
+                let known = for k in 0..seen.len() {
+                    if seen[k] == key { break true }
+                } else { false }
+                if !known {
+                    seen.push(key)
+                    out.push("${mut_label} subtitles may not play on your TV")
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn track_marked(stream: Stream) -> bool {
+    let t = std.text.lower(title_of(stream))
+    if t.contains("commentary") || t.contains("comment") { return true }
+    if stream.kind == "subtitle" {
+        if t.contains("forced") || t.contains("sign") { return true }
+    }
+    false
+}
+
+priv fn opt_codec_eq(a: Option<str>, b: Option<str>) -> bool {
+    if a is .Some(x) {
+        if b is .Some(y) { return x == y }
+        return false
+    }
+    b.is_none()
+}
+
+priv fn channels_diff(a: Option<u64>, b: Option<u64>) -> u64 {
+    if a is .Some(x) {
+        if b is .Some(y) {
+            if x >= y { return x - y }
+            return y - x
+        }
+        return 1000000
+    }
+    if b is .Some(_) { return 1000000 }
+    0
+}
+
+/// F8: the chosen track's number in another file, by its language and the best match in it.
+pub fn find_track(first: [Stream], here: [Stream], track: Option<u64>) -> Option<u64> {
+    let .Some(idx) = track else { return .None }
+    if same_track(first, here, track) { return .Some(idx) }
+    if idx >= first.len() { return .None }
+    let f = first[idx]
+    let lang = f.language.clone()
+    if lang == "und" || lang.is_empty() { return .None }
+    let have = false
+    let best: u64 = 0
+    let best_title = false
+    let best_mark = false
+    let best_codec = false
+    let best_diff: u64 = 1000000
+    let f_mark = track_marked(f)
+    let f_title = title_of(f)
+    for j in 0..here.len() {
+        let c = here[j]
+        if c.language != lang { continue }
+        let same_title = title_of(c) == f_title
+        let same_mark = track_marked(c) == f_mark
+        let same_codec = opt_codec_eq(c.codec, f.codec)
+        let diff = channels_diff(c.channels, f.channels)
+        let better = if !have {
+            true
+        } else if same_title != best_title {
+            same_title
+        } else if same_mark != best_mark {
+            same_mark
+        } else if same_codec != best_codec {
+            same_codec
+        } else {
+            diff < best_diff
+        }
+        if better {
+            have = true
+            best = j
+            best_title = same_title
+            best_mark = same_mark
+            best_codec = same_codec
+            best_diff = diff
+        }
+    }
+    if have { .Some(best) } else { .None }
 }

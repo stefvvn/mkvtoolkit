@@ -86,3 +86,92 @@ test "summary odd crop numbers do not crash" {
     std.test.assert_eq_str("summary odd crop output got=${got[4]}", got[4],
         "Output: set a valid range first")
 }
+
+priv fn t14_sum_join(lines: [str]) -> str {
+    let out = ""
+    for i in 0..lines.len() {
+        if i > 0 { out.push("\n") }
+        out.push(lines[i].clone())
+    }
+    out
+}
+
+priv fn t14_sum_has(lines: [str], want: str) -> bool {
+    for i in 0..lines.len() {
+        if lines[i] == want { return true }
+    }
+    false
+}
+
+test "summary ForTv names what is converted and stays and gives tv.mkv" {
+    let streams = Vec.new<Stream>()
+    streams.push(Stream { index: 0, kind: "video", codec: .Some("h264"), pix_fmt: "yuv420p" })
+    streams.push(Stream { index: 1, kind: "audio", codec: .Some("ac3"), channels: .Some(6), language: "eng", title: "Main" })
+    streams.push(Stream { index: 2, kind: "audio", codec: .Some("flac"), channels: .Some(2), language: "eng", title: "FLAC Stereo" })
+    streams.push(Stream { index: 3, kind: "audio", codec: .Some("mp3"), channels: .Some(2), language: "eng", title: "MP3 Stereo" })
+    streams.push(Stream { index: 4, kind: "subtitle", codec: .Some("ass"), language: "eng", title: "Dialogue" })
+    streams.push(Stream { index: 5, kind: "subtitle", codec: .Some("subrip"), language: "jpn", title: "" })
+    streams.push(Stream { index: 6, kind: "subtitle", codec: .Some("hdmv_pgs_subtitle"), language: "jpn", title: "PGS" })
+    let p = Probe { streams, duration: .Some("60.0") }
+    let opts = Options {
+        tab: .Combined,
+        tv: TvFormats { video: ["h264"], audio: ["ac3"], subs: ["subrip", "hdmv_pgs_subtitle"] },
+        both_audio: AudioChoice { action: .ForTv },
+        both_sub: SubChoice { action: .ForTv },
+    }
+    let lines = result_lines(.Some("C:\\V\\Film.mkv"), .Some(p.clone()), opts, |_q| false)
+    let want = "Video: copy without re-encoding\nKeep: A0 AC-3 (eng)\nConvert: A1 FLAC (eng) → EAC3, A2 MP3 (eng) → EAC3\nKeep: S1 SRT (jpn), S2 PGS (jpn)\nConvert: S0 ASS/SSA (eng) → SRT\nOutput: C:\\V\\Film.tv.mkv"
+    std.test.assert_eq_str("summary ForTv got=${t14_sum_join(lines)}", t14_sum_join(lines), want)
+
+    // Through settled options from the Convert page.
+    let page = Options {
+        page: .Convert,
+        tv: TvFormats { video: ["h264"], audio: ["ac3"], subs: ["subrip", "hdmv_pgs_subtitle"] },
+        both_audio: AudioChoice { action: .ForTv },
+        both_sub: SubChoice { action: .ForTv },
+    }
+    let .Some(settled_page) = settled(page) else { assert false; return }
+    let lines2 = result_lines(.Some("C:\\V\\Film.mkv"), .Some(p), settled_page, |_q| false)
+    assert t14_sum_has(lines2, "Output: C:\\V\\Film.tv.mkv")
+}
+
+test "summary Leave copies every audio track" {
+    let streams = Vec.new<Stream>()
+    streams.push(Stream { index: 0, kind: "video", codec: .Some("h264") })
+    streams.push(Stream { index: 1, kind: "audio", codec: .Some("dts"), channels: .Some(6), language: "eng", is_default: true })
+    streams.push(Stream { index: 2, kind: "audio", codec: .Some("ac3"), channels: .Some(6), language: "jpn" })
+    let p = Probe { streams, duration: .Some("60.0") }
+    let opts = Options {
+        tab: .Audio,
+        audio: AudioChoice { action: .Leave, track: .None },
+    }
+    let lines = result_lines(.Some("C:\\V\\Film.mkv"), .Some(p), opts, |_q| false)
+    let want = "Video: copy without re-encoding\nKeep: A0 DTS (eng), A1 AC-3 (jpn)\nSubtitles: none\nOutput: C:\\V\\Film.fixed.mkv"
+    std.test.assert_eq_str("summary Leave got=${t14_sum_join(lines)}", t14_sum_join(lines), want)
+}
+
+test "summary folder and numbered outputs show the real name" {
+    let streams = Vec.new<Stream>()
+    streams.push(Stream { index: 0, kind: "video", codec: .Some("h264") })
+    streams.push(Stream { index: 1, kind: "audio", codec: .Some("ac3"), channels: .Some(6), language: "eng" })
+    let p = Probe { streams, duration: .Some("60.0") }
+    let opts = Options { tab: .Audio, folder: "D:\\Out", numbered: true }
+    let taken = ["D:\\Out\\Film.fixed.mkv", "D:\\Out\\Film.fixed (2).mkv"]
+    let lines = result_lines(.Some("C:\\V\\Film.mkv"), .Some(p), opts,
+        |q| q == taken[0] || q == taken[1])
+    assert t14_sum_has(lines, "Output: D:\\Out\\Film.fixed (3).mkv")
+    assert !t14_sum_has(lines, "Warning: output already exists; this file will be skipped")
+
+    let ex = Options {
+        tab: .Subtitle,
+        sub: SubChoice { action: .Extract },
+        folder: "D:\\Out",
+    }
+    let ex_streams = Vec.new<Stream>()
+    ex_streams.push(Stream { index: 0, kind: "video", codec: .Some("h264") })
+    ex_streams.push(Stream { index: 1, kind: "subtitle", codec: .Some("subrip"), language: "eng" })
+    ex_streams.push(Stream { index: 2, kind: "subtitle", codec: .Some("ass"), language: "jpn" })
+    let ep = Probe { streams: ex_streams, duration: .Some("60.0") }
+    let elines = result_lines(.Some("C:\\V\\Film.mkv"), .Some(ep), ex, |_q| false)
+    assert t14_sum_has(elines, "Output: D:\\Out\\Film.eng.0.srt, D:\\Out\\Film.jpn.1.srt")
+}

@@ -38,7 +38,8 @@ priv fn t2_cmd_parse_audio(c: std.json.Cursor) -> Vec<AudioPlan> fails { std.jso
         let def = e.field("default")?.as_bool()?
         let language = e.field("language")?.as_str()?
         let title = e.field("title")?.as_str()?
-        out.push(AudioPlan { map, eac3: codec == "eac3", is_default: def, language, title })
+        let channels: u64 = if e.opt_field("channels")? is .Some(n) { n.as_u64()? } else { 6 }
+        out.push(AudioPlan { map, eac3: codec == "eac3", is_default: def, language, title, channels })
     }
     out
 }
@@ -171,12 +172,22 @@ test "golden command cases all match" {
                 empty
             }
             let res = elem.field("result")?
-            let want_args = t2_cmd_args(res.field("args")?)?
+            let want = elem.opt_field("wanted")?
+            let want_args_c = if want is .Some(w) {
+                if w.opt_field("args")? is .Some(ac) { ac } else { res.field("args")? }
+            } else {
+                res.field("args")?
+            }
+            let want_args = t2_cmd_args(want_args_c)?
             t2_cmd_check_args("command $name args", got, want_args)
             let got_logged = as_logged(got)
-            let want_logged = res.field("logged")?.as_str()?
+            let want_logged = if want is .Some(w) {
+                if w.opt_field("logged")? is .Some(lc) { lc.as_str()? } else { res.field("logged")?.as_str()? }
+            } else {
+                res.field("logged")?.as_str()?
+            }
             std.test.assert_eq_str("command $name logged got=$got_logged want=$want_logged", got_logged, want_logged)
-            let want_copied = if elem.opt_field("wanted")? is .Some(w) {
+            let want_copied = if want is .Some(w) {
                 w.field("copied")?.as_str()?
             } else {
                 res.field("copied")?.as_str()?
@@ -224,6 +235,9 @@ test "converted mono and stereo keep their channels, everything else becomes 5.1
         let want: u64 = if i < 2 { i + 1 } else { 6 }
         let at = for k in 0..args.len() { if args[k] == "-ac:a:$i" { break k } } else { assert false; return }
         std.test.assert_eq_str("channels of track $i", args[at + 1], "$want")
+        let bitrate = if i == 0 { "128k" } else if i == 1 { "256k" } else { "640k" }
+        let bat = for k in 0..args.len() { if args[k] == "-b:a:$i" { break k } } else { assert false; return }
+        std.test.assert_eq_str("bitrate of track $i", args[bat + 1], bitrate)
         let title = if i == 0 { "EAC3 1.0" } else if i == 1 { "EAC3 2.0" } else if i == 8 { "EAC3" } else { "EAC3 5.1" }
         std.test.assert_eq_str("title of track $i", plan[i].title, title)
     }

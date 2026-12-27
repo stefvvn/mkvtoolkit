@@ -179,3 +179,16 @@ test "dots at the start of a name are no suffix" {
     assert beside("C:\\a\\.h.mkv", ".s") == "C:\\a\\.h.s"
     assert beside("C:\\a\\x.", ".s") == "C:\\a\\x.s"
 }
+
+test "smart_title drops source codec words of other audio codecs" {
+    let mp3 = Stream { index: 0, kind: "audio", codec: .Some("mp3"), channels: .Some(2), title: "MP3 Stereo" }
+    assert smart_title(mp3, "eac3") == "Stereo EAC3 2.0"
+    let pcm = Stream { index: 0, kind: "audio", codec: .Some("pcm_s16le"), channels: .Some(2), title: "PCM 2.0" }
+    assert smart_title(pcm, "eac3") == "EAC3 2.0"
+    let mp2 = Stream { index: 0, kind: "audio", codec: .Some("mp2"), channels: .Some(2), title: "MP2 Stereo" }
+    assert smart_title(mp2, "eac3") == "Stereo EAC3 2.0"
+    let vorbis = Stream { index: 0, kind: "audio", codec: .Some("vorbis"), channels: .Some(6), title: "Vorbis 5.1" }
+    assert smart_title(vorbis, "eac3") == "EAC3 5.1"
+    let raw = Stream { index: 0, kind: "audio", codec: .Some("pcm_s24le"), channels: .Some(1), title: "PCM_S24LE (French)" }
+    assert smart_title(raw, "eac3") == "(French) EAC3 1.0"
+}

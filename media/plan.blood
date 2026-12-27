@@ -2,6 +2,13 @@ namespace media
 
 // M2 and M3: what happens to the audio and subtitle streams of one file.
 
+/// F12: E-AC-3 bitrate that fits the channels of the new track.
+pub fn eac3_bitrate(channels: u64) -> str {
+    if channels == 1 { return "128k" }
+    if channels == 2 { return "256k" }
+    "640k"
+}
+
 pub fn plan_audio(audio: [Stream], choice: AudioChoice) -> Vec<AudioPlan> {
     let plan = Vec.new<AudioPlan>()
     let first_eac3 = true

@@ -1,12 +1,80 @@
 namespace media
 
+priv fn in_folder(folder: str, path: str) -> str {
+    if folder.is_empty() { return path.clone() }
+    let name = file_name(path)
+    let last = folder.byte(folder.len() - 1)
+    if last == '\\' || last == '/' { "${folder}${name}" } else { "${folder}\\${name}" }
+}
+
+priv fn numbered_name(name: str, n: u64) -> str {
+    let len = name.len()
+    let sep: u64 = 0
+    let i = len
+    while i > 0 {
+        let b = name.byte(i - 1)
+        if b == '\\' || b == '/' {
+            sep = i
+            break
+        }
+        i -= 1
+    }
+    let dot = len
+    let j = len
+    while j > sep {
+        if name.byte(j - 1) == '.' {
+            dot = j - 1
+            break
+        }
+        j -= 1
+    }
+    let stem_end = if dot > sep { dot } else { len }
+    let stem: view str = name[0..stem_end]
+    let ext: view str = name[stem_end..len]
+    "${stem} (${n})${ext}"
+}
+
+/// Give outputs the first number at which all of them are free (F4.1). Unchanged when not numbered.
+pub fn free_outputs(names: [str], numbered: bool, exists: str -> bool) -> Vec<str> {
+    if !numbered {
+        let out = Vec.new<str>()
+        for i in 0..names.len() { out.push(names[i].clone()) }
+        return out
+    }
+    let plain_free = true
+    for i in 0..names.len() {
+        if exists(names[i].clone()) { plain_free = false; break }
+    }
+    if plain_free {
+        let out = Vec.new<str>()
+        for i in 0..names.len() { out.push(names[i].clone()) }
+        return out
+    }
+    let n: u64 = 2
+    while true {
+        let candidates = Vec.new<str>()
+        let all_free = true
+        for i in 0..names.len() {
+            let cand = numbered_name(names[i], n)
+            if exists(cand.clone()) {
+                all_free = false
+                break
+            }
+            candidates.push(cand)
+        }
+        if all_free { return candidates }
+        n += 1
+    }
+    Vec.new<str>()
+}
+
 pub fn outputs(path: str, options: Options, subs: [Stream]) -> Vec<str> {
     let tab = options.tab
     if tab == .Subtitle && options.sub.action == .Extract {
         let cmds = extract_commands("", path, subs)
         let outs = Vec.new<str>()
         for i in 0..cmds.len() {
-            outs.push(cmds[i].out.clone())
+            outs.push(in_folder(options.folder, cmds[i].out.clone()))
         }
         return outs
     }
@@ -26,13 +94,15 @@ pub fn outputs(path: str, options: Options, subs: [Stream]) -> Vec<str> {
             ".subsfix.mkv"
         }
     } else {
-        if options.both_sub.action == .Burn {
+        if options.both_audio.action == .ForTv && options.both_sub.action == .ForTv {
+            ".tv.mkv"
+        } else if options.both_sub.action == .Burn {
             ".av.burned.mkv"
         } else {
             ".av.mkv"
         }
     }
     let result = Vec.new<str>()
-    result.push(beside(path, suffix))
+    result.push(in_folder(options.folder, beside(path, suffix)))
     result
 }

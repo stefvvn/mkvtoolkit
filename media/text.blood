@@ -309,6 +309,10 @@ priv fn is_source_word(w: str) -> bool {
     for s in [
         "dts-hd", "dts:x", "dts-x", "dts", "truehd", "atmos", "flac", "opus", "aac", "pcm", "lpcm",
         "ac3", "ac-3", "eac3", "e-ac3", "e-ac-3", "dd", "dd+", "ddp",
+        "mp1", "mp2", "mp3", "mp3pro", "vorbis", "wma", "alac",
+        "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le", "pcm_f64le",
+        "pcm_s16be", "pcm_s24be", "pcm_s32be", "pcm_u8", "pcm_alaw", "pcm_mulaw",
+        "pcm_bluray", "pcm_dvd",
     ] { if w == s { return true } }
     false
 }

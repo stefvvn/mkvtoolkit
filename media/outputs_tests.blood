@@ -126,3 +126,87 @@ test "golden outputs cases all match" {
     }
     assert total == t2_out_count("outputs")?
 }
+
+priv fn t14_out_has(items: [str], value: str) -> bool {
+    for i in 0..items.len() {
+        if items[i] == value { return true }
+    }
+    false
+}
+
+priv fn t14_out_check(label: str, got: [str], want: [str]) needs { std.test.Asserts } {
+    std.test.assert_eq_str("$label len got=${got.len()} want=${want.len()}", "${got.len()}", "${want.len()}")
+    if got.len() == want.len() {
+        for i in 0..got.len() {
+            std.test.assert_eq_str("$label[$i] got=${got[i]} want=${want[i]}", got[i], want[i])
+        }
+    }
+}
+
+test "outputs uses tv.mkv only when both actions are ForTv" {
+    let both = Options {
+        tab: .Combined,
+        both_audio: AudioChoice { action: .ForTv },
+        both_sub: SubChoice { action: .ForTv },
+    }
+    let got = outputs("C:\\Videos\\Plain.mkv", both, [])
+    t14_out_check("tv name", got, ["C:\\Videos\\Plain.tv.mkv"])
+
+    let one = Options {
+        tab: .Combined,
+        both_audio: AudioChoice { action: .ForTv },
+        both_sub: SubChoice { action: .Copy },
+    }
+    t14_out_check("one ForTv", outputs("C:\\Videos\\Plain.mkv", one, []), ["C:\\Videos\\Plain.av.mkv"])
+
+    let crop = Options {
+        tab: .Crop,
+        page: .Crop,
+        crop_start: "00:00:05",
+        crop_end: "00:00:10",
+        both_audio: AudioChoice { action: .ForTv },
+        both_sub: SubChoice { action: .ForTv },
+    }
+    t14_out_check("crop despite ForTv", outputs("C:\\Videos\\Plain.mkv", crop, []),
+        ["C:\\Videos\\Plain.crop_00-00-05_00-00-10.mkv"])
+}
+
+test "outputs puts outputs in the chosen folder" {
+    let opts = Options { tab: .Audio, folder: "D:\\Out" }
+    t14_out_check("folder", outputs("C:\\Videos\\Plain.mkv", opts, []),
+        ["D:\\Out\\Plain.fixed.mkv"])
+    let slash = Options { tab: .Audio, folder: "D:\\Out\\" }
+    t14_out_check("folder slash", outputs("C:\\Videos\\Plain.mkv", slash, []),
+        ["D:\\Out\\Plain.fixed.mkv"])
+    let subs = Vec.new<Stream>()
+    subs.push(Stream { index: 0, kind: "subtitle", codec: .Some("subrip"), language: "eng" })
+    subs.push(Stream { index: 1, kind: "subtitle", codec: .Some("ass"), language: "jpn" })
+    let ext = Options {
+        tab: .Subtitle,
+        sub: SubChoice { action: .Extract },
+        folder: "D:\\Out",
+    }
+    t14_out_check("extract folder", outputs("C:\\Videos\\Plain.mkv", ext, subs),
+        ["D:\\Out\\Plain.eng.0.srt", "D:\\Out\\Plain.jpn.1.srt"])
+}
+
+test "free_outputs numbers a job's outputs at the first number all are free" {
+    let names = ["C:\\V\\Film.fixed.mkv"]
+    t14_out_check("not numbered", free_outputs(names, false, |p| p == "C:\\V\\Film.fixed.mkv"), names)
+    t14_out_check("all free", free_outputs(names, true, |_p| false), names)
+    t14_out_check("second", free_outputs(names, true, |p| p == "C:\\V\\Film.fixed.mkv"),
+        ["C:\\V\\Film.fixed (2).mkv"])
+    t14_out_check("third", free_outputs(names, true,
+        |p| p == "C:\\V\\Film.fixed.mkv" || p == "C:\\V\\Film.fixed (2).mkv"),
+        ["C:\\V\\Film.fixed (3).mkv"])
+
+    let multi = ["C:\\V\\Film.eng.0.srt", "C:\\V\\Film.jpn.1.srt"]
+    t14_out_check("same number all free", free_outputs(multi, true,
+        |p| p == "C:\\V\\Film.eng.0.srt" || p == "C:\\V\\Film.jpn.1 (2).srt"),
+        ["C:\\V\\Film.eng.0 (3).srt", "C:\\V\\Film.jpn.1 (3).srt"])
+
+    t14_out_check("dots in stem", free_outputs(["C:\\V\\a.b.c.mkv"], true, |p| p == "C:\\V\\a.b.c.mkv"),
+        ["C:\\V\\a.b.c (2).mkv"])
+    t14_out_check("no extension", free_outputs(["C:\\V\\name"], true, |p| p == "C:\\V\\name"),
+        ["C:\\V\\name (2)"])
+}

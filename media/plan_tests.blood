@@ -143,3 +143,11 @@ test "golden plan cases all match" {
     }
     assert total == t2_plan_count("plan")?
 }
+
+test "eac3_bitrate fits the channels" {
+    assert eac3_bitrate(1) == "128k"
+    assert eac3_bitrate(2) == "256k"
+    assert eac3_bitrate(6) == "640k"
+    assert eac3_bitrate(0) == "640k"
+    assert eac3_bitrate(8) == "640k"
+}

@@ -12,7 +12,7 @@ priv fn push_audio_args(mut cmd: Vec<str>, plan: [AudioPlan]) {
         if a.eac3 { cmd.push("eac3") } else { cmd.push("copy") }
         if a.eac3 {
             cmd.push("-b:a:${out_idx}")
-            cmd.push("640k")
+            cmd.push(eac3_bitrate(a.channels))
             cmd.push("-ac:a:${out_idx}")
             cmd.push("${a.channels}")
         }

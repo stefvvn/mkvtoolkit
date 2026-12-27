@@ -1,0 +1,367 @@
+namespace media
+
+priv fn t14_video(codec: str, pix: str) -> Stream {
+    Stream { index: 0, kind: "video", codec: .Some(codec.clone()), pix_fmt: pix.clone() }
+}
+
+priv fn t14_audio(codec: str, ch: u64, lang: str, title: str, def: bool) -> Stream {
+    Stream {
+        index: 0,
+        kind: "audio",
+        codec: .Some(codec.clone()),
+        channels: .Some(ch),
+        language: lang.clone(),
+        title: title.clone(),
+        is_default: def,
+    }
+}
+
+priv fn t14_sub(codec: str, lang: str, title: str) -> Stream {
+    Stream {
+        index: 0,
+        kind: "subtitle",
+        codec: .Some(codec.clone()),
+        language: lang.clone(),
+        title: title.clone(),
+    }
+}
+
+priv fn t14_video_dv(profile: str) -> Stream {
+    let fields = Map.new<str, str>()
+    fields.insert("dv_profile", profile.clone())
+    let sds = Vec.new<SideData>()
+    sds.push(SideData { kind: "DOVI configuration record", fields })
+    Stream {
+        index: 0,
+        kind: "video",
+        codec: .Some("hevc"),
+        pix_fmt: "yuv420p10le",
+        side_data: sds,
+    }
+}
+
+priv fn t14_has(list: [str], codec: str) -> bool {
+    for i in 0..list.len() {
+        if list[i] == codec { return true }
+    }
+    false
+}
+
+priv fn t14_plan_show(plans: [AudioPlan]) -> str {
+    let out = ""
+    for p in plans {
+        out.push("${p.map}:")
+        if p.eac3 { out.push("eac3") } else { out.push("copy") }
+        if p.is_default { out.push(":default") } else { out.push(":0") }
+        out.push(":${p.channels}:${p.language}:${p.title}\n")
+    }
+    out
+}
+
+priv fn t14_sub_show(plans: [SubPlan]) -> str {
+    let out = ""
+    for p in plans {
+        out.push("${p.map}:${p.codec}:${p.language}:${p.title}\n")
+    }
+    out
+}
+
+test "starting TV formats are for the owner's LG C5 with Plex" {
+    let tv = TvFormats {}
+    assert tv.video.len() == 5
+    assert t14_has(tv.video, "h264") && t14_has(tv.video, "hevc") && t14_has(tv.video, "av1")
+    assert t14_has(tv.video, "vp9") && t14_has(tv.video, "dolby_vision")
+    assert !t14_has(tv.video, "mpeg2video")
+    assert tv.audio.len() == 2 && t14_has(tv.audio, "aac") && t14_has(tv.audio, "ac3")
+    assert tv.subs.len() == 4
+    assert t14_has(tv.subs, "subrip") && t14_has(tv.subs, "ass")
+    assert t14_has(tv.subs, "hdmv_pgs_subtitle") && t14_has(tv.subs, "dvd_subtitle")
+    assert !t14_has(tv.subs, "ssa")
+}
+
+test "tv_plays follows codec rules" {
+    let tv = TvFormats {
+        video: ["h264", "hevc", "av1", "vp9", "dolby_vision"],
+        audio: ["aac", "ac3", "pcm"],
+        subs: ["subrip", "ass", "hdmv_pgs_subtitle"],
+    }
+    let no_codec = Stream { index: 0, kind: "audio" }
+    assert !tv_plays(no_codec, tv)
+    assert tv_plays(t14_audio("eac3", 6, "eng", "", false), tv)
+    let no_eac3 = TvFormats { video: [], audio: [], subs: [] }
+    assert tv_plays(t14_audio("eac3", 6, "eng", "", false), no_eac3)
+    assert !tv_plays(t14_audio("dts", 6, "eng", "", false), tv)
+    // "pcm" stands for every pcm_*.
+    assert tv_plays(t14_audio("pcm_s16le", 2, "eng", "", false), tv)
+    assert tv_plays(t14_audio("pcm_s24le", 2, "eng", "", false), tv)
+    assert !tv_plays(t14_audio("pcm_s16le", 2, "eng", "", false), TvFormats { video: [], audio: ["aac"], subs: [] })
+    // ass and ssa count as one.
+    assert tv_plays(t14_sub("ass", "eng", ""), tv)
+    assert tv_plays(t14_sub("ssa", "eng", ""), tv)
+    assert tv_plays(t14_sub("ssa", "eng", ""), TvFormats { video: [], audio: [], subs: ["ass"] })
+    assert tv_plays(t14_sub("ass", "eng", ""), TvFormats { video: [], audio: [], subs: ["ssa"] })
+    assert !tv_plays(t14_sub("ass", "eng", ""), no_eac3)
+    // Video codecs come from the list.
+    assert tv_plays(t14_video("h264", "yuv420p"), tv)
+    assert !tv_plays(t14_video("mpeg2video", "yuv420p"), tv)
+    assert tv_plays(t14_video("h264", "yuv420p"), TvFormats { video: ["h264"], audio: [], subs: [] })
+}
+
+test "tv_plays refuses 10-bit H.264 whatever is ticked" {
+    let tv = TvFormats {
+        video: ["h264", "hevc", "av1", "vp9", "dolby_vision"],
+        audio: ["aac", "ac3"],
+        subs: ["subrip"],
+    }
+    assert !tv_plays(t14_video("h264", "yuv420p10le"), tv)
+    assert !tv_plays(t14_video("h264", "yuv422p10le"), tv)
+    assert tv_plays(t14_video("h264", "yuv420p"), tv)
+    assert tv_plays(t14_video("hevc", "yuv420p10le"), tv)
+}
+
+test "tv_plays Dolby Vision profile 5 needs dolby_vision" {
+    let hevc_only = TvFormats { video: ["hevc"], audio: ["aac"], subs: ["subrip"] }
+    let with_dv = TvFormats { video: ["hevc", "dolby_vision"], audio: ["aac"], subs: ["subrip"] }
+    assert !tv_plays(t14_video_dv("5"), hevc_only)
+    assert tv_plays(t14_video_dv("5"), with_dv)
+    assert tv_plays(t14_video_dv("8"), hevc_only)
+    assert tv_plays(t14_video_dv("7"), hevc_only)
+    let bad = SideData { kind: "DOVI configuration record", fields: Map.new<str, str>() }
+    let sds = Vec.new<SideData>()
+    sds.push(bad)
+    let v = Stream { index: 0, kind: "video", codec: .Some("hevc"), side_data: sds }
+    assert tv_plays(v, hevc_only)
+}
+
+test "audio_for Leave copies all and keeps the source default" {
+    let tv = TvFormats { video: [], audio: [], subs: [] }
+    let streams = Vec.new<Stream>()
+    streams.push(t14_audio("dts", 6, "eng", "Main", false))
+    streams.push(t14_audio("ac3", 6, "jpn", "Alt", true))
+    let plan = audio_for(streams, AudioChoice { action: .Leave, track: .None }, tv)
+    assert plan.len() == 2
+    assert !plan[0].eac3 && !plan[0].is_default && plan[0].language == "eng" && plan[0].title == "Main"
+    assert !plan[1].eac3 && plan[1].is_default && plan[1].language == "jpn" && plan[1].title == "Alt"
+
+    let no_default = Vec.new<Stream>()
+    no_default.push(t14_audio("dts", 6, "eng", "", false))
+    no_default.push(t14_audio("ac3", 2, "eng", "", false))
+    let plan2 = audio_for(no_default, AudioChoice { action: .Leave, track: .None }, tv)
+    assert !plan2[0].is_default && !plan2[1].is_default
+}
+
+test "audio_for ForTv converts what does not play, in order, with default kept" {
+    let tv = TvFormats {
+        video: ["h264"],
+        audio: ["aac", "ac3"],
+        subs: ["subrip"],
+    }
+    let streams = Vec.new<Stream>()
+    streams.push(Stream { index: 1, kind: "audio", codec: .Some("mp3"), channels: .Some(2), language: "eng", title: "MP3 Stereo" })
+    streams.push(t14_audio("ac3", 6, "eng", "AC3", false))
+    streams.push(t14_audio("flac", 8, "jpn", "DTS-HD MA 7.1", true))
+    streams.push(Stream { index: 4, kind: "audio", codec: .Some("pcm_s16le"), channels: .Some(1), language: "fra", title: "PCM 2.0" })
+    let plan = audio_for(streams, AudioChoice { action: .ForTv, track: .None }, tv)
+    let got = t14_plan_show(plan)
+    let want = "0:eac3:0:2:eng:Stereo EAC3 2.0\n1:copy:0:6:eng:AC3\n2:eac3:default:6:jpn:EAC3 5.1\n3:eac3:0:1:fra:EAC3 1.0\n"
+    std.test.assert_eq_str("audio_for ForTv got=$got want=$want", got, want)
+
+    // No source default: the first output is the default.
+    let no_default = Vec.new<Stream>()
+    no_default.push(t14_audio("ac3", 6, "eng", "One", false))
+    no_default.push(t14_audio("dts", 6, "eng", "Two", false))
+    let plan2 = audio_for(no_default, AudioChoice { action: .ForTv, track: .None }, tv)
+    assert plan2[0].is_default && !plan2[1].is_default
+    assert !plan2[0].eac3 && plan2[1].eac3
+}
+
+test "audio_for ForTv converts other codecs now off at the start" {
+    let tv = TvFormats {}
+    let streams = Vec.new<Stream>()
+    streams.push(t14_audio("mp3", 2, "eng", "MP3 Stereo", false))
+    streams.push(t14_audio("vorbis", 2, "eng", "Vorbis", false))
+    streams.push(t14_audio("mp2", 2, "eng", "MP2 Stereo", false))
+    streams.push(t14_audio("pcm_s24le", 2, "eng", "PCM 2.0", false))
+    streams.push(t14_audio("aac", 2, "eng", "AAC", false))
+    let plan = audio_for(streams, AudioChoice { action: .ForTv, track: .None }, tv)
+    assert plan.len() == 5
+    assert plan[0].eac3 && plan[1].eac3 && plan[2].eac3 && plan[3].eac3
+    assert !plan[4].eac3
+    assert !plan[0].title.contains("MP3")
+    assert !plan[1].title.contains("Vorbis")
+    assert !plan[2].title.contains("MP2")
+    assert plan[3].title == "EAC3 2.0"
+}
+
+test "subs_for ForTv converts text that does not play and copies the rest" {
+    let tv = TvFormats { video: ["h264"], audio: ["aac"], subs: ["subrip"] }
+    let subs = Vec.new<Stream>()
+    subs.push(t14_sub("ass", "eng", "Dialogue"))
+    subs.push(t14_sub("subrip", "eng", "English"))
+    subs.push(t14_sub("hdmv_pgs_subtitle", "jpn", "PGS"))
+    subs.push(t14_sub("ssa", "fra", "Signs"))
+    let missing = Stream { index: 9, kind: "subtitle", language: "deu", title: "Missing" }
+    subs.push(missing)
+    let plan = subs_for(subs, .ForTv, .None, tv)
+    let got = t14_sub_show(plan)
+    let want = "0:subrip:eng:Dialogue\n1:copy:eng:English\n2:copy:jpn:PGS\n3:subrip:fra:Signs\n4:copy:deu:Missing\n"
+    std.test.assert_eq_str("subs_for ForTv got=$got want=$want", got, want)
+
+    let tv2 = TvFormats { video: ["h264"], audio: ["aac"], subs: ["ass", "subrip", "hdmv_pgs_subtitle"] }
+    let plan2 = subs_for(subs, .ForTv, .None, tv2)
+    assert plan2[0].codec == "copy" && plan2[3].codec == "copy"
+
+    // Any other action still goes through plan_subs.
+    let plan3 = subs_for(subs, .AssToSrt, .None, tv)
+    assert plan3[0].codec == "subrip" && plan3[3].codec == "subrip" && plan3[2].codec == "copy"
+}
+
+test "tv_warnings names each kind once and follows F7.3 texts" {
+    let tv = TvFormats { video: ["h264", "hevc"], audio: ["aac", "ac3"], subs: ["subrip"] }
+    let streams = Vec.new<Stream>()
+    streams.push(t14_video("av1", "yuv420p"))
+    streams.push(t14_sub("hdmv_pgs_subtitle", "jpn", "PGS"))
+    streams.push(t14_sub("hdmv_pgs_subtitle", "eng", "PGS2"))
+    streams.push(t14_sub("dvd_subtitle", "eng", "DVD"))
+    streams.push(t14_audio("dts", 6, "eng", "", false))
+    let p = Probe { streams }
+    let warns = tv_warnings(p, tv, true)
+    assert warns.len() == 3
+    std.test.assert_eq_str("warning 0", warns[0], "AV1 video will not play on your TV")
+    std.test.assert_eq_str("warning 1", warns[1], "PGS subtitles may not play on your TV")
+    std.test.assert_eq_str("warning 2", warns[2], "DVD subtitles may not play on your TV")
+}
+
+test "tv_warnings 10-bit H.264 and Dolby Vision profile 5" {
+    let tv = TvFormats { video: ["h264", "hevc"], audio: ["aac"], subs: ["subrip"] }
+    let streams = Vec.new<Stream>()
+    streams.push(t14_video("h264", "yuv420p10le"))
+    let p = Probe { streams }
+    let warns = tv_warnings(p, tv, true)
+    assert warns.len() == 1
+    std.test.assert_eq_str("10-bit warning", warns[0], "10-bit H.264 video will not play on your TV")
+    let good = Vec.new<Stream>()
+    good.push(t14_video("h264", "yuv420p"))
+    assert tv_warnings(Probe { streams: good }, tv, true).len() == 0
+
+    let tv_no_dv = TvFormats { video: ["hevc"], audio: ["aac"], subs: ["subrip"] }
+    let dvs = Vec.new<Stream>()
+    dvs.push(t14_video_dv("5"))
+    let w5 = tv_warnings(Probe { streams: dvs }, tv_no_dv, true)
+    assert w5.len() == 1
+    assert w5[0].contains("Dolby Vision")
+    let dvs8 = Vec.new<Stream>()
+    dvs8.push(t14_video_dv("8"))
+    assert tv_warnings(Probe { streams: dvs8 }, tv_no_dv, true).len() == 0
+    let tv_dv = TvFormats { video: ["hevc", "dolby_vision"], audio: ["aac"], subs: ["subrip"] }
+    let dvs5 = Vec.new<Stream>()
+    dvs5.push(t14_video_dv("5"))
+    assert tv_warnings(Probe { streams: dvs5 }, tv_dv, true).len() == 0
+}
+
+test "tv_warnings text subtitles depend on subs_repaired" {
+    let tv = TvFormats { video: ["h264"], audio: ["aac"], subs: ["subrip"] }
+    let streams = Vec.new<Stream>()
+    streams.push(t14_sub("ass", "eng", "Dialogue"))
+    streams.push(t14_sub("subrip", "eng", "English"))
+    let p = Probe { streams }
+    assert tv_warnings(p, tv, true).len() == 0
+    let w = tv_warnings(p, tv, false)
+    assert w.len() == 1
+    std.test.assert_eq_str("ASS warning", w[0], "ASS/SSA subtitles may not play on your TV")
+
+    let no_srt = Vec.new<Stream>()
+    no_srt.push(t14_sub("ass", "eng", "Dialogue"))
+    let w2 = tv_warnings(Probe { streams: no_srt }, TvFormats { video: ["h264"], audio: ["aac"], subs: [] }, true)
+    assert w2.len() == 1
+    assert w2[0] == "SRT subtitles may not play on your TV"
+}
+
+test "find_track uses the same number when same_track holds" {
+    let first = Vec.new<Stream>()
+    first.push(t14_audio("dts", 6, "eng", "Main", false))
+    first.push(t14_audio("aac", 2, "jpn", "Other", false))
+    let here = Vec.new<Stream>()
+    here.push(t14_audio("dts", 6, "eng", "Main", false))
+    here.push(t14_audio("aac", 2, "jpn", "Other", false))
+    assert find_track(first, here, .Some(0)) == .Some(0)
+    assert find_track(first, here, .Some(1)) == .Some(1)
+    assert find_track(first, here, .None) is .None
+    assert find_track(first, here, .Some(5)) is .None
+}
+
+test "find_track ranks same language by title, commentary, codec, channels and first" {
+    let first = Vec.new<Stream>()
+    first.push(t14_audio("ac3", 6, "eng", "Dialogue", false))
+    // Same title beats everything else.
+    let here = Vec.new<Stream>()
+    here.push(t14_audio("ac3", 6, "jpn", "Dialogue", false))
+    here.push(t14_audio("aac", 2, "eng", "Other", false))
+    here.push(t14_audio("ac3", 6, "eng", "Dialogue", false))
+    assert find_track(first, here, .Some(0)) == .Some(2)
+
+    // Commentary or not as the first.
+    let f2 = Vec.new<Stream>()
+    f2.push(t14_audio("ac3", 6, "eng", "Director's commentary", false))
+    let h2 = Vec.new<Stream>()
+    h2.push(t14_audio("ac3", 6, "eng", "Main", false))
+    h2.push(t14_audio("aac", 2, "eng", "Comment track", false))
+    assert find_track(f2, h2, .Some(0)) == .Some(1)
+
+    // Forced and signs subtitles count like commentary.
+    let f3 = Vec.new<Stream>()
+    f3.push(t14_sub("ass", "eng", "Signs"))
+    let h3 = Vec.new<Stream>()
+    h3.push(t14_sub("ass", "eng", "Dialogue"))
+    h3.push(t14_sub("subrip", "eng", "Forced"))
+    assert find_track(f3, h3, .Some(0)) == .Some(1)
+    let f4 = Vec.new<Stream>()
+    f4.push(t14_sub("ass", "eng", "Dialogue"))
+    let h4 = Vec.new<Stream>()
+    h4.push(t14_sub("ass", "eng", "Forced"))
+    h4.push(t14_sub("subrip", "eng", "Track"))
+    assert find_track(f4, h4, .Some(0)) == .Some(1)
+
+    // Same codec after title and commentary.
+    let f5 = Vec.new<Stream>()
+    f5.push(t14_audio("dts", 6, "eng", "A", false))
+    let h5 = Vec.new<Stream>()
+    h5.push(t14_audio("ac3", 6, "eng", "B", false))
+    h5.push(t14_audio("dts", 2, "eng", "C", false))
+    assert find_track(f5, h5, .Some(0)) == .Some(1)
+
+    // As many channels after the codec.
+    let f6 = Vec.new<Stream>()
+    f6.push(t14_audio("ac3", 6, "eng", "A", false))
+    let h6 = Vec.new<Stream>()
+    h6.push(t14_audio("ac3", 2, "eng", "B", false))
+    h6.push(t14_audio("ac3", 8, "eng", "C", false))
+    assert find_track(f6, h6, .Some(0)) == .Some(1)
+
+    // At last the first of them.
+    let f7 = Vec.new<Stream>()
+    f7.push(t14_audio("ac3", 6, "eng", "A", false))
+    let h7 = Vec.new<Stream>()
+    h7.push(t14_audio("ac3", 6, "eng", "B", false))
+    h7.push(t14_audio("ac3", 6, "eng", "C", false))
+    assert find_track(f7, h7, .Some(0)) == .Some(0)
+}
+
+test "find_track ignores other languages and only finds und at the same number" {
+    let first = Vec.new<Stream>()
+    first.push(t14_audio("dts", 6, "eng", "Main", false))
+    let here = Vec.new<Stream>()
+    here.push(t14_audio("dts", 6, "jpn", "Main", false))
+    assert find_track(first, here, .Some(0)) is .None
+
+    let fu = Vec.new<Stream>()
+    fu.push(t14_audio("ac3", 6, "und", "", false))
+    let hu = Vec.new<Stream>()
+    hu.push(t14_audio("ac3", 6, "und", "Different", false))
+    hu.push(t14_audio("ac3", 6, "und", "", false))
+    assert find_track(fu, hu, .Some(0)) is .None
+    let hu2 = Vec.new<Stream>()
+    hu2.push(t14_audio("ac3", 6, "und", "", false))
+    hu2.push(t14_audio("ac3", 6, "und", "Other", false))
+    assert find_track(fu, hu2, .Some(0)) == .Some(0)
+}

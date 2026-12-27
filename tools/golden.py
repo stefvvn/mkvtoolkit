@@ -720,6 +720,213 @@ def d21_patch():
             setattr(o, n, b)
 
 
+def _made_channels(stream):
+    ch = stream.get("channels")
+    return ch if ch in (1, 2) else 6
+
+
+def _eac3_bitrate(ch):
+    if ch == 1:
+        return "128k"
+    if ch == 2:
+        return "256k"
+    return "640k"
+
+
+@contextmanager
+def d23_patch():
+    """D23 wanted: E-AC-3 bitrate follows the made channel count (128k, 256k, 640k)."""
+    saved = o.plan_audio_streams
+
+    def plan(streams, choice):
+        out = saved(streams, choice)
+        for a in out:
+            if a["codec"] == "eac3":
+                ch = a.get("channels")
+                if ch not in (1, 2):
+                    ch = _made_channels(streams[a["map"]])
+                a["bitrate"] = _eac3_bitrate(ch)
+        return out
+
+    o.plan_audio_streams = plan
+    try:
+        yield
+    finally:
+        o.plan_audio_streams = saved
+
+
+def d23_plan(plan, streams):
+    """Copy an audio plan with the D21 made channels and D23 bitrate for the command case."""
+    out = copy.deepcopy(plan)
+    changed = False
+    for a in out:
+        if a["codec"] == "eac3":
+            ch = _made_channels(streams[a["map"]])
+            if ch in (1, 2):
+                a["channels"] = ch
+            bitrate = _eac3_bitrate(ch)
+            if a.get("bitrate") != bitrate:
+                changed = True
+                a["bitrate"] = bitrate
+    return out, changed
+
+
+def _f8_marked(stream):
+    t = o.get_title(stream).lower()
+    if "commentary" in t or "comment" in t:
+        return True
+    if stream.get("codec_type") == "subtitle":
+        return "forced" in t or "sign" in t
+    return False
+
+
+def _f8_ch_diff(a, b):
+    ca = a.get("channels")
+    cb = b.get("channels")
+    if ca is None and cb is None:
+        return 0
+    if ca is None or cb is None:
+        return 1000000
+    try:
+        return abs(int(ca) - int(cb))
+    except (TypeError, ValueError):
+        return 1000000
+
+
+def f8_find_track(first, here, track):
+    """D24 departure: the selected track in another file, by language and best match (F8)."""
+    if track is None or track < 0:
+        return None
+    if o.MKVToolkitApp._matching_track(first, here, track):
+        return track
+    if track >= len(first):
+        return None
+    f = first[track]
+    lang = o.get_language(f)
+    if lang in ("und", ""):
+        return None
+    best = None
+    best_key = None
+    for j, s in enumerate(here):
+        if o.get_language(s) != lang:
+            continue
+        key = (o.get_title(s) == o.get_title(f),
+               _f8_marked(s) == _f8_marked(f),
+               s.get("codec_name") == f.get("codec_name"),
+               -_f8_ch_diff(s, f))
+        if best is None or key > best_key:
+            best = j
+            best_key = key
+    return best
+
+
+def _f8_track_message(stream):
+    lang = o.get_language(stream)
+    if lang == "":
+        lang = "und"
+    return f"No track like the chosen one ({lang})"
+
+
+def _f8_prepare_jobs(self, active_tab):
+    """The original _prepare_jobs with only F8's find_track departure."""
+    files = [self.current_file] if active_tab == 1 else self.audio_files
+    jobs = []
+    for index, path in enumerate(files):
+        job = {"path": pathlib.Path(path), "state": "Ready", "reason": "", "output": ""}
+        try:
+            info = self.current_info if index == 0 else o.probe_mkv(path)
+            streams = info["streams"]
+            audio = [stream for stream in streams if stream["codec_type"] == "audio"]
+            subs = [stream for stream in streams if stream["codec_type"] == "subtitle"]
+            video = [stream for stream in streams if stream["codec_type"] == "video"]
+            duration = o.format_duration(info.get("format", {}).get("duration"))
+            job["tracks"] = f"{duration}  A:{len(audio)} S:{len(subs)}"
+            if active_tab in (0, 3):
+                choice = self.audio_action.get() if active_tab == 0 else self.combined_audio_action.get()
+                chosen = self.audio_track_var.get() if active_tab == 0 else self.combined_audio_track_var.get()
+                if choice in ("5", "7"):
+                    first_audio = [s for s in self.current_info["streams"] if s["codec_type"] == "audio"]
+                    found = f8_find_track(first_audio, audio, chosen)
+                    if found is None:
+                        if 0 <= chosen < len(first_audio):
+                            job["reason"] = _f8_track_message(first_audio[chosen])
+                        else:
+                            job["reason"] = "Selected audio track differs from the preview"
+                    else:
+                        job["_audio_track"] = found
+                elif active_tab == 0 and not any(
+                        "dts" in s.get("codec_name", "") or s.get("codec_name") in ("truehd", "flac", "opus")
+                        for s in audio):
+                    job["reason"] = "No supported audio tracks"
+                elif not o.plan_audio_streams(audio, {"mode": "keep_one", "track_idx": chosen} if choice == "5" else choice):
+                    job["reason"] = "No audio tracks in output"
+            if active_tab in (2, 3):
+                action = self.subtitle_action.get() if active_tab == 2 else self.combined_subtitle_action.get()
+                chosen = (self.subtitle_track_var.get() if active_tab == 2
+                          else self.combined_subtitle_track_var.get())
+                burn_index = (self.subtitle_burn_track_var.get() if active_tab == 2
+                              else self.combined_subtitle_burn_track_var.get())
+                first_subs = [s for s in self.current_info["streams"] if s["codec_type"] == "subtitle"]
+                skip_chain = False
+                if action in ("keep_one", "burn"):
+                    wanted_idx = burn_index if action == "burn" else chosen
+                    found = f8_find_track(first_subs, subs, wanted_idx)
+                    if found is None:
+                        skip_chain = True
+                        if 0 <= wanted_idx < len(first_subs):
+                            job["reason"] = _f8_track_message(first_subs[wanted_idx])
+                        else:
+                            job["reason"] = "Selected subtitle track differs from the preview"
+                    else:
+                        job["_sub_track"] = found
+                if not skip_chain:
+                    if action == "burn" and not video:
+                        job["reason"] = "No video stream to burn subtitles into"
+                    elif active_tab == 2 and action != "remove_all" and not subs:
+                        job["reason"] = "No subtitle tracks"
+                    elif active_tab == 2 and action == "ass_to_srt" and not any(
+                            s.get("codec_name") in o._ASS_CODECS for s in subs):
+                        job["reason"] = "No ASS/SSA subtitles"
+                    elif active_tab == 2 and action == "text_to_srt" and not any(
+                            s.get("codec_name") in o._TEXT_CODECS for s in subs):
+                        job["reason"] = "No text subtitles"
+                if action == "burn" and video and any(
+                        "dovi" in sd.get("side_data_type", "").lower()
+                        for sd in video[0].get("side_data_list", [])):
+                    job["warning"] = "Dolby Vision RPU will not be preserved"
+            if active_tab == 1:
+                start = o.parse_time_to_seconds(self.crop_start.get().strip())
+                end = o.parse_time_to_seconds(self.crop_end.get().strip())
+                selected = [stream for stream in streams if any(
+                    stream["index"] == selected_idx and enabled.get()
+                    for selected_idx, enabled in self.crop_stream_vars)]
+                if start is None or end is None or end <= start:
+                    job["reason"] = "Choose a valid start and end time"
+                elif not selected:
+                    job["reason"] = "Select at least one stream"
+                elif end > float(info.get("format", {}).get("duration") or 0):
+                    job["reason"] = "End time exceeds file duration"
+            outputs = self._result_outputs(path, active_tab, subs)
+            if active_tab == 2 and self.subtitle_action.get() == "extract" and not outputs and not job["reason"]:
+                job["reason"] = "No extractable subtitles"
+            job["output"] = ", ".join(output.name for output in outputs)
+            if not job["reason"] and not self.dry_run_var.get() and any(output.exists() for output in outputs):
+                job["reason"] = "Output already exists"
+        except Exception as error:
+            job["reason"] = f"Cannot inspect file: {error}"
+            job.setdefault("tracks", "")
+        if job["reason"]:
+            job["state"] = "Skipped"
+        jobs.append(job)
+        self.job_list.item(str(index), values=(job["tracks"], job["output"],
+                                               job["reason"] or job["state"]),
+                           tags=(job["state"],))
+    if active_tab == 1:
+        for index in range(1, len(self.audio_files)):
+            self.job_list.item(str(index), values=("", "", "Not in crop"), tags=("Selected",))
+    return jobs
+
+
 def add_d(existing, new):
     if existing is None:
         return new
@@ -732,9 +939,9 @@ def add_d(existing, new):
     return [existing, new]
 
 
-def plan_audio_with(p, action, track, d11=False, d21=False):
+def plan_audio_with(p, action, track, d11=False, d21=False, d23=False):
     p2 = d11_normalize(p) if d11 else p
-    with d20_patch(), (d21_patch() if d21 else nullcontext()):
+    with d20_patch(), (d21_patch() if d21 else nullcontext()), (d23_patch() if d23 else nullcontext()):
         return plan_audio_for(p2, action, track)
 
 
@@ -1191,15 +1398,17 @@ def build_plan():
             base = wanted if wanted is not None else attempt(lambda: plan_audio_for(d11_normalize(p) if d == "D11" else p, action, track))
         else:
             base = res
-        # D20 changes titles, D21 the channels of mono and stereo.
+        # D20 changes titles, D21 the channels of mono and stereo, D23 the bitrate.
         named = attempt(lambda: plan_audio_with(p, action, track, d11=(d == "D11")))
-        all_wanted = attempt(lambda: plan_audio_with(p, action, track, d11=(d == "D11"), d21=True))
-        if all_wanted != base:
+        with_d21 = attempt(lambda: plan_audio_with(p, action, track, d11=(d == "D11"), d21=True))
+        with_d23 = attempt(lambda: plan_audio_with(p, action, track, d11=(d == "D11"), d21=True, d23=True))
+        if with_d23 != base:
             ids = d
             if named != base: ids = add_d(ids, "D20")
-            if all_wanted != named: ids = add_d(ids, "D21")
+            if with_d21 != named: ids = add_d(ids, "D21")
+            if with_d23 != with_d21: ids = add_d(ids, "D23")
             c["d"] = ids
-            c["wanted"] = all_wanted
+            c["wanted"] = with_d23
         elif d is not None:
             c["d"] = d
             c["wanted"] = base
@@ -1386,14 +1595,21 @@ def extract_entries_json(entries):
 
 def build_command():
     C = []
-    def add(name, fields, res_args):
+    def add(name, fields, res_args, new_args=None):
         res = command_result(res_args)
         c = {"name": name, "ffmpeg": FFMPEG}
         c.update(fields)
         c["result"] = res
         # Every command includes the default ffmpeg path with a space, so D5 always changes copied.
-        c["d"] = "D5"
-        c["wanted"] = d5_wanted(res)
+        old_args = res["args"]
+        new_list = [str(x) for x in new_args] if new_args is not None else None
+        if new_list is not None and new_list != old_args:
+            c["d"] = add_d(add_d("D5", "D21"), "D23")
+            c["wanted"] = {"args": new_list, "logged": " ".join(new_list),
+                           "copied": subprocess.list2cmdline(new_list)}
+        else:
+            c["d"] = "D5"
+            c["wanted"] = d5_wanted(res)
         C.append(c)
 
     PO = r"C:\Videos\Plain.mkv"
@@ -1421,9 +1637,17 @@ def build_command():
         subs = [s for s in p["streams"] if s["codec_type"] == "subtitle"]
         # What the original goes by is whether the list is empty, so that is what the case says.
         has_subs = has_subs and bool(subs)
-        res = o.build_audio_command(path, out, plan, subs if has_subs else [])
-        add(name, {"kind": "audio", "path": path, "out": out, "plan": plan,
-                   "has_subs": has_subs}, res)
+        audios = [s for s in p["streams"] if s["codec_type"] == "audio"]
+        plan_new, d23 = d23_plan(plan, audios)
+        sub_arg = subs if has_subs else []
+        res = o.build_audio_command(path, out, plan, sub_arg)
+        if d23:
+            with d21_patch():
+                res_new = o.build_audio_command(path, out, plan_new, sub_arg)
+        else:
+            res_new = None
+        add(name, {"kind": "audio", "path": path, "out": out, "plan": plan_new,
+                   "has_subs": has_subs}, res, res_new)
 
     # combined_command: subtitle_plan None / [] / list
     comb_cases = [
@@ -1444,9 +1668,16 @@ def build_command():
             sp = []
         else:
             sp = plan_subs_for(p, sact, strack)
+        audios = [s for s in p["streams"] if s["codec_type"] == "audio"]
+        ap_new, d23 = d23_plan(ap, audios)
         res = o.build_combined_command(path, out, ap, sp)
+        if d23:
+            with d21_patch():
+                res_new = o.build_combined_command(path, out, ap_new, sp)
+        else:
+            res_new = None
         add(name, {"kind": "combined", "path": path, "out": out,
-                   "audio_plan": ap, "subtitle_plan": sp}, res)
+                   "audio_plan": ap_new, "subtitle_plan": sp}, res, res_new)
 
     # subtitle_command / remove_command
     sub_cases = [
@@ -1531,7 +1762,7 @@ def build_command():
 def build_burn():
     C = []
 
-    def add(name, fields, res_args):
+    def add(name, fields, res_args, new_args=None):
         res = command_result(res_args)
         c = {"name": name, "ffmpeg": FFMPEG}
         c.update(fields)
@@ -1546,10 +1777,17 @@ def build_burn():
             or fields["sub_codec"] in ("hdmv_pgs_subtitle", "dvb_subtitle", "dvd_subtitle")
             or "'" in fields["path"]
         )
-        c["d"] = ["D1", "D5"] if d1 else "D5"
-        # The D5 quoting is known for every command; D1's repaired filter chain
-        # is chosen by T10, so this wanted holds only the D5 copied value.
-        c["wanted"] = {"copied": subprocess.list2cmdline(args)}
+        d = ["D1", "D5"] if d1 else "D5"
+        new_list = [str(x) for x in new_args] if new_args is not None else None
+        if new_list is not None and new_list != args:
+            d = add_d(add_d(d, "D21"), "D23")
+            c["wanted"] = {"args": new_list, "logged": " ".join(new_list),
+                           "copied": subprocess.list2cmdline(new_list)}
+        else:
+            # The D5 quoting is known for every command; D1's repaired filter chain
+            # is chosen by T10, so this wanted holds only the D5 copied value.
+            c["wanted"] = {"copied": subprocess.list2cmdline(args)}
+        c["d"] = d
         C.append(c)
 
     PO = r"C:\Videos\Plain.mkv"
@@ -1601,13 +1839,22 @@ def build_burn():
             res = o.build_subtitle_burn_command(path, out, track, codec, vs, cq)
             fields = {"kind": "subtitle", "path": path, "out": out, "track": track,
                       "sub_codec": codec, "video": vpn, "cq": cq}
+            add(name, fields, res)
         else:
             apn, aact = ainfo
-            ap = plan_audio_for(probe_copy(apn), aact, None)
+            ap_in = probe_copy(apn)
+            ap = plan_audio_for(ap_in, aact, None)
+            audios = [s for s in ap_in["streams"] if s["codec_type"] == "audio"]
+            ap_new, d23 = d23_plan(ap, audios)
             res = o.build_combined_burn_command(path, out, ap, track, codec, vs, cq)
+            if d23:
+                with d21_patch():
+                    res_new = o.build_combined_burn_command(path, out, ap_new, track, codec, vs, cq)
+            else:
+                res_new = None
             fields = {"kind": "combined", "path": path, "out": out, "track": track,
-                      "sub_codec": codec, "video": vpn, "audio_plan": ap, "cq": cq}
-        add(name, fields, res)
+                      "sub_codec": codec, "video": vpn, "audio_plan": ap_new, "cq": cq}
+            add(name, fields, res, res_new)
     return C
 
 
@@ -1788,7 +2035,7 @@ def build_jobs():
     FIRST = r"C:\Videos\First.mkv"
 
     def run_prepare_once(path, probe_name, first_name, opts_n, existing,
-                         probe_error=None, transform=None, extract_flags=None):
+                         probe_error=None, transform=None, extract_flags=None, f8=False):
         p = probe_copy(probe_name) if probe_name else None
         f = probe_copy(first_name)
         if transform:
@@ -1818,7 +2065,15 @@ def build_jobs():
         o.probe_mkv = probe_fn
         ctx = extract_dep_patch(*extract_flags) if extract_flags else nullcontext()
         with ctx:
-            res = attempt(lambda: a._prepare_jobs(opts_n["tab"]))
+            if f8:
+                saved_prepare = o.MKVToolkitApp._prepare_jobs
+                o.MKVToolkitApp._prepare_jobs = _f8_prepare_jobs
+                try:
+                    res = attempt(lambda: a._prepare_jobs(opts_n["tab"]))
+                finally:
+                    o.MKVToolkitApp._prepare_jobs = saved_prepare
+            else:
+                res = attempt(lambda: a._prepare_jobs(opts_n["tab"]))
         if isinstance(res, dict) and "error" in res:
             return res
         job = res[0] if opts_n["tab"] == 1 else res[1]
@@ -1864,6 +2119,12 @@ def build_jobs():
             if new != jobres:
                 c["d"] = "D19"
                 c["wanted"] = new
+        if "d" not in c and probe_error is None:
+            f8res = run_prepare_once(path, probe_name, first_name, opts_n, existing,
+                                     probe_error=probe_error, f8=True)
+            if f8res != jobres:
+                c["d"] = "D24"
+                c["wanted"] = f8res
         C.append(c)
 
     # helper to get outputs for existing
@@ -2330,7 +2591,7 @@ def build_summary():
 # =====================================================================
 def execute_transcript(run, files, first_probe, probes, opts, outcomes, existing, sizes,
                        prepare_probes=None, transform=None, size_fix=False,
-                       extract_flags=None, d20=False, d21=False):
+                       extract_flags=None, d20=False, d21=False, d23=False, f8=False):
     opts_n = norm_options(opts, resolve_probe_entry(first_probe, transform))
     events = []
     info = resolve_probe_entry(first_probe, transform)
@@ -2352,12 +2613,40 @@ def execute_transcript(run, files, first_probe, probes, opts, outcomes, existing
 
     def body():
         o.probe_mkv = resolve_for(prep_entries, False)
-        jobs = a._prepare_jobs(opts_n["tab"])
+        if f8:
+            saved_prepare = o.MKVToolkitApp._prepare_jobs
+            o.MKVToolkitApp._prepare_jobs = _f8_prepare_jobs
+            try:
+                jobs = a._prepare_jobs(opts_n["tab"])
+            finally:
+                o.MKVToolkitApp._prepare_jobs = saved_prepare
+        else:
+            jobs = a._prepare_jobs(opts_n["tab"])
         prepared = [canon_job(j) for j in jobs]
         events.clear()
         a.jobs = jobs
         reset_for_run(a, opts_n, events)
-        o.probe_mkv = resolve_for(probes, True)
+        base_probe = resolve_for(probes, True)
+        if f8:
+            def f8_probe(path):
+                info = base_probe(path)
+                s = str(path)
+                for j in a.jobs:
+                    if str(j["path"]) == s:
+                        if "_audio_track" in j:
+                            a.run_options["audio_track"] = j["_audio_track"]
+                            a.run_options["combined_audio_track"] = j["_audio_track"]
+                        if "_sub_track" in j:
+                            idx = j["_sub_track"]
+                            a.run_options["subtitle_track"] = idx
+                            a.run_options["combined_subtitle_track"] = idx
+                            a.run_options["subtitle_burn_track"] = idx
+                            a.run_options["combined_burn_track"] = idx
+                        break
+                return info
+            o.probe_mkv = f8_probe
+        else:
+            o.probe_mkv = base_probe
 
         factory = PopenFactory(outcomes, cancel_cb)
         saved_popen = subprocess.Popen
@@ -2382,7 +2671,7 @@ def execute_transcript(run, files, first_probe, probes, opts, outcomes, existing
 
     ctx_extract = extract_dep_patch(*extract_flags) if extract_flags else nullcontext()
     ctx_d20 = d20_patch() if d20 else nullcontext()
-    with ctx_d20, (d21_patch() if d21 else nullcontext()):
+    with ctx_d20, (d21_patch() if d21 else nullcontext()), (d23_patch() if d23 else nullcontext()):
         with ctx_extract:
             prepared = body()
     return prepared, events
@@ -2436,9 +2725,13 @@ def build_transcript():
             ids = [] if base == events else ["D3"]
             has20 = False
             has21 = False
+            has23 = False
             has19 = False
             w20 = base
             w19 = base
+            w21 = base
+            w23 = base
+            wanted = base
             if run in ("audio", "combined"):
                 _, w20 = execute_transcript(
                     run, files, first_probe, probes, opts_n, outcomes, existing, sizes,
@@ -2448,6 +2741,12 @@ def build_transcript():
                     run, files, first_probe, probes, opts_n, outcomes, existing, sizes,
                     prepare_probes=prepare_probes, transform=transform, size_fix=True, d20=True, d21=True)
                 has21 = w21 != w20
+                _, w23 = execute_transcript(
+                    run, files, first_probe, probes, opts_n, outcomes, existing, sizes,
+                    prepare_probes=prepare_probes, transform=transform, size_fix=True,
+                    d20=True, d21=True, d23=True)
+                has23 = w23 != w21
+                wanted = w23
             if run == "subtitle" and opts_n["tab"] == 2 and opts_n["subtitle_action"] == "extract":
                 _, w19 = execute_transcript(
                     run, files, first_probe, probes, opts_n, outcomes, existing, sizes,
@@ -2455,10 +2754,26 @@ def build_transcript():
                     extract_flags=(False, True))
                 if w19 != base:
                     has19 = True
+                    wanted = w19
             # A run is either about audio or about extracting, never both.
-            ids += [name for name, has in (("D20", has20), ("D21", has21), ("D19", has19)) if has]
+            ids += [name for name, has in (("D20", has20), ("D21", has21), ("D23", has23), ("D19", has19)) if has]
+            if run in ("audio", "combined", "subtitle"):
+                if run in ("audio", "combined"):
+                    prep_f8, wf8 = execute_transcript(
+                        run, files, first_probe, probes, opts_n, outcomes, existing, sizes,
+                        prepare_probes=prepare_probes, transform=transform, size_fix=True,
+                        d20=True, d21=True, d23=True, f8=True)
+                else:
+                    prep_f8, wf8 = execute_transcript(
+                        run, files, first_probe, probes, opts_n, outcomes, existing, sizes,
+                        prepare_probes=prepare_probes, transform=transform, size_fix=True,
+                        extract_flags=(False, True) if has19 else None, f8=True)
+                if wf8 != wanted or prep_f8 != prepared:
+                    ids.append("D24")
+                    wanted = wf8
+                    if prep_f8 != prepared:
+                        c["wanted_jobs"] = prep_f8
             if ids:
-                wanted = w19 if has19 else w21 if run in ("audio", "combined") else base
                 c["d"] = ids[0] if len(ids) == 1 else ids
                 c["wanted"] = wanted
         C.append(c)

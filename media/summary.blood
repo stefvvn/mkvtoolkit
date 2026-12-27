@@ -18,8 +18,8 @@ priv fn summary_track_valid(track: Option<u64>, len: u64) -> bool {
     idx < len
 }
 
-priv fn summary_audio_lines(audio: [Stream], choice: AudioChoice) -> Vec<str> {
-    let plan = plan_audio(audio, choice)
+priv fn summary_audio_lines(audio: [Stream], choice: AudioChoice, tv: TvFormats) -> Vec<str> {
+    let plan = audio_for(audio, choice, tv)
     let keep = Vec.new<str>()
     let convert = Vec.new<str>()
     let add = Vec.new<str>()
@@ -56,7 +56,7 @@ priv fn summary_sub_suffix(action: SubAction) -> str {
     ".subsfix.mkv"
 }
 
-priv fn summary_subtitle_lines(path: str, options: Options, subtitles: [Stream], action: SubAction, selected: Option<u64>) -> Vec<str> {
+priv fn summary_subtitle_lines(path: str, options: Options, subtitles: [Stream], action: SubAction, selected: Option<u64>, tv: TvFormats) -> Vec<str> {
     if action == .Extract {
         if options.sub.action == .Extract {
             let cmds = extract_commands("", path, subtitles)
@@ -101,7 +101,7 @@ priv fn summary_subtitle_lines(path: str, options: Options, subtitles: [Stream],
     if action == .KeepOne && !summary_track_valid(selected, subtitles.len()) {
         return ["Subtitles: select a track to keep"]
     }
-    let plan = plan_subs(subtitles, action, selected)
+    let plan = subs_for(subtitles, action, selected, tv)
     let keep = Vec.new<str>()
     let convert = Vec.new<str>()
     let remove = Vec.new<str>()
@@ -204,7 +204,8 @@ pub fn result_lines(path: Option<str>, probe: Option<Probe>, options: Options, e
         if !valid_range {
             lines.push("Output: set a valid range first")
         } else {
-            let outs = outputs(path_text, options, subtitles)
+            let first_outs = outputs(path_text, options, subtitles)
+            let outs = free_outputs(first_outs, options.numbered, exists)
             let names = ""
             let any_exists = false
             for i in 0..outs.len() {
@@ -243,18 +244,20 @@ pub fn result_lines(path: Option<str>, probe: Option<Probe>, options: Options, e
             } else {
                 lines.push("Audio: select a track to keep")
             }
-        } else if tab == .Audio && action != .KeepOne && action != .ConvertOne {
+        } else if tab == .Audio &&
+                  (action == .Add || action == .Replace || action == .AddDefault ||
+                   action == .Strip || action == .OnlyConverted) {
             let eligible = for i in 0..audio.len() {
                 if is_convertible(audio[i]) { break true }
             } else { false }
             if !eligible {
                 lines.push("Audio: no eligible tracks; this file will be skipped")
             } else {
-                let alines = summary_audio_lines(audio, choice)
+                let alines = summary_audio_lines(audio, choice, options.tv)
                 for i in 0..alines.len() { lines.push(alines[i].clone()) }
             }
         } else {
-            let alines = summary_audio_lines(audio, choice)
+            let alines = summary_audio_lines(audio, choice, options.tv)
             for i in 0..alines.len() { lines.push(alines[i].clone()) }
         }
     } else if sub_action != .Extract {
@@ -262,7 +265,7 @@ pub fn result_lines(path: Option<str>, probe: Option<Probe>, options: Options, e
     }
 
     if tab == .Audio {
-        let sub_lines = summary_subtitle_lines(path_text, options, subtitles, .Copy, .None)
+        let sub_lines = summary_subtitle_lines(path_text, options, subtitles, .Copy, .None, options.tv)
         for i in 0..sub_lines.len() { lines.push(sub_lines[i].clone()) }
     } else if tab == .Subtitle || tab == .Combined {
         let selected = if sub_action == .Burn {
@@ -270,7 +273,7 @@ pub fn result_lines(path: Option<str>, probe: Option<Probe>, options: Options, e
         } else {
             if tab == .Subtitle { options.sub.track } else { options.both_sub.track }
         }
-        let sub_lines = summary_subtitle_lines(path_text, options, subtitles, sub_action, selected)
+        let sub_lines = summary_subtitle_lines(path_text, options, subtitles, sub_action, selected, options.tv)
         for i in 0..sub_lines.len() { lines.push(sub_lines[i].clone()) }
         if sub_action == .Burn {
             let dovi = for i in 0..streams.len() {
@@ -281,7 +284,8 @@ pub fn result_lines(path: Option<str>, probe: Option<Probe>, options: Options, e
         }
     }
 
-    let outs = outputs(path_text, options, subtitles)
+    let first_outs = outputs(path_text, options, subtitles)
+    let outs = free_outputs(first_outs, options.numbered, exists)
     let names = ""
     let any_exists = false
     for i in 0..outs.len() {
