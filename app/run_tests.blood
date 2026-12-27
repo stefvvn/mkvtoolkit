@@ -1,0 +1,566 @@
+namespace app
+
+const PYTHON_T4: str = r#"C:\Users\Stefan\AppData\Local\Python\pythoncore-3.14-64\python.exe"#
+const FFMPEG_T4: str = r#"E:\DoVi Scripts\tools\ffmpeg.exe"#
+const FFPROBE_T4: str = r#"E:\DoVi Scripts\tools\ffprobe.exe"#
+
+priv fn same_lines(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv fn decimal(b: u8) -> Option<u64> {
+    if b >= 0x30 && b <= 0x39 {
+        .Some((b - 0x30).to_u64())
+    } else {
+        .None
+    }
+}
+
+/// The test's stand-in for `media.ffmpeg_time`, until T2 is merged.
+priv fn test_ffmpeg_time(line: str) -> Option<f64> {
+    let at = try { line.find("time=")? } catch { std.NotFound {} => { return .None } }
+    let start = at + 5
+    if line.len() < start + 11 { return .None }
+    let .Some(h1) = decimal(line.byte(start)) else { return .None }
+    let .Some(h2) = decimal(line.byte(start + 1)) else { return .None }
+    if line.byte(start + 2) != 0x3a { return .None }
+    let .Some(m1) = decimal(line.byte(start + 3)) else { return .None }
+    let .Some(m2) = decimal(line.byte(start + 4)) else { return .None }
+    if line.byte(start + 5) != 0x3a { return .None }
+    let .Some(s1) = decimal(line.byte(start + 6)) else { return .None }
+    let .Some(s2) = decimal(line.byte(start + 7)) else { return .None }
+    if line.byte(start + 8) != 0x2e { return .None }
+    let .Some(c1) = decimal(line.byte(start + 9)) else { return .None }
+    let .Some(c2) = decimal(line.byte(start + 10)) else { return .None }
+    let h = h1 * 10 + h2
+    let m = m1 * 10 + m2
+    let s = s1 * 10 + s2
+    let cs = c1 * 10 + c2
+    let total: f64 = (h * 3600 + m * 60 + s).to_f64() + cs.to_f64() / 100.0
+    .Some(total)
+}
+
+priv struct RunLog {
+    outcome: Outcome,
+    lines: Vec<str>,
+    pcts: Vec<f64>,
+    jobs: Vec<u64>,
+}
+
+priv fn run_simple(args: [str], total: Option<f64>) -> RunLog needs { std.sys.Process } {
+    let lines = Vec<str>.new()
+    let pcts = Vec<f64>.new()
+    let jobs = Vec<u64>.new()
+    let outcome = run_command_impl(args, total, 0, { line => lines.push(line.clone()) }, { job, pct => { jobs.push(job); pcts.push(pct) } }, { => false }, test_ffmpeg_time)
+    RunLog { outcome, lines, pcts, jobs }
+}
+
+priv fn split_with_cut(raw: [u8], cut: u64) -> Vec<str> {
+    let s = new_line_splitter()
+    let out = Vec<str>.new()
+    feed_line_splitter(mut s, raw[0..cut], mut out)
+    feed_line_splitter(mut s, raw[cut..raw.len()], mut out)
+    finish_line_splitter(mut s, mut out)
+    out
+}
+
+priv fn split_byte_by_byte(raw: [u8]) -> Vec<str> {
+    let s = new_line_splitter()
+    let out = Vec<str>.new()
+    for i in 0..raw.len() {
+        feed_line_splitter(mut s, raw[i..i + 1], mut out)
+    }
+    finish_line_splitter(mut s, mut out)
+    out
+}
+
+// ---- Line splitting ----
+
+test "line splitter handles universal newlines, trimming and blank lines" {
+    let text = "first\r\nsecond\rthird\n\n   \t  \r\n  spaced  \r\n日本語 café\rlast"
+    let bytes = std.bytes.of_str(text)
+    let got = split_lines(bytes)
+    let want = ["first", "second", "third", "  spaced", "日本語 café", "last"]
+    assert same_lines(got, want)
+
+    let got2 = split_lines(std.bytes.of_str("a\r\r\nb\n"))
+    assert same_lines(got2, ["a", "b"])
+
+    let got3 = split_lines(std.bytes.of_str(""))
+    assert got3.len() == 0
+
+    let got4 = split_lines(std.bytes.of_str("nbsp\u{a0}\r\nideographic\u{3000}\t\n  kept\u{2028}\u{1c}"))
+    assert same_lines(got4, ["nbsp", "ideographic", "  kept"])
+}
+
+test "line splitter gives the same lines for a cut at every byte" {
+    let text = "first\r\nsecond\rthird\n\n  spaced  \r\n日本語 café\rlast"
+    let source = std.bytes.of_str(text)
+    let raw = source.view_of()
+    let want = ["first", "second", "third", "  spaced", "日本語 café", "last"]
+    for cut in 0..=raw.len() {
+        let got = split_with_cut(raw, cut)
+        assert same_lines(got, want)
+    }
+    let whole = split_byte_by_byte(raw)
+    assert same_lines(whole, want)
+}
+
+test "line splitter replaces invalid utf8 and never cuts a character" {
+    let raw: [u8] = [0x61, 0xff, 0x62, 0x0a, 0xc3, 0x28, 0x0d, 0x0a, 0xe6, 0x97, 0xa5, 0x0a, 0xf0, 0x9f, 0x98, 0x80]
+    let want = ["a\u{FFFD}b", "\u{FFFD}(", "日", "😀"]
+    assert same_lines(split_lines(raw), want)
+    for cut in 0..=raw.len() {
+        assert same_lines(split_with_cut(raw, cut), want)
+    }
+    assert same_lines(split_byte_by_byte(raw), want)
+
+    let utf8 = "héllo 日本語 ✓"
+    let bytes = std.bytes.of_str(utf8)
+    let one = bytes.view_of()
+    for cut in 0..=one.len() {
+        let got = split_with_cut(one, cut)
+        assert same_lines(got, [utf8.clone()])
+    }
+}
+
+test "line splitter keeps a very long line across many feeds" {
+    let long = std.text.repeat("abcdefghij", 30000)
+    let text = ""
+    text.push(long)
+    text.push("\n")
+    text.push("tail")
+    let bytes = std.bytes.of_str(text)
+    let raw = bytes.view_of()
+    let s = new_line_splitter()
+    let out = Vec<str>.new()
+    let at: u64 = 0
+    while at < raw.len() {
+        let end = if at + 4093 < raw.len() { at + 4093 } else { raw.len() }
+        feed_line_splitter(mut s, raw[at..end], mut out)
+        at = end
+    }
+    finish_line_splitter(mut s, mut out)
+    assert out.len() == 2
+    assert out[0].len() == 300000
+    assert out[0].starts_with("abcdefghij")
+    assert out[1] == "tail"
+}
+
+// ---- Running a command ----
+
+const ARGS_SCRIPT: str = r#"
+import sys
+out = sys.argv[1]
+args = sys.argv[2:]
+with open(out, "wb") as f:
+    f.write("\x1f".join(args).encode("utf-8"))
+"#
+
+test "run command passes arguments exactly" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("run")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let script = t.join("args.py")?
+        std.sys.write_text(script, ARGS_SCRIPT)?
+        let out = t.join("args out.txt")?
+        let args = Vec<str>.new()
+        args.push(PYTHON_T4.clone())
+        args.push(script.clone())
+        args.push(out.clone())
+        args.push("hello world")
+        args.push("it's")
+        args.push("say \"hi\"")
+        args.push(r#"trailing\"#)
+        args.push("日本語 café")
+        args.push("")
+        args.push("  two  spaces  ")
+        args.push("$$HOME & | > <")
+        let log = run_simple(args, Option<f64>.None)
+        assert log.outcome is .Done
+        let seen = std.sys.Fs.read_text(out)?
+        let expected = Vec<str>.new()
+        expected.push("hello world")
+        expected.push("it's")
+        expected.push("say \"hi\"")
+        expected.push(r#"trailing\"#)
+        expected.push("日本語 café")
+        expected.push("")
+        expected.push("  two  spaces  ")
+        expected.push("$$HOME & | > <")
+        let want = std.text.join(expected, "\u{1f}")
+        assert seen == want
+    }
+}
+
+const LINES_SCRIPT: str = r#"
+import sys, time
+w = sys.stderr.buffer
+w.write(b"\n   \n  hello  \r"); w.flush(); time.sleep(0.05)
+w.write(b"\ncaf\xc3"); w.flush(); time.sleep(0.05)
+w.write(b"\xa9 \r\ntime=00:00:05.00 total\n"); w.flush(); time.sleep(0.05)
+w.write(b"time=00:00:15.00 over\nno end"); w.flush()
+"#
+
+test "run command splits stderr across reads and reports progress up to 100" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("run")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let script = t.join("lines.py")?
+        std.sys.write_text(script, LINES_SCRIPT)?
+        let lines = Vec<str>.new()
+        let pcts = Vec<f64>.new()
+        let jobs = Vec<u64>.new()
+        let args: [str] = [PYTHON_T4.clone(), script.clone()]
+        let outcome = run_command_impl(args, Option<f64>.Some(10.0), 42, { line => lines.push(line.clone()) }, { job, pct => { jobs.push(job); pcts.push(pct) } }, { => false }, test_ffmpeg_time)
+        assert outcome is .Done
+        assert same_lines(lines, ["  hello\n", "café\n", "time=00:00:05.00 total\n", "time=00:00:15.00 over\n", "no end\n"])
+        assert pcts.len() == 3
+        assert pcts[0] == 50.0
+        assert pcts[1] == 100.0
+        assert pcts[2] == 100.0
+        for j in jobs { assert j == 42 }
+
+        let log = run_simple(args, Option<f64>.None)
+        assert log.outcome is .Done
+        assert log.pcts.len() == 1
+        assert log.pcts[0] == 100.0
+    }
+}
+
+const BIG_SCRIPT: str = r#"
+import sys
+chunk = "x" * 1020
+for i in range(4000):
+    sys.stderr.write(f"{i:04d}{chunk}\n")
+sys.stderr.write("y" * 200000)
+sys.stderr.flush()
+"#
+
+test "run command drains several megabytes of stderr" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("run")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let script = t.join("big.py")?
+        std.sys.write_text(script, BIG_SCRIPT)?
+        let args: [str] = [PYTHON_T4.clone(), script.clone()]
+        let log = run_simple(args, Option<f64>.None)
+        assert log.outcome is .Done
+        assert log.lines.len() == 4001
+        assert log.lines[0].len() == 1025
+        assert log.lines[0].starts_with("0000")
+        assert log.lines[3999].starts_with("3999")
+        assert log.lines[4000].len() == 200001
+        assert log.lines[4000].starts_with("yyyy")
+    }
+}
+
+test "run command reports failure code and lines" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("run")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let script = t.join("fail.py")?
+        std.sys.write_text(script, "import sys\nsys.stderr.write('bad thing\\n')\nsys.exit(3)\n")?
+        let args: [str] = [PYTHON_T4.clone(), script.clone()]
+        let log = run_simple(args, Option<f64>.Some(1.0))
+        match log.outcome {
+            .Failed { code } => assert code == 3,
+            _ => assert false,
+        }
+        assert log.lines.len() == 1
+        assert log.lines[0] == "bad thing\n"
+        assert log.pcts.len() == 0
+    }
+}
+
+test "run command says a missing or empty program did not start" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("run")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let missing = t.join("no-such-program.exe")?
+        let args: [str] = [missing.clone(), "-version"]
+        let log = run_simple(args, Option<f64>.None)
+        match log.outcome {
+            .NotStarted { why } => {
+                assert why.len() > 0
+                assert why.contains("not found")
+            }
+            _ => assert false,
+        }
+        let none: [str] = []
+        let log2 = run_simple(none, Option<f64>.None)
+        match log2.outcome {
+            .NotStarted { why } => assert why.len() > 0,
+            _ => assert false,
+        }
+        let empty: [str] = [""]
+        let log3 = run_simple(empty, Option<f64>.None)
+        match log3.outcome {
+            .NotStarted { why } => assert why.len() > 0,
+            _ => assert false,
+        }
+    }
+}
+
+test "run command runs real ffmpeg for a success and a failure" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("run")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let out = t.join("out.mkv")?
+        let ok_args: [str] = [
+            FFMPEG_T4.clone(), "-hide_banner", "-nostdin",
+            "-f", "lavfi", "-i", "color=c=black:s=16x16:r=10:d=0.3",
+            "-c:v", "mpeg4", "-y", out.clone(),
+        ]
+        let ok = run_simple(ok_args, Option<f64>.Some(0.3))
+        assert ok.outcome is .Done
+        assert std.sys.Fs.exists(out)?
+        assert ok.lines.len() > 0
+        assert ok.pcts.len() >= 1
+        assert ok.pcts[ok.pcts.len() - 1] == 100.0
+        for p in ok.pcts {
+            assert p <= 100.0
+            assert p >= 0.0
+        }
+
+        let missing_input = t.join("missing-input.mkv")?
+        let bad_out = t.join("bad.mkv")?
+        let bad_args: [str] = [
+            FFMPEG_T4.clone(), "-hide_banner", "-nostdin",
+            "-i", missing_input.clone(), "-c", "copy", "-y", bad_out.clone(),
+        ]
+        let bad = run_simple(bad_args, Option<f64>.Some(1.0))
+        match bad.outcome {
+            .Failed { code } => assert code != 0,
+            _ => assert false,
+        }
+        assert bad.lines.len() > 0
+    }
+}
+
+// ---- Cancelling ----
+
+const SILENT_SCRIPT: str = "import time\ntime.sleep(10)\n"
+
+const CHATTY_SCRIPT: str = r#"
+import sys, time
+for i in range(500):
+    sys.stderr.write(f"line {i}\n")
+    sys.stderr.flush()
+    time.sleep(0.02)
+"#
+
+test "cancel is noticed within 150 ms while the child is silent or chatty" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("run")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let silent = t.join("silent.py")?
+        std.sys.write_text(silent, SILENT_SCRIPT)?
+        let silent_args: [str] = [PYTHON_T4.clone(), silent.clone()]
+        let start = std.perf.now_ns()
+        let deadline = start + 250_000_000
+        let outcome = run_command_impl(silent_args, Option<f64>.None, 0, { _ => () }, { _j, _p => () }, { => std.perf.now_ns() >= deadline }, test_ffmpeg_time)
+        let done = std.perf.now_ns()
+        assert outcome is .Cancelled
+        assert done >= deadline
+        assert done - deadline < 150_000_000
+
+        let chatty = t.join("chatty.py")?
+        std.sys.write_text(chatty, CHATTY_SCRIPT)?
+        let chatty_args: [str] = [PYTHON_T4.clone(), chatty.clone()]
+        let got = Vec<str>.new()
+        let start2 = std.perf.now_ns()
+        let deadline2 = start2 + 250_000_000
+        let outcome2 = run_command_impl(chatty_args, Option<f64>.None, 0, { line => got.push(line.clone()) }, { _j, _p => () }, { => std.perf.now_ns() >= deadline2 }, test_ffmpeg_time)
+        let done2 = std.perf.now_ns()
+        assert outcome2 is .Cancelled
+        assert done2 >= deadline2
+        assert done2 - deadline2 < 150_000_000
+        assert got.len() > 0
+    }
+}
+
+test "cancel after 300 ms kills the long ffmpeg run and its child" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("run")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let wrapper = t.join("long_wrapper.py")?
+        let script = r#"
+import os, subprocess, sys
+pidfile, ffmpeg, out = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(pidfile, "w", encoding="utf-8") as f:
+    f.write(str(os.getpid()) + "\n")
+p = subprocess.Popen([ffmpeg, "-hide_banner", "-loglevel", "error", "-nostats", "-re",
+                      "-f", "lavfi", "-i", "color=c=black:s=16x16:r=10:d=60",
+                      "-c:v", "mpeg4", "-y", out],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+with open(pidfile, "a", encoding="utf-8") as f:
+    f.write(str(p.pid) + "\n")
+p.wait()
+"#
+        std.sys.write_text(wrapper, script)?
+        let alive_script = t.join("alive.py")?
+        let checker = r#"
+import ctypes, sys, time
+pidfile, status = sys.argv[1], sys.argv[2]
+k = ctypes.windll.kernel32
+k.OpenProcess.restype = ctypes.c_void_p
+k.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+k.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+k.CloseHandle.argtypes = [ctypes.c_void_p]
+STILL_ACTIVE = 259
+def alive(pid):
+    h = k.OpenProcess(0x1000, 0, pid)
+    if not h:
+        return False
+    code = ctypes.c_ulong()
+    ok = k.GetExitCodeProcess(h, ctypes.byref(code))
+    k.CloseHandle(h)
+    return bool(ok) and code.value == STILL_ACTIVE
+raw = open(pidfile, encoding="utf-8").read().split()
+pids = [int(x) for x in raw]
+deadline = time.time() + 1.0
+while time.time() < deadline and any(alive(p) for p in pids):
+    time.sleep(0.02)
+left = [p for p in pids if alive(p)]
+open(status, "w", encoding="utf-8").write("dead" if len(pids) >= 2 and not left else "alive:" + ",".join(str(p) for p in left) + " n=" + str(len(pids)))
+"#
+        std.sys.write_text(alive_script, checker)?
+        let pidfile = t.join("pids.txt")?
+        let out = t.join("long.mkv")?
+        let status = t.join("alive.txt")?
+        let args = Vec<str>.new()
+        args.push(PYTHON_T4.clone())
+        args.push(wrapper.clone())
+        args.push(pidfile.clone())
+        args.push(FFMPEG_T4.clone())
+        args.push(out.clone())
+        let started = std.perf.now_ns()
+        let outcome = run_command_impl(args, Option<f64>.None, 0, { _ => () }, { _j, _p => () }, { => std.perf.now_ns() - started >= 300_000_000 }, test_ffmpeg_time)
+        let elapsed = std.perf.now_ns() - started
+        assert outcome is .Cancelled
+        assert elapsed >= 300_000_000
+        assert elapsed < 2_000_000_000
+
+        let check_args: [str] = [PYTHON_T4.clone(), alive_script.clone(), pidfile.clone(), status.clone()]
+        let check = run_simple(check_args, Option<f64>.None)
+        assert check.outcome is .Done
+        let result = std.sys.Fs.read_text(status)?
+        assert result == "dead"
+    }
+}
+
+test "cancel after the child already exited keeps ffmpeg's outcome" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("run")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let script = t.join("quick.py")?
+        std.sys.write_text(script, "import sys\nsys.stderr.write('done\\n')\n")?
+        let args: [str] = [PYTHON_T4.clone(), script.clone()]
+        let started = std.perf.now_ns()
+        // Hold the line callback until the child is certainly gone, while cancellation
+        // has already become true: the child's own exit code must still be the outcome.
+        let deadline = started + 150_000_000
+        let outcome = run_command_impl(args, Option<f64>.None, 0, { _line => {
+            while std.perf.now_ns() - started < 200_000_000 {
+                let _ = std.perf.now_ns()
+            }
+        } }, { _j, _p => () }, { => std.perf.now_ns() >= deadline }, test_ffmpeg_time)
+        let elapsed = std.perf.now_ns() - started
+        assert outcome is .Done
+        assert elapsed >= 200_000_000
+    }
+}
+
+// ---- Probing ----
+
+test "probe file reads utf8 json and reports ffprobe stderr on failure" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("probe")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let video = t.join("café 日本's.mkv")?
+        let make: [str] = [
+            FFMPEG_T4.clone(), "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=c=black:s=16x16:r=5:d=0.2",
+            "-c:v", "mpeg4", "-metadata", "title=café 日本",
+            "-y", video.clone(),
+        ]
+        let made = run_simple(make, Option<f64>.None)
+        assert made.outcome is .Done
+        let json = probe_file_impl(FFPROBE_T4, video)?
+        assert json.contains("\"streams\"")
+        assert json.contains("\"format\"")
+        assert json.contains("café")
+        assert json.contains("日本")
+
+        let missing = t.join("absent file's.mkv")?
+        let bad_ok = false
+        let bad_why = ""
+        try {
+            let _ = probe_file_impl(FFPROBE_T4, missing)?
+        } catch {
+            ProbeError { why } => { bad_ok = true; bad_why = why }
+        }
+        assert bad_ok
+        assert bad_why.len() > 0
+        assert bad_why.contains("absent file's.mkv")
+        assert bad_why.contains("No such file")
+
+        let no_probe = t.join("missing-ffprobe.exe")?
+        let miss_ok = false
+        let miss_why = ""
+        try {
+            let _ = probe_file_impl(no_probe, video)?
+        } catch {
+            ProbeError { why } => { miss_ok = true; miss_why = why }
+        }
+        assert miss_ok
+        assert miss_why.contains("not found")
+
+        let empty_ok = false
+        try {
+            let _ = probe_file_impl("", video)?
+        } catch {
+            ProbeError { .. } => { empty_ok = true }
+        }
+        assert empty_ok
+    }
+}
+
+const BOTH_PIPES_SCRIPT: str = r#"
+import sys
+out = b"O" * 1000 + b"\n"
+err = b"E" * 1000 + b"\n"
+for _ in range(4000):
+    sys.stdout.buffer.write(out)
+    sys.stderr.buffer.write(err)
+sys.stdout.buffer.flush()
+sys.stderr.buffer.flush()
+"#
+
+test "capture drains stdout and stderr without either blocking the other" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("probe")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let script = t.join("both.py")?
+        std.sys.write_text(script, BOTH_PIPES_SCRIPT)?
+        let args: [str] = [PYTHON_T4.clone(), script.clone()]
+        match capture_command(args) {
+            .Done { out, err, code } => {
+                assert code == 0
+                assert out.len() == 4000 * 1001
+                assert err.len() == 4000 * 1001
+                assert out.starts_with("OOOO")
+                assert err.starts_with("EEEE")
+            }
+            .NotStarted { why } => {
+                let _ = why
+                assert false
+            }
+        }
+    }
+}

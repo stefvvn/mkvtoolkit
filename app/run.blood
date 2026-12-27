@@ -1,0 +1,385 @@
+namespace app
+
+/// What a finished command did.
+@derive(Eq)
+pub enum Outcome {
+    Done
+    Failed { code: i32 }
+    Cancelled
+    NotStarted { why: str }
+}
+
+/// Why `probe_file` could not return JSON.
+pub struct ProbeError { pub why: str }
+
+/// Splits raw stderr bytes into lines the way Python's text mode with universal newlines
+/// does for the original: `\n`, `\r`, and `\r\n` end a line, including across feeds; invalid
+/// UTF-8 becomes U+FFFD; trailing whitespace is removed; blank lines are dropped.
+pub struct LineSplitter {
+    pending: std.bytes.Bytes,
+    skip_lf: bool = false,
+}
+
+priv fn new_line_splitter() -> LineSplitter {
+    LineSplitter { pending: std.bytes.Bytes.new(), skip_lf: false }
+}
+
+/// Feeds one chunk of bytes, appending each complete non-blank line to `out`.
+priv fn feed_line_splitter(mut s: LineSplitter, bytes: [u8], mut out: Vec<str>) {
+    for b in bytes {
+        if s.skip_lf {
+            s.skip_lf = false
+            if b == 0x0a { continue }
+        }
+        if b == 0x0a {
+            take_line(mut s, mut out)
+        } else if b == 0x0d {
+            take_line(mut s, mut out)
+            s.skip_lf = true
+        } else {
+            s.pending.push_byte(b)
+        }
+    }
+}
+
+/// Emits a last line that had no line ending.
+priv fn finish_line_splitter(mut s: LineSplitter, mut out: Vec<str>) {
+    take_line(mut s, mut out)
+    s.skip_lf = false
+}
+
+priv fn take_line(mut s: LineSplitter, mut out: Vec<str>) {
+    if s.pending.len() > 0 {
+        let decoded = std.text.from_utf8_lossy(s.pending.view_of())
+        s.pending.clear()
+        let line = rstrip_line(decoded)
+        if line.len() > 0 {
+            out.push(move line)
+        }
+    }
+}
+
+/// Python's `str.rstrip()` set of whitespace, so trailing spaces of any script go too.
+priv fn rstrip_line(s: str) -> str {
+    let keep_to: u64 = 0
+    let at: u64 = 0
+    for c in s.chars() {
+        let width: u64 = if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+        at += width
+        if !is_python_space(c) { keep_to = at }
+    }
+    if keep_to == s.len() { s.clone() } else { s[0..keep_to].clone() }
+}
+
+priv fn is_python_space(c: u32) -> bool {
+    (c >= 0x09 && c <= 0x0d)
+        || (c >= 0x1c && c <= 0x20)
+        || c == 0x85
+        || c == 0xa0
+        || c == 0x1680
+        || (c >= 0x2000 && c <= 0x200a)
+        || c == 0x2028
+        || c == 0x2029
+        || c == 0x202f
+        || c == 0x205f
+        || c == 0x3000
+}
+
+priv fn split_lines(bytes: [u8]) -> Vec<str> {
+    let s = new_line_splitter()
+    let out = Vec<str>.new()
+    feed_line_splitter(mut s, bytes, mut out)
+    finish_line_splitter(mut s, mut out)
+    out
+}
+
+const READ_POLL_NS: u64 = 25_000_000
+
+/// Runs one command with stdin and stdout null, streaming stderr's lines and progress.
+/// `on_line` receives each trimmed line with its newline; `on_pct` receives the job and
+/// percentage; `parse_time` is `media.ffmpeg_time`; `is_cancelled` is asked between reads.
+/// `Desk` is deliberately not a parameter so the runner works before the worker exists.
+pub fn run_command(
+    args: [str],
+    total: Option<f64>,
+    job: u64,
+    on_line: str -> (),
+    on_pct: (u64, f64) -> (),
+    is_cancelled: () -> bool,
+    parse_time: str -> Option<f64>,
+) -> Outcome needs { std.sys.Process } {
+    run_command_impl(args, total, job, on_line, on_pct, is_cancelled, parse_time)
+}
+
+priv fn run_command_impl(
+    args: [str],
+    total: Option<f64>,
+    job: u64,
+    on_line: str -> (),
+    on_pct: (u64, f64) -> (),
+    is_cancelled: () -> bool,
+    parse_time: str -> Option<f64>,
+) -> Outcome needs { std.sys.Process } {
+    if args.len() == 0 || args[0].is_empty() {
+        return .NotStarted { why: "No program to run" }
+    }
+    let program = args[0].clone()
+    let cmd = command_of(args)
+    let c = try {
+        std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: .Null,
+            stdout: .Null,
+            stderr: .Capture,
+            own_group: true,
+            reset_sigpipe: false,
+        })?
+    } catch {
+        std.sys.IoError { kind, .. } => { return .NotStarted { why: start_failure(program, kind) } }
+    }
+
+    let splitter = new_line_splitter()
+    let chunk = std.bytes.Bytes.new()
+    let lines = Vec<str>.new()
+    let eof = false
+    let exit: Option<std.sys.Exit> = .None
+    loop {
+        if eof && exit.is_some() { break }
+
+        if !eof {
+            chunk.clear()
+            let n = read_stderr_try(mut c, mut chunk, READ_POLL_NS)
+            if n is .Some(got) {
+                if got == 0 {
+                    eof = true
+                } else {
+                    feed_line_splitter(mut splitter, chunk.view_of(), mut lines)
+                    emit_lines(mut lines, total, job, on_line, on_pct, parse_time)
+                }
+            }
+        }
+
+        if exit.is_none() && is_cancelled() {
+            let stopped = try {
+                c.try_wait()?
+            } catch {
+                std.sys.IoError { .. } => Option<std.sys.Exit>.None
+            }
+            if stopped is .Some(done) {
+                exit = .Some(done)
+            } else {
+                c.abort()
+                return .Cancelled
+            }
+        }
+
+        if eof && exit.is_none() {
+            let waited = try {
+                c.wait_within(READ_POLL_NS)?
+            } catch {
+                std.sys.IoError { .. } => Option<std.sys.Exit>.None
+            }
+            if waited is .Some(done) {
+                exit = .Some(done)
+            }
+        }
+    }
+
+    finish_line_splitter(mut splitter, mut lines)
+    emit_lines(mut lines, total, job, on_line, on_pct, parse_time)
+
+    let finished = try {
+        c.wait()?
+    } catch {
+        std.sys.IoError { .. } => std.sys.Exit.Unknown
+    }
+    let code = code_of(finished)
+    if code == 0 {
+        on_pct(job, 100.0)
+        .Done
+    } else {
+        .Failed { code }
+    }
+}
+
+/// Runs ffprobe for a file and returns its whole stdout as UTF-8 text.
+pub fn probe_file(ffprobe: str, path: str) -> str needs { std.sys.Process } fails { ProbeError } {
+    probe_file_impl(ffprobe, path)?
+}
+
+priv fn probe_file_impl(ffprobe: str, path: str) -> str needs { std.sys.Process } fails { ProbeError } {
+    let args: [str] = [
+        ffprobe.clone(),
+        "-v",
+        "error",
+        "-print_format",
+        "json",
+        "-show_streams",
+        "-show_format",
+        path.clone(),
+    ]
+    match capture_command(args) {
+        .NotStarted { why } => fail ProbeError { why },
+        .Done { out, err, code } => {
+            if code == 0 {
+                out
+            } else {
+                let said = err.trim_end()
+                if said.len() > 0 {
+                    fail ProbeError { why: said }
+                } else {
+                    fail ProbeError { why: "ffprobe exited with code ${code}" }
+                }
+            }
+        }
+    }
+}
+
+priv enum CaptureOutcome {
+    Done { out: str, err: str, code: i32 }
+    NotStarted { why: str }
+}
+
+/// Captures stdout and stderr of a command together so neither pipe can block the other.
+priv fn capture_command(args: [str]) -> CaptureOutcome needs { std.sys.Process } {
+    if args.len() == 0 || args[0].is_empty() {
+        return .NotStarted { why: "No program to run" }
+    }
+    let program = args[0].clone()
+    let cmd = command_of(args)
+    let c = try {
+        std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: .Null,
+            stdout: .Capture,
+            stderr: .Capture,
+            own_group: true,
+            reset_sigpipe: false,
+        })?
+    } catch {
+        std.sys.IoError { kind, .. } => { return .NotStarted { why: start_failure(program, kind) } }
+    }
+
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let scratch = std.bytes.Bytes.new()
+    let out_eof = false
+    let err_eof = false
+    let exit: Option<std.sys.Exit> = .None
+    loop {
+        if out_eof && err_eof && exit.is_some() { break }
+        let moved = false
+        if !out_eof {
+            scratch.clear()
+            match read_stdout_try(mut c, mut scratch, 0) {
+                .Some(0) => out_eof = true,
+                .Some(_) => { out.push_bytes(scratch.view_of()); moved = true }
+                .None => {}
+            }
+        }
+        if !err_eof {
+            scratch.clear()
+            match read_stderr_try(mut c, mut scratch, 0) {
+                .Some(0) => err_eof = true,
+                .Some(_) => { err.push_bytes(scratch.view_of()); moved = true }
+                .None => {}
+            }
+        }
+        if out_eof && err_eof {
+            if exit.is_none() {
+                let waited = try {
+                    c.wait_within(READ_POLL_NS)?
+                } catch {
+                    std.sys.IoError { .. } => Option<std.sys.Exit>.None
+                }
+                if waited is .Some(done) { exit = .Some(done) }
+            }
+            continue
+        }
+        if !moved {
+            if !out_eof {
+                scratch.clear()
+                match read_stdout_try(mut c, mut scratch, READ_POLL_NS) {
+                    .Some(0) => out_eof = true,
+                    .Some(_) => out.push_bytes(scratch.view_of()),
+                    .None => {}
+                }
+            } else if !err_eof {
+                scratch.clear()
+                match read_stderr_try(mut c, mut scratch, READ_POLL_NS) {
+                    .Some(0) => err_eof = true,
+                    .Some(_) => err.push_bytes(scratch.view_of()),
+                    .None => {}
+                }
+            }
+        }
+    }
+
+    let code = try {
+        code_of(c.wait()?)
+    } catch {
+        std.sys.IoError { .. } => -1
+    }
+    .Done { out: out.into_str_lossy(), err: err.into_str_lossy(), code }
+}
+
+priv fn command_of(args: [str]) -> std.sys.Command {
+    let cmd = std.sys.command(args[0].clone())
+    for i in 1..args.len() {
+        cmd.args.push(args[i].clone())
+    }
+    cmd
+}
+
+priv fn read_stderr_try(mut c: std.sys.IoChild, mut into: std.bytes.Bytes, timeout_ns: u64) -> Option<u64> {
+    try {
+        .Some(c.read_stderr_within(mut into, timeout_ns)?)
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is .TimedOut { .None } else { .Some(0) }
+    }
+}
+
+priv fn read_stdout_try(mut c: std.sys.IoChild, mut into: std.bytes.Bytes, timeout_ns: u64) -> Option<u64> {
+    try {
+        .Some(c.read_stdout_within(mut into, timeout_ns)?)
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is .TimedOut { .None } else { .Some(0) }
+    }
+}
+
+priv fn emit_lines(
+    mut lines: Vec<str>,
+    total: Option<f64>,
+    job: u64,
+    on_line: str -> (),
+    on_pct: (u64, f64) -> (),
+    parse_time: str -> Option<f64>,
+) {
+    for line in lines {
+        let logged = line.clone()
+        logged.push("\n")
+        on_line(logged)
+        if total is .Some(secs) && secs > 0.0 {
+            if parse_time(line) is .Some(elapsed) {
+                let raw = elapsed / secs * 100.0
+                let pct = if raw > 100.0 { 100.0 } else { raw }
+                on_pct(job, pct)
+            }
+        }
+    }
+    lines.clear()
+}
+
+priv fn start_failure(program: str, kind: std.sys.IoKind) -> str {
+    if kind is .NotFound {
+        "${program} not found"
+    } else {
+        "Cannot start ${program}"
+    }
+}
+
+priv fn code_of(exit: std.sys.Exit) -> i32 {
+    match exit {
+        .Code { code } => code.to_i32(),
+        .Signal { number } => -(number.to_i32()),
+        .Unknown => -1,
+    }
+}
