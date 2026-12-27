@@ -155,28 +155,6 @@ priv fn look_as_sentence(text: str) -> str {
     "${text}."
 }
 
-priv fn look_echo_var(variable: str) -> Option<str> needs { std.sys.Process } {
-    let args: [str] = ["cmd.exe", "/d", "/s", "/c", "echo ${variable}"]
-    match look_capture(args, { => false }) {
-        .Done { out, code, .. } => {
-            if code != 0 { return .None }
-            let t = out.trim()
-            if t.is_empty() || t.byte(0) == '%' { return .None }
-            .Some(t)
-        }
-        _ => .None,
-    }
-}
-
-/// The worker is a forked task and cannot reach std.sys.Env, so ask cmd.exe for
-/// the inherited TEMP/TMP/TMPDIR; without any of them use Windows' fallback.
-priv fn look_temp_dir() -> Option<str> needs { std.sys.Process } {
-    if look_echo_var("%TEMP%") is .Some(v) { return .Some(v) }
-    if look_echo_var("%TMP%") is .Some(v) { return .Some(v) }
-    if look_echo_var("%TMPDIR%") is .Some(v) { return .Some(v) }
-    .None
-}
-
 priv fn look_join(base: str, name: str) -> str {
     if base.is_empty() { return name.clone() }
     let last = base.byte(base.len() - 1)
@@ -200,25 +178,29 @@ priv fn look_remove(path: str) needs { std.sys.Fs } {
     }
 }
 
-/// The keyframe at which a fast cut at `at` starts.
-priv fn look_keyframe(path: str, at: f64, config: Config, is_killed: () -> bool) -> Option<f64> needs { std.sys.Process } {
-    if is_killed() { return .None }
-    let start_args = Vec.new<str>()
-    start_args.push(config.ffprobe.clone())
-    start_args.push("-v")
-    start_args.push("error")
-    start_args.push("-show_entries")
-    start_args.push("format=start_time")
-    start_args.push("-of")
-    start_args.push("default=nw=1:nk=1")
-    start_args.push(path.clone())
-    let start_out = match look_capture(start_args.view_of(), is_killed) {
+priv fn look_start_time(ffprobe: str, path: str, is_killed: () -> bool) -> Option<f64> needs { std.sys.Process } {
+    let args = Vec.new<str>()
+    args.push(ffprobe.clone())
+    args.push("-v")
+    args.push("error")
+    args.push("-show_entries")
+    args.push("format=start_time")
+    args.push("-of")
+    args.push("default=nw=1:nk=1")
+    args.push(path.clone())
+    let out = match look_capture(args.view_of(), is_killed) {
         .Done { out, code, .. } => if code == 0 { out } else { return .None },
         .Cancelled => return .None,
         .NotStarted { .. } => return .None,
     }
+    .Some(media.parse_format_start_time(out))
+}
+
+/// The keyframe at which a fast cut at `at` starts.
+priv fn look_keyframe(path: str, at: f64, config: Config, is_killed: () -> bool) -> Option<f64> needs { std.sys.Process } {
     if is_killed() { return .None }
-    let start_time = media.parse_format_start_time(start_out)
+    let .Some(start_time) = look_start_time(config.ffprobe, path, is_killed) else { return .None }
+    if is_killed() { return .None }
     // ffmpeg's input -ss adds the file's start_time before seeking; ffprobe's
     // -read_intervals does not, so ask it for the same absolute timestamp.
     let target = media.keyframe_target(at, start_time)
@@ -248,7 +230,7 @@ priv fn look_keyframe(path: str, at: f64, config: Config, is_killed: () -> bool)
 
 priv fn look_preview(
     path: str, probe: media.Probe, track: u64, from: Option<f64>, seek: Seek, config: Config, is_killed: () -> bool,
-) -> Event needs { std.sys.Process, std.sys.Fs } {
+) -> Event needs { win.Api, std.sys.Process, std.sys.Fs } {
     if is_killed() { return .NoPreview { why: "Preview cancelled." } }
     let subs = media.of_kind(probe, "subtitle")
     if track >= subs.len() { return .NoPreview { why: "There is no subtitle track to preview." } }
@@ -261,39 +243,11 @@ priv fn look_preview(
         .None => false,
     }
 
-    let probe_args = Vec.new<str>()
-    probe_args.push(config.ffprobe.clone())
-    probe_args.push("-v")
-    probe_args.push("error")
-    probe_args.push("-select_streams")
-    probe_args.push("s:${track}")
-    probe_args.push("-show_format")
-    probe_args.push("-show_packets")
-    if pgs { probe_args.push("-show_data") }
-    probe_args.push("-show_entries")
-    if pgs {
-        probe_args.push("packet=pts_time,size,data:format=start_time")
-    } else {
-        probe_args.push("packet=pts_time,size:format=start_time")
+    let start_got = look_start_time(config.ffprobe, path, is_killed)
+    let .Some(start_time) = start_got else {
+        if is_killed() { return .NoPreview { why: "Preview cancelled." } }
+        return .NoPreview { why: "Could not read the film's start time." }
     }
-    probe_args.push("-print_format")
-    probe_args.push("json")
-    probe_args.push(path.clone())
-
-    let scan = match look_capture(probe_args.view_of(), is_killed) {
-        .Done { out, err, code } => {
-            if is_killed() { return .NoPreview { why: "Preview cancelled." } }
-            if code != 0 { return .NoPreview { why: look_sentence("Could not read the subtitle times", err) } }
-            let parsed: Result<media.SubtitleScan, media.BadProbe> = try { media.parse_subtitle_packets(out, pgs)? }
-            match parsed {
-                .Ok(v) => v,
-                .Err(_) => return .NoPreview { why: "Could not understand the subtitle times." },
-            }
-        }
-        .Cancelled => return .NoPreview { why: "Preview cancelled." },
-        .NotStarted { why } => return .NoPreview { why: look_as_sentence(why) },
-    }
-
     let step: media.LookStep = if seek == .Here {
         .Here
     } else if seek == .Earlier {
@@ -302,10 +256,49 @@ priv fn look_preview(
         .Later
     }
     let total = media.seconds_of(probe)
-    let .Some(pick) = media.pick_subtitle(scan.times.view_of(), total, scan.start_time, from, step) else {
+    let search = media.preview_search(step, start_time, total, from)
+    loop {
+        let .Some(iv) = media.preview_interval(search) else { break }
+        let interval = media.interval_argument(iv)
+        let probe_args = Vec.new<str>()
+        probe_args.push(config.ffprobe.clone())
+        probe_args.push("-v")
+        probe_args.push("error")
+        probe_args.push("-select_streams")
+        probe_args.push("s:${track}")
+        probe_args.push("-show_format")
+        probe_args.push("-show_packets")
+        if pgs { probe_args.push("-show_data") }
+        probe_args.push("-show_entries")
+        if pgs {
+            probe_args.push("packet=pts_time,size,data,duration_time:format=start_time")
+        } else {
+            probe_args.push("packet=pts_time,size,duration_time:format=start_time")
+        }
+        probe_args.push("-read_intervals")
+        probe_args.push(interval)
+        probe_args.push("-print_format")
+        probe_args.push("json")
+        probe_args.push(path.clone())
+        let scan = match look_capture(probe_args.view_of(), is_killed) {
+            .Done { out, err, code } => {
+                if is_killed() { return .NoPreview { why: "Preview cancelled." } }
+                if code != 0 { return .NoPreview { why: look_sentence("Could not read the subtitle times", err) } }
+                let parsed: Result<media.SubtitleScan, media.BadProbe> = try { media.parse_subtitle_packets(out, pgs)? }
+                match parsed {
+                    .Ok(v) => v,
+                    .Err(_) => return .NoPreview { why: "Could not understand the subtitle times." },
+                }
+            }
+            .Cancelled => return .NoPreview { why: "Preview cancelled." },
+            .NotStarted { why } => return .NoPreview { why: look_as_sentence(why) },
+        }
+        search = media.preview_observe(search, scan)
+    }
+    let .Some(pick) = media.preview_pick(search) else {
         return .NoPreview { why: "No subtitles in this track." }
     }
-    let .Some(temp) = look_temp_dir() else {
+    let .Some(temp) = win.temp_dir() else {
         return .NoPreview { why: "Could not find a temporary folder." }
     }
     let pid = std.sys.Process.pid()
@@ -313,7 +306,7 @@ priv fn look_preview(
     let image = look_join(temp, "mkvtoolkit_preview_${pid}_${stamp}.png")
     let mapped = media.looks_hdr(video)
     let cmd = media.preview_command(
-        config.ffmpeg, path, image, track, sub, video, pick.at, scan.start_time, mapped,
+        config.ffmpeg, path, image, track, sub, video, pick.at, pick.duration, start_time, mapped,
     )
     let killed_now = false
     let failure = ""

@@ -72,14 +72,28 @@ pub fn exact_crop_command(
             cmd.push("0:${s}")
         }
     }
-    // Copy everything by default, then override the video with the burn's encoder.
+    // Copy everything by default, then override only the chosen film video with
+    // the burn's encoder. A cover picture is another video stream and must stay copied.
     cmd.push("-c")
     cmd.push("copy")
-    cmd.push("-pix_fmt")
-    cmd.push(burn_pixel_format(video))
-    let flags = burn_encode_flags(cq, video)
-    for i in 0..flags.len() {
-        cmd.push(flags[i].clone())
+    let video_pos: Option<u64> = if streams.len() == 0 {
+        .Some(video.index)
+    } else {
+        let found: Option<u64> = .None
+        let i: u64 = 0
+        while i < streams.len() {
+            if streams[i] == video.index { found = .Some(i) }
+            i += 1
+        }
+        found
+    }
+    if video_pos is .Some(pos) {
+        cmd.push("-pix_fmt:${pos}")
+        cmd.push(burn_pixel_format(video))
+        let flags = burn_encode_flags_at(pos, cq, video)
+        for i in 0..flags.len() {
+            cmd.push(flags[i].clone())
+        }
     }
     cmd.push("-map_metadata")
     cmd.push("0")

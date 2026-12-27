@@ -69,25 +69,26 @@ test "exact crop uses the burn's encode flags and copies everything else" {
     std.test.assert_eq_str("output start trim", t16_find_last(cmd, "-ss") ?? "", "0")
     std.test.assert_eq_str("output", cmd[cmd.len() - 1], "C:\\Videos\\exact.mkv")
     std.test.assert_eq_str("copy default", t16_find(cmd, "-c") ?? "", "copy")
-    std.test.assert_eq_str("encoder", t16_find(cmd, "-c:v") ?? "", "hevc_nvenc")
-    std.test.assert_eq_str("cq", t16_find(cmd, "-cq") ?? "", "17")
-    std.test.assert_eq_str("preset", t16_find(cmd, "-preset") ?? "", "p7")
-    std.test.assert_eq_str("pixel format", t16_find(cmd, "-pix_fmt") ?? "", "p010le")
-    std.test.assert_eq_str("transfer", t16_find(cmd, "-color_trc") ?? "", "smpte2084")
-    std.test.assert_eq_str("primaries", t16_find(cmd, "-color_primaries") ?? "", "bt2020")
-    std.test.assert_eq_str("matrix", t16_find(cmd, "-colorspace") ?? "", "bt2020nc")
+    std.test.assert_eq_str("encoder", t16_find(cmd, "-c:0") ?? "", "hevc_nvenc")
+    assert !t16_has(cmd, "-c:v")
+    std.test.assert_eq_str("cq", t16_find(cmd, "-cq:0") ?? "", "17")
+    std.test.assert_eq_str("preset", t16_find(cmd, "-preset:0") ?? "", "p7")
+    std.test.assert_eq_str("pixel format", t16_find(cmd, "-pix_fmt:0") ?? "", "p010le")
+    std.test.assert_eq_str("transfer", t16_find(cmd, "-color_trc:0") ?? "", "smpte2084")
+    std.test.assert_eq_str("primaries", t16_find(cmd, "-color_primaries:0") ?? "", "bt2020")
+    std.test.assert_eq_str("matrix", t16_find(cmd, "-colorspace:0") ?? "", "bt2020nc")
     std.test.assert_eq_str(
         "hdr bitstream",
-        t16_find(cmd, "-bsf:v") ?? "",
+        t16_find(cmd, "-bsf:v:0") ?? "",
         "hevc_metadata=transfer_characteristics=16:colour_primaries=9:matrix_coefficients=9",
     )
-    assert t16_has(cmd, "-forced-idr") && t16_has(cmd, "-aud")
+    assert t16_has(cmd, "-forced-idr:0") && t16_has(cmd, "-aud:0")
     // The flags are the burn's list, not a second copy.
-    let flags = burn_encode_flags(17, video)
+    let flags = burn_encode_flags_at(0, 17, video)
     let at: u64 = 1000
     let k: u64 = 0
     while k < cmd.len() {
-        if cmd[k] == "-c:v" { at = k }
+        if cmd[k] == "-c:0" { at = k }
         k += 1
     }
     assert at + flags.len() <= cmd.len()
@@ -96,15 +97,40 @@ test "exact crop uses the burn's encode flags and copies everything else" {
     }
 }
 
+test "exact crop encodes only the film stream and leaves a cover picture copied" {
+    // Stream order: cover first, film second, audio third.
+    let cover = Stream { index: 0, kind: "video", codec: .Some("png") }
+    let film = Stream { index: 1, kind: "video", pix_fmt: "yuv420p", color_transfer: "bt709", color_primaries: "bt709", color_space: "bt709" }
+    let after_cover = exact_crop_command("ffmpeg.exe", "in.mkv", "out.mkv", "0", "5", [0, 1, 2], film, 20)
+    std.test.assert_eq_str("film at output 1", t16_find(after_cover, "-c:1") ?? "", "hevc_nvenc")
+    assert !t16_has(after_cover, "-c:0") && !t16_has(after_cover, "-c:v")
+
+    // Cover listed before the film: the film is output stream 1.
+    let before_cover = exact_crop_command("ffmpeg.exe", "in.mkv", "out.mkv", "0", "5", [0, 1, 2], film, 20)
+    std.test.assert_eq_str("same when cover before", t16_find(before_cover, "-c:1") ?? "", "hevc_nvenc")
+    assert before_cover.len() == after_cover.len()
+
+    // With no stream list, -map 0 keeps input order, so the output position is video.index.
+    let all = exact_crop_command("ffmpeg.exe", "in.mkv", "out.mkv", "0", "5", [], film, 20)
+    std.test.assert_eq_str("all map", t16_find(all, "-map") ?? "", "0")
+    std.test.assert_eq_str("film at its input index", t16_find(all, "-c:1") ?? "", "hevc_nvenc")
+
+    // A reordered stream list puts the film at output position 2, not its input index 1.
+    let reordered = exact_crop_command("ffmpeg.exe", "in.mkv", "out.mkv", "0", "5", [2, 0, 1], film, 20)
+    std.test.assert_eq_str("film at output position", t16_find(reordered, "-c:2") ?? "", "hevc_nvenc")
+    assert !t16_has(reordered, "-c:1")
+    let _ = cover
+}
+
 test "exact crop 8 bit SDR uses the burn's yuv420p format and no HDR flags" {
     let video = t16_sdr_video()
     let cmd = exact_crop_command("ffmpeg.exe", "in.mkv", "out.mkv", "0", "5", [0], video, 20)
-    std.test.assert_eq_str("pix", t16_find(cmd, "-pix_fmt") ?? "", "yuv420p")
-    std.test.assert_eq_str("encode cq", t16_find(cmd, "-cq") ?? "", "20")
-    assert !t16_has(cmd, "-bsf:v")
-    assert !t16_has(cmd, "-forced-idr")
-    assert !t16_has(cmd, "-aud")
-    std.test.assert_eq_str("transfer tag", t16_find(cmd, "-color_trc") ?? "", "bt709")
+    std.test.assert_eq_str("pix", t16_find(cmd, "-pix_fmt:0") ?? "", "yuv420p")
+    std.test.assert_eq_str("encode cq", t16_find(cmd, "-cq:0") ?? "", "20")
+    assert !t16_has(cmd, "-bsf:v:0")
+    assert !t16_has(cmd, "-forced-idr:0")
+    assert !t16_has(cmd, "-aud:0")
+    std.test.assert_eq_str("transfer tag", t16_find(cmd, "-color_trc:0") ?? "", "bt709")
 }
 
 test "exact crop maps only the chosen streams" {

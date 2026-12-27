@@ -148,20 +148,37 @@ pub fn burn_encode_flags(cq: u32, video: Stream) -> Vec<str> {
     cmd
 }
 
+/// The same NVENC flags for the video at output stream position `position`, so a copied cover is not encoded.
+pub fn burn_encode_flags_at(position: u64, cq: u32, video: Stream) -> Vec<str> {
+    let cmd = Vec.new<str>()
+    append_encode_flags_at(mut cmd, position, cq, video)
+    cmd
+}
+
 priv fn append_encode_flags(mut cmd: Vec<str>, cq: u32, video: Stream) {
     cmd.push("-c:v")
     cmd.push("hevc_nvenc")
-    cmd.push("-rc")
+    append_encode_options(mut cmd, "", cq, video)
+}
+
+priv fn append_encode_flags_at(mut cmd: Vec<str>, position: u64, cq: u32, video: Stream) {
+    cmd.push("-c:${position}")
+    cmd.push("hevc_nvenc")
+    append_encode_options(mut cmd, ":${position}", cq, video)
+}
+
+priv fn append_encode_options(mut cmd: Vec<str>, suffix: str, cq: u32, video: Stream) {
+    cmd.push("-rc${suffix}")
     cmd.push("vbr")
-    cmd.push("-cq")
+    cmd.push("-cq${suffix}")
     cmd.push("${cq}")
-    cmd.push("-preset")
+    cmd.push("-preset${suffix}")
     cmd.push("p7")
-    cmd.push("-spatial_aq")
+    cmd.push("-spatial_aq${suffix}")
     cmd.push("1")
-    cmd.push("-temporal_aq")
+    cmd.push("-temporal_aq${suffix}")
     cmd.push("1")
-    let (nvenc_flags, color_flags) = parse_nvenc_hdr(video)
+    let (nvenc_flags, color_flags) = parse_nvenc_hdr(video, suffix)
     for i in 0..nvenc_flags.len() { cmd.push(nvenc_flags[i].clone()) }
     for i in 0..color_flags.len() { cmd.push(color_flags[i].clone()) }
 }
@@ -171,7 +188,7 @@ priv fn append_encode_flags(mut cmd: Vec<str>, cq: u32, video: Stream) {
 // only carries the colour tags. With the simple filtergraph FFmpeg copies the
 // input stream's mastering/light side data to the output MKV; the image path
 // needs -filter_complex, which does not make that copy.
-priv fn parse_nvenc_hdr(video: Stream) -> (Vec<str>, Vec<str>) {
+priv fn parse_nvenc_hdr(video: Stream, suffix: str) -> (Vec<str>, Vec<str>) {
     let nvenc_flags = Vec.new<str>()
     let color_flags = Vec.new<str>()
     let transfer = video.color_transfer.clone()
@@ -179,22 +196,22 @@ priv fn parse_nvenc_hdr(video: Stream) -> (Vec<str>, Vec<str>) {
     let colorspace = video.color_space.clone()
 
     if !transfer.is_empty() && transfer != "unknown" && transfer != "unspecified" && transfer != "reserved" {
-        color_flags.push("-color_trc")
+        color_flags.push("-color_trc${suffix}")
         color_flags.push(transfer.clone())
     }
     if !primaries.is_empty() && primaries != "unknown" && primaries != "unspecified" && primaries != "reserved" {
-        color_flags.push("-color_primaries")
+        color_flags.push("-color_primaries${suffix}")
         color_flags.push(primaries.clone())
     }
     if !colorspace.is_empty() && colorspace != "unknown" && colorspace != "unspecified" && colorspace != "reserved" {
-        color_flags.push("-colorspace")
+        color_flags.push("-colorspace${suffix}")
         color_flags.push(colorspace.clone())
     }
 
     if transfer == "smpte2084" {
-        nvenc_flags.push("-forced-idr")
+        nvenc_flags.push("-forced-idr${suffix}")
         nvenc_flags.push("1")
-        nvenc_flags.push("-aud")
+        nvenc_flags.push("-aud${suffix}")
         nvenc_flags.push("1")
         let bsf = Vec.new<str>()
         bsf.push("transfer_characteristics=16")
@@ -202,7 +219,7 @@ priv fn parse_nvenc_hdr(video: Stream) -> (Vec<str>, Vec<str>) {
         if colorspace == "bt2020nc" { bsf.push("matrix_coefficients=9") }
         if bsf.len() > 0 {
             let opts = std.text.join(bsf, ":")
-            nvenc_flags.push("-bsf:v")
+            nvenc_flags.push("-bsf:v${suffix}")
             nvenc_flags.push("hevc_metadata=$opts")
         }
     }

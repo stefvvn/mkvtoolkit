@@ -2,19 +2,46 @@ namespace media
 
 // F3: subtitle start times and the one-frame preview of a burn.
 
-/// One subtitle track's start times, as ffprobe's packet pts_time gives them, and the file's start offset.
+/// One subtitle track's usable starts in a read interval, with timings and packet count.
 pub struct SubtitleScan {
     pub times: Vec<f64>,
+    pub durations: Vec<f64>,
     pub start_time: f64,
+    /// Every packet ffprobe returned, including clear/end packets.
+    pub packets: u64,
 }
 
 @derive(Copy, Eq) pub enum LookStep { Here, Earlier, Later }
 
 @derive(Copy) pub struct SubPick {
     pub at: f64,
+    /// `duration_time` of the chosen subtitle packet, 0 when ffprobe gave none.
+    pub duration: f64,
     pub first: bool,
     pub last: bool,
 }
+
+/// The next ffprobe `-read_intervals` request. Times are absolute container timestamps.
+@derive(Copy) pub enum LookInterval {
+    Packets { start: f64, count: u64 }
+    Window { lo: f64, hi: f64 }
+}
+
+/// Pure search state for F3. The worker asks the next interval, feeds a scan, and repeats.
+@derive(Copy) pub enum SearchPhase {
+    Here { target: f64, count: u64 }
+    Later { from: f64, count: u64 }
+    Earlier { from: f64, back: f64, fallback: bool }
+    Done { pick: Option<SubPick> }
+}
+
+@derive(Copy) pub struct PreviewSearch {
+    pub start_time: f64,
+    pub phase: SearchPhase,
+}
+
+pub const LOOK_FIRST_PACKETS: u64 = 8
+pub const LOOK_FIRST_WINDOW: f64 = 60.0
 
 priv fn preview_text_f64(text: str) -> Option<f64> {
     let t = text.trim()
@@ -111,28 +138,39 @@ priv fn preview_pgs_has_objects(bytes: [u8]) -> bool {
     !saw_pcs && saw_ods
 }
 
-priv fn preview_sorted_unique(times: [f64]) -> Vec<f64> {
-    let v = Vec.new<f64>()
-    for i in 0..times.len() { v.push(times[i]) }
-    let n = v.len()
+priv fn preview_sorted_unique(times: [f64], durations: [f64]) -> (Vec<f64>, Vec<f64>) {
+    let t = Vec.new<f64>()
+    let d = Vec.new<f64>()
+    for i in 0..times.len() {
+        t.push(times[i])
+        d.push(durations[i])
+    }
+    let n = t.len()
     let i: u64 = 1
     while i < n {
-        let value = v[i]
+        let tv = t[i]
+        let dv = d[i]
         let j = i
-        while j > 0 && v[j - 1] > value {
-            v[j] = v[j - 1]
+        while j > 0 && t[j - 1] > tv {
+            t[j] = t[j - 1]
+            d[j] = d[j - 1]
             j -= 1
         }
-        v[j] = value
+        t[j] = tv
+        d[j] = dv
         i += 1
     }
-    let out = Vec.new<f64>()
-    for x in v {
-        if out.len() == 0 || std.f64.abs(x - out[out.len() - 1]) > 1.0e-9 {
-            out.push(x)
+    let out_t = Vec.new<f64>()
+    let out_d = Vec.new<f64>()
+    for i in 0..t.len() {
+        if out_t.len() == 0 || std.f64.abs(t[i] - out_t[out_t.len() - 1]) > 1.0e-9 {
+            out_t.push(t[i])
+            out_d.push(d[i])
+        } else if d[i] > out_d[out_d.len() - 1] {
+            out_d[out_d.len() - 1] = d[i]
         }
     }
-    out
+    (out_t, out_d)
 }
 
 priv fn scan_packets_json(json: str, pgs: bool) -> Option<SubtitleScan> fails { std.json.Bad } {
@@ -151,11 +189,14 @@ priv fn scan_packets_json(json: str, pgs: bool) -> Option<SubtitleScan> fails { 
     }
 
     let times = Vec.new<f64>()
+    let durations = Vec.new<f64>()
+    let packet_count: u64 = 0
     if root.get_field("packets")? is .Some(packets) {
         if packets.kind()? == .Array {
             let it = packets
             while true {
                 let .Some(elem) = it.next_elem()? else { break }
+                packet_count += 1
                 if elem.kind()? != .Object { continue }
                 let .Some(pts_text) = preview_json_text(elem, "pts_time")? else { continue }
                 let .Some(pts) = preview_text_f64(pts_text) else { continue }
@@ -172,11 +213,21 @@ priv fn scan_packets_json(json: str, pgs: bool) -> Option<SubtitleScan> fails { 
                 } else {
                     if size is .Some(0) { continue }
                 }
+                let duration = 0.0
+                if preview_json_text(elem, "duration_time")? is .Some(dt) {
+                    if preview_text_f64(dt) is .Some(v) {
+                        if v > 0.0 { duration = v }
+                    }
+                }
                 times.push(pts)
+                durations.push(duration)
             }
         }
     }
-    .Some(SubtitleScan { times: preview_sorted_unique(times.view_of()), start_time })
+    let sorted = preview_sorted_unique(times.view_of(), durations.view_of())
+    let stimes = sorted.0
+    let sdurations = sorted.1
+    .Some(SubtitleScan { times: stimes, durations: sdurations, start_time, packets: packet_count })
 }
 
 /// F3: subtitle starts from ffprobe -show_packets; PGS clear/end packets are not starts.
@@ -189,22 +240,12 @@ pub fn parse_subtitle_packets(json: str, pgs: bool) -> SubtitleScan fails { BadP
     }
 }
 
-priv fn nearest_subtitle(times: [f64], target: f64) -> u64 {
-    let best: u64 = 0
-    let best_diff = std.f64.abs(times[0] - target)
-    let i: u64 = 1
-    while i < times.len() {
-        let d = std.f64.abs(times[i] - target)
-        if d < best_diff {
-            best = i
-            best_diff = d
-        }
-        i += 1
-    }
-    best
+/// How far into a subtitle the preview picture is taken.
+pub fn preview_offset(duration: f64) -> f64 {
+    if duration > 0.0 && duration < 0.4 { duration / 2.0 } else { 0.2 }
 }
 
-/// Chooses the first picture (nearest a tenth of the film), or moves before/after the last shown time.
+/// Chooses from a full list of starts; the worker uses the interval search below.
 pub fn pick_subtitle(
     times: [f64],
     total: Option<f64>,
@@ -212,52 +253,257 @@ pub fn pick_subtitle(
     from: Option<f64>,
     seek: LookStep,
 ) -> Option<SubPick> {
-    if times.len() == 0 { return .None }
-    let base: u64 = match from {
-        .Some(t) => nearest_subtitle(times, t),
-        .None => {
-            let length = total ?? 0.0
-            let target = start_time + length * 0.1
-            nearest_subtitle(times, target)
-        }
-    }
-    let index: u64 = match seek {
-        .Here => base,
-        .Earlier => {
-            let target = match from {
-                .Some(t) => t,
-                .None => times[base],
+    let n = times.len()
+    if n == 0 { return .None }
+    match seek {
+        .Here => {
+            if from is .Some(t) {
+                let best: u64 = 0
+                let best_diff = std.f64.abs(times[0] - t)
+                let i: u64 = 1
+                while i < n {
+                    let d = std.f64.abs(times[i] - t)
+                    if d < best_diff {
+                        best = i
+                        best_diff = d
+                    }
+                    i += 1
+                }
+                return .Some(SubPick {
+                    at: times[best],
+                    duration: 0.0,
+                    first: best == 0,
+                    last: best + 1 == n,
+                })
             }
-            let found: Option<u64> = .None
+            let target = start_time + (total ?? 0.0) * 0.1
+            let after: Option<u64> = .None
             let i: u64 = 0
-            while i < times.len() {
-                if times[i] < target - 1.0e-9 { found = .Some(i) }
+            while i < n {
+                if times[i] >= target - 1.0e-9 {
+                    after = .Some(i)
+                    break
+                }
                 i += 1
             }
-            found ?? 0
+            if after is .Some(idx) {
+                return .Some(SubPick {
+                    at: times[idx],
+                    duration: 0.0,
+                    first: idx == 0,
+                    last: idx + 1 == n,
+                })
+            }
+            // Nothing after the tenth: the last one before it, as Earlier would find.
+            .Some(SubPick {
+                at: times[n - 1],
+                duration: 0.0,
+                first: n == 1,
+                last: true,
+            })
         }
         .Later => {
-            let target = match from {
-                .Some(t) => t,
-                .None => times[base],
+            let .Some(f) = from else { return .None }
+            let next: Option<u64> = .None
+            let i: u64 = 0
+            while i < n {
+                if times[i] > f + 1.0e-9 {
+                    next = .Some(i)
+                    break
+                }
+                i += 1
             }
+            if next is .Some(idx) {
+                return .Some(SubPick {
+                    at: times[idx],
+                    duration: 0.0,
+                    first: idx == 0,
+                    last: idx + 1 == n,
+                })
+            }
+            .Some(SubPick { at: f, duration: 0.0, first: false, last: true })
+        }
+        .Earlier => {
+            let .Some(f) = from else { return .None }
+            let prev: Option<u64> = .None
+            let i: u64 = 0
+            while i < n {
+                if times[i] < f - 1.0e-9 { prev = .Some(i) }
+                i += 1
+            }
+            if prev is .Some(idx) {
+                return .Some(SubPick {
+                    at: times[idx],
+                    duration: 0.0,
+                    first: idx == 0,
+                    last: idx + 1 == n,
+                })
+            }
+            .Some(SubPick { at: f, duration: 0.0, first: true, last: false })
+        }
+    }
+}
+
+/// Starts a search for one Preview ask.
+pub fn preview_search(
+    seek: LookStep,
+    start_time: f64,
+    total: Option<f64>,
+    from: Option<f64>,
+) -> PreviewSearch {
+    let phase = match seek {
+        .Here => match from {
+            .Some(t) => SearchPhase.Done { pick: .Some(SubPick { at: t, duration: 0.0, first: false, last: false }) },
+            .None => {
+                let target = start_time + (total ?? 0.0) * 0.1
+                SearchPhase.Here { target, count: LOOK_FIRST_PACKETS }
+            }
+        }
+        .Later => match from {
+            .Some(t) => SearchPhase.Later { from: t, count: LOOK_FIRST_PACKETS }
+            .None => SearchPhase.Done { pick: .None },
+        }
+        .Earlier => match from {
+            .Some(t) => {
+                if t <= start_time + 1.0e-9 {
+                    SearchPhase.Done { pick: .Some(SubPick { at: t, duration: 0.0, first: true, last: false }) }
+                } else {
+                    SearchPhase.Earlier { from: t, back: LOOK_FIRST_WINDOW, fallback: false }
+                }
+            }
+            .None => SearchPhase.Done { pick: .None },
+        }
+    }
+    PreviewSearch { start_time, phase }
+}
+
+/// The next interval to read; `.None` when the search is done.
+pub fn preview_interval(s: PreviewSearch) -> Option<LookInterval> {
+    match s.phase {
+        .Here { target, count } => .Some(LookInterval.Packets { start: target, count }),
+        .Later { from, count } => .Some(LookInterval.Packets { start: from, count }),
+        .Earlier { from, back, .. } => {
+            let lo_raw = from - back
+            let lo = if lo_raw < s.start_time { s.start_time } else { lo_raw }
+            let hi = if back <= LOOK_FIRST_WINDOW + 1.0e-9 { from } else { from - back / 4.0 }
+            if hi <= lo + 1.0e-9 { return .None }
+            .Some(LookInterval.Window { lo, hi })
+        }
+        .Done { .. } => .None,
+    }
+}
+
+/// How ffprobe's `-read_intervals` is written for this request.
+pub fn interval_argument(iv: LookInterval) -> str {
+    match iv {
+        .Packets { start, count } => "${std.text.fmt_f64_fixed(start, 6)}%+#${count}",
+        .Window { lo, hi } => "${std.text.fmt_f64_fixed(lo, 6)}%${std.text.fmt_f64_fixed(hi, 6)}",
+    }
+}
+
+/// Feeds the scan of the current interval back into the search.
+pub fn preview_observe(s: PreviewSearch, scan: SubtitleScan) -> PreviewSearch {
+    let times = scan.times.view_of()
+    let durations = scan.durations.view_of()
+    let n = times.len()
+    match s.phase {
+        .Here { target, count } => {
+            let eof = scan.packets < count
             let found: Option<u64> = .None
             let i: u64 = 0
-            while i < times.len() {
-                if times[i] > target + 1.0e-9 {
+            while i < n {
+                if times[i] >= target - 1.0e-9 {
                     found = .Some(i)
                     break
                 }
                 i += 1
             }
-            found ?? (times.len() - 1)
+            if found is .Some(idx) {
+                let last = eof && idx + 1 == n
+                let first = target <= s.start_time + 1.0e-9 && idx == 0
+                let pick = SubPick { at: times[idx], duration: durations[idx], first, last }
+                return PreviewSearch { start_time: s.start_time, phase: .Done { pick: .Some(pick) } }
+            }
+            if !eof {
+                return PreviewSearch { start_time: s.start_time, phase: .Here { target, count: count * 4 } }
+            }
+            if target <= s.start_time + 1.0e-9 {
+                return PreviewSearch { start_time: s.start_time, phase: .Done { pick: .None } }
+            }
+            PreviewSearch {
+                start_time: s.start_time,
+                phase: .Earlier { from: target, back: LOOK_FIRST_WINDOW, fallback: true },
+            }
         }
+        .Later { from, count } => {
+            let eof = scan.packets < count
+            let found: Option<u64> = .None
+            let i: u64 = 0
+            while i < n {
+                if times[i] > from + 1.0e-9 {
+                    found = .Some(i)
+                    break
+                }
+                i += 1
+            }
+            if found is .Some(idx) {
+                let last = eof && idx + 1 == n
+                let pick = SubPick { at: times[idx], duration: durations[idx], first: false, last }
+                return PreviewSearch { start_time: s.start_time, phase: .Done { pick: .Some(pick) } }
+            }
+            if !eof {
+                return PreviewSearch { start_time: s.start_time, phase: .Later { from, count: count * 4 } }
+            }
+            let pick = SubPick { at: from, duration: 0.0, first: false, last: true }
+            PreviewSearch { start_time: s.start_time, phase: .Done { pick: .Some(pick) } }
+        }
+        .Earlier { from, back, fallback } => {
+            let lo_raw = from - back
+            let lo = if lo_raw < s.start_time { s.start_time } else { lo_raw }
+            let hi = if back <= LOOK_FIRST_WINDOW + 1.0e-9 { from } else { from - back / 4.0 }
+            let found: Option<u64> = .None
+            let first_in_window: Option<u64> = .None
+            let i: u64 = 0
+            while i < n {
+                let t = times[i]
+                let inside = t >= lo - 1.0e-9 && t < hi - 1.0e-9 && t < from - 1.0e-9
+                if inside {
+                    if first_in_window is .None { first_in_window = .Some(i) }
+                    found = .Some(i)
+                }
+                i += 1
+            }
+            if found is .Some(idx) {
+                let earliest_same = match first_in_window {
+                    .Some(fi) => fi == idx,
+                    .None => false,
+                }
+                let first = lo <= s.start_time + 1.0e-9 && earliest_same
+                let pick = SubPick { at: times[idx], duration: durations[idx], first, last: fallback }
+                return PreviewSearch { start_time: s.start_time, phase: .Done { pick: .Some(pick) } }
+            }
+            if lo <= s.start_time + 1.0e-9 {
+                if fallback {
+                    return PreviewSearch { start_time: s.start_time, phase: .Done { pick: .None } }
+                }
+                let pick = SubPick { at: from, duration: 0.0, first: true, last: false }
+                return PreviewSearch { start_time: s.start_time, phase: .Done { pick: .Some(pick) } }
+            }
+            PreviewSearch {
+                start_time: s.start_time,
+                phase: .Earlier { from, back: back * 4.0, fallback },
+            }
+        }
+        .Done { .. } => s,
     }
-    .Some(SubPick {
-        at: times[index],
-        first: index == 0,
-        last: index + 1 == times.len(),
-    })
+}
+
+/// The chosen subtitle once the search is done.
+pub fn preview_pick(s: PreviewSearch) -> Option<SubPick> {
+    match s.phase {
+        .Done { pick } => pick,
+        _ => .None,
+    }
 }
 
 /// HDR transfers whose preview picture must be mapped to SDR for the screen.
@@ -297,11 +543,13 @@ pub fn preview_command(
     sub: Stream,
     video: Stream,
     at: f64,
+    duration: f64,
     start_time: f64,
     mapped: bool,
 ) -> Vec<str> {
     let cmd = Vec.new<str>()
-    let seek = at - start_time
+    let offset = preview_offset(duration)
+    let film_at = at - start_time + offset
     let extra = preview_tail(video, mapped)
     let image = is_image_sub(sub)
 
@@ -313,7 +561,7 @@ pub fn preview_command(
     if image {
         // A PGS clear/bitmap packet at the display time is lost when reading starts
         // exactly there; start a second before and keep the first frame at or after it.
-        let pre = std.f64.max(0.0, seek - 1.0)
+        let pre = std.f64.max(0.0, at - start_time - 1.0)
         cmd.push("-ss")
         cmd.push(std.text.fmt_f64_fixed(pre, 6))
         cmd.push("-copyts")
@@ -322,7 +570,7 @@ pub fn preview_command(
         let base = burn_image_filter(track, video)
         // PGS packets in an HEVC stream with B-frames can reach the overlay a
         // few frames after their timestamp, so pick a frame inside the subtitle.
-        let select_at = std.text.fmt_f64_fixed(at + 0.2, 6)
+        let select_at = std.text.fmt_f64_fixed(at + offset, 6)
         let graph = "${base};[v]select='gte(t,${select_at})'"
         if !extra.is_empty() {
             graph.push(",")
@@ -335,7 +583,7 @@ pub fn preview_command(
         cmd.push("[p]")
     } else {
         cmd.push("-ss")
-        cmd.push(std.text.fmt_f64_fixed(seek, 6))
+        cmd.push(std.text.fmt_f64_fixed(std.f64.max(0.0, film_at), 6))
         cmd.push("-copyts")
         cmd.push("-i")
         cmd.push(path.clone())

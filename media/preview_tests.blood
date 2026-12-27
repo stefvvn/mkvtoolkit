@@ -35,15 +35,29 @@ priv fn t16_pv_sub(codec: str) -> Stream {
     Stream { index: 1, kind: "subtitle", codec: .Some(codec.clone()) }
 }
 
-test "subtitle packets parse text starts, skip missing, zero and sort unique" {
-    let json = r#"{"packets":[{"pts_time":"2.000000","size":"19"},{"pts_time":"0.000000","size":"31"},{"pts_time":"N/A","size":"5"},{"pts_time":"3.000000","size":"0"},{"pts_time":"2.000000","size":"21"}],"format":{"start_time":"-0.005000"}}"#
+priv fn t16_pv_scan(times: [f64], durations: [f64], packets: u64, start_time: f64) -> SubtitleScan {
+    let ts = Vec.new<f64>()
+    let ds = Vec.new<f64>()
+    for i in 0..times.len() {
+        ts.push(times[i])
+        if i < durations.len() { ds.push(durations[i]) } else { ds.push(0.0) }
+    }
+    SubtitleScan { times: ts, durations: ds, start_time, packets }
+}
+
+test "subtitle packets parse starts, durations and packet count" {
+    let json = r#"{"packets":[{"pts_time":"2.000000","size":"19","duration_time":"1.500000"},{"pts_time":"0.000000","size":"31","duration_time":"0.300000"},{"pts_time":"N/A","size":"5"},{"pts_time":"3.000000","size":"0"},{"pts_time":"2.000000","size":"21","duration_time":"2.000000"}],"format":{"start_time":"-0.005000"}}"#
     let scan = parse_subtitle_packets(json, false)?
     assert scan.times.len() == 2
     assert scan.times[0] == 0.0
     assert scan.times[1] == 2.0
+    assert std.f64.abs(scan.durations[0] - 0.3) < 1.0e-9
+    assert std.f64.abs(scan.durations[1] - 2.0) < 1.0e-9
+    assert scan.packets == 5
     assert std.f64.abs(scan.start_time + 0.005) < 1.0e-9
     let empty = parse_subtitle_packets(r#"{"packets":[],"format":{}}"#, false)?
     assert empty.times.len() == 0
+    assert empty.packets == 0
     assert empty.start_time == 0.0
 }
 
@@ -53,35 +67,156 @@ test "PGS clear packets are ends, not subtitle starts" {
     assert scan.times.len() == 2
     assert scan.times[0] == 0.0
     assert scan.times[1] == 5.0
+    assert scan.packets == 3
+    assert scan.durations[0] == 0.0
 }
 
-test "pick chooses nearest tenth, before/after and tells the ends" {
+test "preview offset takes the middle of short subtitles and 0.2 s otherwise" {
+    assert preview_offset(0.0) == 0.2
+    assert preview_offset(1.0) == 0.2
+    assert preview_offset(0.4) == 0.2
+    assert std.f64.abs(preview_offset(0.3) - 0.15) < 1.0e-12
+    assert std.f64.abs(preview_offset(0.15) - 0.075) < 1.0e-12
+    assert preview_offset(-1.0) == 0.2
+}
+
+test "pick chooses first at or after the tenth, before/after and tells the ends" {
     let times: [f64] = [0.0, 10.0, 20.0]
     let .Some(first) = pick_subtitle(times, .Some(100.0), 0.0, .None, .Here) else { assert false; return }
     assert first.at == 10.0 && !first.first && !first.last
     let .Some(early) = pick_subtitle(times, .Some(5.0), 0.0, .None, .Here) else { assert false; return }
-    assert early.at == 0.0 && early.first && !early.last
-    let tie_times: [f64] = [0.0, 4.0]
-    let .Some(tie) = pick_subtitle(tie_times, .Some(20.0), 0.0, .None, .Here) else { assert false; return }
-    assert tie.at == 0.0 && tie.first
+    assert early.at == 10.0 && !early.first && !early.last
+    let at_tie: [f64] = [0.0, 4.0]
+    let .Some(tie) = pick_subtitle(at_tie, .Some(20.0), 0.0, .None, .Here) else { assert false; return }
+    assert tie.at == 4.0 && !tie.first && tie.last
+    let before_tenth: [f64] = [0.0, 5.0]
+    let .Some(last_before) = pick_subtitle(before_tenth, .Some(100.0), 0.0, .None, .Here) else { assert false; return }
+    assert last_before.at == 5.0 && !last_before.first && last_before.last
 
     let .Some(prev) = pick_subtitle(times, .Some(100.0), 0.0, .Some(20.0), .Earlier) else { assert false; return }
     assert prev.at == 10.0 && !prev.first && !prev.last
     let .Some(next) = pick_subtitle(times, .Some(100.0), 0.0, .Some(10.0), .Later) else { assert false; return }
     assert next.at == 20.0 && !next.first && next.last
     let .Some(stay_first) = pick_subtitle(times, .Some(100.0), 0.0, .Some(0.0), .Earlier) else { assert false; return }
-    assert stay_first.at == 0.0 && stay_first.first
+    assert stay_first.at == 0.0 && stay_first.first && !stay_first.last
     let .Some(stay_last) = pick_subtitle(times, .Some(100.0), 0.0, .Some(20.0), .Later) else { assert false; return }
-    assert stay_last.at == 20.0 && stay_last.last
+    assert stay_last.at == 20.0 && !stay_last.first && stay_last.last
     let .Some(here) = pick_subtitle(times, .Some(100.0), 0.0, .Some(10.0), .Here) else { assert false; return }
     assert here.at == 10.0
 
-    // A file whose timestamps start at 5 s still measures the tenth from the film's start.
+    // A file whose timestamps start at 5 s measures the tenth from its start.
     let shifted: [f64] = [5.0, 15.0]
     let .Some(rel) = pick_subtitle(shifted, .Some(50.0), 5.0, .None, .Here) else { assert false; return }
-    assert rel.at == 5.0
+    assert rel.at == 15.0
     let none_times: [f64] = []
     assert pick_subtitle(none_times, .Some(10.0), 0.0, .None, .Here) is .None
+}
+
+test "search here reads 8 packets, grows four times and falls back to earlier" {
+    let s = preview_search(.Here, 0.0, .Some(100.0), .None)
+    let .Some(iv) = preview_interval(s) else { assert false; return }
+    std.test.assert_eq_str("first interval", interval_argument(iv), "10.000000%+#8")
+
+    // No usable start among eight packets: read 32 from the same place.
+    let retry = preview_observe(s, t16_pv_scan([9.0], [1.0], 8, 0.0))
+    let .Some(iv2) = preview_interval(retry) else { assert false; return }
+    std.test.assert_eq_str("grown interval", interval_argument(iv2), "10.000000%+#32")
+
+    // Two usable starts in the first window; the first is the next one and is not last.
+    let found = preview_observe(s, t16_pv_scan([10.2, 12.0], [1.0, 2.0], 2, 0.0))
+    let .Some(p) = preview_pick(found) else { assert false; return }
+    assert p.at == 10.2 && p.duration == 1.0 && !p.first && !p.last
+    assert preview_interval(found) is .None
+
+    // Only one start and fewer than eight packets back: the end was reached.
+    let last = preview_observe(s, t16_pv_scan([10.2], [1.0], 2, 0.0))
+    let .Some(pl) = preview_pick(last) else { assert false; return }
+    assert pl.at == 10.2 && pl.last && !pl.first
+
+    // Nothing at or after the tenth in the whole film: look back as Earlier.
+    let back = preview_observe(s, t16_pv_scan([9.0], [1.0], 2, 0.0))
+    let .Some(iv3) = preview_interval(back) else { assert false; return }
+    std.test.assert_eq_str("back window", interval_argument(iv3), "0.000000%10.000000")
+    let back_found = preview_observe(back, t16_pv_scan([5.0, 8.0], [1.0, 2.0], 2, 0.0))
+    let .Some(pb) = preview_pick(back_found) else { assert false; return }
+    assert pb.at == 8.0 && pb.duration == 2.0 && !pb.first && pb.last
+
+    let nothing = preview_observe(back, t16_pv_scan([], [], 0, 0.0))
+    assert preview_pick(nothing) is .None
+}
+
+test "search here at the start of a film marks it first" {
+    let s = preview_search(.Here, -0.005, .None, .None)
+    let .Some(iv) = preview_interval(s) else { assert false; return }
+    std.test.assert_eq_str("start interval", interval_argument(iv), "-0.005000%+#8")
+    let done = preview_observe(s, t16_pv_scan([-0.005], [0.5], 1, -0.005))
+    let .Some(p) = preview_pick(done) else { assert false; return }
+    assert p.at == -0.005 && p.first && p.last
+}
+
+test "search later grows packets and stops only at the end" {
+    let s = preview_search(.Later, 0.0, .None, .Some(10.0))
+    let .Some(iv) = preview_interval(s) else { assert false; return }
+    std.test.assert_eq_str("later interval", interval_argument(iv), "10.000000%+#8")
+
+    let retry = preview_observe(s, t16_pv_scan([9.5], [1.0], 8, 0.0))
+    let .Some(iv2) = preview_interval(retry) else { assert false; return }
+    std.test.assert_eq_str("later grown", interval_argument(iv2), "10.000000%+#32")
+
+    let next = preview_observe(s, t16_pv_scan([9.5, 12.0, 15.0], [1.0, 2.0, 3.0], 8, 0.0))
+    let .Some(p) = preview_pick(next) else { assert false; return }
+    assert p.at == 12.0 && p.duration == 2.0 && !p.first && !p.last
+
+    let at_eof_more = preview_observe(s, t16_pv_scan([9.5, 12.0, 13.0], [1.0, 2.0, 3.0], 3, 0.0))
+    let .Some(pm) = preview_pick(at_eof_more) else { assert false; return }
+    assert pm.at == 12.0 && !pm.last
+
+    let at_eof_last = preview_observe(s, t16_pv_scan([9.5, 12.0], [1.0, 2.0], 3, 0.0))
+    let .Some(pl) = preview_pick(at_eof_last) else { assert false; return }
+    assert pl.at == 12.0 && pl.last && !pl.first
+
+    let none_after = preview_observe(s, t16_pv_scan([9.5], [1.0], 3, 0.0))
+    let .Some(pn) = preview_pick(none_after) else { assert false; return }
+    assert pn.at == 10.0 && !pn.first && pn.last && pn.duration == 0.0
+}
+
+test "search earlier uses growing windows back to zero" {
+    let s = preview_search(.Earlier, 0.0, .None, .Some(100.0))
+    let .Some(iv) = preview_interval(s) else { assert false; return }
+    std.test.assert_eq_str("first earlier window", interval_argument(iv), "40.000000%100.000000")
+
+    let found = preview_observe(s, t16_pv_scan([50.0, 80.0, 99.5], [1.0, 2.0, 3.0], 5, 0.0))
+    let .Some(p) = preview_pick(found) else { assert false; return }
+    assert p.at == 99.5 && p.duration == 3.0 && !p.first && !p.last
+
+    let wider = preview_observe(s, t16_pv_scan([10.0], [1.0], 5, 0.0))
+    let .Some(iv2) = preview_interval(wider) else { assert false; return }
+    std.test.assert_eq_str("second earlier window", interval_argument(iv2), "0.000000%40.000000")
+    let earlier_found = preview_observe(wider, t16_pv_scan([20.0, 30.0], [1.0, 2.0], 2, 0.0))
+    let .Some(pe) = preview_pick(earlier_found) else { assert false; return }
+    assert pe.at == 30.0 && !pe.first && !pe.last
+    let first_one = preview_observe(wider, t16_pv_scan([30.0], [2.0], 1, 0.0))
+    let .Some(pf) = preview_pick(first_one) else { assert false; return }
+    assert pf.at == 30.0 && pf.first && !pf.last
+
+    let none_before = preview_observe(wider, t16_pv_scan([], [], 0, 0.0))
+    let .Some(pn) = preview_pick(none_before) else { assert false; return }
+    assert pn.at == 100.0 && pn.first && !pn.last && pn.duration == 0.0
+}
+
+test "search timestamps add the container start offset" {
+    let s = preview_search(.Here, 5.0, .Some(100.0), .None)
+    let .Some(iv) = preview_interval(s) else { assert false; return }
+    std.test.assert_eq_str("absolute tenth", interval_argument(iv), "15.000000%+#8")
+    let earlier = preview_search(.Earlier, 5.0, .None, .Some(100.0))
+    let .Some(w) = preview_interval(earlier) else { assert false; return }
+    std.test.assert_eq_str("absolute window", interval_argument(w), "40.000000%100.000000")
+
+    // Earlier at the very start answers the same time without an empty window.
+    let at_start = preview_search(.Earlier, 0.0, .None, .Some(0.0))
+    assert preview_interval(at_start) is .None
+    let .Some(ps) = preview_pick(at_start) else { assert false; return }
+    assert ps.at == 0.0 && ps.first && !ps.last
 }
 
 test "HDR transfers are mapped for the screen" {
@@ -91,13 +226,13 @@ test "HDR transfers are mapped for the screen" {
     assert !looks_hdr(t16_pv_video("yuv420p10le", "", "", "", .Some(1280)))
 }
 
-test "text preview uses the burn chain, copyts and one frame" {
+test "text preview uses the burn chain, copyts and a frame inside the subtitle" {
     let path = "C:\\Videos\\Plain.mkv"
     let video = t16_pv_video("yuv420p", "bt709", "bt709", "bt709", .Some(320))
     let sub = t16_pv_sub("subrip")
-    let cmd = preview_command("ffmpeg.exe", path, "C:\\Temp\\p.png", 2, sub, video, 2.0, 0.0, false)
+    let cmd = preview_command("ffmpeg.exe", path, "C:\\Temp\\p.png", 2, sub, video, 2.0, 0.0, 0.0, false)
     assert cmd[0] == "ffmpeg.exe"
-    std.test.assert_eq_str("seek", t16_pv_find(cmd, "-ss") ?? "", "2.000000")
+    std.test.assert_eq_str("seek", t16_pv_find(cmd, "-ss") ?? "", "2.200000")
     assert t16_pv_has(cmd, "-copyts")
     std.test.assert_eq_str("map", t16_pv_find(cmd, "-map") ?? "", "0:V:0")
     std.test.assert_eq_str("frames", t16_pv_find(cmd, "-frames:v") ?? "", "1")
@@ -109,12 +244,28 @@ test "text preview uses the burn chain, copyts and one frame" {
     std.test.assert_eq_str("output", cmd[cmd.len() - 1], "C:\\Temp\\p.png")
 }
 
+test "short subtitle previews at its middle and never seeks before zero" {
+    let path = "C:\\Videos\\Plain.mkv"
+    let video = t16_pv_video("yuv420p", "bt709", "bt709", "bt709", .Some(320))
+    let short = preview_command("ffmpeg.exe", path, "p.png", 0, t16_pv_sub("subrip"), video, 2.0, 0.3, 0.0, false)
+    std.test.assert_eq_str("middle of text", t16_pv_find(short, "-ss") ?? "", "2.150000")
+    let short_image = preview_command("ffmpeg.exe", path, "p.png", 0, t16_pv_sub("hdmv_pgs_subtitle"), video, 2.0, 0.3, 0.0, false)
+    let g = t16_pv_find(short_image, "-filter_complex") ?? ""
+    assert g.contains("select='gte(t,2.150000)'")
+
+    // A raw subtitle time before the file's start offset never makes a negative -ss.
+    let clamped_text = preview_command("ffmpeg.exe", path, "p.png", 0, t16_pv_sub("subrip"), video, 0.0, 0.0, 5.0, false)
+    std.test.assert_eq_str("clamped text seek", t16_pv_find(clamped_text, "-ss") ?? "", "0.000000")
+    let clamped_image = preview_command("ffmpeg.exe", path, "p.png", 0, t16_pv_sub("hdmv_pgs_subtitle"), video, 0.0, 0.0, 5.0, false)
+    std.test.assert_eq_str("clamped image seek", t16_pv_find(clamped_image, "-ss") ?? "", "0.000000")
+}
+
 test "HDR text preview maps to SDR and scales to 1280 at most" {
     let path = "C:\\Videos\\HDR.mkv"
     let video = t16_pv_video("yuv420p10le", "smpte2084", "bt2020", "bt2020nc", .Some(1920))
     let sub = t16_pv_sub("subrip")
-    let cmd = preview_command("ffmpeg.exe", path, "C:\\Temp\\p.png", 0, sub, video, 7.0, 5.0, true)
-    std.test.assert_eq_str("seek relative to start", t16_pv_find(cmd, "-ss") ?? "", "2.000000")
+    let cmd = preview_command("ffmpeg.exe", path, "C:\\Temp\\p.png", 0, sub, video, 7.0, 0.0, 5.0, true)
+    std.test.assert_eq_str("seek relative to start", t16_pv_find(cmd, "-ss") ?? "", "2.200000")
     let vf = t16_pv_find(cmd, "-vf") ?? ""
     let base = burn_text_filter(path, 0, video)
     assert vf.starts_with(base)
@@ -127,7 +278,7 @@ test "image preview starts before the subtitle, selects at it and scales down" {
     let path = "C:\\Videos\\PGS.mkv"
     let video = t16_pv_video("yuv420p", "bt709", "bt709", "bt709", .Some(320))
     let sub = t16_pv_sub("hdmv_pgs_subtitle")
-    let cmd = preview_command("ffmpeg.exe", path, "C:\\Temp\\p.png", 1, sub, video, 2.0, 0.0, false)
+    let cmd = preview_command("ffmpeg.exe", path, "C:\\Temp\\p.png", 1, sub, video, 2.0, 0.0, 0.0, false)
     std.test.assert_eq_str("pre-roll", t16_pv_find(cmd, "-ss") ?? "", "1.000000")
     assert t16_pv_has(cmd, "-copyts")
     std.test.assert_eq_str("map", t16_pv_find(cmd, "-map") ?? "", "[p]")
@@ -141,7 +292,7 @@ test "image preview at the first subtitle clamps the pre-roll and maps HDR" {
     let path = "C:\\Videos\\HDR PGS.mkv"
     let video = t16_pv_video("yuv420p10le", "smpte2084", "bt2020", "bt2020nc", .Some(3840))
     let sub = t16_pv_sub("hdmv_pgs_subtitle")
-    let cmd = preview_command("ffmpeg.exe", path, "C:\\Temp\\p.png", 0, sub, video, 0.0, 0.0, true)
+    let cmd = preview_command("ffmpeg.exe", path, "C:\\Temp\\p.png", 0, sub, video, 0.0, 0.0, 0.0, true)
     std.test.assert_eq_str("pre-roll clamp", t16_pv_find(cmd, "-ss") ?? "", "0.000000")
     let graph = t16_pv_find(cmd, "-filter_complex") ?? ""
     let base = burn_image_filter(0, video)

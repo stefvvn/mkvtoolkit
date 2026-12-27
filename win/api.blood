@@ -64,6 +64,7 @@ pub shareable extern service Api {
     fn set_console_output_cp(cp: u32) -> i32 = "SetConsoleOutputCP";
     fn get_console_process_list(@ptr mut list: [u32], count: u32) -> u32 = "GetConsoleProcessList";
     fn free_console() -> i32 = "FreeConsole";
+    fn temp_path(units: u32, @ptr mut path: [u16]) -> u32 = "GetTempPathW";
 
     fn disk_free_space(@ptr folder: [u16], mut free: u64, mut total: u64, mut all_free: u64) -> i32 = "GetDiskFreeSpaceExW";
 
@@ -98,3 +99,11 @@ pub shareable extern service Call {
 }
 
 pub bundle Os = { Api, Call }
+
+/// The folder Windows uses for temporary files, with its trailing separator. `.None` when Windows fails or the path does not fit.
+pub fn temp_dir() -> Option<str> needs { Api } {
+    let units: [u16; 1024] = [0; 1024]
+    let n = Api.temp_path(1024, mut units).to_u64()
+    if n == 0 || n >= 1024 { return .None }
+    .Some(std.utf16.utf16_to_utf8_lossy(units[0..n]))
+}

@@ -109,7 +109,7 @@ test "look keyframe agrees with where a fast copy cut really starts" {
 }
 
 test "look preview makes a small PNG for a subtitle and fails plainly" {
-    provide { std.sys.Host } {
+    provide { win.Api, std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("t16pv")?
         defer std.r#test.TempDir.close_quiet(move t)
         let cfg = t16_cfg()
@@ -129,7 +129,7 @@ test "look preview makes a small PNG for a subtitle and fails plainly" {
         match ev {
             .PreviewIs { image, at, mapped, first, last } => {
                 assert !mapped
-                assert first && last
+                assert !first && last
                 assert std.f64.abs(at - 0.5) < 0.05
                 let exists = try { std.sys.Fs.exists(image)? } catch { std.sys.IoError { .. } => false }
                 assert exists
@@ -171,6 +171,54 @@ test "look preview makes a small PNG for a subtitle and fails plainly" {
             .NoPreview { why } => {
                 assert why.len() > 0
                 assert !why.contains("\n")
+            }
+            _ => assert false,
+        }
+    }
+}
+
+test "look preview shows a text subtitle after its fade in" {
+    provide { win.Api, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t16fade")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cfg = t16_cfg()
+        let ass = t.join("fade.ass")?
+        let script = "[Script Info]\nScriptType: v4.00+\nPlayResX: 320\nPlayResY: 180\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,30,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,2,10,10,20,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\fad(150,0)}Hello\n"
+        std.sys.write_text(ass, script)?
+        let film = t.join("fade.mkv")?
+        let make: [str] = [
+            T16_FFMPEG.clone(), "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=black:s=320x180:rate=24:duration=2",
+            "-i", ass.clone(), "-map", "0:v", "-map", "1:s",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:s", "ass", film.clone(),
+        ]
+        assert t16_run(make) is .Done
+        let probe = t16_probe(film)
+        let ev = look_preview(film, probe, 0, Option<f64>.None, .Here, cfg, { => false })
+        match ev {
+            .PreviewIs { image, at, .. } => {
+                assert std.f64.abs(at) < 1.0e-6
+                let raw = t.join("frame.raw")?
+                let args: [str] = [
+                    T16_FFMPEG.clone(), "-hide_banner", "-loglevel", "error", "-y",
+                    "-i", image.clone(), "-vf", "format=gray", "-f", "rawvideo", raw.clone(),
+                ]
+                assert t16_run(args) is .Done
+                let bytes = std.sys.Fs.read(raw)?
+                let lit: u64 = 0
+                for i in 0..bytes.len() {
+                    if bytes[i] > 200 { lit += 1 }
+                }
+                assert lit > 50
+                let _ = try {
+                    std.sys.Fs.remove(image)?
+                    true
+                } catch { std.sys.IoError { .. } => false }
+            }
+            .NoPreview { why } => {
+                let _ = why
+                assert false
             }
             _ => assert false,
         }
