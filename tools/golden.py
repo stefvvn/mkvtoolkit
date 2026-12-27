@@ -656,13 +656,13 @@ def _d20_title(title):
 
 def _d20_smart_title(stream, target_codec):
     """D20 wanted: the name of a converted track says nothing of the source's codec and channels, and
-    says 5.1 for a wider source, since `-ac 6` makes the new track 5.1.  The original does the rest."""
+    says 5.1 when there are more than two, since `-ac 6` makes the new track 5.1.  The original does the rest."""
     title = o.get_title(stream)
     if target_codec != "eac3" or o.is_commentary(title):
         return _ORIG_SMART_TITLE(stream, target_codec)
     q = copy.deepcopy(stream)
     ch = q.get("channels")
-    if isinstance(ch, int) and not isinstance(ch, bool) and ch > 6:
+    if isinstance(ch, int) and not isinstance(ch, bool) and ch > 2:
         q["channels"] = 6
     if title:
         q["tags"]["title"] = _d20_title(title)
@@ -679,6 +679,47 @@ def d20_patch():
         o.smart_title = saved
 
 
+_D21_BUILDERS = ("build_audio_command", "build_combined_command", "build_combined_burn_command")
+
+
+@contextmanager
+def d21_patch():
+    """D21 wanted: converted mono and stereo tracks keep their channels.  The original plans get a
+    `channels` for those, and the original commands that number behind `-ac:a:<n>` in place of 6."""
+    plan_orig = o.plan_audio_streams
+    builders = {n: getattr(o, n) for n in _D21_BUILDERS}
+
+    def plan(streams, choice):
+        out = plan_orig(streams, choice)
+        for a in out:
+            ch = streams[a["map"]].get("channels")
+            if a["codec"] == "eac3" and ch in (1, 2):
+                a["channels"] = ch
+        return out
+
+    def patched(build):
+        def run(*args, **kw):
+            cmd = build(*args, **kw)
+            # The audio plan is the third argument of all three.
+            for i, a in enumerate(args[2]):
+                if "channels" in a:
+                    at = cmd.index(f"-ac:a:{i}")
+                    assert cmd[at + 1] == "6"
+                    cmd[at + 1] = str(a["channels"])
+            return cmd
+        return run
+
+    o.plan_audio_streams = plan
+    for n, b in builders.items():
+        setattr(o, n, patched(b))
+    try:
+        yield
+    finally:
+        o.plan_audio_streams = plan_orig
+        for n, b in builders.items():
+            setattr(o, n, b)
+
+
 def add_d(existing, new):
     if existing is None:
         return new
@@ -691,12 +732,10 @@ def add_d(existing, new):
     return [existing, new]
 
 
-def plan_audio_with(p, action, track, d11=False, d20=False):
+def plan_audio_with(p, action, track, d11=False, d21=False):
     p2 = d11_normalize(p) if d11 else p
-    if d20:
-        with d20_patch():
-            return plan_audio_for(p2, action, track)
-    return plan_audio_for(p2, action, track)
+    with d20_patch(), (d21_patch() if d21 else nullcontext()):
+        return plan_audio_for(p2, action, track)
 
 
 # ---- Stand-ins for the original's widgets ----
@@ -1152,10 +1191,14 @@ def build_plan():
             base = wanted if wanted is not None else attempt(lambda: plan_audio_for(d11_normalize(p) if d == "D11" else p, action, track))
         else:
             base = res
-        # D20 recomputes the converted title when the source has more than 6 channels.
-        all_wanted = attempt(lambda: plan_audio_with(p, action, track, d11=(d == "D11"), d20=True))
+        # D20 changes titles, D21 the channels of mono and stereo.
+        named = attempt(lambda: plan_audio_with(p, action, track, d11=(d == "D11")))
+        all_wanted = attempt(lambda: plan_audio_with(p, action, track, d11=(d == "D11"), d21=True))
         if all_wanted != base:
-            c["d"] = add_d(d, "D20")
+            ids = d
+            if named != base: ids = add_d(ids, "D20")
+            if all_wanted != named: ids = add_d(ids, "D21")
+            c["d"] = ids
             c["wanted"] = all_wanted
         elif d is not None:
             c["d"] = d
@@ -2287,7 +2330,7 @@ def build_summary():
 # =====================================================================
 def execute_transcript(run, files, first_probe, probes, opts, outcomes, existing, sizes,
                        prepare_probes=None, transform=None, size_fix=False,
-                       extract_flags=None, d20=False):
+                       extract_flags=None, d20=False, d21=False):
     opts_n = norm_options(opts, resolve_probe_entry(first_probe, transform))
     events = []
     info = resolve_probe_entry(first_probe, transform)
@@ -2339,7 +2382,7 @@ def execute_transcript(run, files, first_probe, probes, opts, outcomes, existing
 
     ctx_extract = extract_dep_patch(*extract_flags) if extract_flags else nullcontext()
     ctx_d20 = d20_patch() if d20 else nullcontext()
-    with ctx_d20:
+    with ctx_d20, (d21_patch() if d21 else nullcontext()):
         with ctx_extract:
             prepared = body()
     return prepared, events
@@ -2392,6 +2435,7 @@ def build_transcript():
                 prepare_probes=prepare_probes, transform=transform, size_fix=True)
             ids = [] if base == events else ["D3"]
             has20 = False
+            has21 = False
             has19 = False
             w20 = base
             w19 = base
@@ -2399,8 +2443,11 @@ def build_transcript():
                 _, w20 = execute_transcript(
                     run, files, first_probe, probes, opts_n, outcomes, existing, sizes,
                     prepare_probes=prepare_probes, transform=transform, size_fix=True, d20=True)
-                if w20 != base:
-                    has20 = True
+                has20 = w20 != base
+                _, w21 = execute_transcript(
+                    run, files, first_probe, probes, opts_n, outcomes, existing, sizes,
+                    prepare_probes=prepare_probes, transform=transform, size_fix=True, d20=True, d21=True)
+                has21 = w21 != w20
             if run == "subtitle" and opts_n["tab"] == 2 and opts_n["subtitle_action"] == "extract":
                 _, w19 = execute_transcript(
                     run, files, first_probe, probes, opts_n, outcomes, existing, sizes,
@@ -2408,22 +2455,10 @@ def build_transcript():
                     extract_flags=(False, True))
                 if w19 != base:
                     has19 = True
-            if has20:
-                ids = add_d(ids if ids else None, "D20")
-                if isinstance(ids, str): ids = [ids]
-            if has19:
-                ids = add_d(ids if ids else None, "D19")
-                if isinstance(ids, str): ids = [ids]
+            # A run is either about audio or about extracting, never both.
+            ids += [name for name, has in (("D20", has20), ("D21", has21), ("D19", has19)) if has]
             if ids:
-                if has20 and not has19:
-                    wanted = w20
-                elif has19 and not has20:
-                    wanted = w19
-                else:
-                    _, wanted = execute_transcript(
-                        run, files, first_probe, probes, opts_n, outcomes, existing, sizes,
-                        prepare_probes=prepare_probes, transform=transform, size_fix=True,
-                        extract_flags=(False, True) if has19 else None, d20=has20)
+                wanted = w19 if has19 else w21 if run in ("audio", "combined") else base
                 c["d"] = ids[0] if len(ids) == 1 else ids
                 c["wanted"] = wanted
         C.append(c)

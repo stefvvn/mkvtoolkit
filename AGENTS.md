@@ -126,7 +126,7 @@ large for the compiler; `blood check` and `blood test` compile them in seconds.
   `"D3"`, or an array `["D1","D5"]` when two departures touch it, plus a
   `"wanted"` field holding the port's expected result. Cases without `d` have no
   `wanted` field. The D ids used in golden data are D1, D3, D5, D11, D13, D19,
-  D20:
+  D20, D21:
   - `D3` (only in `transcript`): `result` is the original event list (no size
     line, because the original passes paths to `size_diff_str`); `wanted` is the
     original `_run_*` run with `size_diff_str` given the integers from the
@@ -174,12 +174,16 @@ large for the compiler; `blood check` and `blood test` compile them in seconds.
     cases change in all but `jobs`); where a case already had `d`/`wanted` (D5,
     D11) the wanted value holds both departures.
   - `D20` (title of a converted track): words that are true of the source only,
-    its codec and its channels, are left out, and a source with more than 6
+    its codec and its channels, are left out, and a source with more than 2
     channels gives `EAC3 5.1`. `wanted` is the original `smart_title` given such
     a title and 6 channels. Copied tracks and commentary keep their title. It
     touches `text`, `plan` (audio) and `transcript` (audio/combined). In `command`
     and `burn` the plan is an input, so those cases keep the original's titles.
     Where a case already had `d`/`wanted` the wanted value holds both.
+  - `D21` (channels): converted mono and stereo tracks keep their channels. In
+    `plan` such an entry of `wanted` has `"channels":1|2`; without that key it is
+    6. In `transcript` the command has `-ac:a:<n> 2`. In `command` and `burn` the
+    plan is an input without `channels`, so nothing changes.
 
 ### Probe fixtures (`GOLDEN_PROBES`)
 

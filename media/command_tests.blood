@@ -212,3 +212,19 @@ test "as_copied handles quotes backslashes empty and Japanese" {
     a7.push("a b\\\"c\\")
     assert as_copied(a7) == "\"a b\\\\\\\"c\\\\\""
 }
+
+test "converted mono and stereo keep their channels, everything else becomes 5.1" {
+    let streams: Vec<Stream> = []
+    for ch in 1..9u64 { streams.push(Stream { index: ch, kind: "audio", codec: .Some("flac"), channels: .Some(ch) }) }
+    streams.push(Stream { index: 9, kind: "audio", codec: .Some("flac") })
+    let plan = plan_audio(streams, AudioChoice { action: .Replace })
+    assert plan.len() == 9
+    let args = audio_command("ffmpeg", "in.mkv", "out.mkv", plan, false)
+    for i in 0..9u64 {
+        let want: u64 = if i < 2 { i + 1 } else { 6 }
+        let at = for k in 0..args.len() { if args[k] == "-ac:a:$i" { break k } } else { assert false; return }
+        std.test.assert_eq_str("channels of track $i", args[at + 1], "$want")
+        let title = if i == 0 { "EAC3 1.0" } else if i == 1 { "EAC3 2.0" } else if i == 8 { "EAC3" } else { "EAC3 5.1" }
+        std.test.assert_eq_str("title of track $i", plan[i].title, title)
+    }
+}

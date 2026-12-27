@@ -28,6 +28,7 @@ pub fn plan_audio(audio: [Stream], choice: AudioChoice) -> Vec<AudioPlan> {
                     is_default: true,
                     language: s.language.clone(),
                     title: smart_title(s, "eac3"),
+                    channels: made_channels(s),
                 })
             }
         } else if action == .Strip {
@@ -49,6 +50,7 @@ pub fn plan_audio(audio: [Stream], choice: AudioChoice) -> Vec<AudioPlan> {
                     is_default,
                     language: s.language.clone(),
                     title: smart_title(s, "eac3"),
+                    channels: made_channels(s),
                 })
                 first_eac3 = false
             }
@@ -72,6 +74,7 @@ pub fn plan_audio(audio: [Stream], choice: AudioChoice) -> Vec<AudioPlan> {
                     is_default,
                     language: s.language.clone(),
                     title: smart_title(s, "eac3"),
+                    channels: made_channels(s),
                 })
                 if is_add_default { first_eac3 = false }
             }

@@ -14,7 +14,7 @@ priv fn push_audio_args(mut cmd: Vec<str>, plan: [AudioPlan]) {
             cmd.push("-b:a:${out_idx}")
             cmd.push("640k")
             cmd.push("-ac:a:${out_idx}")
-            cmd.push("6")
+            cmd.push("${a.channels}")
         }
         cmd.push("-disposition:a:${out_idx}")
         if a.is_default { cmd.push("default") } else { cmd.push("0") }

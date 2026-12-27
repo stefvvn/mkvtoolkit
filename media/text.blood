@@ -281,6 +281,12 @@ pub fn beside(path: str, suffix: str) -> str {
     "${folder}${stem}${suffix}"
 }
 
+/// The channels of the E-AC-3 track made from `s`: mono and stereo stay as they are, everything else
+/// becomes 5.1, which is as far as the encoder goes. The original makes six of two, four of them silent.
+priv fn made_channels(s: Stream) -> u64 {
+    match s.channels { .Some(1) => 1, .Some(2) => 2, _ => 6 }
+}
+
 /// A title without the words that are true of the source only, its codec and its channels: "English
 /// DTS-HD MA 7.1" to "English". Unchanged when it has none.
 priv fn without_source_words(title: str) -> str {
@@ -317,8 +323,8 @@ pub fn smart_title(stream: Stream, target_codec: str) -> str {
     let ch = layout_of(stream)
     if !orig.is_empty() && is_commentary(orig) { return orig }
     if target_codec != "eac3" { return orig }
-    // -ac 6 makes every converted track 5.1, so a wider source is not named after its old layout.
-    let label = if stream.channels is .Some(n) && n > 6 { "5.1" } else { ch }
+    // Named after what the new track is, not after the source.
+    let label = if !stream.channels.is_none() && made_channels(stream) == 6 { "5.1" } else { ch }
     let new_codec = if label.is_empty() { "EAC3" } else { "EAC3 $label" }
     let cleaned = raw_smart_clean(without_source_words(orig))
     if cleaned.is_empty() { new_codec } else { "$cleaned $new_codec" }

@@ -35,7 +35,11 @@ pub struct Stream {
 pub struct Probe { pub streams: Vec<Stream>, pub size: Option<str> = .None, pub duration: Option<str> = .None }
 
 /// `map` counts among the streams of its kind.
-pub struct AudioPlan { pub map: u64, pub eac3: bool, pub is_default: bool, pub language: str, pub title: str }
+pub struct AudioPlan {
+    pub map: u64, pub eac3: bool, pub is_default: bool, pub language: str, pub title: str
+    /// Of the new track, when it is converted: 1 or 2 like the source, otherwise 6.
+    pub channels: u64 = 6
+}
 pub struct SubPlan { pub map: u64, pub codec: str, pub language: str, pub title: str }
 
 @derive(Copy) pub struct AudioChoice { pub action: AudioAction = .Add, pub track: Option<u64> = .None }
