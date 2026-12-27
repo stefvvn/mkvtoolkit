@@ -1,0 +1,98 @@
+/// Tooltip timing, placement and headless drawing.
+namespace app
+
+priv fn one_tip(move said: str, at: [f32; 4]) -> Tip { Tip { said, at } }
+
+test "a tip waits 450 ms, is hushed by a press, and resets on another control" {
+    let tip = one_tip("Browse files", [10.0, 20.0, 80.0, 32.0])
+    let h = note(.Some(tip), 1_000_000_000u64)
+    assert !due(h, 1_449_999_999u64)
+    assert due(h, 1_450_000_000u64)
+    assert shown_now(h, 1_500_000_000u64)
+    let hushed = hush(h)
+    assert hushed.hushed && !hushed.shown
+    assert !due(hushed, 2_000_000_000u64)
+    // The same control keeps the hush; a different one starts a new wait.
+    let same = retune(hushed, .Some(one_tip("Browse files", [10.0, 20.0, 80.0, 32.0])), 2_000_000_000u64)
+    assert same.hushed && !same.shown
+    let hushed2 = hush(note(.Some(one_tip("Browse files", [10.0, 20.0, 80.0, 32.0])), 1_000_000_000u64))
+    let other = retune(hushed2, .Some(one_tip("Settings", [100.0, 20.0, 32.0, 32.0])), 2_000_000_000u64)
+    assert !other.hushed && !other.shown && other.since_ns == 2_000_000_000u64
+    assert !due(other, 2_449_999_999u64) && due(other, 2_450_000_000u64)
+}
+
+test "a tip stays inside the window at both edges and below when there is no room above" {
+    // Near the top: goes below the control.
+    let (x, y) = place([4.0, 8.0, 80.0, 32.0], 200.0, 40.0, 800.0, 600.0)
+    assert x >= TIP_EDGE && y >= 8.0 + 32.0 + AWAY - 0.01 && y + 40.0 <= 600.0 - TIP_EDGE + 0.01
+    // Near the right edge: clamped left.
+    let (x2, y2) = place([760.0, 300.0, 40.0, 32.0], 200.0, 40.0, 800.0, 600.0)
+    assert x2 + 200.0 <= 800.0 - TIP_EDGE + 0.01 && y2 + 40.0 <= 300.0 - AWAY + 0.01
+    // Bigger than the window: still starts inside.
+    let (x3, y3) = place([0.0, 0.0, 10.0, 10.0], 2000.0, 2000.0, 800.0, 600.0)
+    assert x3 == TIP_EDGE || x3 == 800.0 - 2000.0 - TIP_EDGE
+    assert y3 <= 600.0
+}
+
+// ---- Headless drawing ---------------------------------------------------------
+
+enum TipMsg { See { x: f32, y: f32, w: f32, len: u64 }, Gone }
+
+struct TipBoard {
+    hint: Hint
+    count: u64 = 0u64
+    last_x: f32 = 0.0
+    last_w: f32 = 0.0
+    last_len: u64 = 0u64
+    gone: bool = false
+}
+
+priv fn tip_draw(b: TipBoard, mut v: ui.View<TipMsg>) {
+    v.stack("root", ui.Box { h: .Fill }) { mut v =>
+        backdrop(mut v)
+        v.col("content", ui.Box { h: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
+            button(mut v, "browse", "Browse Files", .Glass, .Gone)
+            tell(mut v, "Select one or more video files", { move opt => match opt {
+                .Some(t) => .See { x: t.at[0], y: t.at[1], w: t.at[2], len: t.said.len() },
+                .None => .Gone,
+            } })
+        }
+        tip_label(b.hint, mut v)
+    }
+}
+
+priv fn tip_hear(mut b: TipBoard, move m: TipMsg, move c: ui.Cmds<TipMsg>) -> ui.Cmds<TipMsg> {
+    b.count += 1u64
+    match m {
+        .See { x, y, w, len } => { b.last_x = x; b.last_w = w; b.last_len = len; let _ = y; b.gone = false }
+        .Gone => { b.gone = true }
+    }
+    c
+}
+
+test "tip label wraps long text and stays inside the window, and tell reports the control" {
+    let long = "Run the selected operation on the loaded file; this sentence is long enough to need several lines in a narrow window, 日本語の字幕も入っています。"
+    let board = TipBoard { hint: Hint { tip: .Some(one_tip(long, [700.0, 560.0, 80.0, 32.0])), since_ns: 0u64, hushed: false, shown: true } }
+    let scene = ui.Scene.open<TipMsg>(4096, 760.0, 600.0)
+    scene.prefer(.Instant)
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(board, mut sh, ui.OutlineText {}, tip_draw)
+    let .Some(label) = scene.rect_of(ui.key("root").child("tip").child("label")) else { assert false; return }
+    assert label.x >= 0.0 && label.y >= 0.0 && label.x + label.w <= 760.0 && label.y + label.h <= 600.0
+    assert label.h > TIP_LINE_H + 2.0 * TIP_PAD_Y + 1.0
+
+    // Short tip above a control at the bottom, and tell sends its rectangle then None.
+    let board2 = TipBoard { hint: Hint {} }
+    let scene2 = ui.Scene.open<TipMsg>(4096, 400.0, 300.0)
+    scene2.prefer(.Instant)
+    scene2.invalidate()
+    let sh2 = ui.Window.headless(.Dark)
+    let _ = scene2.step_with(board2, mut sh2, ui.OutlineText {}, tip_draw)
+    let .Some(r) = scene2.rect_of(ui.key("root").child("content").child("browse")) else { assert false; return }
+    scene2.input_with(mut board2, .Move { x: r.x + 8.0, y: r.y + 8.0 }, tip_draw, tip_hear)
+    assert board2.count == 1u64 && !board2.gone && board2.last_len == "Select one or more video files".len()
+    assert std.f32.abs(board2.last_x - r.x) < 0.7 && std.f32.abs(board2.last_w - r.w) < 0.7
+    scene2.input_with(mut board2, .Move { x: 2.0, y: 290.0 }, tip_draw, tip_hear)
+    assert board2.count == 2u64 && board2.gone
+}

@@ -1,0 +1,264 @@
+/// The gallery program for `tools/shots.py`: it draws the parts in the real Astral theme and
+/// writes headless PNGs, at 1x and 2x. The real program never reaches this file.
+namespace gallery
+
+const G_LONG: str = "A very long episode name that must be cut with an ellipsis instead of pushing anything else out of the way 日本語の長い名前"
+const G_TIP: str = "Select one or more video files. Each full path is shown as a tip when the pointer rests on the file line, and long names end in an ellipsis."
+
+@derive(Copy, Eq) enum GalleryMsg { NoOp, Edit }
+
+struct GalleryState {
+    screen: u64 = 0u64
+    field: ui.TextField = ui.TextField { value: "00:01:02" }
+    field_off: ui.TextField = ui.TextField { value: "15", read_only: true }
+    field_empty: ui.TextField = ui.TextField {}
+    lines: Vec<str> = []
+}
+
+priv fn gallery_two(n: u64) -> str { if n < 10u64 { "0${n}" } else { "${n}" } }
+
+priv fn gallery_lines() -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..5000u64 {
+        out.push("[${gallery_two(i / 60u64)}:${gallery_two(i % 60u64)}] ffmpeg frame= ${i % 100u64} fps=24 time=00:00:${gallery_two(i % 60u64)}")
+    }
+    out.push("A long final line keeps wrapping inside the console instead of making it wider: 日本語の字幕と音声の長いメッセージ、これは折り返されます。")
+    out.push("Done. The output is beside the source file and the log stays at its end until the reader scrolls up.")
+    out
+}
+
+priv fn gallery_cell(r: u64, c: u64) -> str {
+    if r == 0u64 && c == 0u64 { return G_LONG }
+    if r == 1u64 && c == 0u64 { return "日本語のアニメ第01話 非常に長いファイル名 [BD 1080p].mkv" }
+    if r == 1u64 && c == 2u64 { return "日本語のアニメ第01話 非常に長いファイル名_audio.mkv" }
+    if r == 2u64 && c == 1u64 { return "" }
+    match c {
+        0u64 => "episode-${r}.mkv"
+        1u64 => "A:${r % 4u64} S:${r % 3u64}"
+        2u64 => "episode-${r}_converted.mkv"
+        _ => match r % 4u64 { 0u64 => "Completed", 1u64 => "Skipped", 2u64 => "Failed", _ => "Ready" }
+    }
+}
+
+priv fn gallery_ink(r: u64) -> app.Ink {
+    match r % 4u64 { 0u64 => .Good, 1u64 => .Warning, 2u64 => .Bad, _ => .Text }
+}
+
+priv fn gallery_cols() -> [app.TableCol; 4] {
+    [
+        app.TableCol { title: "Source", weight: 1.6 },
+        app.TableCol { title: "Tracks", weight: 0.8 },
+        app.TableCol { title: "Output", weight: 1.5 },
+        app.TableCol { title: "Status", weight: 0.8 },
+    ]
+}
+
+priv fn gallery_tabs() -> [app.TabEntry; 4] {
+    [
+        app.TabEntry { key: "tab-audio", label: "Audio" },
+        app.TabEntry { key: "tab-crop", label: "Crop" },
+        app.TabEntry { key: "tab-subtitle", label: "Subtitle" },
+        app.TabEntry { key: "tab-combined", label: "Combined" },
+    ]
+}
+
+priv fn gallery_long_tabs() -> [app.TabEntry; 3] {
+    [
+        app.TabEntry { key: "tab-long-1", label: G_LONG },
+        app.TabEntry { key: "tab-long-2", label: "日本語の字幕" },
+        app.TabEntry { key: "tab-long-3", label: "" },
+    ]
+}
+
+priv fn gallery_label(mut v: ui.View<GalleryMsg>, key: str, text: str) {
+    v.text(key, text, v.style(app.text_style(11.0, ui.FACE_SEMIBOLD, app.muted())))
+}
+
+priv fn gallery_main(s: GalleryState, mut v: ui.View<GalleryMsg>) {
+    v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(app.bg()) }) }) { mut v =>
+        app.backdrop(mut v)
+        v.col("page", ui.Box { h: .Fill, w: .Fill, pad: ui.Insets.all(22.0), gap: 14.0 }) { mut v =>
+            v.col("heading", ui.Box { gap: 2.0 }) { mut v =>
+                v.text("title", "MKV Toolkit  ·  Parts Gallery", v.style(app.text_style(20.0, ui.FACE_SEMIBOLD, app.text_ink())))
+                v.text("sub", "Astral theme · every part, its states, long text, Japanese and empty names", v.style(app.text_style(11.5, ui.FACE_REGULAR, app.muted())))
+            }
+            v.row("cols", ui.Box { gap: 22.0, w: .Fill }) { mut v =>
+                v.col("left", ui.Box { w: .Fixed(500.0), gap: 10.0 }) { mut v =>
+                    gallery_label(mut v, "lbl-buttons", "BUTTONS")
+                    v.row("btnrow", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                        app.wide_button(mut v, "g-glass", "Glass", .Glass, 108.0, .NoOp)
+                        app.wide_button(mut v, "g-blood", "\u{25b6}  Convert audio", .Blood, 160.0, .NoOp)
+                        app.wide_button(mut v, "g-lit", "Lit", .Lit, 88.0, .NoOp)
+                        app.wide_button(mut v, "g-danger", "Cancel", .Danger, 96.0, .NoOp)
+                    }
+                    v.row("btnrow2", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                        app.wide_button(mut v, "g-long", G_LONG, .Glass, 272.0, .NoOp)
+                        app.wide_button(mut v, "g-off", "Off", .Glass, 78.0, .NoOp, false)
+                        app.wide_button(mut v, "g-empty", "", .Glass, 74.0, .NoOp)
+                    }
+
+                    gallery_label(mut v, "lbl-choices", "RADIO AND CHECK ROWS")
+                    app.radio_row(mut v, "g-radio-1", "Replace audio stream", true, .NoOp, true, 480.0)
+                    app.radio_row(mut v, "g-radio-2", "Add as a new track", false, .NoOp, true, 480.0)
+                    app.radio_row(mut v, "g-radio-3", "Remove all audio (off)", false, .NoOp, false, 480.0)
+                    app.check_row(mut v, "g-check-1", "Keep every stream", true, .NoOp, true, 480.0)
+                    app.check_row(mut v, "g-check-2", "Convert text subtitles to SRT", false, .NoOp, true, 480.0)
+                    app.check_row(mut v, "g-check-3", "Disabled row", true, .NoOp, false, 480.0)
+
+                    gallery_label(mut v, "lbl-tabs", "TABS AND CHIPS")
+                    app.tab_bar(mut v, "g-tabs", 480.0, gallery_tabs(), 0, { _i => .NoOp })
+                    app.tab_bar(mut v, "g-tabs-long", 480.0, gallery_long_tabs(), 1, { _i => .NoOp })
+                    app.chips(mut v, "g-chips", ["Low", "Medium", "High", "Same as source"], 2, { _i => .NoOp })
+
+                    gallery_label(mut v, "lbl-flags", "FLAGS AND PROGRESS")
+                    v.row("flags1", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                        app.flag(mut v, "g-f1", "H.264", .Video)
+                        app.flag(mut v, "g-f2", "DTS 5.1", .Audio)
+                        app.flag(mut v, "g-f3", "ASS", .Subtitle)
+                        app.flag(mut v, "g-f4", "HDR", .Warning)
+                        app.flag(mut v, "g-f5", "Ready", .Good)
+                        app.flag(mut v, "g-f6", "Failed", .Bad)
+                    }
+                    v.row("flags2", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                        app.flag(mut v, "g-f7", G_LONG, .Warning, 220.0)
+                        app.flag(mut v, "g-f8", "日本語の字幕", .Video, 160.0)
+                        app.flag(mut v, "g-f9", "", .Muted, 40.0)
+                    }
+                    v.col("progresses", ui.Box { gap: 8.0 }) { mut v =>
+                        app.progress(mut v, "g-p1", 480.0, 0.66, .Blue)
+                        v.row("prow", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+                            app.progress(mut v, "g-p2", 232.0, 0.25, .Green)
+                            app.progress(mut v, "g-p3", 232.0, 0.90, .Red)
+                        }
+                    }
+
+                    gallery_label(mut v, "lbl-typing", "TYPING AND CARD")
+                    v.row("typingrow", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                        app.typing(mut v, "g-type1", "HH:MM:SS", s.field, .Fixed(228.0), 30.0, { move _c => .Edit })
+                        app.typing(mut v, "g-type2", "15", s.field_off, .Fixed(228.0), 30.0, { move _c => .Edit }, false)
+                    }
+                    app.typing(mut v, "g-type3", "HH:MM:SS", s.field_empty, .Fixed(228.0), 30.0, { move _c => .Edit })
+                    app.card(mut v, "g-card", "FILE DETAILS", 480.0, |mut v| {
+                        v.row("d1", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                            app.flag(mut v, "g-df1", "HDR", .Warning)
+                            app.flag(mut v, "g-df2", "EAC3 candidate", .Audio)
+                            app.flag(mut v, "g-df3", "Convert to SRT", .Subtitle)
+                        }
+                        v.text("d2", "1920×1080 · 23.976 fps · 2:04:31 · 8.4 GB", v.style(app.text_style(12.5, ui.FACE_REGULAR, app.text_ink())))
+                        v.text("d3", "A very long path segment that ends in a quiet ellipsis when it does not fit", v.style(app.text_style(12.0, ui.FACE_REGULAR, app.muted())))
+                    })
+                }
+                v.col("right", ui.Box { w: .Fixed(500.0), gap: 10.0 }) { mut v =>
+                    gallery_label(mut v, "lbl-table", "TABLE  ·  5,000 ROWS, ONLY THE VISIBLE ONES DRAWN")
+                    let _ = app.table(mut v, "g-table", 480.0, 190.0, gallery_cols(), 5000u64, gallery_cell, gallery_ink, .Some(1u64), 0.0, { _r => .NoOp }, { _dy => .None })
+                    gallery_label(mut v, "lbl-console", "CONSOLE  ·  WRAPS AND STAYS AT THE END")
+                    let _ = app.console(mut v, "g-console", 480.0, 218.0, s.lines.view_of(), app.ConsoleState { scroll: 0.0, follow: true }, { _dy => .None })
+                    gallery_label(mut v, "lbl-timeline", "TIMELINE  ·  HANDLES, TICKS AND LABELS")
+                    app.timeline(mut v, "g-timeline", app.Range { total: 125.0, start: 20.0, end: 95.0 }, 480.0, { _e, _s => .NoOp })
+                    gallery_label(mut v, "lbl-timeline-off", "TIMELINE  ·  OFF")
+                    app.timeline(mut v, "g-timeline-off", app.Range { total: 125.0, start: 12.0, end: 70.0 }, 480.0, { _e, _s => .NoOp }, false)
+                }
+            }
+        }
+    }
+}
+
+priv fn gallery_question(_s: GalleryState, mut v: ui.View<GalleryMsg>) {
+    v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(app.bg()) }) }) { mut v =>
+        app.backdrop(mut v)
+        v.col("page", ui.Box { h: .Fill, pad: ui.Insets.all(24.0), gap: 12.0 }) { mut v =>
+            v.text("title", "MKV Toolkit", v.style(app.text_style(20.0, ui.FACE_SEMIBOLD, app.text_ink())))
+            v.text("sub", "The page waits under the sheet.", v.style(app.text_style(12.0, ui.FACE_REGULAR, app.muted())))
+        }
+        app.question(mut v, "Run 3 file(s)?", .NoOp, |mut v| {
+            v.text("lead", "Dry Run is off, so ffmpeg will write three outputs beside their sources.", v.style(app.text_style(13.0, ui.FACE_REGULAR, app.text_ink())))
+            v.col("jobs", ui.Box { gap: 4.0 }) { mut v =>
+                v.row("j1", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    app.flag(mut v, "j1f", "Ready", .Good)
+                    v.text("j1t", "episode-01.mkv", v.style(app.text_style(12.0, ui.FACE_MONO, app.text_ink())))
+                }
+                v.row("j2", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    app.flag(mut v, "j2f", "Ready", .Good)
+                    v.text("j2t", "日本語のアニメ第01話.mkv", v.style(app.text_style(12.0, ui.FACE_MONO, app.text_ink())))
+                }
+                v.row("j3", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    app.flag(mut v, "j3f", "Skipped", .Warning)
+                    v.text("j3t", "episode-03.mkv  ·  Output already exists", v.style(app.text_style(12.0, ui.FACE_MONO, app.muted())))
+                }
+            }
+            v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.space()
+                app.button(mut v, "q-cancel", "Cancel", .Glass, .NoOp)
+                app.button(mut v, "q-run", "Run 3 file(s)", .Blood, .NoOp)
+            }
+        })
+    }
+}
+
+priv fn gallery_tip(_s: GalleryState, mut v: ui.View<GalleryMsg>) {
+    v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(app.bg()) }) }) { mut v =>
+        app.backdrop(mut v)
+        v.col("page", ui.Box { h: .Fill, pad: ui.Insets.all(24.0), gap: 12.0 }) { mut v =>
+            v.text("title", "MKV Toolkit  ·  Tooltip", v.style(app.text_style(20.0, ui.FACE_SEMIBOLD, app.text_ink())))
+            v.row("bar", ui.Box { gap: 10.0, align: .Center, w: .Fixed(480.0) }) { mut v =>
+                app.wide_button(mut v, "t-browse", "Browse Files", .Blood, 132.0, .NoOp)
+                app.wide_button(mut v, "t-settings", "Settings", .Glass, 100.0, .NoOp)
+                app.wide_button(mut v, "t-details", "Details", .Glass, 92.0, .NoOp)
+            }
+            v.text("note", "The tip waits 450 ms, sits above its control when there is room, goes below at the top, and stays inside the window.", v.style(app.text_style(12.0, ui.FACE_REGULAR, app.muted())))
+        }
+        app.tip_label(app.Hint {
+            tip: .Some(app.Tip { said: G_TIP, at: [24.0, 60.0, 132.0, 32.0] })
+            since_ns: 0u64, hushed: false, shown: true
+        }, mut v)
+    }
+}
+
+priv fn gallery_draw(s: GalleryState, mut v: ui.View<GalleryMsg>) {
+    if s.screen == 1u64 { gallery_question(s, mut v) }
+    else if s.screen == 2u64 { gallery_tip(s, mut v) }
+    else { gallery_main(s, mut v) }
+}
+
+priv fn gallery_w(screen: u64) -> f32 { if screen == 0u64 { 1080.0 } else if screen == 1u64 { 760.0 } else { 700.0 } }
+priv fn gallery_h(screen: u64) -> f32 { if screen == 0u64 { 980.0 } else if screen == 1u64 { 560.0 } else { 360.0 } }
+
+priv fn gallery_shot(screen: u64, scale: ui.BackingScale, path: str) -> bool needs { ui.WindowHost, std.sys.Stdio } {
+    let state = GalleryState { screen, lines: if screen == 0u64 { gallery_lines() } else { [] } }
+    let r = ui.app.Runner.open_headless<ui.app.Main, GalleryMsg>(scale)
+    r.set_idle_wait_ms(10u64)
+    let s = state
+    let n: u32 = 0u32
+    let ok = true
+    while n < 8u32 {
+        let on = r.next(mut s, { s, mut sh => sh.window_with(ui.app.MAIN, "MKV Toolkit Gallery", ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.app.Size { w: gallery_w(s.screen), h: gallery_h(s.screen) }, visible: true }
+            capacity: 4096u64
+        }) }, { _, s, mut v => gallery_draw(s, mut v) }, { mut _s, move _m, mut _c => {} })
+        if !on { ok = false; break }
+        r.invalidate(ui.app.MAIN)
+        n += 1u32
+    }
+    let host = r.window_handle(ui.app.MAIN)
+    let bytes = std.bytes.of_str(path)
+    let wrote = ui.WindowHost.screenshot(host, bytes.view_of())
+    std.sys.Stdio.eprintln("gallery ${path} -> ${wrote}")
+    r.close()
+    ok && wrote != 0u64
+}
+
+/// Builds the PNGs into the directory given as the first argument, at 1x and 2x.
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host } {
+        let args = std.os.args()
+        let out = if args.len() > 0u64 { args[0].clone() } else { "." }
+        let ok = true
+        ok = gallery_shot(0u64, .Scale1x, "${out}\\main-1x.png") && ok
+        ok = gallery_shot(0u64, .Retina2x, "${out}\\main-2x.png") && ok
+        ok = gallery_shot(1u64, .Scale1x, "${out}\\question-1x.png") && ok
+        ok = gallery_shot(1u64, .Retina2x, "${out}\\question-2x.png") && ok
+        ok = gallery_shot(2u64, .Scale1x, "${out}\\tip-1x.png") && ok
+        ok = gallery_shot(2u64, .Retina2x, "${out}\\tip-2x.png") && ok
+        if ok { 0u8 } else { 1u8 }
+    }
+}

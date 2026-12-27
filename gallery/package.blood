@@ -1,0 +1,10 @@
+/// `gallery`: the parts gallery program used by `tools/shots.py`.
+Package {
+    name: "gallery"
+    entry: "gallery.main"
+    deps: [
+        Dep { name: "app" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

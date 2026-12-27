@@ -1,0 +1,71 @@
+"""Build the headless gallery and write its PNGs at 1x and 2x.
+
+Run:  python tools/shots.py [--out DIR]
+The pictures go to a temporary folder unless DIR says otherwise; the repository is left alone.
+"""
+import argparse
+import pathlib
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SHOTS = ["main-1x.png", "main-2x.png", "question-1x.png", "question-2x.png", "tip-1x.png", "tip-2x.png"]
+
+
+def png_size(path: pathlib.Path):
+    data = path.read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+        raise RuntimeError(f"{path} is not a PNG")
+    return struct.unpack(">II", data[16:24])
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Build the parts gallery and take headless PNGs.")
+    parser.add_argument("--out", help="folder for the PNGs (default: a new temporary folder)")
+    args = parser.parse_args()
+    out = pathlib.Path(args.out) if args.out else pathlib.Path(tempfile.mkdtemp(prefix="mkvtoolkit-shots-"))
+    out.mkdir(parents=True, exist_ok=True)
+    build_dir = pathlib.Path(tempfile.mkdtemp(prefix="mkvtoolkit-gallery-"))
+    exe = build_dir / ("gallery.exe" if sys.platform == "win32" else "gallery")
+    blood = shutil.which("blood") or "blood"
+    try:
+        built = subprocess.run(
+            [blood, "build", "gallery.main", "-o", str(exe)],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+        if built.returncode != 0:
+            sys.stderr.write(built.stdout + built.stderr)
+            return built.returncode
+        ran = subprocess.run([str(exe), str(out)], cwd=ROOT, capture_output=True, text=True)
+        if ran.stdout:
+            sys.stdout.write(ran.stdout)
+        if ran.stderr:
+            sys.stderr.write(ran.stderr)
+        if ran.returncode != 0:
+            return ran.returncode
+        missing = [name for name in SHOTS if not (out / name).exists()]
+        if missing:
+            sys.stderr.write("missing pictures: " + ", ".join(missing) + "\n")
+            return 1
+        sizes = {}
+        for name in SHOTS:
+            path = out / name
+            sizes[name] = png_size(path)
+            print(f"{path.resolve()}  {sizes[name][0]}x{sizes[name][1]}")
+        # The 2x pictures have twice the pixels of their 1x companions.
+        for base in ("main", "question", "tip"):
+            w1, h1 = sizes[f"{base}-1x.png"]
+            w2, h2 = sizes[f"{base}-2x.png"]
+            if (w2, h2) != (w1 * 2, h1 * 2):
+                sys.stderr.write(f"{base}: 2x is {w2}x{h2}, expected {w1 * 2}x{h1 * 2}\n")
+                return 1
+        return 0
+    finally:
+        shutil.rmtree(build_dir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

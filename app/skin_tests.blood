@@ -1,0 +1,58 @@
+/// Colour and palette checks for the Astral skin.
+namespace app
+
+priv fn channel_lin(byte: u32) -> f64 {
+    let c = byte.to_f64() / 255.0
+    if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+priv fn relative_lum(hex: u32) -> f64 {
+    let r = channel_lin((hex >> 16u32) & 255u32)
+    let g = channel_lin((hex >> 8u32) & 255u32)
+    let b = channel_lin(hex & 255u32)
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+priv fn contrast_ratio(a: u32, b: u32) -> f64 {
+    let la = relative_lum(a)
+    let lb = relative_lum(b)
+    let hi = std.f64.max(la, lb)
+    let lo = std.f64.min(la, lb)
+    (hi + 0.05) / (lo + 0.05)
+}
+
+test "semantic colours keep at least 4.5:1 on every ground a part draws text on" {
+    let meanings: [u32; 8] = [TEXT_HEX, MUTED_HEX, VIDEO_HEX, AUDIO_HEX, SUBTITLE_HEX, GOOD_HEX, WARNING_HEX, BAD_HEX]
+    let grounds: [u32; 8] = [BG_HEX, SURFACE_HEX, CARD_HEX, KEY_HEX, 0x0d1426, BADGE_HEX, PICKED_HEX, ROW_HOVER_HEX]
+    for m in meanings {
+        for g in grounds {
+            let ratio = contrast_ratio(m, g)
+            assert ratio >= 4.5
+        }
+    }
+    // The filled button's white label sits over the scrimmed gradient at both ends.
+    assert contrast_ratio(0xffffff, fill_under_text_top()) >= 4.5
+    assert contrast_ratio(0xffffff, fill_under_text_bottom()) >= 4.5
+    // A muted off label still stays readable.
+    assert contrast_ratio(MUTED_HEX, SURFACE_HEX) >= 4.5
+    assert contrast_ratio(MUTED_HEX, BG_HEX) >= 4.5
+}
+
+test "the palette uses the Astral token values" {
+    assert BG_HEX == 0x060912 && SURFACE_HEX == 0x0f1629
+    assert TEXT_HEX == 0xeef3fc && MUTED_HEX == 0x9eb0cf
+    assert VIDEO_HEX == 0x8fb4ff && AUDIO_HEX == 0x7ed6a5 && SUBTITLE_HEX == 0xf0cd86
+    assert GOOD_HEX == 0x7ed6a5 && WARNING_HEX == 0xe8bd6c && BAD_HEX == 0xff8078
+    assert ACCENT_HEX == 0x4c7dff && ACCENT_DEEP_HEX == 0x163894
+    let th = look()
+    assert th.subtle == rgb(0x6e80a3, 1.0)
+    assert th.accent == accent()
+    assert ink(.Video) == video() && ink(.Audio) == audio() && ink(.Subtitle) == subtitle()
+    assert ink(.Good) == good() && ink(.Warning) == warning() && ink(.Bad) == bad()
+    assert ink(.Text) == text_ink() && ink(.Muted) == muted()
+    // Blending is a straight sRGB mix.
+    assert blend(0x000000, 0xffffff, 0.0) == 0xffffff
+    assert blend(0x000000, 0xffffff, 1.0) == 0x000000
+    let half = blend(0x000000, 0xffffff, 0.5)
+    assert ((half >> 16u32) & 255u32) == 128u32
+}

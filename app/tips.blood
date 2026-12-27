@@ -1,0 +1,154 @@
+// Adapted from Phial (library/tips.blood), MIT; see LICENSE-THIRD-PARTY.md.
+/// What the control under the pointer says after it has rested there for 450 ms, and where it
+/// is drawn: always inside the window, over everything, and broken into lines when it is long.
+namespace app
+
+/// How long the pointer rests before anything is said.
+pub const WAIT_NS: u64 = 450_000_000
+pub const AWAY: f32 = 7.0
+pub const TIP_LINE_H: f32 = 16.0
+pub const TIP_PAD_X: f32 = 10.0
+pub const TIP_PAD_Y: f32 = 6.0
+pub const TIP_MAX_W: f32 = 360.0
+pub const TIP_EDGE: f32 = 6.0
+
+/// A fresh hint for a new `Tip` at `now_ns`, or nothing under the pointer.
+pub fn told(now_ns: u64, move tip: Option<Tip>) -> Hint {
+    let some = tip.is_some()
+    Hint { tip, since_ns: if some { now_ns } else { 0u64 }, hushed: false, shown: false }
+}
+
+/// Keeps a hint without changing it; useful in tests and by callers building a `Hint` by hand.
+pub fn note(move tip: Option<Tip>, now_ns: u64) -> Hint {
+    let some = tip.is_some()
+    Hint { tip, since_ns: if some { now_ns } else { 0u64 }, hushed: false, shown: false }
+}
+
+/// True when the pointer has rested on a tip for 450 ms and nothing has hushed it.
+pub fn due(h: Hint, now_ns: u64) -> bool {
+    h.tip.is_some() && !h.hushed && now_ns.saturating_sub(h.since_ns) >= WAIT_NS
+}
+
+/// True when the tip should be shown now (shown stays true until hushed or moved).
+pub fn shown_now(h: Hint, now_ns: u64) -> bool { due(h, now_ns) }
+
+/// A press hides the tip and keeps it quiet until the pointer moves elsewhere.
+pub fn hush(move h: Hint) -> Hint {
+    Hint { tip: h.tip, since_ns: h.since_ns, hushed: true, shown: false }
+}
+
+/// Remember a new pointer tip. Moving to a different control resets the 450 ms wait and the hush.
+pub fn retune(move old: Hint, move tip: Option<Tip>, now_ns: u64) -> Hint {
+    if old.tip == tip { return old }
+    let some = tip.is_some()
+    Hint { tip, since_ns: if some { now_ns } else { 0u64 }, hushed: false, shown: false }
+}
+/// Has the part just drawn say what it does. `wrap` turns the tip (or its absence) into the
+/// window's message; a pointer moving over the part sends `wrap(.Some(..))`, leaving sends
+/// `wrap(.None)`. Call it right after the part in the same scope, so it covers that part's box.
+pub fn tell<M>(mut v: ui.View<M>, said: str, wrap: |move Option<Tip>| -> M) {
+    let text = said.clone()
+    v.on_input({ move e => match e.kind {
+        .Move => .Send(wrap(.Some(Tip { said: text.clone(), at: [e.rect.x, e.rect.y, e.rect.w, e.rect.h] })))
+        .Leave => .Send(wrap(.None))
+        _ => .Pass
+    } })
+}
+
+/// Where a tip `w` by `h` goes for a control at `at`: above it when there is room, otherwise
+/// below it, always wholly inside the window.
+pub fn place(at: [f32; 4], w: f32, h: f32, win_w: f32, win_h: f32) -> (f32, f32) {
+    let x = std.num.clamp(at[0] + (at[2] - w) / 2.0, TIP_EDGE, std.num.max(win_w - w - TIP_EDGE, TIP_EDGE))
+    let over = at[1] - AWAY - h
+    let under = at[1] + at[3] + AWAY
+    let want = if over >= TIP_EDGE { over } else { under }
+    let y = std.num.clamp(want, TIP_EDGE, std.num.max(win_h - h - TIP_EDGE, TIP_EDGE))
+    (x, y)
+}
+
+/// Breaks `text` into lines no wider than `TIP_MAX_W` in `font`; long words and Japanese characters
+/// break at a character boundary, and newlines start a new line.
+pub fn wrap<M>(mut v: ui.View<M>, text: str, font: ui.Font, TIP_MAX_W: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    if text.len() == 0 { return out }
+    let room = std.num.max(TIP_MAX_W, 1.0)
+    for paragraph in text.split("\n") {
+        let cur = ""
+        let has_cur = false
+        for word in paragraph.split(" ") {
+            if word.len() == 0 { continue }
+            let candidate = if has_cur { "${cur} ${word}" } else { word.clone() }
+            if v.measure_text(candidate, font) <= room {
+                cur = candidate
+                has_cur = true
+            } else {
+                if has_cur { out.push(cur); cur = ""; has_cur = false }
+                if v.measure_text(word, font) <= room {
+                    cur = word.clone()
+                    has_cur = true
+                } else {
+                    let piece = ""
+                    let at: u64 = 0
+                    while at < word.len() {
+                        let d = std.text.decode_char(word, at)
+                        let scalar = d.c
+                        let ch = std.text.from_scalar(scalar)
+                        let trial = "${piece}${ch}"
+                        if piece.len() > 0 && v.measure_text(trial, font) > room {
+                            out.push(piece)
+                            piece = ch
+                        } else {
+                            piece = trial
+                        }
+                        at += d.len
+                    }
+                    if piece.len() > 0 { cur = piece; has_cur = true }
+                }
+            }
+        }
+        if has_cur { out.push(cur) }
+        else if paragraph.len() == 0 { out.push("") }
+    }
+    out
+}
+
+/// Draws the tooltip over the page when the hint has waited 450 ms. The box is laid over its
+/// control, always clipped inside the window; long text wraps to several lines.
+pub fn tip_label<M>(h: Hint, mut v: ui.View<M>) {
+    if !h.shown { return }
+    let .Some(t) = h.tip else { return }
+    if t.said.len() == 0 { return }
+    let win_w = v.width()
+    let win_h = v.height()
+    let font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    let content_w = std.num.max(std.num.min(TIP_MAX_W, win_w - 2.0 * TIP_EDGE - 2.0 * TIP_PAD_X), 24.0)
+    let lines = wrap(mut v, t.said, font, content_w)
+    let widest: f32 = 0.0
+    for l in lines { widest = std.num.max(widest, v.measure_text(l, font)) }
+    let w = std.num.min(std.num.max(widest + 2.0 * TIP_PAD_X, 2.0 * TIP_PAD_X + 8.0), std.num.max(win_w - 2.0 * TIP_EDGE, 24.0))
+    let room_h = std.num.max(win_h - 2.0 * TIP_EDGE - 2.0 * TIP_PAD_Y, TIP_LINE_H)
+    let most_lines = std.num.max((room_h / TIP_LINE_H).to_u64(), 1u64)
+    if lines.len() > most_lines {
+        // Keep what fits and end the last line in "…".
+        let keep = most_lines
+        let last = lines[keep - 1u64].clone()
+        let fitted = fit_text(mut v, last, font, std.num.max(w - 2.0 * TIP_PAD_X - 12.0, 0.0))
+        lines.truncate(keep)
+        lines[keep - 1u64] = fitted
+    }
+    let n = lines.len()
+    let h = n.to_f32() * TIP_LINE_H + 2.0 * TIP_PAD_Y
+    let (left, top) = place(t.at, w, h, win_w, win_h)
+    v.col("tip", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }), pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.decorative()
+        let box_style = v.style(ui.Style {
+            pad: ui.Insets.xy(TIP_PAD_X, TIP_PAD_Y), radius: 7.0, border_w: 1.0, border: .Some(badge_border())
+            bg: .Some(badge_bg()), shadow_blur: 10.0, shadow_dy: 3.0, shadow_alpha: 0.5
+        })
+        v.col("label", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 0.0, style: box_style }) { mut v =>
+            for i in 0..n {
+                v.text("line${i}", lines[i], v.style(ui.Style { font, color: .Some(text_ink()) }))
+            }
+        }
+    }
+}
