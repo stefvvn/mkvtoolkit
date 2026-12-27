@@ -325,10 +325,11 @@ draw(s: State, mut v: ui.View<Msg>)
    missing and broken values, a zero denominator; HLG; Dolby Vision; missing and odd durations; Windows paths with
    spaces, `'`, `[`, `,`, `;`).
 3. Groups: `text`, `plan`, `command`, `burn`, `outputs`, `jobs`, `summary`, `transcript` (all four `_run_*`, dry and not, with
-   failures, skips and cancel; `run_ffmpeg` and `Path.exists` replaced), `argv`. Cases touched by section 3 are marked
+   failures, skips and cancel; `run_ffmpeg` is the original's, only `subprocess.Popen` and `Path.exists` are
+   replaced), `argv`. Cases touched by section 3 are marked
    with their D id and hold both the old and the wanted result.
-4. `tools/samples.py <folder>`: makes 2-5 s files with ffmpeg: DTS + AC-3, TrueHD 7.1, FLAC + Opus, ASS + SRT, HDR10 10 bit with
-   mastering data in the container, 8-bit SDR, no audio, names with spaces, accents and `'`, and a real PGS stream (written
+4. `tools/samples.py <folder>`: makes 2-5 s files with ffmpeg: DTS + AC-3, TrueHD 5.1 (its encoder stops there), FLAC 7.1 + Opus, ASS + SRT, HDR10 10 bit with
+   mastering data in the container (written by `tools\mkvtoolnix\mkvmerge.exe`), 8-bit SDR, no audio, names with spaces, accents and `'`, and a real PGS stream (written
    byte by byte, ffmpeg cannot encode it).
 - **Accept when** golden data is made twice with the same result; every function of M1-M8 appears in it; ffprobe reads each
   sample with the expected streams; `blood test` passes.
