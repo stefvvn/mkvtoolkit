@@ -1,0 +1,130 @@
+// Adapted from Phial (MIT); see LICENSE-THIRD-PARTY.md.
+/// The open-file dialog: several files, several filters, and long paths.
+namespace win
+
+/// COMDLG_FILTERSPEC entries and the UTF-16 strings they point at.
+pub struct FilterSpec {
+    items: u64
+    texts: Vec<u64>
+    count: u32
+}
+
+/// UTF-16 in memory of its own, freed with `mem_free`.
+priv fn text_memory(text: str) -> u64 needs { Os, std.Unsafe } {
+    let units = wide(text)
+    let p = zalloc(units.len() * 2)
+    if p == 0 { return 0 }
+    for i in 0..units.len() { wr16(p, i * 2, units[i]) }
+    p
+}
+
+priv fn free_filter_parts(items: u64, move texts: Vec<u64>) needs { Os } {
+    if items != 0 { Api.mem_free(items) }
+    for p in move texts {
+        if p != 0 { Api.mem_free(p) }
+    }
+}
+
+priv fn free_filters(move f: FilterSpec) needs { Os } {
+    free_filter_parts(f.items, move f.texts)
+}
+
+/// Builds COMDLG_FILTERSPECs: each kind and its pattern are separate NUL-terminated UTF-16 strings.
+priv fn build_filters(kinds: [(str, str)]) -> FilterSpec needs { Os, std.Unsafe } {
+    let texts: Vec<u64> = []
+    if kinds.len() == 0 { return FilterSpec { items: 0, texts, count: 0 } }
+    let items = Api.calloc(kinds.len(), 16)
+    if items == 0 { return FilterSpec { items: 0, texts, count: 0 } }
+    let i: u64 = 0
+    for pair in kinds {
+        let name = text_memory(pair.0)
+        let pattern = text_memory(pair.1)
+        if name == 0 || pattern == 0 {
+            if name != 0 { Api.mem_free(name) }
+            if pattern != 0 { Api.mem_free(pattern) }
+            free_filter_parts(items, move texts)
+            return FilterSpec { items: 0, texts: [], count: 0 }
+        }
+        texts.push(name)
+        texts.push(pattern)
+        wr64(items, i * 16, name)
+        wr64(items, i * 16 + 8, pattern)
+        i += 1
+    }
+    FilterSpec { items, texts, count: kinds.len().to_u32() }
+}
+
+/// D16: the file dialog's paths have backslashes everywhere.
+priv fn clean_path(path: str) -> str { path.replace("/", "\\") }
+
+priv fn item_path(item: u64) -> str needs { Os, std.Unsafe } {
+    if item == 0 { return "" }
+    let name: u64 = 0
+    // SIGDN_FILESYSPATH. The name is NUL-terminated and not limited to MAX_PATH.
+    let hr = Call.out2(method(item, IShellItem_GetDisplayName), item, 0x8005_8000, mut name)
+    if name == 0 { return "" }
+    let path = if hr < 0 { "" } else { clean_path(narrow_at(name)) }
+    Api.co_free(name)
+    path
+}
+
+/// Reads each IShellItem of a multi-file result and releases it on every path.
+priv fn paths_from_array(array: u64) -> Vec<str> needs { Os, std.Unsafe } {
+    let out: Vec<str> = []
+    if array == 0 { return out }
+    let count: u64 = 0
+    if Call.out1(method(array, IShellItemArray_GetCount), array, mut count) < 0 { return out }
+    for i in 0..count {
+        let item: u64 = 0
+        let hr = Call.out2(method(array, IShellItemArray_GetItemAt), array, i, mut item)
+        if item != 0 {
+            let path = if hr < 0 { "" } else { item_path(item) }
+            release(item)
+            if path.len() > 0 { out.push(path) }
+        }
+    }
+    out
+}
+
+/// Asks for files with the given (kind, pattern) filters. Empty when the user changes their mind.
+pub fn pick_files(owner: u64, title: str, kinds: [(str, str)], many: bool) -> Vec<str> needs { Os, std.Unsafe } {
+    let _ = Api.co_initialize(0, 2)
+    let d = try { create(CLSID_FileOpenDialog, IID_IFileOpenDialog, "open the file picker")? } catch { Error { .. } => return [] }
+    defer release(d)
+    let title_p = text_memory(title)
+    defer { if title_p != 0 { Api.mem_free(title_p) } }
+    let filters = build_filters(kinds)
+    defer free_filters(move filters)
+    if title_p != 0 { let _ = Call.i1(method(d, IFileDialog_SetTitle), d, title_p) }
+    if filters.count > 0 {
+        let _ = Call.i2(method(d, IFileDialog_SetFileTypes), d, filters.count.to_u64(), filters.items)
+    }
+    // FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST, and FOS_ALLOWMULTISELECT when asked.
+    let options = 0x1040u64 | (if many { 0x200u64 } else { 0u64 })
+    let _ = Call.i1(method(d, IFileOpenDialog_SetOptions), d, options)
+    if Call.i1(method(d, IFileOpenDialog_Show), d, owner) != 0 { return [] }
+    let out: Vec<str> = []
+    if many {
+        let array: u64 = 0
+        let hr = Call.out1(method(d, IFileOpenDialog_GetResults), d, mut array)
+        if array == 0 { return out }
+        if hr < 0 {
+            release(array)
+            return out
+        }
+        let paths = paths_from_array(array)
+        release(array)
+        return paths
+    }
+    let item: u64 = 0
+    let hr = Call.out1(method(d, IFileOpenDialog_GetResult), d, mut item)
+    if item == 0 { return out }
+    if hr < 0 {
+        release(item)
+        return out
+    }
+    let path = item_path(item)
+    release(item)
+    if path.len() > 0 { out.push(path) }
+    out
+}

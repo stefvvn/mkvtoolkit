@@ -1,0 +1,48 @@
+/// The console code pages and detaching from a console that belongs only to this program.
+namespace win
+
+const CP_UTF8: u32 = 65001
+/// NUL-terminated "MkvConsoleCp". The old code pages ride on the console window's property.
+const CONSOLE_CP: [u16; 13] = [77, 107, 118, 67, 111, 110, 115, 111, 108, 101, 67, 112, 0]
+
+/// Sets UTF-8 for console output and input, remembering the old code pages for `end_console`.
+pub fn start_console() needs { Os } {
+    // No console, or output redirected: leave the console's code pages alone.
+    let out_handle = Api.get_std_handle(-11)
+    let mode: u32 = 0
+    if out_handle == 0 || Api.get_console_mode(out_handle, mut mode) == 0 { return }
+    let old_in = Api.get_console_cp()
+    let old_out = Api.get_console_output_cp()
+    if old_in == 0 && old_out == 0 { return }
+    let hwnd = Api.get_console_window()
+    if hwnd == 0 { return }
+    if Api.get_prop(hwnd, CONSOLE_CP) != 0 { return }
+    let packed = old_in.to_u64() << 32 | old_out.to_u64()
+    let _ = Api.set_prop(hwnd, CONSOLE_CP, packed)
+    if old_out != 0 { let _ = Api.set_console_output_cp(CP_UTF8) }
+    if old_in != 0 { let _ = Api.set_console_cp(CP_UTF8) }
+}
+
+/// Puts the old console code pages back. Safe when there is no console or none were saved.
+pub fn end_console() needs { Os } {
+    let hwnd = Api.get_console_window()
+    if hwnd == 0 { return }
+    let packed = Api.remove_prop(hwnd, CONSOLE_CP)
+    if packed == 0 { return }
+    let old_in = (packed >> 32).to_u32()
+    let old_out = (packed & 0xffff_ffff).to_u32()
+    if old_out != 0 { let _ = Api.set_console_output_cp(old_out) }
+    if old_in != 0 { let _ = Api.set_console_cp(old_in) }
+}
+
+/// Older Windows gives a console program a console even when it opens the window. Fact 6: let go
+/// of it only when this process is the only one in that console and no command line was given.
+/// Started from a shell, the shell is in the list too, so this never detaches that console.
+pub fn leave_console() needs { Os, std.sys.Env } {
+    if std.os.args().len() > 0 { return }
+    let list = [0u32, 0u32]
+    let n = Api.get_console_process_list(mut list, 2)
+    if n == 1 {
+        let _ = Api.free_console()
+    }
+}

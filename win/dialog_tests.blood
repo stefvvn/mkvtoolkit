@@ -1,0 +1,114 @@
+namespace win
+
+test "file dialog filters carry each kind and pattern as UTF-16" {
+    provide { std.Unsafe } { provide { Os } {
+        let kinds = [("MKV files", "*.mkv"), ("All video", "*.mkv;*.mp4;*.avi;*.ts")]
+        let filters = build_filters(kinds)
+        assert filters.count == 2 && filters.items != 0 && filters.texts.len() == 4
+        assert narrow_at(rd64(filters.items, 0)) == "MKV files"
+        assert narrow_at(rd64(filters.items, 8)) == "*.mkv"
+        assert narrow_at(rd64(filters.items, 16)) == "All video"
+        assert narrow_at(rd64(filters.items, 24)) == "*.mkv;*.mp4;*.avi;*.ts"
+        free_filters(move filters)
+
+        let none: [(str, str)] = []
+        let empty = build_filters(none)
+        assert empty.count == 0 && empty.items == 0 && empty.texts.len() == 0
+        free_filters(move empty)
+    } }
+}
+
+test "dialog paths turn slashes into backslashes" {
+    assert clean_path("C:/clips/café.mkv") == "C:\\clips\\café.mkv"
+    assert clean_path("C:\\動画\\日本語.mkv") == "C:\\動画\\日本語.mkv"
+}
+
+@c_fn("mkv_win_fake_release")
+pub fn fake_release(_me: u64) -> i32 { 0 }
+
+@c_fn("mkv_win_fake_count")
+pub fn fake_count(me: u64, out: u64) -> i32 {
+    provide { std.Unsafe } { wr64(out, 0, rd64(me, 8)); 0 }
+}
+
+@c_fn("mkv_win_fake_item_at")
+pub fn fake_item_at(me: u64, i: u64, out: u64) -> i32 {
+    provide { std.Unsafe } {
+        if i >= rd64(me, 8) { return -1 }
+        let items = rd64(me, 16)
+        let item = std.ffi.Ptr.from_raw<u64>(items).read_at(i)
+        wr64(out, 0, item)
+        0
+    }
+}
+
+@c_fn("mkv_win_fake_display")
+pub fn fake_display(me: u64, _sigdn: u64, out: u64) -> i32 {
+    provide { std.Unsafe } {
+        let name = rd64(me, 8)
+        if name == 0 { return -1 }
+        wr64(out, 0, name)
+        0
+    }
+}
+
+priv shareable extern service FakeRelease { @c_symbol("mkv_win_fake_release") fn address() -> std.ffi.CFn<fn(u64) -> i32>; }
+priv shareable extern service FakeCount { @c_symbol("mkv_win_fake_count") fn address() -> std.ffi.CFn<fn(u64, u64) -> i32>; }
+priv shareable extern service FakeItemAt { @c_symbol("mkv_win_fake_item_at") fn address() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>; }
+priv shareable extern service FakeDisplay { @c_symbol("mkv_win_fake_display") fn address() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>; }
+
+priv fn long_dialog_path() -> str {
+    let path = "C:\\clips\\"
+    for i in 0..12 { path.push("0123456789abcdefghijklmnopqrstuvwxyz") }
+    path.push("\\long_result.mkv")
+    path
+}
+
+/// A fake IShellItemArray with three items, to check how dialog results are split.
+test "dialog multi results are collected, cleaned and released" {
+    provide { std.Unsafe } { provide { Os, FakeRelease, FakeCount, FakeItemAt, FakeDisplay } {
+        let release_addr = FakeRelease.address().raw()
+        let array_vt = zalloc(10 * 8)
+        wr64(array_vt, 2 * 8, release_addr)
+        wr64(array_vt, 7 * 8, FakeCount.address().raw())
+        wr64(array_vt, 8 * 8, FakeItemAt.address().raw())
+        let item_vt = zalloc(6 * 8)
+        wr64(item_vt, 2 * 8, release_addr)
+        wr64(item_vt, 5 * 8, FakeDisplay.address().raw())
+
+        let paths = ["C:/one.mkv", "C:/動画/日本語.mkv", long_dialog_path()]
+        let items = zalloc(paths.len() * 8)
+        let i: u64 = 0
+        for path in paths {
+            let units = wide(path)
+            let name = Api.co_task_alloc(units.len() * 2)
+            assert name != 0
+            for j in 0..units.len() { wr16(name, j * 2, units[j]) }
+            let item = zalloc(16)
+            wr64(item, 0, item_vt)
+            wr64(item, 8, name)
+            wr64(items, i * 8, item)
+            i += 1
+        }
+        let array = zalloc(24)
+        wr64(array, 0, array_vt)
+        wr64(array, 8, paths.len())
+        wr64(array, 16, items)
+
+        let got = paths_from_array(array)
+        assert got.len() == 3
+        assert got[0] == "C:\\one.mkv"
+        assert got[1] == "C:\\動画\\日本語.mkv"
+        assert got[2] == long_dialog_path()
+        assert got[2].len() > 260
+
+        for k in 0..3 {
+            let item = rd64(items, k * 8)
+            Api.mem_free(item)
+        }
+        Api.mem_free(items)
+        Api.mem_free(array)
+        Api.mem_free(array_vt)
+        Api.mem_free(item_vt)
+    } }
+}
