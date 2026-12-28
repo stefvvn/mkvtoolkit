@@ -1,8 +1,160 @@
 /// The footer above the window's lower edge: where-key, the new file's name, "Use for all films",
-/// Cancel and the go key. T33 fills it; T24 keeps the name.
+/// Cancel and the go key.
 namespace app
 
+pub const GO_KEY_W: f32 = 170.0
+priv const FOOT_GAP: f32 = 10.0
+priv const FOOT_NAME_FONT: ui.Font = ui.Font.sized(12.0, ui.FACE_REGULAR)
+priv const FOOT_WHERE_FONT: ui.Font = ui.Font.sized(13.0, ui.FACE_MEDIUM)
+priv const WHERE_ICON: f32 = 15.0
+priv const WHERE_ICON_GAP: f32 = 7.0
+priv const WHERE_PAD: f32 = 20.0
+priv const WHERE_MAX_W: f32 = 200.0
+
+/// The last folder in a path, without a trailing separator.
+priv fn foot_last_folder(path: str) -> str {
+    let end = path.len()
+    while end > 0u64 {
+        let b = path.byte(end - 1u64)
+        if b == '\\' || b == '/' { end -= 1u64 } else { break }
+    }
+    if end == 0u64 { return path.clone() }
+    let trimmed = path[0..end].clone()
+    let name = media.file_name(trimmed)
+    if name.len() == 0u64 { trimmed } else { name }
+}
+
+pub fn foot_where_label(s: State) -> str {
+    if s.saving.folder.len() == 0u64 { "Beside each film" } else { foot_last_folder(s.saving.folder) }
+}
+
+pub fn foot_where_tip(s: State) -> str {
+    if s.saving.folder.len() == 0u64 { "Save each film beside its source" } else { s.saving.folder.clone() }
+}
+
+priv fn foot_where_width(mut v: ui.View<Msg>, label: str) -> f32 {
+    let natural = v.measure_text(label, FOOT_WHERE_FONT) + WHERE_ICON + WHERE_ICON_GAP + WHERE_PAD
+    std.num.min(std.num.max(natural, 96.0), WHERE_MAX_W)
+}
+
+/// The name of the open film's new film, or of its saved subtitle files when only those are made.
+pub fn foot_out_text(s: State) -> str {
+    let .Some(place) = open_place(s) else { return "" }
+    let f = s.films[place]
+    if f.outs.film is .Some(path) { return media.file_name(path) }
+    let names = ""
+    for file in f.outs.files {
+        if names.len() > 0u64 { names.push(", ") }
+        names.push(media.file_name(file.path.clone()))
+    }
+    names
+}
+
+pub fn foot_all_tip(s: State, place: u64) -> str {
+    if place >= s.films.len() { return "" }
+    if in_run(s) { return "Not while files are being converted" }
+    if !s.films[place].by_hand { return "Change this film's plan first" }
+    if !can_use_for_all(s) { return "No other film can take this plan" }
+    "Use this film's choices for the other films"
+}
+
+priv fn foot_pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
+
+priv fn foot_folder_face(mut v: ui.View<Msg>) {
+    v.canvas_static("folder", ui.Size { w: WHERE_ICON, h: WHERE_ICON }) { mut c =>
+        let pen = ui.canvas.StrokeStyle { ink: text_ink(), width: 1.2 }
+        c.line(foot_pt(1.5, 4.2), foot_pt(5.5, 4.2), pen)
+        c.line(foot_pt(5.5, 4.2), foot_pt(7.0, 5.8), pen)
+        c.line(foot_pt(7.0, 5.8), foot_pt(13.5, 5.8), pen)
+        c.line(foot_pt(13.5, 5.8), foot_pt(13.5, 11.8), pen)
+        c.line(foot_pt(13.5, 11.8), foot_pt(1.5, 11.8), pen)
+        c.line(foot_pt(1.5, 11.8), foot_pt(1.5, 4.2), pen)
+    }
+}
+
+/// The where-key opens its sheet beside itself and reports its real rectangle the way a picker does.
+priv fn foot_where_key(mut v: ui.View<Msg>, label: str, tip: str, width: f32) {
+    let fitted = fit_text(mut v, label.clone(), FOOT_WHERE_FONT, std.num.max(width - WHERE_ICON - WHERE_ICON_GAP - WHERE_PAD, 0.0))
+    v.stack("where", ui.Box { w: .Fixed(width), h: .Fixed(BUTTON_H) }) { mut v =>
+        let hit_id = v.scope_id().child("hit")
+        let hit = v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0u8), color: .Some(text_ink()), hover_color: .Some(rgb(0xffffff, 1.0)),
+            focus_for: hit_id, ..key_glass(8.0)
+        })
+        v.button_box("hit", label, .Fill, .Fill, hit, .OpenMenu { menu: .Where { at: [0.0, 0.0, width, BUTTON_H] } })
+        v.on_input({ move e => match e.kind {
+            .Down { button, .. } => if button == .Left {
+                .Send(.OpenMenu { menu: .Where { at: [e.rect.x, e.rect.y, e.rect.w, e.rect.h] } })
+            } else { .Pass }
+            .Up { .. } => .Take
+            .Key { key, .. } => match key {
+                .Space | .Enter => .Send(.OpenMenu { menu: .Where { at: [e.rect.x, e.rect.y, e.rect.w, e.rect.h] } }),
+                _ => .Pass
+            }
+            _ => .Pass
+        } })
+        v.row("content", ui.Box {
+            h: .Fill, w: .Fill, align: .Center, justify: .Center, gap: WHERE_ICON_GAP,
+            pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }
+        }) { mut v =>
+            v.decorative()
+            foot_folder_face(mut v)
+            v.text("label", fitted, v.style(ui.Style { font: FOOT_WHERE_FONT, color: .Some(text_ink()) }))
+        }
+    }
+    tell(mut v, tip, { move opt => .Tell { tip: opt } })
+}
+
+/// Draws the footer of the window `w` wide.
 pub fn foot(s: State, mut v: ui.View<Msg>, w: f32) {
-    let _ = s
-    let _ = w
+    let gap = FOOT_GAP
+    let open = open_place(s)
+    let where_label = foot_where_label(s)
+    let where_tip = foot_where_tip(s)
+    let where_w = foot_where_width(mut v, where_label.clone())
+    let all_w = app.button_width(mut v, "Use for all films")
+    let cancel_w = app.button_width(mut v, "Cancel")
+    let running = in_run(s)
+    let right_total = GO_KEY_W
+        + (if open is .Some(_) { gap + all_w } else { 0.0 })
+        + (if running { gap + cancel_w } else { 0.0 })
+    let first_right_x = w - EDGE - right_total
+    let name_x = EDGE + where_w + gap
+    let name_room = std.num.max(first_right_x - 2.0 * gap - name_x, 0.0)
+    let out_text = foot_out_text(s)
+    let out_shown = fit_text(mut v, out_text.clone(), FOOT_NAME_FONT, name_room)
+
+    v.row("foot", ui.Box {
+        w: .Fill, h: .Fixed(FOOT_H), gap, align: .Center,
+        pad: ui.Insets { left: EDGE, top: 11.0, right: EDGE, bottom: 13.0 }
+    }) { mut v =>
+        foot_where_key(mut v, where_label, where_tip, where_w)
+        if out_shown.len() > 0u64 {
+            v.text("film_name", out_shown.clone(), v.style(ui.Style { font: FOOT_NAME_FONT, color: .Some(rgb(0x8294b8, 1.0)) }))
+            if out_shown != out_text { tell(mut v, out_text, { move opt => .Tell { tip: opt } }) }
+        } else {
+            v.spacer("film_name", .Fixed(0.0), .Fixed(1.0))
+        }
+        v.space()
+        // Cancel comes to the left of the others, so neither moves and it leaves no hole.
+        if running {
+            app.wide_button(mut v, "cancel", "Cancel", .Glass, cancel_w, .Cancel, can_cancel(s))
+            tell(mut v, if can_cancel(s) { "Stop the conversion" } else { "Cancelling…" }, { move opt => .Tell { tip: opt } })
+        }
+        if open is .Some(place) {
+            app.wide_button(mut v, "all", "Use for all films", .Glass, all_w, .UseForAll, can_use_for_all(s))
+            tell(mut v, foot_all_tip(s, place), { move opt => .Tell { tip: opt } })
+        }
+        let g = go_key(s)
+        let label = g.label.clone()
+        let tip = g.tip.clone()
+        let share = if running { run_share(s) } else { 1.0 }
+        let on = g.msg is .Some(_) || running
+        let go_msg: Msg = match g.msg {
+            .Some(m) => m,
+            .None => .ConvertAll,
+        }
+        app.vessel_button(mut v, "go", GO_KEY_W, label, share, on, s.fill, go_msg)
+        if tip.len() > 0u64 { tell(mut v, tip, { move opt => .Tell { tip: opt } }) }
+    }
 }

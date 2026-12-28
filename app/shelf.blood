@@ -242,13 +242,14 @@ fn shelf_card(mut v: ui.View<Msg>, s: State, f: Film, card_w: f32, card_h: f32, 
     } })
 }
 
-fn shelf_bar(mut v: ui.View<Msg>, s: State, h: f32, most: f32, off: f32) {
+fn shelf_bar(mut v: ui.View<Msg>, s: State, w: f32, h: f32, most: f32, off: f32) {
     let thumb_h = std.num.max(std.num.min(h * h / (h + most), h), 24.0)
     let room = std.num.max(h - thumb_h, 1.0)
     let thumb_y = std.num.clamp(off / most, 0.0, 1.0) * room
     let track_style = v.style(ui.Style { radius: 2.0, bg: .Some(rgb(0x1a2540, 0.55)) })
     let thumb_style = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(0x8fa1c1, 0.75)) })
-    v.row("bar_row", ui.Box { h: .Fill, w: .Fill, justify: .End }) { mut v =>
+    // Beside the cards, in the window's edge, so it covers none of them.
+    v.row("bar_row", ui.Box { h: .Fill, w: .Fixed(w + EDGE - 3.0), justify: .End }) { mut v =>
         v.stack("shelf-bar", ui.Box { w: .Fixed(SHELF_BAR_W), h: .Fill }) { mut v =>
             v.col("track_col", ui.Box {
                 w: .Fixed(SHELF_BAR_W), h: .Fill, align: .Center
@@ -414,8 +415,7 @@ pub fn shelf(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
     }
     let seen = Seen { first: seen_first, end: seen_end, most: most }
     v.stack("shelf", ui.Box {
-        w: .Fixed(ww), h: .Fixed(hh),
-        style: v.style(ui.Style { clip_children: true })
+        w: .Fixed(ww), h: .Fixed(hh)
     }) { mut v =>
         if items.len() > 0u64 {
             let first_ix = items[0u64].ix
@@ -452,7 +452,7 @@ pub fn shelf(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
             }
         }
         if most > 0.0 {
-            shelf_bar(mut v, s, hh, most, off)
+            shelf_bar(mut v, s, ww, hh, most, off)
         }
     }
     let page = std.num.max(hh * 0.9, 40.0)

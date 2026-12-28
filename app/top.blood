@@ -1,6 +1,7 @@
 // Adapted from Phial (library/top.blood, MIT); see LICENSE-THIRD-PARTY.md.
-/// The one bar at the top of the window: the icon, the name, the update offer and the keys that
-/// minimize, maximize or restore and close. Windows' own title bar is gone (`win/top.blood`).
+/// The one bar at the top of the window: the icon, what the list says or the open film's
+/// name, the update offer, the bar's keys and the window's own keys. Windows' own title bar
+/// is gone (`win/top.blood`).
 namespace app
 
 pub const HEADER_H: f32 = win.HEAD_H
@@ -16,6 +17,8 @@ priv const ICON_SIZE: f32 = 24.0
 priv const APART: f32 = 10.0
 priv const CUT_H: f32 = 20.0
 priv const NAME: ui.Font = ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
+priv const FILM_NAME: ui.Font = ui.Font.sized(14.5, ui.FACE_SEMIBOLD)
+priv const SAYS: ui.Font = ui.Font.sized(13.0, ui.FACE_REGULAR)
 
 /// The thin line of the glass rim between groups in the header.
 pub fn cut_ink() -> ui.Color { rgb(0xe0c284, 0.22) }
@@ -51,29 +54,157 @@ priv fn cut_line(mut v: ui.View<Msg>, key: str, hair: f32) {
     })
 }
 
+/// A film's name in the bar and on its page: the file name without its extension.
+pub fn top_film_name(path: str) -> str {
+    let name = media.file_name(path)
+    let n = name.len()
+    let i = n
+    while i > 0u64 {
+        let b = name.byte(i - 1u64)
+        if b == '.' {
+            if i > 1u64 { return name[0..i - 1u64].clone() }
+            return name.clone()
+        }
+        i -= 1u64
+    }
+    name
+}
+
+/// The Shelf's film page when one is open: its place in `s.films`.
+pub fn top_film_place(s: State) -> Option<u64> {
+    if s.layout != .Shelf { return .None }
+    let .Some(id) = s.open else { return .None }
+    film_of(s, id)
+}
+
+/// Whether the bar shows the list's words (not a film's page).
+pub fn top_list_words(s: State) -> str {
+    if s.said.len() > 0u64 { return s.said.clone() }
+    list_says(s)
+}
+
+priv fn top_pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
+
+priv fn top_back_face(mut v: ui.View<Msg>) {
+    v.canvas_static("arrow", ui.Size { w: 15.0, h: 15.0 }) { mut c =>
+        let pen = ui.canvas.StrokeStyle { ink: text_ink(), width: 1.4 }
+        c.line(top_pt(13.0, 7.5), top_pt(2.5, 7.5), pen)
+        c.line(top_pt(2.5, 7.5), top_pt(7.0, 3.0), pen)
+        c.line(top_pt(2.5, 7.5), top_pt(7.0, 12.0), pen)
+    }
+}
+
+priv fn top_gear_face(mut v: ui.View<Msg>) {
+    v.canvas_static("gear", ui.Size { w: 15.0, h: 15.0 }) { mut c =>
+        let pen = ui.canvas.StrokeStyle { ink: text_ink(), width: 1.3 }
+        let c0 = top_pt(7.5, 7.5)
+        c.arc(c0, 2.6, 0.0, 2.0 * std.f32.PI, pen)
+        for i in 0..8u64 {
+            let a = i.to_f32() * std.f32.PI / 4.0
+            let (dx, dy) = (std.f32.cos(a), std.f32.sin(a))
+            c.line(top_pt(7.5 + dx * 4.6, 7.5 + dy * 4.6), top_pt(7.5 + dx * 6.4, 7.5 + dy * 6.4), pen)
+        }
+    }
+}
+
+/// The three dots of More, drawn as short round strokes.
+priv fn top_more_face(mut v: ui.View<Msg>) {
+    v.canvas_static("dots", ui.Size { w: 15.0, h: 15.0 }) { mut c =>
+        let pen = ui.canvas.StrokeStyle { ink: text_ink(), width: 1.8 }
+        for x in [3.6f32, 7.5, 11.4] {
+            c.line(top_pt(x, 6.7), top_pt(x, 8.3), pen)
+        }
+    }
+}
+
+/// More opens the sheet beside itself, so it asks for the real rectangle the way a picker does.
+priv fn top_more_key(mut v: ui.View<Msg>) {
+    v.stack("more", ui.Box { w: .Fixed(BUTTON_H), h: .Fixed(BUTTON_H) }) { mut v =>
+        let hit_id = v.scope_id().child("hit")
+        let hit = v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0u8), focus_for: hit_id, ..key_glass(8.0)
+        })
+        v.button_box("hit", "More", .Fill, .Fill, hit, .OpenMenu { menu: .More { at: [0.0, 0.0, BUTTON_H, BUTTON_H] } })
+        v.on_input({ move e => match e.kind {
+            .Down { button, .. } => if button == .Left {
+                .Send(.OpenMenu { menu: .More { at: [e.rect.x, e.rect.y, e.rect.w, e.rect.h] } })
+            } else { .Pass }
+            .Up { .. } => .Take
+            .Key { key, .. } => match key {
+                .Space | .Enter => .Send(.OpenMenu { menu: .More { at: [e.rect.x, e.rect.y, e.rect.w, e.rect.h] } }),
+                _ => .Pass
+            }
+            _ => .Pass
+        } })
+        v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            top_more_face(mut v)
+        }
+    }
+    tell(mut v, "More", { move opt => .Tell { tip: opt } })
+}
+
 /// The top of the window, which it is also moved by. Says where nothing in it can be pressed.
 pub fn header(s: State, mut v: ui.View<Msg>, win_w: f32) -> Option<[f32; 4]> {
-    let update_label = header_update_label(s)
+    let gap = APART
     let update_shown = header_update_shown(s)
+    let update_label = header_update_label(s)
+    let update_natural = if update_shown { app.button_width(mut v, update_label.clone()) } else { 0.0 }
     let update_w = if update_shown {
-        std.num.min(app.button_width(mut v, update_label), std.num.max(win_w * 0.4, 80.0))
+        std.num.min(update_natural, std.num.max(win_w * 0.30, 80.0))
     } else { 0.0 }
     let has_icon = !s.icon.is_none()
-    let icon_room = if has_icon { ICON_SIZE + APART } else { 0.0 }
-    let content_right = win_w - win.EDGE - KEYS_ROOM
-    let update_left = content_right - update_w
-    let name_x = win.EDGE + icon_room
-    let right_bound = if update_shown { update_left } else { content_right }
-    let title_room = std.num.max(right_bound - name_x - 3.0 * APART - s.hair, 0.0)
-    let title = fit_text(mut v, "MKV Toolkit", NAME, title_room)
-    let free: [f32; 4] = if update_shown {
-        [0.0, std.num.max(update_left - APART, 0.0), update_left + update_w, win_w]
+    let film_place = top_film_place(s)
+    let film_page = film_place is .Some(_)
+    let add_label = "+ Add films"
+    let add_w = if film_page { 0.0 } else { app.button_width(mut v, add_label) }
+    let hair = s.hair
+
+    // From the right edge back: keys spacer, hairline, Settings, More, Add films, update offer.
+    let keys_spacer_w = std.num.max(KEYS_ROOM - 2.0 * gap - hair, 0.0)
+    let keys_spacer_left = win_w - win.EDGE - keys_spacer_w
+    let cut_before_right = keys_spacer_left - gap
+    let cut_before_x = cut_before_right - hair
+    let r = cut_before_x - gap
+    let settings_x = r - BUTTON_H
+    r = settings_x - gap
+    let more_x = r - BUTTON_H
+    r = more_x - gap
+    let add_x = 0.0
+    if !film_page {
+        add_x = r - add_w
+        r = add_x - gap
+    }
+    let update_x = 0.0
+    if update_shown {
+        update_x = r - update_w
+        r = update_x - gap
+    }
+    let first_right_x = if update_shown {
+        update_x
+    } else if !film_page {
+        add_x
     } else {
-        [0.0, win_w, 0.0, 0.0]
+        more_x
     }
 
+    // From the left edge forward: icon, hairline, back key and name, or what the list says.
+    let l = win.EDGE
+    if has_icon { l += ICON_SIZE + gap }
+    if has_icon { l += hair + gap }
+    let back_x = l
+    if film_page { l += BUTTON_H + gap }
+    let title_x = l
+    let title_room = std.num.max(first_right_x - 2.0 * gap - title_x, 0.0)
+    let title_raw = match film_place {
+        .Some(f) => top_film_name(s.films[f].path.clone()),
+        .None => top_list_words(s),
+    }
+    let title_font = if film_page { FILM_NAME } else { SAYS }
+    let title_fitted = fit_text(mut v, title_raw.clone(), title_font, title_room)
+
     v.row("header", ui.Box {
-        w: .Fill, h: .Fixed(HEADER_H), gap: APART, align: .Center,
+        w: .Fill, h: .Fixed(HEADER_H), gap, align: .Center,
         pad: ui.Insets { left: win.EDGE, top: 0.0, right: win.EDGE, bottom: 0.0 }
     }) { mut v =>
         if has_icon {
@@ -81,21 +212,41 @@ pub fn header(s: State, mut v: ui.View<Msg>, win_w: f32) -> Option<[f32; 4]> {
                 v.decorative()
                 v.image("art", ui.Size { w: ICON_SIZE, h: ICON_SIZE }, s.icon)
             }
+            cut_line(mut v, "cut_start", hair)
         }
-        if title.len() > 0u64 {
-            v.text("name", title, v.style(ui.Style { font: NAME, color: .Some(text_ink()) }))
+        if film_page {
+            app.face_button(mut v, "back", "Back", .Back, true, |mut v| top_back_face(mut v))
+            tell(mut v, "Back", { move opt => .Tell { tip: opt } })
+            v.text("name", title_fitted, v.style(ui.Style { font: FILM_NAME, color: .Some(text_ink()) }))
+            if title_fitted != title_raw { tell(mut v, title_raw, { move opt => .Tell { tip: opt } }) }
+        } else {
+            v.text("says", title_fitted, v.style(ui.Style { font: SAYS, color: .Some(muted()) }))
+            if title_fitted != title_raw { tell(mut v, title_raw, { move opt => .Tell { tip: opt } }) }
         }
         v.space()
         if update_shown {
             app.wide_button(mut v, "update_banner", update_label, .Blood, update_w, .OpenUpdates, update_allowed(s))
             tell(mut v, header_update_tip(s), { move opt => .Tell { tip: opt } })
         }
-        // Between the offer and the keys; alone it would part nothing.
-        if update_shown { cut_line(mut v, "cut_before", s.hair) } else { v.spacer("cut_before", .Fixed(s.hair), .Fixed(1.0)) }
-        // The keys are drawn over this, at the right edge.
-        v.spacer("keys", .Fixed(std.num.max(KEYS_ROOM - APART * 2.0 - s.hair, 0.0)), .Fixed(KEY_H))
+        if !film_page {
+            app.wide_button(mut v, "add", add_label, .Glass, add_w, .Add)
+            tell(mut v, "Add films or a folder", { move opt => .Tell { tip: opt } })
+        }
+        top_more_key(mut v)
+        app.face_button(mut v, "settings", "Settings", .OpenSettings, true, |mut v| top_gear_face(mut v))
+        tell(mut v, "Settings", { move opt => .Tell { tip: opt } })
+        cut_line(mut v, "cut_before", hair)
+        v.spacer("keys", .Fixed(keys_spacer_w), .Fixed(KEY_H))
     }
-    .Some(free)
+
+    // Free places for the window to drag by: anything not a key.
+    let free: [f32; 4] = if film_page {
+        [0.0, back_x, back_x + BUTTON_H, std.num.max(first_right_x, back_x + BUTTON_H)]
+    } else {
+        let keys_left = win_w - win.EDGE - KEYS_W
+        [0.0, first_right_x, std.num.min(settings_x + BUTTON_H, keys_left), keys_left]
+    }
+    return .Some(free)
 }
 
 /// The window's keys: one piece of cut glass, over everything else, as they work whatever is asked.

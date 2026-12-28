@@ -53,6 +53,9 @@ priv fn pb_tag(m: Msg) -> str {
         .PickNumbered { numbered } => if numbered { "out-numbered" } else { "out-skip" }
         .PreviewEarlier => "preview-earlier"
         .PreviewLater => "preview-later"
+        .CopyCommands => "copy-commands"
+        .CopyLog => "copy-log"
+        .ScrollLog { .. } => "scroll-log"
         _ => "other",
     }
 }
@@ -146,4 +149,262 @@ test "Settings, preview and alert panels send their messages and stay in the win
     pb_redraw(ab, mut scene)
     let am = ui.key("root").child("question").child("place").child("panel").child("modal")
     assert pb_press(mut ab, mut scene, am.child("alert_buttons").child("alert_ok"), "close-modal")
+}
+
+priv fn pb_same_rect(a: ui.Rect, b: ui.Rect) -> bool {
+    std.f32.abs(a.x - b.x) < 0.01 && std.f32.abs(a.y - b.y) < 0.01 &&
+        std.f32.abs(a.w - b.w) < 0.01 && std.f32.abs(a.h - b.h) < 0.01
+}
+
+priv fn pb_cmd_probe() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(media.Stream { index: 0u64, kind: "video", codec: .Some("hevc"), width: .Some(1920), height: .Some(1080) })
+    streams.push(media.Stream { index: 1u64, kind: "audio", codec: .Some("dts"), channels: .Some(6), language: "eng" })
+    streams.push(media.Stream { index: 2u64, kind: "subtitle", codec: .Some("subrip"), language: "eng" })
+    media.Probe { streams, size: .Some("19756849562"), duration: .Some("6372") }
+}
+
+priv fn pb_cmd_film(id: u64, path: str, tv: media.TvFormats, saving: media.Saving) -> Film {
+    let probe = pb_cmd_probe()
+    let plan = media.tv_plan(probe.clone(), tv.clone())
+    let outs = media.film_outs(path.clone(), probe.clone(), plan.clone(), tv.clone(), saving, { _p => false })
+    let check = media.film_check(path.clone(), probe.clone(), plan.clone(), tv.clone(), outs.clone(), { _p => false }, { _p => false })
+    let words = media.film_words(probe.clone(), plan.clone(), tv.clone(), check.clone(), false)
+    Film { id, path: path.clone(), stage: .Ready, group: .Convert, probe: .Some(probe.clone()), plan, outs, check, words }
+}
+
+priv fn pb_cmd_state() -> State {
+    let s = State {
+        config: Config { ffmpeg: "E:\\DoVi Scripts\\tools\\ffmpeg.exe", ffprobe: "E:\\DoVi Scripts\\tools\\ffprobe.exe" },
+        config_path: "C:\\Temp\\c.json",
+    }
+    let tv = s.tv.clone()
+    let saving = s.saving.clone()
+    s.films.push(pb_cmd_film(1u64, "C:\\Videos\\Sintel.mkv", tv.clone(), saving.clone()))
+    s.films.push(pb_cmd_film(2u64, "C:\\Videos\\Tears of Steel.mkv", tv.clone(), saving.clone()))
+    s.films.push(pb_cmd_film(3u64, "C:\\Videos\\Cosmos Laundromat.mkv", tv, saving))
+    s.next_id = 4u64
+    s
+}
+
+priv fn pb_expected_commands(s: State) -> str {
+    let text = ""
+    let ffmpeg = s.config.ffmpeg.clone()
+    for f in s.films {
+        let .Some(probe) = f.probe.clone() else { continue }
+        let args = media.film_command(ffmpeg, f.path, probe, f.plan, f.outs)
+        if text.len() > 0u64 { text.push("\n") }
+        text.push(media.as_copied(args.view_of()))
+    }
+    text
+}
+
+test "Commands copies the commands of three films as media.as_copied gives them" {
+    provide { std.sys.Host } {
+        let s = pb_cmd_state()
+        s.modal = .Commands
+        let expected = pb_expected_commands(s)
+        assert commands_text(s) == expected
+        assert expected.contains("\"E:\\DoVi Scripts\\tools\\ffmpeg.exe\"")
+        assert expected.split("\n").len() == 3u64
+
+        let b = PB { s: s.clone() }
+        let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+        scene.prefer(.Instant)
+        pb_redraw(b, mut scene)
+        let modal = ui.key("root").child("question").child("place").child("panel").child("modal")
+        let body = modal.child("commands")
+        assert scene.rect_of(body) is .Some(_)
+        let copy_id = modal.child("panel_buttons").child("copy_commands")
+        let copy_r = if scene.rect_of(copy_id) is .Some(r) { r } else { assert false; ui.Rect.zero() }
+        assert scene.a11y.speak(copy_id.child("hit")).contains("Copy all")
+        assert pb_press(mut b, mut scene, copy_id, "copy-commands")
+        let changed = s.clone()
+        let effects = State.on(mut changed, .CopyCommands)
+        let found_ok = false
+        for e in effects {
+            if e is .Copy { text } {
+                assert text == expected
+                found_ok = true
+            }
+        }
+        assert found_ok && changed.flash == .Copied && changed.modal is .Commands
+
+        // The word changes to Copied without the key changing its width.
+        b.s.flash = .Copied
+        pb_redraw(b, mut scene)
+        let copied_r = if scene.rect_of(copy_id) is .Some(r) { r } else { assert false; ui.Rect.zero() }
+        assert pb_same_rect(copy_r, copied_r)
+        assert scene.a11y.speak(copy_id.child("hit")).contains("Copied")
+        assert pb_press(mut b, mut scene, modal.child("panel_buttons").child("panel_close"), "close-modal")
+
+        // Nothing to convert says so.
+        let empty = State {
+            config: Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" }, config_path: "C:\\Temp\\c.json"
+        }
+        empty.modal = .Commands
+        let be = PB { s: empty }
+        pb_redraw(be, mut scene)
+        assert scene.rect_of(body).is_some()
+        assert scene.a11y.speak(body.child("commands_empty")).contains("Nothing to convert")
+    }
+}
+
+test "Log panel shows 5000 lines fast, scrolls through the state and copies with a steady width" {
+    provide { std.sys.Host } {
+        let s = pb_state()
+        for i in 0..5000u64 {
+            s.log.push("line ${i}: ffmpeg frame= ${i % 100u64} time=00:00:${i % 60u64}")
+        }
+        s.log.push("The last line.")
+        s.modal = .Log
+        let b = PB { s: s.clone() }
+        let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+        scene.prefer(.Instant)
+        pb_redraw(b, mut scene)
+        let modal = ui.key("root").child("question").child("place").child("panel").child("modal")
+        let log_id = modal.child("log")
+        let log_r = if scene.rect_of(log_id) is .Some(r) { r } else { assert false; ui.Rect.zero() }
+        assert log_r.w > 0.0 && log_r.h > 100.0
+        assert scene.node_count() < 1500u64
+        let copy_id = modal.child("panel_buttons").child("copy_log")
+        let copy_r = if scene.rect_of(copy_id) is .Some(r) { r } else { assert false; ui.Rect.zero() }
+        assert scene.a11y.speak(copy_id.child("hit")).contains("Copy log")
+        assert pb_press(mut b, mut scene, copy_id, "copy-log")
+        let changed = s.clone()
+        let effects = State.on(mut changed, .CopyLog)
+        assert changed.flash == .Copied
+        let joined = std.text.join(s.log, "\n")
+        let copied_right = false
+        for e in effects {
+            if e is .Copy { text } { if text == joined { copied_right = true } }
+        }
+        assert copied_right
+        b.s.flash = .Copied
+        pb_redraw(b, mut scene)
+        let copied_r = if scene.rect_of(copy_id) is .Some(r) { r } else { assert false; ui.Rect.zero() }
+        assert pb_same_rect(copy_r, copied_r)
+        assert scene.a11y.speak(copy_id.child("hit")).contains("Copied")
+
+        // A wheel over the log sends ScrollLog with the dy and the most it needs.
+        b.said.clear()
+        scene.input_with(mut b, .Wheel { x: log_r.x + log_r.w * 0.5, y: log_r.y + log_r.h * 0.5, dy: -120.0 }, pb_draw, pb_hear)
+        assert b.said.len() == 1u64
+        let most_ok = false
+        match b.said[0].clone() {
+            .ScrollLog { dy, most } => {
+                assert dy == -120.0
+                most_ok = most > 1000.0
+            }
+            _ => assert false,
+        }
+        assert most_ok
+        let scrolled = s.clone()
+        let _ = State.on(mut scrolled, b.said[0].clone())
+        assert !scrolled.log_at.follow && scrolled.log_at.scroll > 0.0
+        // The panel closes through its button and Escape.
+        assert pb_press(mut b, mut scene, modal.child("panel_buttons").child("panel_close"), "close-modal")
+    }
+}
+
+test "Settings Layout card is first, draws both layouts and changes the window at once" {
+    provide { std.sys.Host } {
+        let s = pb_state()
+        s.modal = .Settings
+        let b = PB { s: s.clone() }
+        let scene = ui.Scene.open<Msg>(4096, 820.0, 900.0)
+        scene.prefer(.Instant)
+        pb_redraw(b, mut scene)
+        let modal = ui.key("root").child("question").child("place").child("panel").child("modal")
+        let cards = modal.child("settings_cards")
+        let layout = cards.child("settings_layout")
+        let paths = cards.child("settings_paths")
+        let output = cards.child("settings_output")
+        let tv = cards.child("settings_tv")
+        let updates = cards.child("settings_updates")
+        let lr = if scene.rect_of(layout) is .Some(r) { r } else { assert false; ui.Rect.zero() }
+        let pr = if scene.rect_of(paths) is .Some(r) { r } else { assert false; ui.Rect.zero() }
+        let orr = if scene.rect_of(output) is .Some(r) { r } else { assert false; ui.Rect.zero() }
+        let tr = if scene.rect_of(tv) is .Some(r) { r } else { assert false; ui.Rect.zero() }
+        let ur = if scene.rect_of(updates) is .Some(r) { r } else { assert false; ui.Rect.zero() }
+        assert lr.y < pr.y && pr.y < orr.y && orr.y < tr.y && tr.y < ur.y
+        let frame = layout.child("frame")
+        let shelf = frame.child("layout-shelf")
+        let work = frame.child("layout-workbench")
+        let shelf_art = if scene.rect_of(shelf.child("content").child("art")) is .Some(r) { r } else { assert false; ui.Rect.zero() }
+        let work_art = if scene.rect_of(work.child("content").child("art")) is .Some(r) { r } else { assert false; ui.Rect.zero() }
+        assert std.f32.abs(shelf_art.w - 96.0) < 0.01 && std.f32.abs(shelf_art.h - 60.0) < 0.01
+        assert std.f32.abs(work_art.w - 96.0) < 0.01 && std.f32.abs(work_art.h - 60.0) < 0.01
+        assert scene.a11y.speak(shelf.child("hit")).contains("Shelf")
+        assert scene.a11y.speak(work.child("hit")).contains("Workbench")
+        assert scene.rect_of(shelf.child("content").child("words").child("line0")).is_some()
+        assert scene.rect_of(work.child("content").child("words").child("line0")).is_some()
+        let shelf_line = if scene.rect_of(shelf.child("content").child("words").child("line0")) is .Some(r) { r } else { assert false; ui.Rect.zero() }
+        let work_line = if scene.rect_of(work.child("content").child("words").child("line0")) is .Some(r) { r } else { assert false; ui.Rect.zero() }
+        assert shelf_line.w > 10.0 && work_line.w > 10.0
+
+        // Pressing either choice sends its PickLayout; the state changes at once and saves.
+        assert pb_press(mut b, mut scene, work, "layout-workbench")
+        let changed = s.clone()
+        let effects = State.on(mut changed, .PickLayout { layout: .Workbench })
+        assert changed.layout == .Workbench && changed.window_memory.layout == .Workbench
+        assert changed.modal is .Settings
+        let saved = false
+        for e in effects { if e is .SaveWindow { saved = true } }
+        assert saved
+        assert pb_press(mut b, mut scene, shelf, "layout-shelf")
+        let changed2 = s.clone()
+        let _ = State.on(mut changed2, .PickLayout { layout: .Shelf })
+        assert changed2.layout == .Shelf && changed2.window_memory.layout == .Shelf
+        // The Output card keeps only the two choices; the folder moved to the footer.
+        let out_card = cards.child("settings_output").child("frame")
+        assert scene.rect_of(out_card.child("out_exists_row").child("out-skip")) is .Some(_)
+        assert scene.rect_of(out_card.child("out_exists_row").child("out-numbered")) is .Some(_)
+    }
+}
+
+test "panels stay below the bar and inside 700 by 650, and Settings scrolls its cards" {
+    let variants: Vec<State> = []
+    let settings = pb_state()
+    settings.modal = .Settings
+    variants.push(settings)
+    let alert = pb_state()
+    alert.modal = .Alert { title: "Probe Error", text: "Could not read file:\nBad probe data" }
+    variants.push(alert)
+    let preview = pb_state()
+    preview.modal = .Preview
+    preview.preview = PreviewState { path: "C:\\V\\Film.mkv", track: 2u64, pending: false, have: true, at: 12.5 }
+    variants.push(preview)
+    let commands = pb_cmd_state()
+    commands.modal = .Commands
+    variants.push(commands)
+    let log = pb_state()
+    for i in 0..200u64 { log.log.push("line ${i}") }
+    log.modal = .Log
+    variants.push(log)
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    for st in variants {
+        let b = PB { s: st.clone() }
+        pb_redraw(b, mut scene)
+        let q = ui.key("root").child("question")
+        let panel = q.child("place").child("panel")
+        let pr = if scene.rect_of(panel) is .Some(r) { r } else { assert false; ui.Rect.zero() }
+        assert pr.x >= 0.0 && pr.x + pr.w <= 700.0 + 0.5
+        assert pr.y >= HEADER_H && pr.y + pr.h <= 650.0 - 4.0 + 0.5
+        assert scene.rect_of(ui.key("root").child("window_keys")) is .Some(_)
+        if b.s.modal is .Settings {
+            let cards_id = q.child("place").child("panel").child("modal").child("settings_cards")
+            let cards = if scene.rect_of(cards_id) is .Some(r) { r } else { assert false; ui.Rect.zero() }
+            assert cards.y >= pr.y && cards.y + cards.h <= pr.y + pr.h
+            let before = scene.scroll_of(cards_id)
+            scene.input_with(mut b, .Wheel { x: cards.x + cards.w * 0.5, y: cards.y + cards.h * 0.5, dy: 120.0 }, pb_draw, pb_hear)
+            let after = scene.scroll_of(cards_id)
+            assert after > before
+            // The buttons stay in sight below the scrolling cards.
+            let buttons = q.child("place").child("panel").child("modal").child("settings_buttons")
+            let br = if scene.rect_of(buttons) is .Some(r) { r } else { assert false; ui.Rect.zero() }
+            assert br.y >= pr.y && br.y + br.h <= pr.y + pr.h
+        }
+    }
 }

@@ -1,0 +1,440 @@
+/// Headless checks of the sheet menus: the rows and words of R9, the current tick, one message
+/// per choice, arrows and Escape, and staying inside the window at each edge.
+namespace app
+
+priv fn mn_probe() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(media.Stream { index: 0u64, kind: "video", codec: .Some("h264"), width: .Some(1920), height: .Some(1080) })
+    streams.push(media.Stream { index: 1u64, kind: "audio", codec: .Some("dts"), channels: .Some(6), language: "eng" })
+    streams.push(media.Stream { index: 2u64, kind: "audio", codec: .Some("eac3"), channels: .Some(6), language: "eng" })
+    streams.push(media.Stream { index: 3u64, kind: "audio", codec: .Some("ac3"), channels: .Some(2), language: "jpn" })
+    streams.push(media.Stream { index: 4u64, kind: "subtitle", codec: .Some("ass"), language: "eng" })
+    streams.push(media.Stream { index: 5u64, kind: "subtitle", codec: .Some("subrip"), language: "eng" })
+    streams.push(media.Stream { index: 6u64, kind: "subtitle", codec: .Some("hdmv_pgs_subtitle"), language: "eng" })
+    media.Probe { streams, size: .Some("19756849562"), duration: .Some("6372") }
+}
+
+priv fn mn_state() -> State {
+    State { config: Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" }, config_path: "C:\\Temp\\c.json" }
+}
+
+priv fn mn_film(id: u64, path: str, probe: media.Probe, tv: media.TvFormats, saving: media.Saving) -> Film {
+    let plan = media.tv_plan(probe.clone(), tv.clone())
+    let outs = media.film_outs(path.clone(), probe.clone(), plan.clone(), tv.clone(), saving.clone(), { _p => false })
+    let check = media.film_check(path.clone(), probe.clone(), plan.clone(), tv.clone(), outs.clone(), { _p => false }, { _p => false })
+    let words = media.film_words(probe.clone(), plan.clone(), tv.clone(), check.clone(), false)
+    Film { id, path: path.clone(), stage: .Ready, group: .Convert, probe: .Some(probe.clone()), plan, outs, check, words }
+}
+
+priv fn mn_add(mut s: State, id: u64, path: str) {
+    let probe = mn_probe()
+    let tv = s.tv.clone()
+    let saving = s.saving.clone()
+    let f = mn_film(id, path, probe, tv, saving)
+    s.films.push(f)
+    if s.next_id <= id { s.next_id = id + 1u64 }
+}
+
+struct MN {
+    s: State
+    said: Vec<Msg> = []
+}
+
+priv fn mn_draw(b: MN, mut v: ui.View<Msg>) { draw(b.s, mut v) }
+
+priv fn mn_hear(mut b: MN, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    b.said.push(m.clone())
+    match m {
+        .MenuRow { row } => b.s.menu_row = row,
+        _ => {}
+    }
+    c
+}
+
+priv fn mn_redraw(b: MN, mut scene: ui.Scene<Msg>) {
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, mn_draw)
+}
+
+priv fn mn_rect(scene: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    match scene.rect_of(id) {
+        .Some(r) => r,
+        .None => { assert false; ui.Rect.zero() }
+    }
+}
+
+priv fn mn_rows_id() -> ui.Id {
+    ui.key("root").child("menu").child("place").child("sheet").child("rows")
+}
+
+priv fn mn_row_id(index: u64) -> ui.Id { mn_rows_id().child("menu-${index}") }
+
+priv fn mn_click(mut b: MN, mut scene: ui.Scene<Msg>, x: f32, y: f32) {
+    scene.input_with(mut b, .Move { x, y }, mn_draw, mn_hear)
+    scene.input_with(mut b, .Down { x, y }, mn_draw, mn_hear)
+    scene.input_with(mut b, .Up { x, y }, mn_draw, mn_hear)
+}
+
+priv fn mn_press_row(mut b: MN, mut scene: ui.Scene<Msg>, index: u64) {
+    let r = mn_rect(scene, mn_row_id(index).child("hit"))
+    b.said.clear()
+    mn_click(mut b, mut scene, r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+priv fn mn_expect_rows(scene: ui.Scene<Msg>, labels: [str]) {
+    for i in 0..labels.len() {
+        let row = mn_row_id(i)
+        assert scene.rect_of(row).is_some()
+        assert scene.a11y.speak(row.child("hit")).contains(labels[i])
+    }
+    assert scene.rect_of(mn_row_id(labels.len())).is_none()
+}
+
+priv fn mn_open_track(s: State, id: u64, sub: bool, track: u64) -> MN {
+    let opener = s.clone()
+    opener.menu = .Track { id, sub, track, at: [300.0, 200.0, 136.0, 30.0] }
+    MN { s: opener }
+}
+
+test "track menus list the choices of R9.1 in order with the current tick and send DoAudio/DoSub once" {
+    let s = mn_state()
+    mn_add(mut s, 1u64, "C:\\Videos\\Film.mkv")
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+
+    // DTS sound: all four choices; Convert is the current one.
+    let b = mn_open_track(s.clone(), 1u64, false, 0u64)
+    mn_redraw(b, mut scene)
+    mn_expect_rows(scene, ["Keep", "Convert to E-AC-3 5.1", "Keep and add E-AC-3", "Remove"])
+    assert scene.rect_of(mn_row_id(1u64).child("tick_row").child("tick")).is_some()
+    assert scene.rect_of(mn_row_id(0u64).child("tick_row")).is_none()
+    for (i, what) in [(0u64, media.AudioDo.Keep), (1u64, media.AudioDo.Convert), (2u64, media.AudioDo.Both), (3u64, media.AudioDo.Remove)] {
+        mn_redraw(b, mut scene)
+        mn_press_row(mut b, mut scene, i)
+        assert b.said.len() == 1u64
+        match b.said[0].clone() {
+            .DoAudio { id, track, what: got } => assert id == 1u64 && track == 0u64 && got == what,
+            _ => assert false,
+        }
+    }
+
+    // E-AC-3 already: Convert and Both are not offered.
+    let b2 = mn_open_track(s.clone(), 1u64, false, 1u64)
+    mn_redraw(b2, mut scene)
+    mn_expect_rows(scene, ["Keep", "Remove"])
+    assert scene.rect_of(mn_row_id(0u64).child("tick_row").child("tick")).is_some()
+    mn_press_row(mut b2, mut scene, 1u64)
+    assert b2.said.len() == 1u64
+    match b2.said[0].clone() {
+        .DoAudio { id, track, what } => assert id == 1u64 && track == 1u64 && what == .Remove,
+        _ => assert false,
+    }
+
+    // ASS subtitles: all five choices.
+    let b3 = mn_open_track(s.clone(), 1u64, true, 0u64)
+    mn_redraw(b3, mut scene)
+    mn_expect_rows(scene, ["Keep", "Convert to SRT", "Burn into the picture", "Keep and save as a file", "Remove"])
+    assert scene.rect_of(mn_row_id(0u64).child("tick_row").child("tick")).is_some()
+    for (i, what) in [
+        (0u64, media.SubDo.Keep), (1u64, media.SubDo.ToSrt), (2u64, media.SubDo.Burn),
+        (3u64, media.SubDo.File), (4u64, media.SubDo.Remove),
+    ] {
+        mn_redraw(b3, mut scene)
+        mn_press_row(mut b3, mut scene, i)
+        assert b3.said.len() == 1u64
+        match b3.said[0].clone() {
+            .DoSub { id, track, what: got } => assert id == 1u64 && track == 0u64 && got == what,
+            _ => assert false,
+        }
+    }
+
+    // PGS subtitles: no Convert to SRT; the choices a codec does not allow are left out.
+    let b4 = mn_open_track(s.clone(), 1u64, true, 2u64)
+    mn_redraw(b4, mut scene)
+    mn_expect_rows(scene, ["Keep", "Burn into the picture", "Keep and save as a file", "Remove"])
+    mn_press_row(mut b4, mut scene, 3u64)
+    assert b4.said.len() == 1u64
+    match b4.said[0].clone() {
+        .DoSub { id, track, what } => assert id == 1u64 && track == 2u64 && what == .Remove,
+        _ => assert false,
+    }
+}
+
+test "subtitle track menu adds Preview only while Burn is chosen" {
+    let s = mn_state()
+    mn_add(mut s, 1u64, "C:\\Videos\\Film.mkv")
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    // Not Burn: five rows, no Preview.
+    let b1 = mn_open_track(s.clone(), 1u64, true, 0u64)
+    mn_redraw(b1, mut scene)
+    assert scene.rect_of(mn_row_id(5u64)).is_none()
+    mn_expect_rows(scene, ["Keep", "Convert to SRT", "Burn into the picture", "Keep and save as a file", "Remove"])
+
+    // Burn: the row appears after the choices, with a line before it, and sends OpenPreview.
+    let burned = s.clone()
+    burned.films[0].plan.subs[0] = .Burn
+    burned.films[0].plan = media.tidy_plan(burned.films[0].probe ?? mn_probe(), burned.films[0].plan.clone())
+    burned.films[0].by_hand = true
+    let b2 = mn_open_track(burned, 1u64, true, 0u64)
+    mn_redraw(b2, mut scene)
+    mn_expect_rows(scene, ["Keep", "Convert to SRT", "Burn into the picture", "Keep and save as a file", "Remove", "Preview"])
+    assert scene.rect_of(mn_row_id(2u64).child("tick_row").child("tick")).is_some()
+    assert scene.rect_of(mn_rows_id().child("line5")).is_some()
+    mn_press_row(mut b2, mut scene, 5u64)
+    assert b2.said.len() == 1u64
+    match b2.said[0].clone() {
+        .OpenPreview { track } => assert track == 0u64,
+        _ => assert false,
+    }
+}
+
+priv fn mn_expect_film_rows(scene: ui.Scene<Msg>, labels: [str]) {
+    mn_expect_rows(scene, labels)
+}
+
+test "film menu shows R9.2 and leaves out rows that would be off, with danger on Take off" {
+    let s = mn_state()
+    mn_add(mut s, 1u64, "C:\\Videos\\Film.mkv")
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+
+    // Ready, unchanged, picture kept, on the list: no For my TV again, Leave not ticked.
+    let changed = s.clone()
+    changed.menu = .OfFilm { id: 1u64, at: [300.0, 300.0, 180.0, 30.0] }
+    let b = MN { s: changed }
+    mn_redraw(b, mut scene)
+    mn_expect_film_rows(scene, ["Open", "Convert only this film", "Leave the picture out", "Show in folder", "Take off the list"])
+    assert scene.rect_of(mn_row_id(2u64).child("tick_row")).is_none()
+    assert scene.rect_of(mn_rows_id().child("line4")).is_some()
+    let wants: [u64; 5] = [0u64, 1u64, 2u64, 3u64, 4u64]
+    for i in wants {
+        mn_redraw(b, mut scene)
+        mn_press_row(mut b, mut scene, i)
+        assert b.said.len() == 1u64
+        match (i, b.said[0].clone()) {
+            (0u64, .Open { id }) => assert id == 1u64,
+            (1u64, .ConvertOne { id }) => assert id == 1u64,
+            (2u64, .TogglePicture { id }) => assert id == 1u64,
+            (3u64, .ShowInFolder { id }) => assert id == .Some(1u64),
+            (4u64, .TakeOff { id }) => assert id == 1u64,
+            _ => assert false,
+        }
+    }
+
+    // Changed by hand and with the picture left out: For my TV again appears, Leave is ticked.
+    let hand = s.clone()
+    hand.films[0].by_hand = true
+    hand.films[0].plan.picture = false
+    hand.menu = .OfFilm { id: 1u64, at: [300.0, 300.0, 180.0, 30.0] }
+    let bh = MN { s: hand }
+    mn_redraw(bh, mut scene)
+    mn_expect_film_rows(scene, ["Open", "Convert only this film", "For my TV again", "Leave the picture out", "Show in folder", "Take off the list"])
+    assert scene.rect_of(mn_row_id(3u64).child("tick_row").child("tick")).is_some()
+    assert scene.rect_of(mn_rows_id().child("line5")).is_some()
+    mn_press_row(mut bh, mut scene, 2u64)
+    assert bh.said.len() == 1u64
+    match bh.said[0].clone() {
+        .ForTvAgain { id } => assert id == 1u64,
+        _ => assert false,
+    }
+
+    // In a run: no conversion, no change of the plan, no Take off.
+    let run = s.clone()
+    run.busy = .Running
+    run.run = [1u64]
+    run.films[0].stage = .Running
+    run.menu = .OfFilm { id: 1u64, at: [300.0, 300.0, 180.0, 30.0] }
+    let br = MN { s: run }
+    mn_redraw(br, mut scene)
+    mn_expect_film_rows(scene, ["Open", "Show in folder"])
+    mn_press_row(mut br, mut scene, 1u64)
+    assert br.said.len() == 1u64
+    match br.said[0].clone() {
+        .ShowInFolder { id } => assert id == .Some(1u64),
+        _ => assert false,
+    }
+
+    // On the Shelf's film page: Open is not needed.
+    let page = s.clone()
+    page.open = .Some(1u64)
+    page.menu = .OfFilm { id: 1u64, at: [300.0, 300.0, 180.0, 30.0] }
+    let bp = MN { s: page }
+    mn_redraw(bp, mut scene)
+    mn_expect_film_rows(scene, ["Convert only this film", "Leave the picture out", "Show in folder", "Take off the list"])
+
+    // A film still being read: only Open, Show in folder and Take off the list.
+    let reading = mn_state()
+    reading.films.push(Film { id: 1u64, path: "C:\\Videos\\Reading.mkv", stage: .Reading, group: .Reading })
+    reading.menu = .OfFilm { id: 1u64, at: [300.0, 300.0, 180.0, 30.0] }
+    let bred = MN { s: reading }
+    mn_redraw(bred, mut scene)
+    mn_expect_film_rows(scene, ["Open", "Show in folder", "Take off the list"])
+}
+
+test "where and More menus list their rows, tick the current folder and send their messages" {
+    let s = mn_state()
+    mn_add(mut s, 1u64, "C:\\Videos\\Film.mkv")
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+
+    // Beside each film: two rows, the first ticked.
+    let beside = s.clone()
+    beside.menu = .Where { at: [300.0, 500.0, 120.0, 32.0] }
+    let b1 = MN { s: beside }
+    mn_redraw(b1, mut scene)
+    mn_expect_rows(scene, ["Beside each film", "Choose a folder"])
+    assert scene.rect_of(mn_row_id(0u64).child("tick_row").child("tick")).is_some()
+    assert scene.rect_of(mn_row_id(1u64).child("tick_row")).is_none()
+    mn_press_row(mut b1, mut scene, 0u64)
+    assert b1.said.len() == 1u64 && b1.said[0] is .BesideEachFilm
+    mn_redraw(b1, mut scene)
+    mn_press_row(mut b1, mut scene, 1u64)
+    assert b1.said.len() == 1u64 && b1.said[0] is .BrowseFolder
+
+    // A chosen folder is the ticked row, and choosing it sends its path.
+    let folder = "C:\\Users\\Someone\\Videos\\Films"
+    let chosen = s.clone()
+    chosen.saving.folder = folder.clone()
+    chosen.menu = .Where { at: [300.0, 500.0, 120.0, 32.0] }
+    let b2 = MN { s: chosen }
+    mn_redraw(b2, mut scene)
+    mn_expect_rows(scene, ["Beside each film", "C:\\Users\\Someone\\Videos\\Films", "Choose a folder"])
+    assert scene.rect_of(mn_row_id(0u64).child("tick_row")).is_none()
+    assert scene.rect_of(mn_row_id(1u64).child("tick_row").child("tick")).is_some()
+    mn_press_row(mut b2, mut scene, 1u64)
+    assert b2.said.len() == 1u64
+    match b2.said[0].clone() {
+        .ChosenFolder { path } => assert path == folder,
+        _ => assert false,
+    }
+
+    // More: Show the commands, Show the log, Take all films off the list.
+    let more = s.clone()
+    more.menu = .More { at: [700.0, 60.0, 32.0, 32.0] }
+    let b3 = MN { s: more }
+    mn_redraw(b3, mut scene)
+    mn_expect_rows(scene, ["Show the commands", "Show the log", "Take all films off the list"])
+    assert scene.rect_of(mn_rows_id().child("line2")).is_some()
+    for (i, tag) in [(0u64, "commands"), (1u64, "log"), (2u64, "all")] {
+        mn_redraw(b3, mut scene)
+        mn_press_row(mut b3, mut scene, i)
+        assert b3.said.len() == 1u64
+        match (tag, b3.said[0].clone()) {
+            ("commands", .OpenCommands) => {}
+            ("log", .OpenLog) => {}
+            ("all", .TakeAllOff) => {}
+            _ => assert false,
+        }
+    }
+}
+
+test "menu layer moves by arrows and closes by Escape, outside and its close message" {
+    let s = mn_state()
+    mn_add(mut s, 1u64, "C:\\Videos\\Film.mkv")
+    s.menu = .Track { id: 1u64, sub: false, track: 0u64, at: [300.0, 200.0, 136.0, 30.0] }
+    let b = MN { s }
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    mn_redraw(b, mut scene)
+    // Down from no cursor picks the first row; Down and Up move and wrap.
+    for (key, want) in [(ui.KeyIn.Down, 0u64), (ui.KeyIn.Down, 1u64), (ui.KeyIn.Down, 2u64)] {
+        b.said.clear()
+        scene.input_with(mut b, .Key { key }, mn_draw, mn_hear)
+        assert b.said.len() == 1u64
+        match b.said[0].clone() {
+            .MenuRow { row } => assert row == want,
+            _ => assert false,
+        }
+        mn_redraw(b, mut scene)
+    }
+    b.said.clear()
+    scene.input_with(mut b, .Key { key: .Up }, mn_draw, mn_hear)
+    assert b.said.len() == 1u64
+    match b.said[0].clone() {
+        .MenuRow { row } => assert row == 1u64,
+        _ => assert false,
+    }
+    mn_redraw(b, mut scene)
+    b.said.clear()
+    scene.input_with(mut b, .Key { key: .Up }, mn_draw, mn_hear)
+    assert b.said.len() == 1u64
+    match b.said[0].clone() {
+        .MenuRow { row } => assert row == 0u64,
+        _ => assert false,
+    }
+    mn_redraw(b, mut scene)
+    b.said.clear()
+    scene.input_with(mut b, .Key { key: .Up }, mn_draw, mn_hear)
+    assert b.said.len() == 1u64
+    match b.said[0].clone() {
+        .MenuRow { row } => assert row == 3u64,
+        _ => assert false,
+    }
+    mn_redraw(b, mut scene)
+    // Enter picks the row under the cursor.
+    b.said.clear()
+    scene.input_with(mut b, .Key { key: .Enter }, mn_draw, mn_hear)
+    assert b.said.len() == 1u64
+    match b.said[0].clone() {
+        .DoAudio { id, track, what } => assert id == 1u64 && track == 0u64 && what == .Remove,
+        _ => assert false,
+    }
+    // Escape closes; a press outside the sheet closes.
+    mn_redraw(b, mut scene)
+    b.said.clear()
+    scene.input_with(mut b, .Key { key: .Escape }, mn_draw, mn_hear)
+    assert b.said.len() == 1u64 && b.said[0] is .CloseMenu
+    mn_redraw(b, mut scene)
+    b.said.clear()
+    mn_click(mut b, mut scene, 10.0, 700.0)
+    assert b.said.len() == 1u64 && b.said[0] is .CloseMenu
+
+    // No menu draws no sheet at all.
+    let closed = b.s.clone()
+    closed.menu = .Closed
+    let bc = MN { s: closed }
+    mn_redraw(bc, mut scene)
+    assert scene.rect_of(ui.key("root").child("menu")).is_none()
+}
+
+test "every menu stays inside the window at each edge at 700 by 650" {
+    let anchors: [[f32; 4]; 5] = [
+        [8.0, 8.0, 120.0, 30.0],
+        [700.0 - 8.0 - 120.0, 8.0, 120.0, 30.0],
+        [8.0, 650.0 - 60.0, 120.0, 30.0],
+        [700.0 - 8.0 - 120.0, 650.0 - 60.0, 120.0, 30.0],
+        [700.0 - 8.0, 650.0 - 8.0, 0.0, 0.0],
+    ]
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    for kind in 0..5u64 {
+        for anchor in anchors {
+            let s = mn_state()
+            mn_add(mut s, 1u64, "C:\\Videos\\Film.mkv")
+            if kind == 0u64 {
+                s.menu = .Track { id: 1u64, sub: false, track: 0u64, at: anchor }
+            } else if kind == 1u64 {
+                s.films[0].plan.subs[0] = .Burn
+                s.menu = .Track { id: 1u64, sub: true, track: 0u64, at: anchor }
+            } else if kind == 2u64 {
+                s.menu = .OfFilm { id: 1u64, at: anchor }
+            } else if kind == 3u64 {
+                s.menu = .Where { at: anchor }
+            } else {
+                s.menu = .More { at: anchor }
+            }
+            let b = MN { s }
+            mn_redraw(b, mut scene)
+            let sheet_id = ui.key("root").child("menu").child("place").child("sheet")
+            let sheet = mn_rect(scene, sheet_id)
+            assert sheet.x >= 8.0 - 0.5 && sheet.y >= 8.0 - 0.5
+            assert sheet.x + sheet.w <= 700.0 - 8.0 + 0.5
+            assert sheet.y + sheet.h <= 650.0 - 8.0 + 0.5
+            let first = mn_rect(scene, mn_row_id(0u64).child("hit"))
+            assert first.x >= sheet.x - 0.5 && first.x + first.w <= sheet.x + sheet.w + 0.5
+            assert first.y >= sheet.y - 0.5 && first.y + first.h <= sheet.y + sheet.h + 0.5
+        }
+    }
+}

@@ -657,35 +657,47 @@ priv fn gwin_shot(id: u64, w: f32, h: f32, scale: ui.BackingScale, path: str) ->
     ok && wrote != 0u64
 }
 
-/// Builds the parts gallery and the window pictures into the directory given as the first argument.
+/// The page of controls and the windows without films.
+priv fn control_pages(out: str) -> bool needs { ui.WindowHost, std.sys.Host } {
+    let ok = true
+    ok = gallery_shot(0u64, .Scale1x, "${out}\\main-1x.png") && ok
+    ok = gallery_shot(0u64, .Retina2x, "${out}\\main-2x.png") && ok
+    ok = gallery_shot(1u64, .Scale1x, "${out}\\question-1x.png") && ok
+    ok = gallery_shot(1u64, .Retina2x, "${out}\\question-2x.png") && ok
+    ok = gallery_shot(2u64, .Scale1x, "${out}\\tip-1x.png") && ok
+    ok = gallery_shot(2u64, .Retina2x, "${out}\\tip-2x.png") && ok
+    ok = gallery_shot(3u64, .Scale1x, "${out}\\controls-1x.png") && ok
+    ok = gallery_shot(3u64, .Retina2x, "${out}\\controls-2x.png") && ok
+    ok = gallery_shot(4u64, .Scale1x, "${out}\\menu-1x.png") && ok
+    ok = gallery_shot(4u64, .Retina2x, "${out}\\menu-2x.png") && ok
+    ok = gallery_shot(5u64, .Scale1x, "${out}\\menu-long-1x.png") && ok
+    ok = gallery_shot(5u64, .Retina2x, "${out}\\menu-long-2x.png") && ok
+    ok = gallery_shot(6u64, .Scale1x, "${out}\\states-1x.png") && ok
+    ok = gallery_shot(6u64, .Retina2x, "${out}\\states-2x.png") && ok
+    for id in 0..3u64 {
+        let name = gwin_name(id)
+        ok = gwin_shot(id, 700.0, 650.0, .Scale1x, "${out}\\${name}-700x650.png") && ok
+        ok = gwin_shot(id, 820.0, 780.0, .Scale1x, "${out}\\${name}-820x780.png") && ok
+        ok = gwin_shot(id, 1600.0, 900.0, .Scale1x, "${out}\\${name}-1600x900.png") && ok
+    }
+    ok
+}
+
+/// Draws one group of pictures into a folder: `gallery <folder> <group>`. `tools/shots.py` runs
+/// the groups at the same time.
 pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.Host } {
         let args = std.os.args()
-        let out = if args.len() > 0u64 { args[0].clone() } else { "." }
-        let ok = true
-        ok = gallery_shot(0u64, .Scale1x, "${out}\\main-1x.png") && ok
-        ok = gallery_shot(0u64, .Retina2x, "${out}\\main-2x.png") && ok
-        ok = gallery_shot(1u64, .Scale1x, "${out}\\question-1x.png") && ok
-        ok = gallery_shot(1u64, .Retina2x, "${out}\\question-2x.png") && ok
-        ok = gallery_shot(2u64, .Scale1x, "${out}\\tip-1x.png") && ok
-        ok = gallery_shot(2u64, .Retina2x, "${out}\\tip-2x.png") && ok
-        ok = gallery_shot(3u64, .Scale1x, "${out}\\controls-1x.png") && ok
-        ok = gallery_shot(3u64, .Retina2x, "${out}\\controls-2x.png") && ok
-        ok = gallery_shot(4u64, .Scale1x, "${out}\\menu-1x.png") && ok
-        ok = gallery_shot(4u64, .Retina2x, "${out}\\menu-2x.png") && ok
-        ok = gallery_shot(5u64, .Scale1x, "${out}\\menu-long-1x.png") && ok
-        ok = gallery_shot(5u64, .Retina2x, "${out}\\menu-long-2x.png") && ok
-        ok = gallery_shot(6u64, .Scale1x, "${out}\\states-1x.png") && ok
-        ok = gallery_shot(6u64, .Retina2x, "${out}\\states-2x.png") && ok
-        for id in 0..3u64 {
-            let name = gwin_name(id)
-            ok = gwin_shot(id, 700.0, 650.0, .Scale1x, "${out}\\${name}-700x650.png") && ok
-            ok = gwin_shot(id, 820.0, 780.0, .Scale1x, "${out}\\${name}-820x780.png") && ok
-            ok = gwin_shot(id, 1600.0, 900.0, .Scale1x, "${out}\\${name}-1600x900.png") && ok
+        if args.len() != 2u64 { return 2u8 }
+        let out = args[0].clone()
+        let ok = match args[1] {
+            "controls" => control_pages(out),
+            "workbench" => shoot_workbench(out),
+            "film" => film_pages(out),
+            "shelf" => shelf_pages(out),
+            "chrome" => chrome_shots(out),
+            _ => false,
         }
-        ok = shoot_workbench(out) && ok
-        ok = film_pages(out) && ok
-        ok = shelf_pages(out) && ok
         if ok { 0u8 } else { 1u8 }
     }
 }

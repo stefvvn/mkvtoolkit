@@ -1,0 +1,309 @@
+/// The chrome pages for `tools/shots.py`: the real window of the app drawn with realistic films
+/// for the bar, the footer, every menu, the panels and the go key in each state.
+namespace gallery
+
+priv const CP_FMT: str = "E:\\DoVi Scripts\\tools\\ffmpeg.exe"
+priv const CP_PRB: str = "E:\\DoVi Scripts\\tools\\ffprobe.exe"
+
+struct CPWin {
+    s: app.State
+    w: f32 = 820.0
+    h: f32 = 780.0
+    has_pictures: bool = false
+}
+
+priv fn cp_probe(audios: [str], subs: [str], duration: str) -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(media.Stream {
+        index: 0u64, kind: "video", codec: .Some("hevc"), width: .Some(1920), height: .Some(1080),
+        pix_fmt: "yuv420p10le", color_transfer: "smpte2084", color_primaries: "bt2020", color_space: "bt2020nc"
+    })
+    let ix = 1u64
+    for codec in audios {
+        let title = if codec == "dts" { "DTS-HD MA 5.1" } else { "" }
+        streams.push(media.Stream {
+            index: ix, kind: "audio", codec: .Some(codec.clone()), channels: .Some(6u64), language: "eng", title
+        })
+        ix += 1u64
+    }
+    for codec in subs {
+        streams.push(media.Stream { index: ix, kind: "subtitle", codec: .Some(codec.clone()), language: "eng" })
+        ix += 1u64
+    }
+    media.Probe { streams, size: .Some("19756849562"), duration: .Some(duration.clone()) }
+}
+
+priv fn cp_base_state() -> app.State {
+    let s = app.State {
+        config: app.Config { ffmpeg: CP_FMT, ffprobe: CP_PRB },
+        config_path: "C:\\Temp\\.mkvtoolkit_config.json",
+    }
+    s.form.ffmpeg.set(CP_FMT)
+    s.form.ffprobe.set(CP_PRB)
+    s.update = app.UpdateState { installed: true, version: "0.1.0" }
+    s
+}
+
+/// A film whose names, check, words and group come from its plan, as the state makes them.
+priv fn cp_film(id: u64, path: str, probe: media.Probe, tv: media.TvFormats, saving: media.Saving) -> app.Film {
+    let plan = media.tv_plan(probe.clone(), tv.clone())
+    let outs = media.film_outs(path.clone(), probe.clone(), plan.clone(), tv.clone(), saving.clone(), { _p => false })
+    let check = media.film_check(path.clone(), probe.clone(), plan.clone(), tv.clone(), outs.clone(), { _p => false }, { _p => false })
+    let words = media.film_words(probe.clone(), plan.clone(), tv.clone(), check.clone(), false)
+    let work = media.work_of(probe.clone(), plan.clone())
+    let group = if work == .Nothing { app.Group.Plays } else { app.Group.Convert }
+    app.Film {
+        id, path: path.clone(), stage: .Ready, group, probe: .Some(probe.clone()), plan, outs, check, words
+    }
+}
+
+priv fn cp_refilm(
+    id: u64, path: str, probe: media.Probe, plan: media.FilmPlan, by_hand: bool,
+    tv: media.TvFormats, saving: media.Saving,
+) -> app.Film {
+    let tidy = media.tidy_plan(probe.clone(), plan)
+    let outs = media.film_outs(path.clone(), probe.clone(), tidy.clone(), tv.clone(), saving.clone(), { _p => false })
+    let check = media.film_check(path.clone(), probe.clone(), tidy.clone(), tv.clone(), outs.clone(), { _p => false }, { _p => false })
+    let words = media.film_words(probe.clone(), tidy.clone(), tv.clone(), check.clone(), by_hand)
+    let work = media.work_of(probe.clone(), tidy.clone())
+    let group = if work == .Nothing { app.Group.Plays } else { app.Group.Convert }
+    app.Film {
+        id, path: path.clone(), stage: .Ready, group, probe: .Some(probe.clone()), plan: tidy, by_hand, outs, check, words
+    }
+}
+
+priv fn cp_add(mut s: app.State, id: u64, path: str, probe: media.Probe) {
+    let tv = s.tv.clone()
+    let saving = s.saving.clone()
+    let f = cp_film(id, path, probe, tv, saving)
+    s.films.push(f)
+}
+
+priv fn cp_add_ref(mut s: app.State, id: u64, path: str, probe: media.Probe, plan: media.FilmPlan, by_hand: bool) {
+    let tv = s.tv.clone()
+    let saving = s.saving.clone()
+    let f = cp_refilm(id, path, probe, plan, by_hand, tv, saving)
+    s.films.push(f)
+}
+
+/// Five films like the mockup: three need converting and two play.
+priv fn cp_films5() -> app.State {
+    let s = cp_base_state()
+    cp_add(mut s, 1u64, "C:\\Videos\\Sintel.mkv", cp_probe(["dts"], ["hdmv_pgs_subtitle"], "6372"))
+    cp_add(mut s, 2u64, "C:\\Videos\\Tears of Steel.mkv", cp_probe(["truehd"], [], "7120"))
+    cp_add(mut s, 3u64, "C:\\Videos\\Cosmos Laundromat.mkv", cp_probe(["flac", "opus"], [], "3127"))
+    cp_add(mut s, 4u64, "C:\\Videos\\Big Buck Bunny.mkv", cp_probe(["ac3"], [], "5465"))
+    cp_add(mut s, 5u64, "C:\\Videos\\Spring.mkv", cp_probe(["ac3"], [], "7473"))
+    s.next_id = 6u64
+    s
+}
+
+priv fn cp_run_state(cancelling: bool) -> app.State {
+    let s = cp_base_state()
+    cp_add(mut s, 1u64, "C:\\Videos\\Sintel.mkv", cp_probe(["dts"], [], "6372"))
+    cp_add(mut s, 2u64, "C:\\Videos\\Tears of Steel.mkv", cp_probe(["dts"], [], "6372"))
+    cp_add(mut s, 3u64, "C:\\Videos\\Cosmos Laundromat.mkv", cp_probe(["dts"], [], "6372"))
+    s.next_id = 4u64
+    s.run = [1u64, 2u64, 3u64]
+    s.busy = if cancelling { .Cancelling } else { .Running }
+    s.films[0].stage = .Done
+    s.films[0].percent = 100.0
+    s.films[1].stage = .Running
+    s.films[1].percent = 41.0
+    s.films[1].left = .Some(720.0)
+    s.films[1].speed = .Some(3.4)
+    s.films[2].stage = .Waiting
+    s
+}
+
+priv fn cp_files_only_state() -> app.State {
+    let s = cp_base_state()
+    let plan = media.FilmPlan { audio: [.Keep], subs: [.File], first_audio: .Some(0u64), first_sub: .None }
+    cp_add_ref(mut s, 1u64, "C:\\Videos\\Sintel.mkv", cp_probe(["ac3"], ["subrip"], "6372"), plan.clone(), true)
+    cp_add_ref(mut s, 2u64, "C:\\Videos\\Spring.mkv", cp_probe(["ac3"], ["subrip"], "7473"), plan, true)
+    s.next_id = 3u64
+    s
+}
+
+priv fn cp_reading_state() -> app.State {
+    let s = cp_base_state()
+    s.films.push(app.Film { id: 1u64, path: "C:\\Videos\\Sintel.mkv", stage: .Reading, group: .Reading })
+    s.next_id = 2u64
+    s
+}
+
+priv fn cp_nothing_state() -> app.State {
+    let s = cp_base_state()
+    cp_add(mut s, 1u64, "C:\\Videos\\Big Buck Bunny.mkv", cp_probe(["ac3"], ["subrip"], "5465"))
+    cp_add(mut s, 2u64, "C:\\Videos\\Spring.mkv", cp_probe(["ac3"], [], "7473"))
+    s.next_id = 3u64
+    s
+}
+
+priv fn cp_done_state() -> app.State {
+    let s = cp_base_state()
+    let tv = s.tv.clone()
+    let saving = s.saving.clone()
+    let f = cp_film(1u64, "C:\\Videos\\Sintel.mkv", cp_probe(["dts"], [], "6372"), tv, saving)
+    f.stage = .Done
+    f.percent = 100.0
+    f.outs.film = .Some("C:\\Videos\\Sintel.tv.mkv")
+    s.films.push(f)
+    s.next_id = 2u64
+    s.run = [1u64]
+    s
+}
+
+priv fn cp_long_state() -> app.State {
+    let folder = "C:\\Users\\Someone\\Videos\\A very long folder name with spaces and caf\u{e9} that must be shortened \u{65e5}\u{672c}\u{8a9e}\u{306e}\u{9577}\u{3044}\u{30d5}\u{30a9}\u{30eb}\u{30c0}\u{540d}"
+    let name = "A very long film name that cannot fit in the bar or the footer \u{65e5}\u{672c}\u{8a9e}\u{306e}\u{9577}\u{3044}\u{6620}\u{753b}\u{306e}\u{540d}\u{524d}.mkv"
+    let s = cp_base_state()
+    s.saving.folder = folder.clone()
+    let path = "${folder}\\${name}"
+    cp_add(mut s, 1u64, path, cp_probe(["dts"], ["subrip"], "6372"))
+    s.next_id = 2u64
+    s.open = .Some(1u64)
+    s
+}
+
+priv fn cp_settings_state(layout: app.Layout) -> app.State {
+    let s = cp_base_state()
+    s.layout = layout
+    s.tv = media.TvFormats {}
+    app.open_settings(mut s)
+    s
+}
+
+priv fn cp_commands_state() -> app.State {
+    let s = cp_base_state()
+    cp_add(mut s, 1u64, "C:\\Videos\\Sintel.mkv", cp_probe(["dts"], ["hdmv_pgs_subtitle"], "6372"))
+    cp_add(mut s, 2u64, "C:\\Videos\\Tears of Steel.mkv", cp_probe(["truehd", "ac3"], [], "7120"))
+    cp_add(mut s, 3u64, "C:\\Videos\\Cosmos Laundromat.mkv", cp_probe(["flac", "opus"], ["ass"], "3127"))
+    s.next_id = 4u64
+    s.modal = .Commands
+    s
+}
+
+priv fn cp_log_state() -> app.State {
+    let s = cp_base_state()
+    for i in 0..5000u64 {
+        let sec = i % 60u64
+        let ss = if sec < 10u64 { "0${sec}" } else { "${sec}" }
+        s.log.push("[${i / 60u64}:${ss}] ffmpeg frame= ${i % 100u64} fps=24 time=00:00:${ss} speed=3.4x")
+    }
+    s.log.push("Done. The output is beside the source file and the log stays at its end until the reader scrolls up.")
+    s.modal = .Log
+    s
+}
+
+priv fn cp_update_state() -> app.State {
+    let s = cp_films5()
+    s.update.found = .Some(app.Release {
+        version: "0.1.7",
+        file: "MKVToolkit-0.1.7-full.nupkg",
+        size: 12_345_678u64,
+        sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    })
+    s
+}
+
+priv fn cp_upload(host: u64, png: [u8]) -> ui.ImageId needs { ui.WindowHost } {
+    if host == 0u64 { return ui.ImageId.none() }
+    let decoded: Option<image.Image> = try {
+        .Some(image.decode(png, image.Caps {})?)
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => Option<image.Image>.None
+    }
+    let .Some(pic) = decoded else { return ui.ImageId.none() }
+    let id = ui.WindowHost.image(host, 0u64, pic.pixels.view_of(), pic.w.to_u64(), pic.h.to_u64())
+    ui.ImageId { raw: id.to_u32() }
+}
+
+priv fn cp_shot(move s: app.State, w: f32, h: f32, path: str) -> bool needs { ui.WindowHost } {
+    let win = CPWin { s, w, h }
+    let r = ui.app.Runner.open_headless<ui.app.Main, app.Msg>(.Scale1x)
+    r.set_idle_wait_ms(10u64)
+    let st = win
+    let n: u32 = 0u32
+    let ok = true
+    while n < 6u32 {
+        let on = r.next(mut st, { ws, mut sh => sh.window_with(ui.app.MAIN, "MKV Toolkit", ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.app.Size { w: ws.w, h: ws.h }, visible: true }
+            capacity: 4096u64
+        }) }, { _, ws, mut v => app.draw(ws.s, mut v) }, { mut _ws, move _m, mut _c => {} })
+        if !on { ok = false; break }
+        if !st.has_pictures {
+            let host = r.window_handle(ui.app.MAIN)
+            st.s.icon = cp_upload(host, app.ICON_24[..])
+            st.s.fill = cp_upload(host, app.FILL_PNG[..])
+            st.has_pictures = true
+        }
+        r.invalidate(ui.app.MAIN)
+        n += 1u32
+    }
+    let host = r.window_handle(ui.app.MAIN)
+    let bytes = std.bytes.of_str(path)
+    let wrote = ui.WindowHost.screenshot(host, bytes.view_of())
+    r.close()
+    ok && wrote != 0u64
+}
+
+/// Every chrome picture, written into `out`.
+pub fn chrome_shots(out: str) -> bool needs { ui.WindowHost, std.sys.Host } {
+    let ok = true
+
+    // Menus, each at a corner of the window.
+    let menu_sound = cp_films5()
+    menu_sound.open = .Some(1u64)
+    menu_sound.menu = .Track { id: 1u64, sub: false, track: 0u64, at: [14.0, 58.0, 136.0, 30.0] }
+    ok = cp_shot(menu_sound, 820.0, 780.0, "${out}\\chrome-menu-sound-820x780.png") && ok
+
+    let s_sub = cp_base_state()
+    cp_add(mut s_sub, 1u64, "C:\\Videos\\L'\u{e9}pisode.mkv", cp_probe(["dts"], ["ass"], "6372"))
+    s_sub.films[0].plan.subs[0] = .Burn
+    s_sub.films[0].by_hand = true
+    s_sub.open = .Some(1u64)
+    s_sub.menu = .Track { id: 1u64, sub: true, track: 0u64, at: [670.0, 58.0, 136.0, 30.0] }
+    ok = cp_shot(s_sub, 820.0, 780.0, "${out}\\chrome-menu-subtitle-820x780.png") && ok
+
+    let menu_film = cp_films5()
+    menu_film.films[0].by_hand = true
+    menu_film.films[0].plan.picture = false
+    menu_film.menu = .OfFilm { id: 1u64, at: [14.0, 700.0, 0.0, 0.0] }
+    ok = cp_shot(menu_film, 820.0, 780.0, "${out}\\chrome-menu-film-820x780.png") && ok
+
+    let menu_where = cp_films5()
+    menu_where.saving.folder = "C:\\Users\\Someone\\Videos\\Films"
+    menu_where.menu = .Where { at: [806.0, 700.0, 0.0, 0.0] }
+    ok = cp_shot(menu_where, 820.0, 780.0, "${out}\\chrome-menu-where-820x780.png") && ok
+
+    let menu_more = cp_films5()
+    menu_more.menu = .More { at: [806.0, 700.0, 0.0, 0.0] }
+    ok = cp_shot(menu_more, 820.0, 780.0, "${out}\\chrome-menu-more-820x780.png") && ok
+
+    // The go key in each state.
+    ok = cp_shot(cp_films5(), 820.0, 780.0, "${out}\\chrome-go-films-820x780.png") && ok
+    ok = cp_shot(cp_films5(), 1600.0, 900.0, "${out}\\chrome-go-films-1600x900.png") && ok
+    let one = cp_base_state()
+    cp_add(mut one, 1u64, "C:\\Videos\\Sintel.mkv", cp_probe(["dts"], ["hdmv_pgs_subtitle"], "6372"))
+    one.next_id = 2u64
+    one.open = .Some(1u64)
+    ok = cp_shot(one, 820.0, 780.0, "${out}\\chrome-go-one-820x780.png") && ok
+    ok = cp_shot(cp_files_only_state(), 820.0, 780.0, "${out}\\chrome-go-files-820x780.png") && ok
+    ok = cp_shot(cp_reading_state(), 820.0, 780.0, "${out}\\chrome-go-reading-820x780.png") && ok
+    ok = cp_shot(cp_nothing_state(), 820.0, 780.0, "${out}\\chrome-go-nothing-820x780.png") && ok
+    ok = cp_shot(cp_run_state(false), 820.0, 780.0, "${out}\\chrome-go-run-820x780.png") && ok
+    ok = cp_shot(cp_run_state(true), 820.0, 780.0, "${out}\\chrome-go-cancelling-820x780.png") && ok
+    ok = cp_shot(cp_done_state(), 820.0, 780.0, "${out}\\chrome-go-show-820x780.png") && ok
+
+    // Settings with the Layout card in both layouts; the smaller window shows it fits.
+    ok = cp_shot(cp_settings_state(.Shelf), 700.0, 650.0, "${out}\\chrome-settings-shelf-700x650.png") && ok
+    ok = cp_shot(cp_settings_state(.Workbench), 820.0, 780.0, "${out}\\chrome-settings-workbench-820x780.png") && ok
+
+    // Commands, Log, the update offer at 700 wide and a very long folder and film name.
+    ok = cp_shot(cp_commands_state(), 820.0, 780.0, "${out}\\chrome-commands-820x780.png") && ok
+    ok = cp_shot(cp_log_state(), 820.0, 780.0, "${out}\\chrome-log-820x780.png") && ok
+    ok = cp_shot(cp_update_state(), 700.0, 650.0, "${out}\\chrome-update-700x650.png") && ok
+    ok = cp_shot(cp_long_state(), 700.0, 650.0, "${out}\\chrome-long-700x650.png") && ok
+    ok
+}

@@ -420,8 +420,7 @@ pub fn workbench(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
     v.row("workbench", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 0.0, align: .Start }) { mut v =>
         // ---- Rail -------------------------------------------------------------------------
         v.stack("rail", ui.Box {
-            w: .Fixed(rail_w), h: .Fill,
-            style: v.style(ui.Style { clip_children: true })
+            w: .Fixed(rail_w), h: .Fill
         }) { mut v =>
             v.row("rail_border_row", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .End }) { mut v =>
                 v.decorative()

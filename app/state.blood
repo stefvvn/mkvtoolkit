@@ -2,7 +2,16 @@
 namespace app
 
 /// The place of the film with `id` in `s.films`.
+/// The place of a film. The numbers grow along the list, so halving finds one at once; a run of
+/// 2000 films asks for each of them in every frame.
 pub fn film_of(s: State, id: u64) -> Option<u64> {
+    let low = 0u64
+    let high = s.films.len()
+    while low < high {
+        let mid = (low + high) / 2u64
+        if s.films[mid].id < id { low = mid + 1u64 } else { high = mid }
+    }
+    if low < s.films.len() && s.films[low].id == id { return .Some(low) }
     let i = 0u64
     while i < s.films.len() {
         if s.films[i].id == id { return .Some(i) }

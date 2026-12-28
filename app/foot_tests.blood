@@ -1,0 +1,458 @@
+/// Headless checks of the footer: its keys and their places, the go key in every state, and a
+/// long folder and film name at 700 by 650.
+namespace app
+
+struct FT {
+    s: State
+    said: Vec<Msg> = []
+}
+
+priv fn foott_state() -> State {
+    State { config: Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" }, config_path: "C:\\Temp\\c.json" }
+}
+
+priv fn foott_probe(dts: bool, sub: bool, duration: str) -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(media.Stream { index: 0u64, kind: "video", codec: .Some("h264"), width: .Some(1920), height: .Some(1080) })
+    if dts {
+        streams.push(media.Stream { index: 1u64, kind: "audio", codec: .Some("dts"), channels: .Some(6), language: "eng" })
+    } else {
+        streams.push(media.Stream { index: 1u64, kind: "audio", codec: .Some("ac3"), channels: .Some(2), language: "eng" })
+    }
+    if sub {
+        streams.push(media.Stream { index: 2u64, kind: "subtitle", codec: .Some("subrip"), language: "eng" })
+    }
+    media.Probe { streams, size: .Some("19756849562"), duration: .Some(duration.clone()) }
+}
+
+priv fn foott_film(id: u64, path: str, probe: media.Probe, plan: media.FilmPlan, by_hand: bool, tv: media.TvFormats, saving: media.Saving) -> Film {
+    let tidy = media.tidy_plan(probe.clone(), plan)
+    let outs = media.film_outs(path.clone(), probe.clone(), tidy.clone(), tv.clone(), saving.clone(), { _p => false })
+    let check = media.film_check(path.clone(), probe.clone(), tidy.clone(), tv.clone(), outs.clone(), { _p => false }, { _p => false })
+    let words = media.film_words(probe.clone(), tidy.clone(), tv.clone(), check.clone(), by_hand)
+    let work = media.work_of(probe.clone(), tidy.clone())
+    let group = if work == .Nothing { Group.Plays } else { Group.Convert }
+    Film { id, path: path.clone(), stage: .Ready, group, probe: .Some(probe.clone()), plan: tidy, by_hand, outs, check, words }
+}
+
+priv fn foott_add(mut s: State, id: u64, path: str, dts: bool, sub: bool, duration: str) {
+    let probe = foott_probe(dts, sub, duration)
+    let tv = s.tv.clone()
+    let plan = media.tv_plan(probe.clone(), tv.clone())
+    let saving = s.saving.clone()
+    let f = foott_film(id, path, probe, plan, false, tv, saving)
+    s.films.push(f)
+    if s.next_id <= id { s.next_id = id + 1u64 }
+}
+
+priv fn foott_add_files_only(mut s: State, id: u64, path: str, duration: str) {
+    let probe = foott_probe(false, true, duration)
+    let tv = s.tv.clone()
+    let plan = media.FilmPlan { audio: [.Keep], subs: [.File], first_audio: .Some(0u64), first_sub: .None }
+    let saving = s.saving.clone()
+    let f = foott_film(id, path, probe, plan, true, tv, saving)
+    s.films.push(f)
+    if s.next_id <= id { s.next_id = id + 1u64 }
+}
+
+priv fn foott_draw(b: FT, mut v: ui.View<Msg>) { draw(b.s, mut v) }
+
+priv fn foott_hear(mut b: FT, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    b.said.push(m)
+    c
+}
+
+priv fn foott_redraw(b: FT, mut scene: ui.Scene<Msg>) {
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, foott_draw)
+}
+
+priv fn foott_click(mut b: FT, mut scene: ui.Scene<Msg>, x: f32, y: f32) {
+    scene.input_with(mut b, .Move { x, y }, foott_draw, foott_hear)
+    b.said.clear()
+    scene.input_with(mut b, .Down { x, y }, foott_draw, foott_hear)
+    scene.input_with(mut b, .Up { x, y }, foott_draw, foott_hear)
+}
+
+priv fn foott_rect(scene: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    match scene.rect_of(id) {
+        .Some(r) => r,
+        .None => { assert false; ui.Rect.zero() }
+    }
+}
+
+priv fn foott_foot_id() -> ui.Id { ui.key("root").child("frame").child("foot") }
+
+priv fn foott_saw_tip(b: FT, want: str) -> bool {
+    for m in b.said {
+        if m is .Tell { tip: .Some(t) } {
+            if t.said == want { return true }
+        }
+    }
+    false
+}
+
+priv fn foott_hover_tip(mut b: FT, mut scene: ui.Scene<Msg>, id: ui.Id, want: str) -> bool {
+    let r = foott_rect(scene, id)
+    b.said.clear()
+    scene.input_with(mut b, .Move { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, foott_draw, foott_hear)
+    let got = foott_saw_tip(b, want)
+    foott_redraw(b, mut scene)
+    got
+}
+
+priv fn foott_tab_to(mut b: FT, mut scene: ui.Scene<Msg>, target: ui.Id) -> bool {
+    for _ in 0..80u64 {
+        if scene.focused() == target { return true }
+        scene.input_with(mut b, .Key { key: .Tab }, foott_draw, foott_hear)
+    }
+    scene.focused() == target
+}
+
+priv fn foott_press_center(mut b: FT, mut scene: ui.Scene<Msg>, id: ui.Id) {
+    let r = foott_rect(scene, id)
+    b.said.clear()
+    foott_click(mut b, mut scene, r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+priv fn foott_go_key(place: str) -> ui.Id { foott_foot_id().child(place) }
+
+priv fn foott_places(s: State, w: f32, h: f32) -> Vec<f32> {
+    let scene = ui.Scene.open<Msg>(4096, w, h)
+    scene.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+    let out: Vec<f32> = []
+    for key in ["where", "film_name", "all", "cancel", "go"] {
+        match scene.rect_of(foott_foot_id().child(key)) {
+            .Some(r) => { out.push(r.x); out.push(r.y); out.push(r.w); out.push(r.h) }
+            .None => { out.push(-1.0); out.push(-1.0); out.push(-1.0); out.push(-1.0) }
+        }
+    }
+    out
+}
+
+priv fn foott_same_place(a: [f32], b: [f32], key_index: u64) -> bool {
+    let at = key_index * 4u64
+    for i in 0..4u64 {
+        if std.f32.abs(a[at + i] - b[at + i]) > 0.01 { return false }
+    }
+    true
+}
+
+test "footer shows where, the new file, Use for all films, Cancel and the go key with their tips" {
+    let folder = "C:\\Users\\Someone\\Videos\\A folder whose name is long enough to be shortened"
+    let s = foott_state()
+    s.saving.folder = folder.clone()
+    foott_add(mut s, 1u64, "C:\\Videos\\Sintel.mkv", true, true, "6372")
+    foott_add(mut s, 2u64, "C:\\Videos\\Spring.mkv", true, false, "7473")
+    s.films[0].by_hand = true
+    s.open = .Some(1u64)
+    let b = FT { s: s.clone() }
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    foott_redraw(b, mut scene)
+    let foot = foott_rect(scene, foott_foot_id())
+    assert foot.x == 0.0 && foot.w == 820.0 && std.f32.abs(foot.h - FOOT_H) < 0.01
+    let where_id = foott_go_key("where")
+    let all_id = foott_go_key("all")
+    let go_id = foott_go_key("go")
+    let name_id = foott_go_key("film_name")
+    assert scene.rect_of(foott_go_key("cancel")).is_none()
+    assert scene.a11y.speak(where_id.child("hit")).contains(foot_where_label(b.s))
+    assert foott_hover_tip(mut b, mut scene, where_id, folder.clone())
+    assert scene.a11y.speak(all_id.child("hit")).contains("Use for all films")
+    assert scene.a11y.speak(go_id.child("hit")).contains("Convert this film")
+    assert scene.a11y.speak(name_id).contains(foot_out_text(b.s))
+    // Mouse: where opens Where at its own rectangle; go converts this film; all uses for all.
+    foott_press_center(mut b, mut scene, where_id)
+    let where_r = foott_rect(scene, where_id)
+    assert b.said.len() == 1u64
+    match b.said[0].clone() {
+        .OpenMenu { menu: .Where { at } } => {
+            assert std.f32.abs(at[0] - where_r.x) < 0.7 && std.f32.abs(at[1] - where_r.y) < 0.7
+            assert std.f32.abs(at[2] - where_r.w) < 0.7 && std.f32.abs(at[3] - where_r.h) < 0.7
+        }
+        _ => assert false,
+    }
+    foott_redraw(b, mut scene)
+    foott_press_center(mut b, mut scene, go_id)
+    assert b.said.len() == 1u64 && b.said[0] is .ConvertOne { id } && id == 1u64
+    foott_redraw(b, mut scene)
+    foott_press_center(mut b, mut scene, all_id)
+    assert b.said.len() == 1u64 && b.said[0] is .UseForAll
+
+    // Off "Use for all films" sends nothing and still says why.
+    let off = s.clone()
+    off.films[0].by_hand = false
+    let bo = FT { s: off }
+    foott_redraw(bo, mut scene)
+    foott_press_center(mut bo, mut scene, all_id)
+    assert bo.said.len() == 0u64
+    assert foott_hover_tip(mut bo, mut scene, all_id, "Change this film's plan first")
+    let .Some(all_r) = scene.rect_of(all_id) else { assert false; return }
+    assert all_r.w > 0.0
+
+    // During a run Cancel is on and sends Cancel; while cancelling it is off with a tip.
+    let run = s.clone()
+    run.run = [1u64, 2u64]
+    run.busy = .Running
+    run.films[0].stage = .Running
+    run.films[0].percent = 40.0
+    run.films[1].stage = .Waiting
+    let br = FT { s: run }
+    foott_redraw(br, mut scene)
+    let cancel_id = foott_go_key("cancel")
+    assert scene.rect_of(cancel_id).is_some()
+    foott_press_center(mut br, mut scene, cancel_id)
+    assert br.said.len() == 1u64 && br.said[0] is .Cancel
+    let cancelling = br.s.clone()
+    cancelling.busy = .Cancelling
+    let bc = FT { s: cancelling }
+    foott_redraw(bc, mut scene)
+    foott_press_center(mut bc, mut scene, cancel_id)
+    assert bc.said.len() == 0u64
+    assert foott_hover_tip(mut bc, mut scene, cancel_id, "Cancelling\u{2026}")
+}
+
+test "footer keys send their messages by mouse and keyboard and file names are shown" {
+    let s = foott_state()
+    foott_add(mut s, 1u64, "C:\\Videos\\Sintel.mkv", true, false, "6372")
+    foott_add(mut s, 2u64, "C:\\Videos\\Spring.mkv", true, false, "7473")
+    foott_add(mut s, 3u64, "C:\\Videos\\Tears of Steel.mkv", true, false, "7120")
+    let b = FT { s: s.clone() }
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    foott_redraw(b, mut scene)
+    assert scene.rect_of(foott_go_key("all")).is_none()
+    assert scene.a11y.speak(foott_go_key("go").child("hit")).contains("Convert 3 films")
+    // Keyboard reaches where and the go key, and Enter or Space sends their message.
+    assert foott_tab_to(mut b, mut scene, foott_go_key("where").child("hit"))
+    b.said.clear()
+    scene.input_with(mut b, .Key { key: .Enter }, foott_draw, foott_hear)
+    assert b.said.len() == 1u64
+    let where_r = foott_rect(scene, foott_go_key("where"))
+    match b.said[0].clone() {
+        .OpenMenu { menu: .Where { at } } => assert std.f32.abs(at[2] - where_r.w) < 0.7,
+        _ => assert false,
+    }
+    foott_redraw(b, mut scene)
+    assert foott_tab_to(mut b, mut scene, foott_go_key("go").child("hit"))
+    b.said.clear()
+    scene.input_with(mut b, .Key { key: .Space }, foott_draw, foott_hear)
+    assert b.said.len() == 1u64 && b.said[0] is .ConvertAll
+    foott_redraw(b, mut scene)
+    // Clicking go on the list sends ConvertAll.
+    foott_press_center(mut b, mut scene, foott_go_key("go"))
+    assert b.said.len() == 1u64 && b.said[0] is .ConvertAll
+
+    // With a film open, the new file's name is shown; saved files alone are shown too.
+    let open = s.clone()
+    open.open = .Some(1u64)
+    assert foot_out_text(open) == "Sintel.tv.mkv"
+    let files = foott_state()
+    foott_add_files_only(mut files, 1u64, "C:\\Videos\\Sintel.mkv", "6372")
+    files.open = .Some(1u64)
+    let text = foot_out_text(files)
+    assert text.contains("Sintel.eng.0.srt")
+    let bf = FT { s: files }
+    foott_redraw(bf, mut scene)
+    let name_id = foott_go_key("film_name")
+    let nr = foott_rect(scene, name_id)
+    assert nr.w > 0.0
+    assert scene.a11y.speak(name_id).contains("Sintel.eng.0.srt")
+    // One film on the list: Convert 1 film.
+    let one = foott_state()
+    foott_add(mut one, 1u64, "C:\\Videos\\Sintel.mkv", true, false, "6372")
+    let b1 = FT { s: one }
+    foott_redraw(b1, mut scene)
+    assert scene.a11y.speak(foott_go_key("go").child("hit")).contains("Convert 1 film")
+}
+
+test "footer keys hold their places when words, a run and a percentage change" {
+    let width = 820.0f32
+    let height = 780.0f32
+    let list = foott_state()
+    foott_add(mut list, 1u64, "C:\\Videos\\Sintel.mkv", true, false, "6372")
+    foott_add(mut list, 2u64, "C:\\Videos\\Spring.mkv", true, false, "7473")
+    let base = foott_places(list, width, height)
+    let long_said = list.clone()
+    long_said.said = "A very long sentence said in the bar that pushes nothing in the footer"
+    let p1 = foott_places(long_said, width, height)
+    assert foott_same_place(base.view_of(), p1.view_of(), 0u64)
+    assert foott_same_place(base.view_of(), p1.view_of(), 4u64)
+    let copied = list.clone()
+    copied.flash = .Copied
+    let p2 = foott_places(copied, width, height)
+    assert foott_same_place(base.view_of(), p2.view_of(), 0u64)
+    assert foott_same_place(base.view_of(), p2.view_of(), 4u64)
+    let run = list.clone()
+    run.run = [1u64, 2u64]
+    run.busy = .Running
+    run.films[0].stage = .Running
+    run.films[0].percent = 10.0
+    run.films[1].stage = .Waiting
+    let r10 = foott_places(run, width, height)
+    assert foott_same_place(base.view_of(), r10.view_of(), 0u64)
+    assert foott_same_place(base.view_of(), r10.view_of(), 4u64)
+    run.films[0].percent = 47.0
+    let r47 = foott_places(run, width, height)
+    assert foott_same_place(r10.view_of(), r47.view_of(), 0u64)
+    assert foott_same_place(r10.view_of(), r47.view_of(), 4u64)
+    assert foott_same_place(r10.view_of(), r47.view_of(), 3u64)
+
+    // On a film page the same holds with Use for all films there.
+    let page = foott_state()
+    foott_add(mut page, 1u64, "C:\\Videos\\Sintel.mkv", true, false, "6372")
+    foott_add(mut page, 2u64, "C:\\Videos\\Spring.mkv", true, false, "7473")
+    page.open = .Some(1u64)
+    page.films[0].by_hand = true
+    let fp = foott_places(page, width, height)
+    page.films[0].path = "C:\\Videos\\A much longer film name that fits with an ellipsis.mkv"
+    let fp2 = foott_places(page, width, height)
+    assert foott_same_place(fp.view_of(), fp2.view_of(), 0u64)
+    assert foott_same_place(fp.view_of(), fp2.view_of(), 2u64)
+    assert foott_same_place(fp.view_of(), fp2.view_of(), 4u64)
+    let page_run = page.clone()
+    page_run.run = [1u64, 2u64]
+    page_run.busy = .Running
+    page_run.films[0].stage = .Running
+    page_run.films[0].percent = 12.0
+    page_run.films[1].stage = .Waiting
+    let fpr = foott_places(page_run, width, height)
+    assert foott_same_place(fp.view_of(), fpr.view_of(), 0u64)
+    assert foott_same_place(fp.view_of(), fpr.view_of(), 2u64)
+    assert foott_same_place(fp.view_of(), fpr.view_of(), 4u64)
+}
+
+test "the go key says its words, fill and tip in each state" {
+    // Several films.
+    let several = foott_state()
+    foott_add(mut several, 1u64, "C:\\Videos\\Sintel.mkv", true, false, "6372")
+    foott_add(mut several, 2u64, "C:\\Videos\\Spring.mkv", true, false, "6372")
+    foott_add(mut several, 3u64, "C:\\Videos\\Tears of Steel.mkv", true, false, "6372")
+    assert go_key(several).label == "Convert 3 films" && go_key(several).tip == "" && go_key(several).msg is .Some(_)
+    // One film on its page.
+    let one = several.clone()
+    one.open = .Some(1u64)
+    assert go_key(one).label == "Convert this film" && go_key(one).msg is .Some(.ConvertOne { .. })
+    // Files only.
+    let files = foott_state()
+    foott_add_files_only(mut files, 1u64, "C:\\Videos\\Sintel.mkv", "6372")
+    assert go_key(files).label == "Save the subtitles" && go_key(files).msg is .Some(.ConvertAll)
+    // Reading.
+    let reading = foott_state()
+    reading.films.push(Film { id: 1u64, path: "C:\\V\\a.mkv", stage: .Reading, group: .Reading })
+    assert go_key(reading).label == "Convert" && go_key(reading).tip == "Still reading 1 film" && go_key(reading).msg is .None
+    // Nothing to convert.
+    let nothing = foott_state()
+    foott_add(mut nothing, 1u64, "C:\\Videos\\Sintel.mkv", false, false, "6372")
+    assert go_key(nothing).label == "Convert" && go_key(nothing).tip == "Nothing to convert" && go_key(nothing).msg is .None
+    // A run at 47 %, and being cancelled.
+    let run = several.clone()
+    run.run = [1u64, 2u64, 3u64]
+    run.busy = .Running
+    run.films[0].stage = .Done
+    run.films[0].percent = 100.0
+    run.films[1].stage = .Running
+    run.films[1].percent = 41.0
+    run.films[2].stage = .Waiting
+    assert go_key(run).label == "47%" && go_key(run).tip == "" && go_key(run).msg is .None
+    assert std.f32.abs(run_share(run) - 0.47f32) < 0.002f32
+    // Show in folder once something is done and nothing is left to convert.
+    let done = foott_state()
+    foott_add(mut done, 1u64, "C:\\Videos\\Sintel.mkv", true, false, "6372")
+    done.films[0].stage = .Done
+    done.films[0].outs.film = .Some("C:\\Videos\\Sintel.tv.mkv")
+    done.run = [1u64]
+    assert go_key(done).label == "Show in folder" && go_key(done).msg is .Some(.ShowInFolder { id: .None })
+    let done_page = done.clone()
+    done_page.open = .Some(1u64)
+    assert go_key(done_page).msg is .Some(.ShowInFolder { id: .Some(1u64) })
+    let cancelling = run.clone()
+    cancelling.busy = .Cancelling
+    assert go_key(cancelling).label == "47%" && !can_cancel(cancelling) && can_cancel(run)
+
+    // Drawn: the filled key when on, the off glass with its tip when off.
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    let b = FT { s: run.clone() }
+    foott_redraw(b, mut scene)
+    let go = foott_go_key("go")
+    assert scene.rect_of(go.child("off")).is_none()
+    assert scene.rect_of(go.child("vessel_track").child("fill_row")).is_some()
+    assert scene.a11y.speak(go.child("hit")).contains("47%")
+    foott_press_center(mut b, mut scene, go)
+    assert b.said.len() == 1u64 && b.said[0] is .ConvertAll
+    let done_b = FT { s: done }
+    foott_redraw(done_b, mut scene)
+    assert scene.a11y.speak(go.child("hit")).contains("Show in folder")
+    foott_press_center(mut done_b, mut scene, go)
+    assert done_b.said.len() == 1u64 && done_b.said[0] is .ShowInFolder { id: .None }
+    let read_b = FT { s: reading }
+    foott_redraw(read_b, mut scene)
+    assert scene.rect_of(go.child("off")).is_some()
+    assert scene.rect_of(go.child("vessel_track")).is_none()
+    foott_press_center(mut read_b, mut scene, go)
+    assert read_b.said.len() == 0u64
+    assert foott_hover_tip(mut read_b, mut scene, go, "Still reading 1 film")
+    let nothing_b = FT { s: nothing }
+    foott_redraw(nothing_b, mut scene)
+    assert foott_hover_tip(mut nothing_b, mut scene, go, "Nothing to convert")
+    foott_press_center(mut nothing_b, mut scene, go)
+    assert nothing_b.said.len() == 0u64
+    // Cancelling: go still filled with the percentage, Cancel off.
+    let cancel_b = FT { s: cancelling }
+    foott_redraw(cancel_b, mut scene)
+    assert scene.rect_of(go.child("vessel_track").child("fill_row")).is_some()
+    assert scene.rect_of(foott_go_key("cancel")).is_some()
+    foott_press_center(mut cancel_b, mut scene, foott_go_key("cancel"))
+    assert cancel_b.said.len() == 0u64
+}
+
+test "footer fits 700 by 650 with long folder and film names" {
+    let folder = "C:\\Users\\Someone\\Videos\\A very long folder name with spaces and caf\u{e9} that must be shortened \u{65e5}\u{672c}\u{8a9e}\u{306e}\u{9577}\u{3044}\u{30d5}\u{30a9}\u{30eb}\u{30c0}\u{540d}"
+    let name = "A very long film name that cannot fit in the bar or the footer \u{65e5}\u{672c}\u{8a9e}\u{306e}\u{9577}\u{3044}\u{6620}\u{753b}\u{306e}\u{540d}\u{524d}.mkv"
+    let s = foott_state()
+    s.saving.folder = folder.clone()
+    foott_add(mut s, 1u64, "${folder}\\${name}", true, true, "6372")
+    s.open = .Some(1u64)
+    let b = FT { s: s.clone() }
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    foott_redraw(b, mut scene)
+    let foot = foott_rect(scene, foott_foot_id())
+    assert foot.x == 0.0 && foot.w == 700.0 && std.f32.abs(foot.y + foot.h - 650.0) < 0.01
+    let where_r = foott_rect(scene, foott_go_key("where"))
+    let all_r = foott_rect(scene, foott_go_key("all"))
+    let go_r = foott_rect(scene, foott_go_key("go"))
+    let name_r = foott_rect(scene, foott_go_key("film_name"))
+    assert std.f32.abs(where_r.x - EDGE) < 0.01
+    assert std.f32.abs(go_r.x + go_r.w - (700.0 - EDGE)) < 0.01
+    assert where_r.w <= 200.0
+    assert where_r.x + where_r.w <= name_r.x + 0.5 || name_r.w == 0.0
+    assert name_r.x + name_r.w <= all_r.x + 0.5
+    assert all_r.x + all_r.w <= go_r.x + 0.5
+    for r in [where_r, all_r, go_r] {
+        assert r.y >= foot.y + 10.5 && r.y + r.h <= foot.y + foot.h - 12.5
+        assert r.x >= EDGE - 0.5 && r.x + r.w <= 700.0 - EDGE + 0.5
+    }
+    assert foot_where_label(b.s) == "A very long folder name with spaces and caf\u{e9} that must be shortened \u{65e5}\u{672c}\u{8a9e}\u{306e}\u{9577}\u{3044}\u{30d5}\u{30a9}\u{30eb}\u{30c0}\u{540d}"
+    assert foot_where_tip(b.s) == folder
+    assert foott_hover_tip(mut b, mut scene, foott_go_key("where"), folder.clone())
+    let out_text = foot_out_text(b.s)
+    assert out_text.len() > 36u64
+    assert foott_hover_tip(mut b, mut scene, foott_go_key("film_name"), out_text)
+    // The folder's last name shows and its tip has the whole path; Cancel is only there in a run.
+    let short = foott_state()
+    short.saving.folder = "C:\\Users\\Someone\\Videos\\Films\\"
+    foott_add(mut short, 1u64, "C:\\Videos\\Sintel.mkv", true, false, "6372")
+    short.open = .Some(1u64)
+    short.films[0].by_hand = true
+    let bs = FT { s: short }
+    foott_redraw(bs, mut scene)
+    assert scene.rect_of(foott_go_key("cancel")).is_none()
+    assert foot_where_label(bs.s) == "Films"
+    assert scene.a11y.speak(foott_go_key("where").child("hit")).contains("Films")
+}

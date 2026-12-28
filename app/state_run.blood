@@ -243,7 +243,11 @@ pub fn handle_finished(mut s: State, cancelled: bool, mut out: Vec<Effect>) need
 pub fn handle_show_in_folder(mut s: State, id: Option<u64>, mut out: Vec<Effect>) needs { std.sys.Fs } {
     let path_opt: Option<str> = match id {
         .Some(want) => match film_of(s, want) {
-            .Some(idx) => output_path_of(s.films[idx].clone()),
+            // The new file once there is one, until then the film itself.
+            .Some(idx) => match output_path_of(s.films[idx].clone()) {
+                .Some(made) => .Some(if state_path_exists(made) { made } else { s.films[idx].path.clone() }),
+                .None => .Some(s.films[idx].path.clone()),
+            },
             .None => .None,
         },
         .None => choose_done_output(s),

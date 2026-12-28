@@ -1,7 +1,95 @@
 /// The sheet menus (R9): a track's choices, a film's, where files go, and the bar's More.
-/// T33 fills it; T24 keeps the name.
 namespace app
 
+priv fn menu_add(mut rows: Vec<MenuRow<Msg>>, label: str, on: bool, danger: bool, line_before: bool, msg: Msg) {
+    let key = "menu-${rows.len()}"
+    rows.push(MenuRow { key, label: label.clone(), on, danger, line_before, msg: msg.clone() })
+}
+
+priv fn menu_track(s: State, mut v: ui.View<Msg>, id: u64, sub: bool, track: u64, at: [f32; 4]) {
+    let .Some(place) = film_of(s, id) else { return }
+    let film = s.films[place]
+    let .Some(probe) = film.probe.clone() else { return }
+    let plan = media.tidy_plan(probe.clone(), film.plan.clone())
+    let rows = Vec.new<MenuRow<Msg>>()
+    if sub {
+        let tracks = media.of_kind(probe, "subtitle")
+        if track >= tracks.len() { return }
+        let stream = tracks[track]
+        let cur: media.SubDo = if track < plan.subs.len() { plan.subs[track] } else { .Keep }
+        let choices = media.sub_choices(stream)
+        for i in 0..choices.len() {
+            let what = choices[i]
+            menu_add(mut rows, media.sub_word(what), what == cur, false, false, .DoSub { id, track, what })
+        }
+        if cur == .Burn {
+            menu_add(mut rows, "Preview\u{2026}", false, false, true, .OpenPreview { track })
+        }
+    } else {
+        let tracks = media.of_kind(probe, "audio")
+        if track >= tracks.len() { return }
+        let stream = tracks[track]
+        let cur: media.AudioDo = if track < plan.audio.len() { plan.audio[track] } else { .Keep }
+        let choices = media.audio_choices(stream)
+        for i in 0..choices.len() {
+            let what = choices[i]
+            menu_add(mut rows, media.audio_word(stream, what), what == cur, false, false, .DoAudio { id, track, what })
+        }
+    }
+    if rows.len() == 0u64 { return }
+    app.menu(mut v, at, rows.view_of(), .CloseMenu, s.menu_row, { row => .MenuRow { row } })
+}
+
+priv fn menu_film(s: State, mut v: ui.View<Msg>, id: u64, at: [f32; 4]) {
+    let .Some(place) = film_of(s, id) else { return }
+    let film = s.films[place]
+    let rows = Vec.new<MenuRow<Msg>>()
+    if open_place(s) != .Some(place) {
+        menu_add(mut rows, "Open", false, false, false, .Open { id })
+    }
+    // A row the state would refuse is left out: MenuRow has no off state.
+    if !in_run(s) && can_start_film(film) {
+        menu_add(mut rows, "Convert only this film", false, false, false, .ConvertOne { id })
+    }
+    if film.by_hand && can_change(s, place) {
+        menu_add(mut rows, "For my TV again", false, false, false, .ForTvAgain { id })
+    }
+    if can_change(s, place) {
+        menu_add(mut rows, "Leave the picture out", !film.plan.picture, false, false, .TogglePicture { id })
+    }
+    menu_add(mut rows, "Show in folder", false, false, false, .ShowInFolder { id: .Some(id) })
+    if !(in_run(s) && s.run.contains(id)) {
+        menu_add(mut rows, "Take off the list", false, true, true, .TakeOff { id })
+    }
+    if rows.len() == 0u64 { return }
+    app.menu(mut v, at, rows.view_of(), .CloseMenu, s.menu_row, { row => .MenuRow { row } })
+}
+
+priv fn menu_where(s: State, mut v: ui.View<Msg>, at: [f32; 4]) {
+    let rows = Vec.new<MenuRow<Msg>>()
+    menu_add(mut rows, "Beside each film", s.saving.folder.len() == 0u64, false, false, .BesideEachFilm)
+    if s.saving.folder.len() > 0u64 {
+        menu_add(mut rows, s.saving.folder.clone(), true, false, false, .ChosenFolder { path: s.saving.folder.clone() })
+    }
+    menu_add(mut rows, "Choose a folder\u{2026}", false, false, false, .BrowseFolder)
+    app.menu(mut v, at, rows.view_of(), .CloseMenu, s.menu_row, { row => .MenuRow { row } })
+}
+
+priv fn menu_more(s: State, mut v: ui.View<Msg>, at: [f32; 4]) {
+    let rows = Vec.new<MenuRow<Msg>>()
+    menu_add(mut rows, "Show the commands", false, false, false, .OpenCommands)
+    menu_add(mut rows, "Show the log", false, false, false, .OpenLog)
+    menu_add(mut rows, "Take all films off the list", false, true, true, .TakeAllOff)
+    app.menu(mut v, at, rows.view_of(), .CloseMenu, s.menu_row, { row => .MenuRow { row } })
+}
+
+/// Draws the open sheet menu, if any, above the window. It must be called in the outermost stack.
 pub fn menu_layer(s: State, mut v: ui.View<Msg>) {
-    let _ = s
+    match s.menu {
+        .Closed => {}
+        .Track { id, sub, track, at } => menu_track(s, mut v, id, sub, track, at),
+        .OfFilm { id, at } => menu_film(s, mut v, id, at),
+        .Where { at } => menu_where(s, mut v, at),
+        .More { at } => menu_more(s, mut v, at),
+    }
 }

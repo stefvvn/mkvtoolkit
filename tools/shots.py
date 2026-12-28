@@ -14,6 +14,8 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PARTS = ["main", "question", "tip", "controls", "menu", "menu-long", "states"]
 WINDOWS = ["redesign-empty", "redesign-settings", "redesign-settings-update"]
+# Drawn by one program each, at the same time.
+GROUPS = ["controls", "workbench", "film", "shelf", "chrome"]
 SIZES = ["700x650", "820x780", "1600x900"]
 FILMS = [
     "film-main", "film-fast", "film-exact", "film-burn", "film-many", "film-nolength",
@@ -35,6 +37,29 @@ for _base in ("shelf-films", "shelf-converting", "shelf-empty", "shelf-one", "sh
     for _size in SIZES:
         SHOTS.append(f"{_base}-{_size}.png")
 SHOTS.append("shelf-films-2560x1300.png")
+CHROME = [
+    "chrome-menu-sound-820x780.png",
+    "chrome-menu-subtitle-820x780.png",
+    "chrome-menu-film-820x780.png",
+    "chrome-menu-where-820x780.png",
+    "chrome-menu-more-820x780.png",
+    "chrome-go-films-820x780.png",
+    "chrome-go-films-1600x900.png",
+    "chrome-go-one-820x780.png",
+    "chrome-go-files-820x780.png",
+    "chrome-go-reading-820x780.png",
+    "chrome-go-nothing-820x780.png",
+    "chrome-go-run-820x780.png",
+    "chrome-go-cancelling-820x780.png",
+    "chrome-go-show-820x780.png",
+    "chrome-settings-shelf-700x650.png",
+    "chrome-settings-workbench-820x780.png",
+    "chrome-commands-820x780.png",
+    "chrome-log-820x780.png",
+    "chrome-update-700x650.png",
+    "chrome-long-700x650.png",
+]
+SHOTS = SHOTS + CHROME
 
 
 def png_size(path: pathlib.Path):
@@ -61,13 +86,20 @@ def main() -> int:
         if built.returncode != 0:
             sys.stderr.write(built.stdout + built.stderr)
             return built.returncode
-        ran = subprocess.run([str(exe), str(out)], cwd=ROOT, capture_output=True, text=True)
-        if ran.stdout:
-            sys.stdout.write(ran.stdout)
-        if ran.stderr:
-            sys.stderr.write(ran.stderr)
-        if ran.returncode != 0:
-            return ran.returncode
+        runs = [
+            subprocess.Popen([str(exe), str(out), group], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            for group in GROUPS
+        ]
+        failed = 0
+        for group, run in zip(GROUPS, runs):
+            said, _ = run.communicate()
+            if said:
+                sys.stdout.write(said)
+            if run.returncode != 0:
+                sys.stderr.write(f"{group}: exit code {run.returncode}\n")
+                failed = run.returncode
+        if failed:
+            return failed
         missing = [name for name in SHOTS if not (out / name).exists()]
         if missing:
             sys.stderr.write("missing pictures: " + ", ".join(missing) + "\n")

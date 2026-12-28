@@ -27,6 +27,33 @@ priv fn tb_with_update(mut s: State) {
     }
 }
 
+priv fn tb_probe() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(media.Stream {
+        index: 0u64, kind: "video", codec: .Some("h264"), width: .Some(1920), height: .Some(1080)
+    })
+    streams.push(media.Stream {
+        index: 1u64, kind: "audio", codec: .Some("dts"), channels: .Some(6), language: "eng"
+    })
+    streams.push(media.Stream { index: 2u64, kind: "subtitle", codec: .Some("subrip"), language: "eng" })
+    media.Probe { streams, size: .Some("19756849562"), duration: .Some("6372") }
+}
+
+/// Adds a film that needs converting: its DTS sound is made E-AC-3 for the TV.
+priv fn tb_add_film(mut s: State, id: u64, path: str) {
+    let probe = tb_probe()
+    let tv = s.tv.clone()
+    let plan = media.tv_plan(probe.clone(), tv.clone())
+    let saving = s.saving.clone()
+    let outs = media.film_outs(path.clone(), probe.clone(), plan.clone(), tv.clone(), saving, { _p => false })
+    let check = media.film_check(path.clone(), probe.clone(), plan.clone(), tv.clone(), outs.clone(), { _p => false }, { _p => false })
+    let words = media.film_words(probe.clone(), plan.clone(), tv, check.clone(), false)
+    s.films.push(Film {
+        id, path: path.clone(), stage: .Ready, group: .Convert, probe: .Some(probe.clone()), plan, outs, check, words
+    })
+    if s.next_id <= id { s.next_id = id + 1u64 }
+}
+
 priv fn tb_draw(b: TB, mut v: ui.View<Msg>) { draw(b.s, mut v) }
 
 priv fn tb_hear(mut b: TB, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
@@ -42,6 +69,7 @@ priv fn tb_redraw(b: TB, mut scene: ui.Scene<Msg>) {
 
 priv fn tb_click(mut b: TB, mut scene: ui.Scene<Msg>, x: f32, y: f32) {
     scene.input_with(mut b, .Move { x, y }, tb_draw, tb_hear)
+    b.said.clear()
     scene.input_with(mut b, .Down { x, y }, tb_draw, tb_hear)
     scene.input_with(mut b, .Up { x, y }, tb_draw, tb_hear)
 }
@@ -83,6 +111,36 @@ priv fn tb_saw_tip(b: TB, want: str) -> bool {
     false
 }
 
+priv fn tb_last_is_kind(b: TB, kind: str) -> bool {
+    if b.said.len() == 0u64 { return false }
+    match b.said[b.said.len() - 1u64] {
+        .Add => kind == "add"
+        .Back => kind == "back"
+        .OpenSettings => kind == "settings"
+        .OpenUpdates => kind == "updates"
+        .OpenMenu { menu } => match menu {
+            .More { .. } => kind == "more"
+            .Where { .. } => kind == "where"
+            _ => false
+        }
+        _ => false
+    }
+}
+
+priv fn tb_tab_to(mut b: TB, mut scene: ui.Scene<Msg>, target: ui.Id) -> bool {
+    for _ in 0..60u64 {
+        if scene.focused() == target { return true }
+        scene.input_with(mut b, .Key { key: .Tab }, tb_draw, tb_hear)
+    }
+    scene.focused() == target
+}
+
+priv fn tb_press(mut b: TB, mut scene: ui.Scene<Msg>, id: ui.Id) {
+    let r = tb_rect(scene, id)
+    b.said.clear()
+    tb_click(mut b, mut scene, r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
 test "header name, update button and keys stay apart at 700, 820 and 1600 with and without an update" {
     for width in [700.0f32, 820.0f32, 1600.0f32] {
         for update in [false, true] {
@@ -96,30 +154,33 @@ test "header name, update button and keys stay apart at 700, 820 and 1600 with a
 
             let header = tb_rect(scene, tb_header_id())
             assert header.x == 0.0 && header.y == 0.0 && header.w == width && std.f32.abs(header.h - HEADER_H) < 0.01
-            let name = tb_rect(scene, tb_header_id().child("name"))
-            assert name.w > 0.0 && name.x >= 0.0 && name.x + name.w <= width + 0.5
-            assert name.y >= header.y - 0.5 && name.y + name.h <= header.y + header.h + 0.5
+            let says = tb_rect(scene, tb_header_id().child("says"))
+            assert says.w > 0.0 && says.x >= 0.0 && says.x + says.w <= width + 0.5
+            assert says.y >= header.y - 0.5 && says.y + says.h <= header.y + header.h + 0.5
+            let add_r = tb_rect(scene, tb_header_id().child("add"))
+            let more_r = tb_rect(scene, tb_header_id().child("more"))
+            let settings_r = tb_rect(scene, tb_header_id().child("settings"))
             let min_r = tb_rect(scene, tb_key_id("minimize"))
             let max_r = tb_rect(scene, tb_key_id("maximize"))
             let close_r = tb_rect(scene, tb_key_id("close"))
-            for r in [min_r, max_r, close_r] {
+            for r in [add_r, more_r, settings_r, min_r, max_r, close_r] {
                 assert r.x >= 0.0 && r.x + r.w <= width + 0.5
                 assert r.y >= header.y - 0.5 && r.y + r.h <= header.y + header.h + 0.5
-                assert tb_apart(name, r)
+                assert tb_apart(says, r)
             }
-            assert tb_apart(name, min_r) && tb_apart(min_r, max_r) && tb_apart(max_r, close_r)
-            // No blue accent stripe on the left any more.
-            assert !scene.rect_of(tb_header_id().child("accent")).is_some()
+            assert tb_apart(says, more_r) && tb_apart(says, settings_r) && tb_apart(says, min_r)
+            assert add_r.x + add_r.w <= more_r.x + 0.5 && more_r.x + more_r.w <= settings_r.x + 0.5
+            assert settings_r.x + settings_r.w <= min_r.x + 0.5
+            assert tb_apart(min_r, max_r) && tb_apart(max_r, close_r)
+            let cut_before = tb_rect(scene, tb_header_id().child("cut_before"))
+            assert settings_r.x + settings_r.w <= cut_before.x + 0.5 && cut_before.x + cut_before.w <= min_r.x + 0.5
             if update {
                 let update_r = tb_rect(scene, tb_header_id().child("update_banner"))
                 assert update_r.w > 0.0 && update_r.h > 0.0
                 assert update_r.y >= header.y - 0.5 && update_r.y + update_r.h <= header.y + header.h + 0.5
                 assert update_r.x + update_r.w <= width + 0.5
-                assert tb_apart(name, update_r)
+                assert tb_apart(says, update_r) && update_r.x + update_r.w <= add_r.x + 0.5
                 assert tb_apart(update_r, min_r)
-                let cut_before = tb_rect(scene, tb_header_id().child("cut_before"))
-                assert update_r.x + update_r.w <= cut_before.x + 0.5
-                assert cut_before.x + cut_before.w <= min_r.x + 0.5
             }
         }
     }
@@ -218,4 +279,267 @@ test "the embedded header icon is a PNG at all three window scales" {
     assert ICON_40[16] == 0u8 && ICON_40[19] == 40u8
     assert ICON_48[16] == 0u8 && ICON_48[19] == 48u8
     assert ICON_24.len() > 100u64 && ICON_40.len() > 100u64 && ICON_48.len() > 100u64
+}
+
+test "bar shows the list words, said or the film page, and its keys send their messages" {
+    // Empty list: the bar says the app's name; every key is there and works.
+    let s = tb_state()
+    let b = TB { s }
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    tb_redraw(b, mut scene)
+    assert list_says(b.s) == "MKV Toolkit"
+    assert scene.a11y.speak(tb_header_id().child("says")).contains("MKV Toolkit")
+    assert scene.rect_of(tb_header_id().child("back")).is_none()
+    assert scene.rect_of(tb_header_id().child("update_banner")).is_none()
+    let h = tb_header_id()
+    tb_press(mut b, mut scene, h.child("add"))
+    assert tb_last_is_kind(b, "add") && b.said.len() == 1u64
+    tb_redraw(b, mut scene)
+    tb_press(mut b, mut scene, h.child("settings"))
+    assert tb_last_is_kind(b, "settings") && b.said.len() == 1u64
+    tb_redraw(b, mut scene)
+    tb_press(mut b, mut scene, h.child("more"))
+    assert tb_last_is_kind(b, "more") && b.said.len() == 1u64
+    let more_r = tb_rect(scene, h.child("more"))
+    match b.said[0] {
+        .OpenMenu { menu: .More { at } } => {
+            assert std.f32.abs(at[0] - more_r.x) < 0.7 && std.f32.abs(at[1] - more_r.y) < 0.7
+            assert std.f32.abs(at[2] - more_r.w) < 0.7 && std.f32.abs(at[3] - more_r.h) < 0.7
+        }
+        _ => assert false,
+    }
+    // Tips on the keys, also on the picture-only ones.
+    for item in [(h.child("add"), "Add films or a folder"), (h.child("more"), "More"), (h.child("settings"), "Settings")] {
+        let r = tb_rect(scene, item.0)
+        b.said.clear()
+        scene.input_with(mut b, .Move { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, tb_draw, tb_hear)
+        assert tb_saw_tip(b, item.1)
+        tb_redraw(b, mut scene)
+    }
+    // Keyboard: Tab reaches the keys and Enter or Space sends their message.
+    assert tb_tab_to(mut b, mut scene, h.child("add").child("hit"))
+    b.said.clear()
+    scene.input_with(mut b, .Key { key: .Enter }, tb_draw, tb_hear)
+    assert b.said.len() == 1u64 && tb_last_is_kind(b, "add")
+    assert tb_tab_to(mut b, mut scene, h.child("more").child("hit"))
+    b.said.clear()
+    scene.input_with(mut b, .Key { key: .Space }, tb_draw, tb_hear)
+    assert b.said.len() == 1u64 && tb_last_is_kind(b, "more")
+
+    // A film page on the Shelf: the back key and the film's name, and no Add films.
+    let sf = tb_state()
+    tb_add_film(mut sf, 1u64, "C:\\Videos\\Sintel.mkv")
+    sf.open = .Some(1u64)
+    let bf = TB { s: sf }
+    tb_redraw(bf, mut scene)
+    assert scene.rect_of(h.child("says")).is_none()
+    assert scene.rect_of(h.child("add")).is_none()
+    let name_r = tb_rect(scene, h.child("name"))
+    assert scene.a11y.speak(h.child("name")).contains("Sintel")
+    let back_r = tb_rect(scene, h.child("back"))
+    assert back_r.x < name_r.x
+    tb_press(mut bf, mut scene, h.child("back"))
+    assert tb_last_is_kind(bf, "back") && bf.said.len() == 1u64
+    tb_redraw(bf, mut scene)
+    // Back key by keyboard too.
+    assert tb_tab_to(mut bf, mut scene, h.child("back").child("hit"))
+    bf.said.clear()
+    scene.input_with(mut bf, .Key { key: .Enter }, tb_draw, tb_hear)
+    assert bf.said.len() == 1u64 && tb_last_is_kind(bf, "back")
+
+    // The update offer: label, tip, click and keyboard.
+    let su = tb_state()
+    tb_with_update(mut su)
+    let bu = TB { s: su }
+    tb_redraw(bu, mut scene)
+    let up_r = tb_rect(scene, h.child("update_banner"))
+    assert scene.a11y.speak(h.child("update_banner").child("hit")).contains("Update to 0.1.7")
+    tb_press(mut bu, mut scene, h.child("update_banner"))
+    assert bu.said.len() == 1u64 && tb_last_is_kind(bu, "updates")
+    tb_redraw(bu, mut scene)
+    bu.said.clear()
+    scene.input_with(mut bu, .Move { x: up_r.x + up_r.w * 0.5, y: up_r.y + up_r.h * 0.5 }, tb_draw, tb_hear)
+    assert tb_saw_tip(bu, "Open Settings to install the update")
+    tb_redraw(bu, mut scene)
+    assert tb_tab_to(mut bu, mut scene, h.child("update_banner").child("hit"))
+    bu.said.clear()
+    scene.input_with(mut bu, .Key { key: .Space }, tb_draw, tb_hear)
+    assert bu.said.len() == 1u64 && tb_last_is_kind(bu, "updates")
+}
+
+test "bar words fit or end in an ellipsis with a tip" {
+    let s = tb_state()
+    tb_add_film(mut s, 1u64, "C:\\Videos\\A very long film name that will not fit in the bar 日本語の長い名前.mkv")
+    s.open = .Some(1u64)
+    s.said = "A very long thing was just said in the bar and it has to end in an ellipsis"
+    let b = TB { s }
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    tb_redraw(b, mut scene)
+    let name_id = tb_header_id().child("name")
+    let name_r = tb_rect(scene, name_id)
+    assert name_r.w <= 700.0
+    b.said.clear()
+    scene.input_with(mut b, .Move { x: name_r.x + name_r.w * 0.5, y: name_r.y + name_r.h * 0.5 }, tb_draw, tb_hear)
+    let full_name = top_film_name("C:\\Videos\\A very long film name that will not fit in the bar 日本語の長い名前.mkv")
+    assert tb_saw_tip(b, full_name)
+    // On the list, the said line is in `says` and the film page's name returns when Back is pressed.
+    b.s.films.clear()
+    b.s.open = .None
+    tb_redraw(b, mut scene)
+    let says_r = tb_rect(scene, tb_header_id().child("says"))
+    assert says_r.w <= 700.0
+    b.said.clear()
+    scene.input_with(mut b, .Move { x: says_r.x + says_r.w * 0.5, y: says_r.y + says_r.h * 0.5 }, tb_draw, tb_hear)
+    assert tb_saw_tip(b, "A very long thing was just said in the bar and it has to end in an ellipsis")
+}
+
+test "bar keys hold their places while words, a run and percentages change" {
+    let width = 820.0f32
+    let keys = [
+        tb_header_id().child("add"),
+        tb_header_id().child("more"),
+        tb_header_id().child("settings"),
+        tb_header_id().child("update_banner"),
+        tb_key_id("minimize"), tb_key_id("maximize"), tb_key_id("close"),
+    ]
+    let base = tb_state()
+    tb_with_update(mut base)
+    base.said = ""
+    let places = tb_place_of(base, width, 780.0, keys)
+    let said_long = base.clone()
+    said_long.said = "A long sentence in the bar that has to be shortened with an ellipsis"
+    assert tb_same_places(tb_place_of(said_long, width, 780.0, keys), places.view_of())
+    let run = base.clone()
+    tb_add_film(mut run, 1u64, "C:\\V\\a.mkv")
+    tb_add_film(mut run, 2u64, "C:\\V\\b.mkv")
+    tb_add_film(mut run, 3u64, "C:\\V\\c.mkv")
+    run.run = [1u64, 2u64, 3u64]
+    run.busy = .Running
+    run.films[0].stage = .Done
+    run.films[1].stage = .Running
+    run.films[1].percent = 10.0
+    run.films[2].stage = .Waiting
+    assert tb_same_places(tb_place_of(run, width, 780.0, keys).view_of(), places.view_of())
+    let run2 = run.clone()
+    run2.films[1].percent = 47.0
+    run2.films[1].left = .Some(720.0)
+    run2.films[1].speed = .Some(3.4)
+    assert tb_same_places(tb_place_of(run2, width, 780.0, keys).view_of(), places.view_of())
+    // A film page keeps its own keys still while the name changes.
+    let film1 = tb_state()
+    tb_add_film(mut film1, 1u64, "C:\\V\\Sintel.mkv")
+    film1.open = .Some(1u64)
+    let fkeys = [tb_header_id().child("back"), tb_header_id().child("more"), tb_header_id().child("settings"), tb_key_id("minimize")]
+    let fp1 = tb_place_of(film1, width, 780.0, fkeys)
+    let film2 = film1.clone()
+    film2.films[0].path = "C:\\V\\A very much longer film name for the bar.mkv"
+    film2.films.push(Film { id: 2u64, path: "C:\\V\\Another.mkv", stage: .Ready, group: .Convert })
+    assert tb_same_places(tb_place_of(film2, width, 780.0, fkeys).view_of(), fp1.view_of())
+}
+
+priv fn tb_same_places(a: [f32], b: [f32]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if std.f32.abs(a[i] - b[i]) > 0.01 { return false }
+    }
+    true
+}
+
+/// The rectangles of `ids` in one drawing of `s`, flattened as x, y, w, h for each.
+priv fn tb_place_of(s: State, w: f32, h: f32, ids: [ui.Id]) -> Vec<f32> {
+    let scene = ui.Scene.open<Msg>(4096, w, h)
+    scene.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+    let out: Vec<f32> = []
+    for id in ids {
+        match scene.rect_of(id) {
+            .Some(r) => { out.push(r.x); out.push(r.y); out.push(r.w); out.push(r.h) }
+            .None => { out.push(-1.0); out.push(-1.0); out.push(-1.0); out.push(-1.0) }
+        }
+    }
+    out
+}
+
+test "header free places are where nothing can be pressed at every content and width" {
+    for width in [700.0f32, 820.0f32, 1600.0f32] {
+        for update in [false, true] {
+            for kind in 0..4u64 {
+                let s = tb_state()
+                if update { tb_with_update(mut s) }
+                if kind == 1 || kind == 2 {
+                    tb_add_film(mut s, 1u64, "C:\\Videos\\Sintel.mkv")
+                    tb_add_film(mut s, 2u64, "C:\\Videos\\Tears of Steel.mkv")
+                }
+                if kind == 2 { s.open = .Some(1u64) }
+                if kind == 3 { s.layout = .Workbench }
+                let scene = ui.Scene.open<Msg>(4096, width, 780.0)
+                scene.prefer(.Instant)
+                let free: Option<[f32; 4]> = .None
+                let sh = ui.Window.headless(.Dark)
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => {
+                    let seen = draw_seen(s, mut v)
+                    free = seen.free
+                } })
+                let .Some(f) = free else { assert false; return }
+                assert f[0] >= 0.0 && f[1] >= f[0] && f[2] >= f[1] && f[3] >= f[2] && f[3] <= width + 0.01
+                let buttons = tb_free_buttons(scene)
+                for r in buttons {
+                    assert !tb_in_range(r.x, r.x + r.w, f[0], f[1])
+                    assert !tb_in_range(r.x, r.x + r.w, f[2], f[3])
+                    // Every key answers as inside, not as a drag of the window.
+                    assert win.part_at(r.x + r.w * 0.5, 24.0, width, false, .Some(f)) != win.HANDLE
+                }
+                // A point in each free range drags the window (double click and system menu follow).
+                if f[1] - f[0] > 1.0 {
+                    let x = (f[0] + f[1]) * 0.5
+                    assert win.part_at(x, 24.0, width, false, .Some(f)) == win.HANDLE
+                }
+                if f[3] - f[2] > 1.0 {
+                    let x = (f[2] + f[3]) * 0.5
+                    assert win.part_at(x, 24.0, width, false, .Some(f)) == win.HANDLE
+                }
+                // The bar has a place to drag in besides the gap before the keys.
+                assert f[1] - f[0] > 20.0 || f[3] - f[2] > 20.0
+            }
+        }
+    }
+}
+
+priv fn tb_in_range(x: f32, x_end: f32, lo: f32, hi: f32) -> bool {
+    if hi <= lo { return false }
+    x < hi - 0.01 && x_end > lo + 0.01
+}
+
+priv fn tb_free_buttons(scene: ui.Scene<Msg>) -> Vec<ui.Rect> {
+    let out = Vec.new<ui.Rect>()
+    let h = tb_header_id()
+    for key in ["add", "more", "settings", "update_banner"] {
+        if scene.rect_of(h.child(key)) is .Some(r) { out.push(r) }
+    }
+    for key in ["minimize", "maximize", "close"] {
+        if scene.rect_of(tb_key_id(key)) is .Some(r) { out.push(r) }
+    }
+    out
+}
+
+test "the update offer at 700 wide opens Settings through the state" {
+    provide { std.sys.Host } {
+        let s = tb_state()
+        tb_with_update(mut s)
+        let b = TB { s }
+        let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+        scene.prefer(.Instant)
+        tb_redraw(b, mut scene)
+        let up = tb_rect(scene, tb_header_id().child("update_banner"))
+        assert up.w > 40.0 && up.x + up.w <= 700.0 - win.EDGE - win.KEYS_ROOM + 0.5
+        tb_press(mut b, mut scene, tb_header_id().child("update_banner"))
+        assert b.said.len() == 1u64 && b.said[0] is .OpenUpdates
+        let ms = b.s.clone()
+        let effects = State.on(mut ms, b.said[0].clone())
+        assert ms.modal is .Settings
+        assert effects.len() == 1u64 && effects[0] is .ScrollSettings
+    }
 }

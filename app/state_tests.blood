@@ -1082,3 +1082,21 @@ test "a film picked by the arrows comes wholly into sight" {
         assert s.list_scroll == 800.0
     }
 }
+
+test "Show in folder shows the film itself until its new file is there" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        let film = perf_film(1u64)
+        film.path = "C:\\Windows\\notepad.exe"
+        film.outs = media.Outs { film: .Some("C:\\Windows\\no such file.tv.mkv"), files: [] }
+        s.films.push(film)
+        for made in [false, true] {
+            if made { s.films[0].outs.film = .Some("C:\\Windows\\explorer.exe") }
+            let shown = ""
+            for e in state_on(mut s, .ShowInFolder { id: .Some(1u64) }) {
+                if e is .OpenFolder { path } { shown = path.clone() }
+            }
+            assert shown == if made { "C:\\Windows\\explorer.exe" } else { "C:\\Windows\\notepad.exe" }
+        }
+    }
+}

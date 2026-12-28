@@ -22,7 +22,9 @@ pub fn draw_seen(s: State, mut v: ui.View<Msg>) -> Seen {
             let body_h = std.num.max(win_h - HEADER_H - FOOT_H, 80.0)
             v.col("body", ui.Box {
                 w: .Fill, h: .Fixed(body_h), align: .Center,
-                pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 }
+                pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 },
+                // Cut here and not in the lists, whose edge would cut the ring of a focused film.
+                style: v.style(ui.Style { clip_children: true })
             }) { mut v =>
                 let body_w = std.num.max(win_w - 2.0 * EDGE, 80.0)
                 if s.layout == .Workbench {

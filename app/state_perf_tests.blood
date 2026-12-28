@@ -56,3 +56,36 @@ test "2000 films: a changed track and dropping all stay fast" {
         std.sys.Stdio.eprintln("T29 perf ns: avg=${avg_ns} slow=${slow} folder=${folder_ns} drop=${drop_ns} add=${add_ns}")
     }
 }
+
+test "the whole window draws 2000 films at rest and in a run within 8 ms" {
+    provide { std.sys.Host } {
+    for layout in [Layout.Shelf, Layout.Workbench] {
+        for running in [false, true] {
+            let s = State { config: Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" }, config_path: "" }
+            s.layout = layout
+            for i in 1u64..=2000u64 {
+                let film = perf_film(i)
+                film.stage = if !running { .Ready } else if i == 1u64 { .Running } else { .Waiting }
+                film.group = .Convert
+                s.films.push(film)
+                if running { s.run.push(i) }
+            }
+            if running { s.busy = .Running }
+            let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+            scene.prefer(.Instant)
+            let sh = ui.Window.headless(.Dark)
+            let took: Vec<u64> = []
+            for _ in 0..24u64 {
+                scene.invalidate()
+                let t0 = std.perf.now_ns()
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+                took.push(std.perf.now_ns() - t0)
+            }
+            took.sort()
+            std.sys.Stdio.eprintln("window ns: middle=${took[12]} running=${running}")
+            // The middle one, as the computer may be busy elsewhere.
+            assert took[12] <= 8_000_000u64
+        }
+    }
+}
+}
