@@ -295,7 +295,7 @@ In points, from `common.css`; colours by the names of `app/skin.blood`, which ha
 | Part | |
 | --- | --- |
 | Window | 820 x 780 at the start, at least 700 x 650; sides 14; bar 48 as now; footer 32 + 11 above, 13 below |
-| Shelf | At least 3 columns; a card at least 200 wide, gaps 13 across and 16 down; picture 16:9, radius 9, rim `#b0ceff` 18 %; name 13 semibold, line 12 `#93a5c7`; heading 12.5 semibold `#a9b9d6` |
+| Shelf | At least 3 columns; a card at least 200 wide, 16 % of the width from 1250 on, up to 290; gaps 13 across and 16 down; picture 16:9, radius 9, rim `#b0ceff` 18 %; name 13 semibold, line 12 `#93a5c7`; heading 12.5 semibold `#a9b9d6` |
 | Badge | 11.5 semibold, radius 5, 7 from the corner, ground `#070c1a` 80 %; gold text and rim when it needs converting |
 | Film page | Picture 16:9, a third of the width, 252 to 420; title 17 semibold; tracks in two cards with a gap of 12, rows of 50, pickers 136 x 30 |
 | Workbench | Rows of 50 with radius 9, the picked one `#1b2750` → `#142042` with a rim; table rows 43, pickers 162 x 30 |

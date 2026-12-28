@@ -229,7 +229,7 @@ test "shelf shows 0, 1 and 5 films with three columns at 700 and more columns at
     let film4 = sh31_card_rect(scene5, 4u64, 7u64)
     assert film4.y > film3.y + film3.h + 10.0
 
-    // 2560 wide: 11 columns, cards still at least 200 pt and no wider than the rule gives.
+    // 2560 wide: 8 columns, since the cards grow with the window up to 290 pt before there are more.
     let bWide = sh31_board(sh31_many(12u64), 2532.0, 700.0)
     let sceneWide = ui.Scene.open<Msg>(4096, 2532.0, 700.0)
     sceneWide.prefer(.Instant)
@@ -237,12 +237,19 @@ test "shelf shows 0, 1 and 5 films with three columns at 700 and more columns at
     let shWide = ui.Window.headless(.Dark)
     let _ = sceneWide.step_with(bWide, mut shWide, ui.OutlineText {}, sh31_draw)
     let w1 = sh31_card_rect(sceneWide, 1u64, 1u64)
-    let w11 = sh31_card_rect(sceneWide, 11u64, 1u64)
-    assert w1.w >= 200.0 && w1.w < 220.0
-    assert sh31_near(w1.y, w11.y, 0.1)
-    assert w11.x + w11.w <= 2532.0 + 0.2
-    let w12 = sh31_card_rect(sceneWide, 12u64, 2u64)
-    assert w12.y > w1.y + w1.h + 10.0
+    let w8 = sh31_card_rect(sceneWide, 8u64, 1u64)
+    assert w1.w >= 290.0 && w1.w < 310.0
+    assert sh31_near(w1.y, w8.y, 0.1)
+    assert w8.x + w8.w <= 2532.0 + 0.2
+    let w9 = sh31_card_rect(sceneWide, 9u64, 2u64)
+    assert w9.y > w1.y + w1.h + 10.0
+    // A wider window never has fewer columns.
+    let before = 0u64
+    for w in 300u64..4000u64 {
+        let cols = shelf_cols(w.to_f32())
+        assert cols >= before && (cols == 3u64 || shelf_card_w(w.to_f32()) >= 199.9)
+        before = cols
+    }
 }
 
 test "Seen is the visible films at top, middle and end, free stays none, and the state clamps scrolling" {

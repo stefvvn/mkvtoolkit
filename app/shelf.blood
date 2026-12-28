@@ -9,6 +9,7 @@ const SHELF_HEADING_H: f32 = 17.0
 const SHELF_GAP_X: f32 = 13.0
 const SHELF_GAP_Y: f32 = 16.0
 const SHELF_MIN_CARD_W: f32 = 200.0
+const SHELF_WIDE_CARD_W: f32 = 290.0
 const SHELF_PIC_GAP: f32 = 7.0
 const SHELF_NAME_H: f32 = 18.0
 const SHELF_LINE_H: f32 = 16.0
@@ -44,9 +45,11 @@ const SHELF_CLOSE_SAYS: str = "Take off the list. The file stays."
     pub head_pad: f32
 }
 
-/// At least three columns, and never a card narrower than 200 pt.
+/// At least three columns, and never a card narrower than 200 pt. In a wide window the cards grow,
+/// up to 290 pt at least, before there are more of them.
 fn shelf_cols(w: f32) -> u64 {
-    let fit = ((w + SHELF_GAP_X) / (SHELF_MIN_CARD_W + SHELF_GAP_X)).to_u64()
+    let least = std.num.clamp(w * 0.16, SHELF_MIN_CARD_W, SHELF_WIDE_CARD_W)
+    let fit = ((w + SHELF_GAP_X) / (least + SHELF_GAP_X)).to_u64()
     std.num.max(fit, SHELF_MIN_COLS)
 }
 
