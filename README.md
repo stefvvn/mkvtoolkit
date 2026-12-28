@@ -238,7 +238,7 @@ blood lint
 blood test
 blood build app.main -o out/mkvtoolkit.exe --release
 python tools/icon.py
-python tools/finish.py out/mkvtoolkit.exe "MKV Toolkit" "0.1.0"
+python tools/finish.py out/mkvtoolkit.exe "MKV Toolkit" "0.2.0"
 ```
 
 `bash tools/check.sh` runs the checks, lint, all tests, the release build,

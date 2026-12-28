@@ -29,7 +29,8 @@ python_bin="${MKVTOOLKIT_PYTHON:-python}"
 if ! "$python_bin" -c 'import sys' >/dev/null 2>&1; then
     python_bin="$LOCALAPPDATA/Python/pythoncore-3.14-64/python.exe"
 fi
-"$python_bin" tools/finish.py out/mkvtoolkit.exe "MKV Toolkit" "0.1.0"
+version=$(sed -n 's/^pub const APP_VERSION: str = "\([^"]*\)"$/\1/p' app/update.blood | head -n 1)
+"$python_bin" tools/finish.py out/mkvtoolkit.exe "MKV Toolkit" "$version"
 
 help_text=$(./out/mkvtoolkit.exe --help)
 printf '%s\n' "$help_text" | grep -q '^usage: mkvtoolkit \[-h\] {audio,crop} \.\.\.$'

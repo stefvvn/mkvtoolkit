@@ -120,7 +120,7 @@ test "the Updates card shows the right words and tips in every state" {
         update: UpdateState { installed: false, version: "" },
     }
     let pm = update_card_model(plain)
-    assert pm.version_text == "Version 0.1.0"
+    assert pm.version_text == "Version ${APP_VERSION}"
     assert !pm.show_check && pm.show_releases && pm.releases_enabled
     assert pm.status == "This copy was not installed, so it cannot update itself"
     assert !pm.show_found
