@@ -690,11 +690,17 @@ one frame, which a player may take for the film. `-map 0:V` leaves it out. Attac
 - **Accept when** a sample with a cover and a font gives, for every action, one video track and, where subtitles stay, the font with its file name; golden cases it touches get D25.
 
 **F15. One bar.** Windows' own title bar is gone, as in Phial (`library/top.blood`, `drag.blood`, `mouse.blood`): the header moves the window and holds, from the left,
-the icon, the name, a hairline, on the right the update button when there is one, and the window's keys: minimize, maximize or restore, close, in one piece of cut glass.
+the icon and the name, on the right the update button when there is one, a hairline, and the window's keys: minimize, maximize or restore, close, in one piece of cut glass.
 1. Dragging, double click, the edges and corners, snapping, the layouts over the maximize key, the window's menu by a right click on the header, Alt+Space and Alt+F4 work as in any window; also maximised, on
    a second screen and at 100, 150 and 200 %. While a panel is open the keys still work, and a press beside the panel closes it instead of moving the window.
 2. Pointed at, a key lights and its sign turns gold; only close turns red. Every key has a name for screen readers and a tip.
 3. Dragging still lets the progress go on (`win/turn.blood`), and the place is remembered as before (F5).
+
+**F16. What the screen test changed.**
+1. A message is heard inside the toolkit's own update (`turn` in `app/main.blood`), so fast typing loses no key. While there is no window yet the loop does not wait: the start takes 0.3 s instead of 2.3 s.
+2. Convert and Crop each keep their own scroll place, and a choice that opens settings further down scrolls to them (`Effect.ShowCard`).
+3. A panel lies below the bar, with its title and ✕ in one row at its head.
+4. For a film that would be skipped RESULT says "Output: none" and "Skipped:" with the reason (`media.skipped_lines`).
 
 **Differences the audit asked about, kept on purpose.** With several files the details card starts closed, so that the list and the choices have the room (W3). Copy Command works as soon as
 there is a command, also during a run, and Cancel is off once it was pressed (W12). Action 7 is called "Convert one track, remove other audio": that it becomes E-AC-3 is in the tip (W6).
