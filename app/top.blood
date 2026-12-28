@@ -83,6 +83,10 @@ pub fn top_list_words(s: State) -> str {
     list_says(s)
 }
 
+priv const GEAR_TEETH: u64 = 8
+priv const GEAR_ROOT: f32 = 5.4
+priv const GEAR_TIP: f32 = 7.6
+
 priv fn top_pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
 
 priv fn top_back_face(mut v: ui.View<Msg>) {
@@ -94,16 +98,25 @@ priv fn top_back_face(mut v: ui.View<Msg>) {
     }
 }
 
+priv fn top_gear_pt(r: f32, a: f32) -> ui.canvas.Pt {
+    top_pt(8.5 + r * std.f32.cos(a), 8.5 + r * std.f32.sin(a))
+}
+
+/// A cogwheel: its outline with the teeth joined to the wheel, for loose rays around a ring are a sun.
 priv fn top_gear_face(mut v: ui.View<Msg>) {
-    v.canvas_static("gear", ui.Size { w: 15.0, h: 15.0 }) { mut c =>
+    v.canvas_static("gear", ui.Size { w: 17.0, h: 17.0 }) { mut c =>
         let pen = ui.canvas.StrokeStyle { ink: text_ink(), width: 1.3 }
-        let c0 = top_pt(7.5, 7.5)
-        c.arc(c0, 2.6, 0.0, 2.0 * std.f32.PI, pen)
-        for i in 0..8u64 {
-            let a = i.to_f32() * std.f32.PI / 4.0
-            let (dx, dy) = (std.f32.cos(a), std.f32.sin(a))
-            c.line(top_pt(7.5 + dx * 4.6, 7.5 + dy * 4.6), top_pt(7.5 + dx * 6.4, 7.5 + dy * 6.4), pen)
+        let mid = top_pt(8.5, 8.5)
+        let step = 2.0 * std.f32.PI / GEAR_TEETH.to_f32()
+        for i in 0..GEAR_TEETH {
+            // One tooth: up its side, over its top, down again, and along the wheel to the next.
+            let a = i.to_f32() * step - std.f32.PI / 2.0
+            c.line(top_gear_pt(GEAR_ROOT, a - step * 0.27), top_gear_pt(GEAR_TIP, a - step * 0.17), pen)
+            c.line(top_gear_pt(GEAR_TIP, a - step * 0.17), top_gear_pt(GEAR_TIP, a + step * 0.17), pen)
+            c.line(top_gear_pt(GEAR_TIP, a + step * 0.17), top_gear_pt(GEAR_ROOT, a + step * 0.27), pen)
+            c.arc(mid, GEAR_ROOT, a + step * 0.27, a + step * 0.73, pen)
         }
+        c.arc(mid, 2.3, 0.0, 2.0 * std.f32.PI, pen)
     }
 }
 
