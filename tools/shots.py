@@ -19,6 +19,10 @@ SHOTS = [f"{base}-{scale}.png" for base in PARTS for scale in ("1x", "2x")]
 for _name in WINDOWS:
     for _size in SIZES:
         SHOTS.append(f"{_name}-{_size}.png")
+for _page in ("mockup", "one", "many", "stages", "japanese", "byhand", "unreadable"):
+    for _size in SIZES:
+        SHOTS.append(f"workbench-{_page}-{_size}.png")
+SHOTS.append("workbench-mockup-2560x1300.png")
 
 
 def png_size(path: pathlib.Path):

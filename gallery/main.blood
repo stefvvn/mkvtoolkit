@@ -701,6 +701,7 @@ pub fn main() -> u8 {
             ok = gwin_shot(id, 820.0, 780.0, .Scale1x, "${out}\\${name}-820x780.png") && ok
             ok = gwin_shot(id, 1600.0, 900.0, .Scale1x, "${out}\\${name}-1600x900.png") && ok
         }
+        ok = shoot_workbench(out) && ok
         if ok { 0u8 } else { 1u8 }
     }
 }

@@ -330,7 +330,9 @@ pub fn handle_take_all_off(mut s: State, mut out: Vec<Effect>) needs { std.sys.F
 }
 
 pub fn handle_open(mut s: State, id: u64) {
-    if film_of(s, id) is .Some(_) { s.open = .Some(id) }
+    if film_of(s, id) is .None { return }
+    s.open = .Some(id)
+    if s.layout == .Workbench { s.list_scroll = rail_scroll_to(s, id) }
 }
 
 /// Closes the menu, or else the Shelf's film page. The Workbench has no way back.

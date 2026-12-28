@@ -788,6 +788,11 @@ fn App.note_seen(mut a: App, move seen: Seen) -> bool needs { std.sys.Fs, std.sy
     true
 }
 
+priv fn shown_row(s: State) -> ui.Id {
+    if s.layout != .Workbench { return ui.Id.none() }
+    match open_place(s) { .Some(f) => rail_row_id(s.films[f].id), .None => ui.Id.none() }
+}
+
 /// One turn of the window. False when it was closed.
 priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desks) -> bool needs { win.Os, win.MonitorProc, win.WindowProc, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     a.sync_window()
@@ -806,7 +811,12 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desks) -> bo
         } },
         // At once, not after the turn: the toolkit builds the next key's change on the text as it stands, and
         // throws it away when that is stale. What the message asks for still waits for `look`.
-        { mut a, move msg, mut _cmds => a.hear(msg) })
+        { mut a, move msg, mut cmds => {
+            let before = shown_row(a.s)
+            a.hear(msg)
+            let after = shown_row(a.s)
+            if a.focus.follows(before, after) { cmds.focus(after) }
+        } })
     if !on { return false }
     a.host = r.window_handle(ui.app.MAIN)
     a.take_window()

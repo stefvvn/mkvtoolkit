@@ -20,6 +20,12 @@ pub fn FocusKeeper.after_turn(mut k: FocusKeeper, covered: bool, focus: ui.Id) -
     back
 }
 
+/// Up and Down in the Workbench's list pick another film: the ring goes along, or the next press of Enter
+/// would open the film it came from.
+pub fn FocusKeeper.follows(k: FocusKeeper, before: ui.Id, after: ui.Id) -> bool {
+    before != after && !k.covered && k.place == before
+}
+
 /// What shows the focus in window `id`. None when there is no such window, and none after the mouse:
 /// a focus given back always shows its ring, which nobody asked for who only points.
 pub fn focus_in<WinId: std.Eq, M>(mut r: ui.app.Runner<WinId, M>, id: WinId) -> ui.Id {

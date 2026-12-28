@@ -1,0 +1,276 @@
+namespace gallery
+
+priv fn wb_video_4k() -> media.Stream {
+    media.Stream {
+        index: 0u64, kind: "video", codec: .Some("hevc"), width: .Some(3840), height: .Some(2160),
+        pix_fmt: "yuv420p10le", color_transfer: "smpte2084", color_primaries: "bt2020",
+        color_space: "bt2020nc"
+    }
+}
+
+priv fn wb_video_1080() -> media.Stream {
+    media.Stream {
+        index: 0u64, kind: "video", codec: .Some("h264"), width: .Some(1920), height: .Some(1080),
+        pix_fmt: "yuv420p", color_transfer: "bt709", color_primaries: "bt709", color_space: "bt709"
+    }
+}
+
+priv fn wb_stream_audio(index: u64, codec: str, channels: u64, language: str, title: str, profile: str = "") -> media.Stream {
+    media.Stream {
+        index, kind: "audio", codec: .Some(codec.clone()), channels: .Some(channels),
+        language: language.clone(), title: title.clone(), profile: profile.clone()
+    }
+}
+
+priv fn wb_stream_sub(index: u64, codec: str, language: str, title: str) -> media.Stream {
+    media.Stream { index, kind: "subtitle", codec: .Some(codec.clone()), language: language.clone(), title: title.clone() }
+}
+
+priv fn wb_probe_sintel() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(wb_video_4k())
+    streams.push(wb_stream_audio(1u64, "dts", 6u64, "eng", "DTS-HD MA 5.1", "DTS-HD MA"))
+    streams.push(wb_stream_audio(2u64, "ac3", 6u64, "jpn", "AC-3 5.1"))
+    streams.push(wb_stream_audio(3u64, "ac3", 2u64, "eng", "Commentary"))
+    streams.push(wb_stream_sub(4u64, "hdmv_pgs_subtitle", "eng", ""))
+    streams.push(wb_stream_sub(5u64, "ass", "eng", "Signs"))
+    media.Probe { streams, size: .Some("19756849561"), duration: .Some("6372.0") }
+}
+
+priv fn wb_probe_tears() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(wb_video_1080())
+    streams.push(wb_stream_audio(1u64, "truehd", 8u64, "eng", "TrueHD"))
+    streams.push(wb_stream_audio(2u64, "ac3", 6u64, "eng", "AC-3 5.1"))
+    media.Probe { streams, size: .Some("6979321856"), duration: .Some("734.0") }
+}
+
+priv fn wb_probe_cosmos() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(wb_video_1080())
+    streams.push(wb_stream_audio(1u64, "flac", 8u64, "eng", "FLAC 7.1"))
+    streams.push(wb_stream_audio(2u64, "opus", 2u64, "eng", "Commentary"))
+    streams.push(wb_stream_sub(3u64, "subrip", "eng", ""))
+    media.Probe { streams, size: .Some("2254857830"), duration: .Some("720.0") }
+}
+
+priv fn wb_probe_bunny() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(wb_video_1080())
+    streams.push(wb_stream_audio(1u64, "ac3", 6u64, "eng", "AC-3 5.1"))
+    media.Probe { streams, size: .Some("1288490189"), duration: .Some("596.0") }
+}
+
+priv fn wb_probe_spring() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(wb_video_1080())
+    streams.push(wb_stream_audio(1u64, "ac3", 2u64, "eng", "AC-3 2.0"))
+    media.Probe { streams, size: .Some("650117120"), duration: .Some("480.0") }
+}
+
+priv fn wb_film(
+    id: u64, path: str, probe: media.Probe, tv: media.TvFormats,
+    plan_in: Option<media.FilmPlan>, by_hand: bool,
+) -> app.Film {
+    let plan = match plan_in {
+        .Some(p) => media.tidy_plan(probe, p),
+        .None => media.tv_plan(probe, tv),
+    }
+    let check = media.Check {}
+    let words = media.film_words(probe, plan, tv, check, by_hand)
+    let work = media.work_of(probe, plan)
+    let group = if by_hand { app.Group.Convert } else if work == .Nothing { app.Group.Plays } else { app.Group.Convert }
+    app.Film {
+        id, path: path.clone(), stage: .Ready, group, probe: .Some(probe.clone()), plan, by_hand,
+        outs: media.Outs {}, check, words,
+    }
+}
+
+priv fn wb_bad(id: u64, path: str, why: str) -> app.Film {
+    app.Film {
+        id, path: path.clone(), stage: .Unreadable, group: .LeftOut, why: why.clone(),
+        words: media.Words {
+            badge: "Left out", line: why.clone(), title: why.clone(),
+            body: "This file could not be read."
+        },
+        check: media.Check { why: why.clone(), warning: "" },
+    }
+}
+
+priv fn wb_base() -> app.State {
+    app.State {
+        config: app.Config { ffmpeg: "E:\\DoVi Scripts\\tools\\ffmpeg.exe", ffprobe: "E:\\DoVi Scripts\\tools\\ffprobe.exe" },
+        config_path: "C:\\Temp\\.mkvtoolkit_config.json",
+        layout: .Workbench,
+    }
+}
+
+priv fn wb_page_state(page: u64) -> app.State {
+    let s = wb_base()
+    let tv = media.TvFormats {}
+    if page == 0u64 {
+        // The mockup's five films.
+        s.films.push(wb_film(1u64, "C:\\Films\\Sintel.mkv", wb_probe_sintel(), tv, .None, false))
+        s.films.push(wb_film(2u64, "C:\\Films\\Tears of Steel.mkv", wb_probe_tears(), tv, .None, false))
+        s.films.push(wb_film(3u64, "C:\\Films\\Cosmos Laundromat.mkv", wb_probe_cosmos(), tv, .None, false))
+        s.films.push(wb_film(4u64, "C:\\Films\\Big Buck Bunny.mkv", wb_probe_bunny(), tv, .None, false))
+        s.films.push(wb_film(5u64, "C:\\Films\\Spring.mkv", wb_probe_spring(), tv, .None, false))
+        s.open = .Some(1u64)
+        return s
+    }
+    if page == 1u64 {
+        s.films.push(wb_film(1u64, "C:\\Films\\Sintel.mkv", wb_probe_sintel(), tv, .None, false))
+        return s
+    }
+    if page == 2u64 {
+        // Many films, scrolled half way, with both groups in sight.
+        let conv = wb_probe_sintel()
+        let plays = wb_probe_bunny()
+        for i in 1u64..=60u64 {
+            let path = "C:\\Films\\Episode ${i} - The Long Journey Home.mkv"
+            if i % 2u64 == 1u64 {
+                s.films.push(wb_film(i, path, conv, tv, .None, false))
+            } else {
+                s.films.push(wb_film(i, path, plays, tv, .None, false))
+            }
+        }
+        s.open = .Some(57u64)
+        s.list_scroll = 1200.0
+        return s
+    }
+    if page == 3u64 {
+        // Every stage at once, as in a run.
+        let running = wb_film(1u64, "C:\\Films\\Running Film.mkv", wb_probe_sintel(), tv, .None, false)
+        running.stage = .Running
+        running.percent = 47.0
+        running.group = .Convert
+        let waiting = wb_film(2u64, "C:\\Films\\Waiting Film.mkv", wb_probe_sintel(), tv, .None, false)
+        waiting.stage = .Waiting
+        waiting.group = .Convert
+        let done = wb_film(3u64, "C:\\Films\\Done Film.mkv", wb_probe_tears(), tv, .None, false)
+        done.stage = .Done
+        done.group = .Convert
+        done.outs = media.Outs { film: .Some("C:\\Films\\Done Film.tv.mkv") }
+        done.wrote = .Some(17_840_000_000u64)
+        let failed = wb_film(4u64, "C:\\Films\\Failed Film.mkv", wb_probe_sintel(), tv, .None, false)
+        failed.stage = .Failed
+        failed.group = .Convert
+        failed.why = "The film was changed since it was read"
+        let cancelled = wb_film(5u64, "C:\\Films\\Cancelled Film.mkv", wb_probe_cosmos(), tv, .None, false)
+        cancelled.why = "Cancelled"
+        cancelled.group = .Convert
+        let ready = wb_film(6u64, "C:\\Films\\Ready Film.mkv", wb_probe_sintel(), tv, .None, false)
+        let plays = wb_film(7u64, "C:\\Films\\Plays Film.mkv", wb_probe_bunny(), tv, .None, false)
+        plays.picture.never = true
+        let bad = wb_bad(8u64, "C:\\Films\\Unreadable Film.mkv", "Invalid data found when processing input")
+        let reading = app.Film { id: 9u64, path: "C:\\Films\\Reading Film.mkv", stage: .Reading, group: .Reading }
+        s.films.push(running)
+        s.films.push(waiting)
+        s.films.push(done)
+        s.films.push(failed)
+        s.films.push(cancelled)
+        s.films.push(ready)
+        s.films.push(plays)
+        s.films.push(bad)
+        s.films.push(reading)
+        s.open = .Some(4u64)
+        s.busy = .Running
+        s.run = [1u64, 2u64, 3u64, 4u64]
+        return s
+    }
+    if page == 4u64 {
+        // Long Japanese names.
+        s.films.push(wb_film(
+            1u64, "C:\\Videos\\日本語のアニメーション映画 とても長いタイトル 第1話 特別版 [BluRay 2160p HDR10].mkv",
+            wb_probe_sintel(), tv, .None, false))
+        s.films.push(wb_film(
+            2u64, "C:\\Videos\\日本語の字幕と音声のテスト 第二部 コレクターズエディション.mkv",
+            wb_probe_bunny(), tv, .None, false))
+        s.films.push(wb_film(
+            3u64, "C:\\Videos\\春の短い映画 日本語タイトル.mkv",
+            wb_probe_spring(), tv, .None, false))
+        s.open = .Some(1u64)
+        return s
+    }
+    if page == 5u64 {
+        // A film changed by hand: the first sound track is kept and also added as E-AC-3.
+        let probe = wb_probe_sintel()
+        let mut_plan = media.tv_plan(probe, tv)
+        mut_plan.audio[0] = media.AudioDo.Both
+        let f = wb_film(1u64, "C:\\Films\\Sintel.mkv", probe, tv, .Some(mut_plan), true)
+        s.films.push(f)
+        s.open = .Some(1u64)
+        return s
+    }
+    // An unreadable film, picked.
+    s.films.push(wb_bad(1u64, "C:\\Films\\Broken.mkv", "Invalid data found when processing input"))
+    s.open = .Some(1u64)
+    s
+}
+
+priv fn wb_page_name(page: u64) -> str {
+    match page {
+        0u64 => "mockup"
+        1u64 => "one"
+        2u64 => "many"
+        3u64 => "stages"
+        4u64 => "japanese"
+        5u64 => "byhand"
+        _ => "unreadable"
+    }
+}
+
+struct WbShot {
+    s: app.State
+    w: f32 = 820.0
+    h: f32 = 780.0
+}
+
+priv fn wb_shot(
+    page: u64, w: f32, h: f32, scale: ui.BackingScale, path: str,
+) -> bool needs { ui.WindowHost } {
+    let st = WbShot { s: wb_page_state(page), w, h }
+    let r = ui.app.Runner.open_headless<ui.app.Main, app.Msg>(scale)
+    r.set_idle_wait_ms(10u64)
+    let n: u32 = 0u32
+    let ok = true
+    while n < 8u32 {
+        let on = r.next(mut st, { ws, mut sh => sh.window_with(ui.app.MAIN, "MKV Toolkit", ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.app.Size { w: ws.w, h: ws.h }, visible: true }
+            capacity: 4096u64
+        }) }, { _, ws, mut v => { let _ = app.draw(ws.s, mut v) } }, { mut _ws, move _m, mut _c => {} })
+        if !on { ok = false; break }
+        if n == 0u32 && st.s.fill.is_none() {
+            let host = r.window_handle(ui.app.MAIN)
+            st.s.fill = gallery_upload(host, app.FILL_PNG[..])
+            let pic = gallery_upload(host, PREVIEW_PNG[..])
+            for i in 0..st.s.films.len() {
+                if st.s.films[i].probe is .Some(_) && !st.s.films[i].picture.never {
+                    st.s.films[i].picture.image = pic
+                    st.s.films[i].picture.at = 0.0
+                }
+            }
+            r.invalidate(ui.app.MAIN)
+        }
+        r.invalidate(ui.app.MAIN)
+        n += 1u32
+    }
+    let host = r.window_handle(ui.app.MAIN)
+    let bytes = std.bytes.of_str(path)
+    let wrote = ui.WindowHost.screenshot(host, bytes.view_of())
+    r.close()
+    ok && wrote != 0u64
+}
+
+/// Builds the Workbench page pictures into `out` for `tools/shots.py`.
+pub fn shoot_workbench(out: str) -> bool needs { ui.WindowHost } {
+    let ok = true
+    for page in 0..7u64 {
+        let name = wb_page_name(page)
+        ok = wb_shot(page, 700.0, 650.0, .Scale1x, "${out}\\workbench-${name}-700x650.png") && ok
+        ok = wb_shot(page, 820.0, 780.0, .Scale1x, "${out}\\workbench-${name}-820x780.png") && ok
+        ok = wb_shot(page, 1600.0, 900.0, .Scale1x, "${out}\\workbench-${name}-1600x900.png") && ok
+    }
+    ok = wb_shot(0u64, 2560.0, 1300.0, .Scale1x, "${out}\\workbench-mockup-2560x1300.png") && ok
+    ok
+}

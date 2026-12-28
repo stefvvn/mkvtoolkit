@@ -1,0 +1,611 @@
+namespace app
+
+priv fn wb_video(i: u64) -> media.Stream {
+    media.Stream {
+        index: i, kind: "video", codec: .Some("hevc"), width: .Some(3840), height: .Some(2160),
+        pix_fmt: "yuv420p10le", color_transfer: "smpte2084", color_primaries: "bt2020",
+        color_space: "bt2020nc"
+    }
+}
+
+priv fn wb_audio(i: u64, codec: str, ch: u64, lang: str, profile: str = "") -> media.Stream {
+    media.Stream {
+        index: i, kind: "audio", codec: .Some(codec.clone()), channels: .Some(ch),
+        language: lang.clone(), profile: profile.clone()
+    }
+}
+
+priv fn wb_sub(i: u64, codec: str, lang: str) -> media.Stream {
+    media.Stream { index: i, kind: "subtitle", codec: .Some(codec.clone()), language: lang.clone() }
+}
+
+priv fn wb_probe_convert() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(wb_video(0))
+    streams.push(wb_audio(1, "dts", 6, "eng", "DTS-HD MA"))
+    streams.push(wb_audio(2, "ac3", 2, "eng"))
+    streams.push(wb_sub(3, "subrip", "eng"))
+    media.Probe { streams, size: .Some("19760000000"), duration: .Some("6372.0") }
+}
+
+priv fn wb_probe_plays() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(wb_video(0))
+    streams.push(wb_audio(1, "ac3", 6, "eng"))
+    media.Probe { streams, size: .Some("1200000000"), duration: .Some("360.0") }
+}
+
+priv fn wb_film(id: u64, path: str, probe: Option<media.Probe>) -> Film {
+    let tv = media.TvFormats {}
+    match probe.clone() {
+        .Some(p) => {
+            let plan = media.tv_plan(p.clone(), tv.clone())
+            let check = media.Check {}
+            let work = media.work_of(p.clone(), plan.clone())
+            let group = if work == .Nothing { Group.Plays } else { Group.Convert }
+            let words = media.film_words(p.clone(), plan.clone(), tv, check.clone(), false)
+            Film {
+                id, path: path.clone(), stage: .Ready, group, probe: .Some(p.clone()), plan,
+                outs: media.Outs { film: .Some("C:\\V\\out${id}.mkv") },
+                check, words,
+            }
+        }
+        .None => Film { id, path: path.clone(), stage: .Reading, group: .Reading },
+    }
+}
+
+priv fn wb_unreadable(id: u64, path: str, why: str) -> Film {
+    Film {
+        id, path: path.clone(), stage: .Unreadable, group: .LeftOut, why: why.clone(),
+        words: media.Words { badge: "Left out", line: why.clone(), title: why.clone(), body: "This file could not be read." },
+        check: media.Check { why: why.clone(), warning: "" },
+    }
+}
+
+priv fn wb_base() -> State {
+    State {
+        config: Config { ffmpeg: "C:\\ffmpeg.exe", ffprobe: "C:\\ffprobe.exe" },
+        config_path: "C:\\Temp\\config.json",
+        layout: .Workbench,
+    }
+}
+
+priv fn wb_five() -> State {
+    let s = wb_base()
+    s.films.push(wb_film(1u64, "C:\\V\\Sintel.mkv", .Some(wb_probe_convert())))
+    let p2 = media.Probe {
+        streams: [wb_video(0), wb_audio(1, "truehd", 8, "eng", "TrueHD Atmos")],
+        size: .Some("2000000000"), duration: .Some("600.0")
+    }
+    s.films.push(wb_film(2u64, "C:\\V\\Tears of Steel.mkv", .Some(p2)))
+    s.films.push(wb_film(3u64, "C:\\V\\Big Buck Bunny.mkv", .Some(wb_probe_plays())))
+    s.films.push(wb_film(4u64, "C:\\V\\Spring.mkv", .Some(wb_probe_plays())))
+    s.films.push(wb_unreadable(5u64, "C:\\V\\Broken.mkv", "Invalid data found when processing input"))
+    s.open = .Some(1u64)
+    s
+}
+
+priv struct WbBoard {
+    s: State
+    said: Vec<Msg> = []
+}
+
+priv fn wb_draw(b: WbBoard, mut v: ui.View<Msg>) {
+    let _ = app.draw(b.s, mut v)
+}
+
+priv fn wb_hear(mut b: WbBoard, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match m {
+        .Open { id } => b.s.open = .Some(id),
+        .ScrollList { dy } => {
+            let top = std.num.max(b.s.seen.most, 0.0)
+            b.s.list_scroll = std.num.clamp(b.s.list_scroll + dy, 0.0, top)
+        }
+        _ => {}
+    }
+    b.said.push(m)
+    c
+}
+
+priv fn wb_redraw(b: WbBoard, mut scene: ui.Scene<Msg>) {
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, wb_draw)
+}
+
+priv fn wb_press(mut b: WbBoard, mut scene: ui.Scene<Msg>, x: f32, y: f32) {
+    scene.input_with(mut b, .Move { x, y }, wb_draw, wb_hear)
+    scene.input_with(mut b, .Down { x, y }, wb_draw, wb_hear)
+    scene.input_with(mut b, .Up { x, y }, wb_draw, wb_hear)
+}
+
+priv fn wb_center(scene: ui.Scene<Msg>, id: ui.Id) -> (f32, f32) {
+    let .Some(r) = scene.rect_of(id) else { return (0.0, 0.0) }
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+priv fn wb_body() -> ui.Id { ui.key("root").child("frame").child("body") }
+priv fn wb_work() -> ui.Id { wb_body().child("workbench") }
+priv fn wb_rail() -> ui.Id { wb_work().child("rail") }
+priv fn wb_rows() -> ui.Id { wb_rail().child("rail_pad").child("rows") }
+priv fn wb_film_id(id: u64) -> ui.Id { wb_rows().child("slot-${id}").child("film-${id}") }
+priv fn wb_film_hit(id: u64) -> ui.Id { wb_film_id(id).child("hit") }
+priv fn wb_film_off(id: u64) -> ui.Id { wb_film_id(id).child("close_row").child("film-${id}-off") }
+priv fn wb_scroll(fid: u64) -> ui.Id {
+    wb_work().child("detail_margin").child("detail_cap").child("film_scroll_${fid}")
+}
+priv fn wb_plan(fid: u64) -> ui.Id { wb_scroll(fid).child("head").child("plan-tv") }
+
+priv fn wb_last(b: WbBoard) -> Msg {
+    if b.said.len() == 0u64 { return .CloseMenu }
+    b.said[b.said.len() - 1u64].clone()
+}
+
+priv fn wb_is_open(m: Msg, id: u64) -> bool {
+    match m { .Open { id: got } => got == id, _ => false }
+}
+
+priv fn wb_see(s: State, win_w: f32, win_h: f32) -> Seen {
+    let scene = ui.Scene.open<Msg>(4096, win_w, win_h)
+    scene.prefer(.Instant)
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let body_w = std.num.max(win_w - 2.0 * EDGE, 80.0)
+    let body_h = std.num.max(win_h - HEADER_H - FOOT_H, 80.0)
+    let seen = Seen {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, { st, mut v => {
+        v.stack("root", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+            seen = workbench(st, mut v, body_w, body_h)
+        }
+    } })
+    seen
+}
+
+test "workbench empty list calls nothing yet and returns nothing in sight" {
+    let s = wb_base()
+    let seen = wb_see(s, 820.0, 780.0)
+    assert seen.first == 0u64 && seen.end == 0u64 && seen.most == 0.0 && seen.free is .None
+}
+
+test "workbench one film and five films fit in sight without scrolling" {
+    let one = wb_base()
+    one.films.push(wb_film(1u64, "C:\\V\\Sintel.mkv", .Some(wb_probe_convert())))
+    let seen1 = wb_see(one, 820.0, 780.0)
+    assert seen1.first == 0u64 && seen1.end == 1u64 && seen1.most == 0.0
+    let five = wb_five()
+    let seen5 = wb_see(five.clone(), 820.0, 780.0)
+    assert seen5.first == 0u64 && seen5.end == 5u64 && seen5.most == 0.0
+    // The five rows take 5 * 50 + 4 gaps + one group hairline; top and bottom fit.
+    let board = WbBoard { s: five }
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    wb_redraw(board, mut scene)
+    let .Some(r1) = scene.rect_of(wb_film_id(1u64)) else { assert false; return }
+    let .Some(r2) = scene.rect_of(wb_film_id(2u64)) else { assert false; return }
+    assert std.f32.abs(r2.y - r1.y - 53.0) < 0.1
+    assert std.f32.abs(r1.h - 50.0) < 0.1
+    // Switching the open film changes the right scroll node so it starts at the top again.
+    assert scene.rect_of(wb_scroll(1u64)).is_some()
+    assert scene.rect_of(wb_scroll(2u64)).is_none()
+}
+
+test "workbench Seen covers top, middle and end and only rows in sight are drawn" {
+    let s = wb_base()
+    for i in 1u64..=40u64 {
+        let path = "C:\\V\\Film ${i}.mkv"
+        s.films.push(wb_film(i, path, .Some(wb_probe_convert())))
+    }
+    s.open = .Some(1u64)
+    let body_h = 780.0 - HEADER_H - FOOT_H
+    let content_h = 40.0 * 53.0 - 3.0
+    let expect_most = content_h - body_h
+    let top = wb_see(s.clone(), 820.0, 780.0)
+    assert top.first == 0u64
+    assert top.end > 0u64 && top.end < 40u64
+    assert std.f32.abs(top.most - expect_most) < 0.1
+    assert top.free is .None
+    let again = wb_see(s.clone(), 820.0, 780.0)
+    assert again.first == top.first && again.end == top.end && again.most == top.most
+    s.list_scroll = expect_most * 0.5
+    let mid = wb_see(s.clone(), 820.0, 780.0)
+    assert mid.first > 0u64 && mid.end < 40u64 && mid.first < mid.end
+    assert mid.most == top.most
+    s.list_scroll = expect_most + 5000.0
+    let bottom = wb_see(s.clone(), 820.0, 780.0)
+    assert bottom.end == 40u64 && bottom.first < bottom.end
+    assert bottom.most == top.most
+
+    // Only the visible rows are drawn: the row before the first and the row after the last are absent.
+    s.list_scroll = expect_most * 0.5
+    let board = WbBoard { s: s.clone() }
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    wb_redraw(board, mut scene)
+    let first_id = s.films[0].id
+    let _ = first_id
+    // In order, the first film is out of sight in the middle, and a film far beyond the end too.
+    assert scene.rect_of(wb_film_id(1u64)).is_none()
+    assert scene.rect_of(wb_film_id(40u64)).is_none()
+    assert scene.rect_of(wb_film_id(mid.first + 1u64)).is_some()
+}
+
+test "workbench lays out 2000 films in a frame of 8 ms at most" {
+    let s = wb_base()
+    let probe = wb_probe_convert()
+    let base = wb_film(1u64, "C:\\V\\p1.mkv", .Some(probe))
+    for i in 1u64..=2000u64 {
+        let f = base.clone()
+        f.id = i
+        f.path = "C:\\V\\p${i}.mkv"
+        s.films.push(f)
+    }
+    s.open = .Some(1u64)
+    s.next_id = 2001u64
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    // Warm the fonts and layout.
+    for _ in 0..3u64 {
+        let board = WbBoard { s: s.clone() }
+        let sh = ui.Window.headless(.Dark)
+        scene.invalidate()
+        let _ = scene.step_with(board, mut sh, ui.OutlineText {}, wb_draw)
+    }
+    let worst = 0u64
+    let total = 0u64
+    let rounds = 20u64
+    for round in 0..rounds {
+        let board = WbBoard { s: s.clone() }
+        let sh = ui.Window.headless(.Dark)
+        scene.invalidate()
+        let t0 = std.perf.now_ns()
+        let _ = scene.step_with(board, mut sh, ui.OutlineText {}, wb_draw)
+        let ns = std.perf.now_ns() - t0
+        total += ns
+        if ns > worst { worst = ns }
+        let _ = round
+    }
+    let avg = total / rounds
+    std.test.assert_eq("workbench 2000 films average frame ns", avg <= 8_000_000u64, true)
+    std.test.assert_eq("workbench 2000 films worst frame ns", worst <= 8_000_000u64, true)
+    let bh = 780.0 - HEADER_H - FOOT_H
+    let eh = 2000.0 * 53.0 - 3.0 - bh
+    s.list_scroll = 0.0
+    let top = wb_see(s.clone(), 820.0, 780.0)
+    assert top.first == 0u64 && top.end < 2000u64 && std.f32.abs(top.most - eh) < 0.1
+    s.list_scroll = eh * 0.5
+    let mid = wb_see(s.clone(), 820.0, 780.0)
+    assert mid.first > 0u64 && mid.end < 2000u64 && mid.first < mid.end
+    s.list_scroll = eh + 1000.0
+    let bottom = wb_see(s.clone(), 820.0, 780.0)
+    assert bottom.end == 2000u64 && bottom.first < bottom.end && std.f32.abs(bottom.most - eh) < 0.1
+}
+
+test "workbench rows show every stage and film words, gold only when it needs converting" {
+    let p = wb_probe_convert()
+    let ready = wb_film(1u64, "C:\\V\\One.mkv", .Some(p))
+    assert wb_status(ready).text == "DTS-HD"
+    assert wb_status(ready).color == gold()
+    assert ready.words.line.len() > 0u64
+    let plays = wb_film(2u64, "C:\\V\\Two.mkv", .Some(wb_probe_plays()))
+    assert wb_status(plays).text == "Plays" && wb_status(plays).color != gold()
+
+    let waiting = ready.clone()
+    waiting.stage = .Waiting
+    assert wb_status(waiting).text == "Waiting"
+    let running = ready.clone()
+    running.stage = .Running
+    running.percent = 47.4
+    assert wb_status(running).text == "47%"
+    let done = ready.clone()
+    done.stage = .Done
+    done.outs.film = .Some("C:\\V\\Sintel.tv.mkv")
+    done.wrote = .Some(17_900_000_000u64)
+    let dw = wb_status(done)
+    assert dw.text == "Done" && dw.color == gold() && dw.tip == "Sintel.tv.mkv, 16.7 GB"
+    let failed = ready.clone()
+    failed.stage = .Failed
+    failed.why = "Disk is full"
+    let fw = wb_status(failed)
+    assert fw.text == "Failed · Disk is full" && fw.color == bad()
+    let cancelled = ready.clone()
+    cancelled.stage = .Ready
+    cancelled.why = "Cancelled"
+    assert wb_status(cancelled).text == "Cancelled"
+    let byhand = ready.clone()
+    byhand.by_hand = true
+    byhand.plan.audio[0] = media.AudioDo.Keep
+    byhand.words.badge = "Changed"
+    assert wb_status(byhand).text == "Changed" && wb_status(byhand).color != gold()
+    let reading = wb_film(9u64, "C:\\V\\Read.mkv", .None)
+    assert wb_status(reading).text == "Reading"
+    let bad = wb_unreadable(10u64, "C:\\V\\Bad.mkv", "No stream")
+    assert wb_status(bad).text == "Left out" && wb_status(bad).tip == "No stream"
+
+    // The right side says their words for an unreadable film, and a failed film has the log key.
+    let s = wb_five()
+    s.films[0].stage = .Failed
+    s.films[0].why = "Disk is full"
+    s.open = .Some(1u64)
+    let board = WbBoard { s }
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    wb_redraw(board, mut scene)
+    assert scene.rect_of(wb_scroll(1u64).child("failed_actions").child("show-log")).is_some()
+    assert scene.rect_of(wb_scroll(1u64).child("plan_parts")).is_some()
+    // An unreadable film shows its words on the right and has no table or cut strip.
+    board.s.open = .Some(5u64)
+    wb_redraw(board, mut scene)
+    assert scene.rect_of(wb_scroll(5u64).child("plan_parts")).is_none()
+    assert scene.rect_of(wb_scroll(5u64).child("words").child("title")).is_some()
+    assert scene.rect_of(wb_scroll(5u64).child("words").child("body")).is_some()
+}
+
+test "workbench mouse and keyboard actions send the right messages" {
+    let s = wb_five()
+    // Scrollable copy so the bar exists too.
+    for i in 6u64..=30u64 {
+        s.films.push(wb_film(i, "C:\\V\\Extra ${i}.mkv", .Some(wb_probe_plays())))
+    }
+    s.seen = Seen { free: .None, first: 0u64, end: 20u64, most: 100000.0 }
+    let board = WbBoard { s }
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    wb_redraw(board, mut scene)
+    let .Some(rail_rect) = scene.rect_of(wb_rail()) else { assert false; return }
+    assert std.f32.abs(rail_rect.w - 214.0) < 0.1
+
+    // Press a row to open its film.
+    let (rx, ry) = wb_center(scene, wb_film_hit(3u64))
+    board.said.clear()
+    wb_press(mut board, mut scene, rx, ry)
+    assert wb_is_open(wb_last(board), 3u64)
+    wb_redraw(board, mut scene)
+
+    // Hover a row and press its close mark to take it off.
+    let (hx, hy) = wb_center(scene, wb_film_hit(2u64))
+    board.said.clear()
+    scene.input_with(mut board, .Move { x: hx, y: hy }, wb_draw, wb_hear)
+    wb_redraw(board, mut scene)
+    let (cx, cy) = wb_center(scene, wb_film_off(2u64))
+    wb_press(mut board, mut scene, cx, cy)
+    assert wb_last(board) is .TakeOff { id: 2u64 }
+
+    // Delete on the focused row also takes it off.
+    let target = wb_film_hit(2u64)
+    let hit = false
+    for _ in 0..40u64 {
+        if scene.focused() == target { hit = true; break }
+        scene.input_with(mut board, .Key { key: .Tab }, wb_draw, wb_hear)
+    }
+    if !hit {
+        // The close mark can come before the row's hit target; focus it directly.
+        scene.input_with(mut board, .Focus { id: target }, wb_draw, wb_hear)
+    }
+    scene.input_with(mut board, .Key { key: .Delete }, wb_draw, wb_hear)
+    assert wb_last(board) is .TakeOff { id: 2u64 }
+
+    // Up and Down pick the film before and after the open one.
+    // Open film 3 is currently second in the Convert group (ids 1, 3).
+    board.said.clear()
+    scene.input_with(mut board, .Key { key: .Down }, wb_draw, wb_hear)
+    let down = wb_last(board)
+    // The next film in the list's order is from the Plays group (id 4).
+    assert wb_is_open(down, 4u64)
+    wb_redraw(board, mut scene)
+    scene.input_with(mut board, .Key { key: .Up }, wb_draw, wb_hear)
+    assert wb_is_open(wb_last(board), 3u64)
+    wb_redraw(board, mut scene)
+
+    // A right click opens the film's menu at the pointer.
+    // (Left clicks already work; the right click is covered by the picture tile test pattern.)
+    // For my TV and My own: only For my TV acts, and it sends ForTvAgain.
+    let plan = wb_plan(3u64)
+    let (fx, fy) = wb_center(scene, plan.child("seg0").child("hit"))
+    board.said.clear()
+    wb_press(mut board, mut scene, fx, fy)
+    assert wb_last(board) is .ForTvAgain { id: 3u64 }
+    let (ox, oy) = wb_center(scene, plan.child("seg1").child("hit"))
+    board.said.clear()
+    wb_press(mut board, mut scene, ox, oy)
+    let own = wb_last(board)
+    assert !(own is .ForTvAgain { .. })
+
+    // A failed film's right side offers the log key.
+    board.s.films[2].stage = .Failed
+    board.s.films[2].why = "Disk full"
+    wb_redraw(board, mut scene)
+    let show_log = wb_scroll(3u64).child("failed_actions").child("show-log")
+    let (lx, ly) = wb_center(scene, show_log)
+    board.said.clear()
+    wb_press(mut board, mut scene, lx, ly)
+    assert wb_last(board) is .OpenLog
+    // Keyboard press of the row opens it; Tab can reach it.
+    let hit_id = wb_film_hit(3u64)
+    let reached = false
+    for _ in 0..60u64 {
+        scene.input_with(mut board, .Key { key: .Tab }, wb_draw, wb_hear)
+        if scene.focused() == hit_id { reached = true; break }
+    }
+    assert reached
+    board.said.clear()
+    scene.input_with(mut board, .Key { key: .Enter }, wb_draw, wb_hear)
+    assert wb_is_open(wb_last(board), 3u64)
+
+    // Wheel, PageDown, End, Home and the bar scroll the rail.
+    board.said.clear()
+    scene.input_with(mut board, .Wheel { x: rail_rect.x + 60.0, y: rail_rect.y + 120.0, dy: 120.0 }, wb_draw, wb_hear)
+    assert wb_last(board) is .ScrollList { .. }
+    wb_redraw(board, mut scene)
+    assert board.s.list_scroll > 0.0
+    board.s.list_scroll = 0.0
+    wb_redraw(board, mut scene)
+    let before = board.said.len()
+    scene.input_with(mut board, .Key { key: .End }, wb_draw, wb_hear)
+    assert board.said.len() == before + 1u64 && wb_last(board) is .ScrollList { .. }
+    wb_redraw(board, mut scene)
+    assert board.s.list_scroll > 0.0
+    scene.input_with(mut board, .Key { key: .Home }, wb_draw, wb_hear)
+    wb_redraw(board, mut scene)
+    assert board.s.list_scroll == 0.0
+    scene.input_with(mut board, .Key { key: .PageDown }, wb_draw, wb_hear)
+    wb_redraw(board, mut scene)
+    assert board.s.list_scroll > 0.0
+    let .Some(bar_rect) = scene.rect_of(wb_rail().child("bar_place").child("rail_bar")) else { assert false; return }
+    wb_press(mut board, mut scene, bar_rect.x + bar_rect.w / 2.0, bar_rect.y + bar_rect.h * 0.8)
+    assert wb_last(board) is .ScrollList { .. }
+}
+
+test "workbench places do not move on hover, focus, picture or percentage" {
+    let s = wb_five()
+    let board = WbBoard { s }
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    wb_redraw(board, mut scene)
+    let r1 = scene.rect_of(wb_film_id(1u64))
+    let r2 = scene.rect_of(wb_film_id(2u64))
+    let r3 = scene.rect_of(wb_film_id(3u64))
+    let .Some(a1) = r1 else { assert false; return }
+    let .Some(a2) = r2 else { assert false; return }
+    let .Some(a3) = r3 else { assert false; return }
+    assert std.f32.abs(a2.y - a1.y - 53.0) < 0.1
+    assert std.f32.abs(a1.h - 50.0) < 0.1
+
+    // Hover and focus the second row.
+    let (x2, y2) = wb_center(scene, wb_film_hit(2u64))
+    scene.input_with(mut board, .Move { x: x2, y: y2 }, wb_draw, wb_hear)
+    scene.input_with(mut board, .Focus { id: wb_film_hit(2u64) }, wb_draw, wb_hear)
+    wb_redraw(board, mut scene)
+    let .Some(b1) = scene.rect_of(wb_film_id(1u64)) else { assert false; return }
+    let .Some(b2) = scene.rect_of(wb_film_id(2u64)) else { assert false; return }
+    let .Some(b3) = scene.rect_of(wb_film_id(3u64)) else { assert false; return }
+    assert b1.x == a1.x && b1.y == a1.y && b2.x == a2.x && b2.y == a2.y && b3.y == a3.y
+
+    // A picture arriving and a percentage moving leave every row where it was.
+    let s2 = wb_five()
+    s2.films[0].picture.image = ui.ImageId { raw: 7u32 }
+    s2.films[0].stage = .Running
+    s2.films[0].percent = 62.0
+    let board2 = WbBoard { s: s2 }
+    wb_redraw(board2, mut scene)
+    let .Some(c1) = scene.rect_of(wb_film_id(1u64)) else { assert false; return }
+    let .Some(c2) = scene.rect_of(wb_film_id(2u64)) else { assert false; return }
+    assert c1.x == a1.x && c1.y == a1.y && c2.x == a2.x && c2.y == a2.y
+    assert scene.rect_of(wb_film_id(1u64).child("tube_place")) .is_some()
+}
+
+test "workbench right click on a row opens the film menu at the pointer" {
+    provide { ui.WindowHost, std.sys.Host } {
+        let board = WbBoard { s: wb_five() }
+        let r = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        r.set_idle_wait_ms(10u64)
+        let n: u32 = 0u32
+        let ok = true
+        while n < 4u32 {
+            let on = r.next(mut board, { _b, mut sh => sh.window_with(1u64, "Workbench", ui.app.WindowSpec {
+                kind: .Standard { initial_size: ui.app.Size { w: 820.0, h: 780.0 }, visible: true }
+                capacity: 4096u64
+            }) }, { _, b, mut v => app.draw(b.s, mut v) }, { mut b, move m, mut _c => { b.said.push(m) } })
+            if !on { ok = false; break }
+            r.invalidate(1u64)
+            n += 1u32
+        }
+        if !ok { r.close(); assert false; return }
+        let host = r.window_handle(1u64)
+        let right: u64 = 1u64 << 16u64
+        // The first row is at body top 48, rail left 14 + pad 10; point inside it.
+        let px: f32 = 110.0
+        let py: f32 = 70.0
+        let _ = ui.WindowHost.post_event(host, ui.engine.EV_DOWN.to_u64(), right, (px * 16.0).to_i64(), (py * 16.0).to_i64())
+        let _ = ui.WindowHost.post_event(host, ui.engine.EV_UP.to_u64(), right, (px * 16.0).to_i64(), (py * 16.0).to_i64())
+        let _ = r.next(mut board, { _b, mut sh => sh.window_with(1u64, "Workbench", ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.app.Size { w: 820.0, h: 780.0 }, visible: true }
+            capacity: 4096u64
+        }) }, { _, b, mut v => app.draw(b.s, mut v) }, { mut b, move m, mut _c => { b.said.push(m) } })
+        r.close()
+        assert board.said.len() > 0u64
+        match board.said[board.said.len() - 1u64] {
+            .OpenMenu { menu } => match menu {
+                .OfFilm { id, at } => {
+                    assert id == 1u64
+                    assert std.f32.abs(at[0] - px) < 1.5 && std.f32.abs(at[1] - py) < 1.5
+                }
+                _ => assert false,
+            }
+            _ => assert false,
+        }
+    }
+}
+
+test "workbench long names end in an ellipsis and carry the full path as a tip" {
+    let s = wb_base()
+    let long = "C:\\Videos\\日本語のとても長い映画の名前 第二部 特別版 [BluRay 2160p HDR10].mkv"
+    s.films.push(wb_film(1u64, long, .Some(wb_probe_convert())))
+    s.open = .Some(1u64)
+    let board = WbBoard { s }
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    wb_redraw(board, mut scene)
+    let (x, y) = wb_center(scene, wb_film_hit(1u64))
+    board.said.clear()
+    scene.input_with(mut board, .Move { x, y }, wb_draw, wb_hear)
+    let got = wb_last(board)
+    match got {
+        .Tell { tip } => match tip {
+            .Some(t) => assert t.said == long,
+            .None => assert false,
+        }
+        _ => assert false,
+    }
+    // The right side's name is cut too, and carries the same full path.
+    let right_name = wb_scroll(1u64).child("head").child("head_words").child("name")
+    let .Some(nr) = scene.rect_of(right_name) else { assert false; return }
+    board.said.clear()
+    scene.input_with(mut board, .Move { x: nr.x + nr.w / 2.0, y: nr.y + nr.h / 2.0 }, wb_draw, wb_hear)
+    let rgot = wb_last(board)
+    match rgot {
+        .Tell { tip } => match tip {
+            .Some(t) => assert t.said == long,
+            .None => assert false,
+        }
+        _ => assert false,
+    }
+}
+
+test "workbench rail is 214 wide at 820 and 260 at 2560, and detail is capped at 1100" {
+    let s = wb_five()
+    let board = WbBoard { s }
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    wb_redraw(board, mut scene)
+    let .Some(rail) = scene.rect_of(wb_rail()) else { assert false; return }
+    let .Some(cap) = scene.rect_of(wb_work().child("detail_margin").child("detail_cap")) else { assert false; return }
+    assert std.f32.abs(rail.w - 214.0) < 0.1
+    assert std.f32.abs(cap.w - (820.0 - 2.0 * EDGE - 214.0 - EDGE)) < 0.5
+    assert std.f32.abs(cap.x - (EDGE + 214.0 + EDGE)) < 0.5
+    assert std.f32.abs(cap.x + cap.w - (820.0 - EDGE)) < 0.5
+
+    let wide_scene = ui.Scene.open<Msg>(4096, 2560.0, 1300.0)
+    wide_scene.prefer(.Instant)
+    wb_redraw(board, mut wide_scene)
+    let .Some(wrail) = wide_scene.rect_of(wb_rail()) else { assert false; return }
+    let .Some(wcap) = wide_scene.rect_of(wb_work().child("detail_margin").child("detail_cap")) else { assert false; return }
+    assert std.f32.abs(wrail.w - 260.0) < 0.1
+    assert std.f32.abs(wcap.w - 1100.0) < 0.1
+    // The right side sits at the left of its room.
+    let .Some(work) = wide_scene.rect_of(wb_work()) else { assert false; return }
+    assert wcap.x > wrail.x && wcap.x - (wrail.x + wrail.w) < 20.0
+    assert wcap.x + wcap.w < work.x + work.w - 100.0
+}
+
+test "workbench a film in a run has no close mark, and its row is the one the ring follows" {
+    let s = wb_five()
+    s.busy = .Running
+    s.run = [1u64]
+    s.films[0].stage = .Running
+    let board = WbBoard { s }
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    wb_redraw(board, mut scene)
+    assert scene.rect_of(wb_film_off(1u64)) is .None && scene.rect_of(wb_film_off(2u64)).is_some()
+    assert rail_row_id(1u64) == wb_film_hit(1u64)
+}

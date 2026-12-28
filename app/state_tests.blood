@@ -1064,3 +1064,21 @@ test "a converted film keeps its names, and a newer line in the bar gets its ful
         assert s.said == "" && s.flash == .Copied
     }
 }
+
+test "a film picked by the arrows comes wholly into sight" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        s.layout = .Workbench
+        for i in 1u64..=20u64 { s.films.push(perf_film(i)) }
+        // 20 rows of 50 with gaps of 3 are 1057 pt, of which 257 are seen.
+        s.seen = Seen { first: 0u64, end: 5u64, most: 800.0 }
+        let _ = state_on(mut s, .Open { id: 3u64 })
+        assert s.list_scroll == 0.0
+        let _ = state_on(mut s, .Open { id: 6u64 })
+        assert s.list_scroll == 5.0 * 53.0 + 50.0 - 257.0
+        let _ = state_on(mut s, .Open { id: 2u64 })
+        assert s.list_scroll == 53.0
+        let _ = state_on(mut s, .Open { id: 20u64 })
+        assert s.list_scroll == 800.0
+    }
+}

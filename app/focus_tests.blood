@@ -109,3 +109,13 @@ test "after the mouse no focus ring appears when the menu closes" {
         assert !b.open && focus_in(mut r, 1u64).is_none()
     }
 }
+
+test "the ring goes along with the film that Down picks, and only from its own row" {
+    let k = FocusKeeper {}
+    let a = rail_row_id(1u64)
+    let b = rail_row_id(2u64)
+    let _ = k.after_turn(false, a)
+    assert k.follows(a, b) && !k.follows(a, a)
+    let _ = k.after_turn(false, ui.key("go"))
+    assert !k.follows(a, b)
+}
