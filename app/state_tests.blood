@@ -317,9 +317,9 @@ test "fields, grips, keyframes and the open film's picture wait for a rest" {
         let _ = state_on(mut s, .Open { id: 1u64 })
         assert s.open == .Some(1u64) && s.start.value == "00:00:00" && s.end.value == "00:01:00"
         assert s.range.total == 60.0 && s.range.start == 0.0 && s.range.end == 60.0
-        // The open film's picture is asked at its first frame at once.
+        // The open film's picture is asked at once, a little into the film.
         assert s.looking is .Picture { id: 1u64, .. }
-        let _ = state_on(mut s, .From { event: .NoPicture { id: 1u64, at: 0.0 } })
+        let _ = state_on(mut s, .From { event: .NoPicture { id: 1u64, at: 6.0 } })
         assert s.films[0].picture.never && s.looking == .Nothing
         // Typing a start keeps the text as typed and moves the grip; picture and keyframe wait 150 ms.
         let e = state_on(mut s, .EditStart { change: st29_type("00:00:10", 8u64) })
@@ -485,8 +485,8 @@ test "preview takes its turn ahead of readings and never sticks" {
         assert !s.preview.pending && s.preview.image == id
         // The picture the preview put off is asked again; answer it.
         if s.looking is .Picture {
-            let _ = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 0.0, image: "C:\\Temp\\f.png" } })
-            let _ = state_on(mut s, .FilmPictureIs { id: 1u64, at: 0.0, image: ui.ImageId { raw: 5u32 } })
+            let _ = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 6.0, image: "C:\\Temp\\f.png" } })
+            let _ = state_on(mut s, .FilmPictureIs { id: 1u64, at: 6.0, image: ui.ImageId { raw: 5u32 } })
         }
         assert s.looking == .Nothing
         // Earlier while another look is out keeps its direction and preempts.
@@ -594,14 +594,14 @@ test "the open film's picture follows its start and stale pictures are dropped" 
         st29_read(mut s, 1u64, st29_probe(true, .Some("60.0"), false))
         let o = state_on(mut s, .Open { id: 1u64 })
         assert match st29_find_tell(o.view_of(), "tell-picture") {
-            .Some(.Picture { id, at, .. }) => id == 1u64 && at == 0.0,
+            .Some(.Picture { id, at, .. }) => id == 1u64 && at == 6.0,
             _ => false,
         }
-        let p1 = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 0.0, image: "C:\\Temp\\f0.png" } })
+        let p1 = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 6.0, image: "C:\\Temp\\f0.png" } })
         assert st29_tell(p1.view_of(), "load-film-picture") && s.looking == .Nothing
         let img0 = ui.ImageId { raw: 20u32 }
-        let got = state_on(mut s, .FilmPictureIs { id: 1u64, at: 0.0, image: img0 })
-        assert s.films[0].picture.image == img0 && s.films[0].picture.at == 0.0
+        let got = state_on(mut s, .FilmPictureIs { id: 1u64, at: 6.0, image: img0 })
+        assert s.films[0].picture.image == img0 && s.films[0].picture.at == 6.0
         assert !st29_tell(got.view_of(), "release-image")
         // Typing a start waits for the rest, then asks the keyframe and the picture at the new place.
         let _ = state_on(mut s, .EditStart { change: st29_type("00:00:10", 8u64) })
@@ -624,15 +624,15 @@ test "the open film's picture follows its start and stale pictures are dropped" 
         assert st29_tell(gone.view_of(), "tell-picture") && s.looking != .Nothing
         let _ = state_on(mut s, .From { event: .NoPicture { id: 1u64, at: 10.0 } })
         assert !s.films[0].picture.never && s.looking == .Nothing
-        // An image of none at its beginning means never.
+        // An image of none at the place of its own means never.
         let s2 = st29_state()
         let f2 = Vec.new<str>()
         f2.push("C:\\V\\b.mkv")
         let _ = state_on(mut s2, .From { event: .Gathered { files: f2, why: "" } })
         st29_read(mut s2, 1u64, st29_probe(true, .Some("60.0"), false))
         let _ = state_on(mut s2, .Open { id: 1u64 })
-        let _ = state_on(mut s2, .From { event: .PictureIs { id: 1u64, at: 0.0, image: "C:\\Temp\\f.png" } })
-        let none = state_on(mut s2, .FilmPictureIs { id: 1u64, at: 0.0, image: ui.ImageId.none() })
+        let _ = state_on(mut s2, .From { event: .PictureIs { id: 1u64, at: 6.0, image: "C:\\Temp\\f.png" } })
+        let none = state_on(mut s2, .FilmPictureIs { id: 1u64, at: 6.0, image: ui.ImageId.none() })
         assert s2.films[0].picture.never && !st29_tell(none.view_of(), "release-image")
     }
 }
@@ -714,8 +714,8 @@ test "all Events in every Busy and Modal leave a known state" {
                 events.push(.Gathered { files, why: "" })
                 events.push(.Read { id: 1u64, probe: p.clone() })
                 events.push(.NotRead { id: 1u64, why: "bad" })
-                events.push(.PictureIs { id: 1u64, at: 0.0, image: "" })
-                events.push(.NoPicture { id: 1u64, at: 0.0 })
+                events.push(.PictureIs { id: 1u64, at: 6.0, image: "" })
+                events.push(.NoPicture { id: 1u64, at: 6.0 })
                 events.push(.LookEnded { id: 1u64 })
                 events.push(.FilmIs { id: 1u64, stage: .Done, why: "" })
                 events.push(.WritesTo { id: 1u64, outs: media.Outs { film: .Some("C:\\V\\a.tv.mkv") } })
@@ -762,14 +762,14 @@ test "saw asks for pictures in sight and a layout choice is saved at once" {
         let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
         st29_read(mut s, 1u64, st29_probe(true, .Some("60.0"), false))
         let _ = state_on(mut s, .From { event: .Read { id: 2u64, probe: st29_probe(true, .Some("60.0"), false) } })
-        // In list view the first frame of a film in sight is asked.
+        // In list view the picture of a film in sight is asked.
         let e = state_on(mut s, .Saw { seen: Seen { free: .None, first: 0u64, end: 1u64, most: 0.0 } })
         assert match st29_find_tell(e.view_of(), "tell-picture") {
-            .Some(.Picture { id, at, .. }) => id == 1u64 && at == 0.0,
+            .Some(.Picture { id, at, .. }) => id == 1u64 && at == 6.0,
             _ => false,
         }
-        let _ = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 0.0, image: "C:\\Temp\\a.png" } })
-        let _ = state_on(mut s, .FilmPictureIs { id: 1u64, at: 0.0, image: ui.ImageId { raw: 1u32 } })
+        let _ = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 6.0, image: "C:\\Temp\\a.png" } })
+        let _ = state_on(mut s, .FilmPictureIs { id: 1u64, at: 6.0, image: ui.ImageId { raw: 1u32 } })
         // Scrolling film two into sight asks its picture, not film one's again.
         let e2 = state_on(mut s, .Saw { seen: Seen { free: .None, first: 1u64, end: 2u64, most: 100.0 } })
         assert match st29_find_tell(e2.view_of(), "tell-picture") {
@@ -797,19 +797,19 @@ test "wrong and late answers for every kind of look never leave looking stuck" {
         // A read answers only to its own Read event.
         let _ = state_on(mut s, .From { event: .LookEnded { id: 99u64 } })
         let _ = state_on(mut s, .From { event: .KeyframeIs { id: 1u64, at: 0.0, starts: .None } })
-        let _ = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 0.0, image: "" } })
+        let _ = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 6.0, image: "" } })
         assert s.looking != .Nothing && s.films[0].stage == .Reading
         let _ = state_on(mut s, .From { event: .Read { id: 1u64, probe: st29_probe(true, .Some("60.0"), true) } })
         assert s.looking == .Nothing && s.films[0].stage == .Ready
         // A picture again for the stale / wrong events, then the right one.
         let _ = state_on(mut s, .Saw { seen: Seen { free: .None, first: 0u64, end: 1u64, most: 0.0 } })
         assert s.looking is .Picture { id: 1u64, .. }
-        let _ = state_on(mut s, .From { event: .NoPicture { id: 99u64, at: 0.0 } })
-        let _ = state_on(mut s, .From { event: .PictureIs { id: 99u64, at: 0.0, image: "" } })
+        let _ = state_on(mut s, .From { event: .NoPicture { id: 99u64, at: 6.0 } })
+        let _ = state_on(mut s, .From { event: .PictureIs { id: 99u64, at: 6.0, image: "" } })
         let _ = state_on(mut s, .From { event: .KeyframeIs { id: 1u64, at: 0.0, starts: .None } })
         assert s.looking != .Nothing
-        let _ = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 0.0, image: "C:\\Temp\\f.png" } })
-        let _ = state_on(mut s, .FilmPictureIs { id: 1u64, at: 0.0, image: ui.ImageId { raw: 2u32 } })
+        let _ = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 6.0, image: "C:\\Temp\\f.png" } })
+        let _ = state_on(mut s, .FilmPictureIs { id: 1u64, at: 6.0, image: ui.ImageId { raw: 2u32 } })
         assert s.looking == .Nothing
         // Keyframe at a cut.
         let _ = state_on(mut s, .Open { id: 1u64 })
@@ -946,14 +946,14 @@ test "a finished film that leaves while its picture is taken does not hold the s
         let _ = state_on(mut s, .From { event: .FilmIs { id: 1u64, stage: .Done, why: "" } })
         let _ = state_on(mut s, .From { event: .Finished { cancelled: false } })
         let _ = state_on(mut s, .Saw { seen: Seen { first: 0u64, end: 1u64 } })
-        assert s.looking == Asked.Picture { id: 1u64, at: 0.0 }
+        assert s.looking == Asked.Picture { id: 1u64, at: 6.0 }
         let files = Vec.new<str>()
         files.push("C:\\V\\c.mkv")
         let gone = state_on(mut s, .From { event: .Gathered { files, why: "" } })
         assert film_of(s, 1u64) is .None && st29_tell(gone.view_of(), "kill-look")
         // Nothing else is asked before the answer, and its picture is deleted.
         assert !st29_tell(gone.view_of(), "tell-read")
-        let answer = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 0.0, image: "C:\\Temp\\f.png" } })
+        let answer = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 6.0, image: "C:\\Temp\\f.png" } })
         assert st29_tell(answer.view_of(), "drop-file") && s.looking == Asked.Read { id: 3u64 }
     }
 }
@@ -966,8 +966,8 @@ test "pictures arriving leave the menu and the tip alone, and Back closes only t
         let _ = state_on(mut s, .OpenMenu { menu: .More { at: [0.0, 0.0, 1.0, 1.0] } })
         let _ = state_on(mut s, .MenuRow { row: 2u64 })
         let _ = state_on(mut s, .Tell { tip: .Some(Tip { said: "More", at: [0.0, 0.0, 1.0, 1.0] }) })
-        let _ = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 0.0, image: "C:\\Temp\\f.png" } })
-        let _ = state_on(mut s, .FilmPictureIs { id: 1u64, at: 0.0, image: ui.ImageId { raw: 3u32 } })
+        let _ = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 6.0, image: "C:\\Temp\\f.png" } })
+        let _ = state_on(mut s, .FilmPictureIs { id: 1u64, at: 6.0, image: ui.ImageId { raw: 3u32 } })
         assert s.menu is .More { .. } && s.menu_row == 2u64 && !s.hint.hushed
         let _ = state_on(mut s, .Back)
         assert s.menu is .Closed && s.open == .Some(1u64)
@@ -984,8 +984,8 @@ test "the picture follows the grip that was moved last" {
         let s = st29_state()
         st29_two(mut s)
         let _ = state_on(mut s, .Open { id: 1u64 })
-        let _ = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 0.0, image: "C:\\Temp\\f.png" } })
-        let _ = state_on(mut s, .FilmPictureIs { id: 1u64, at: 0.0, image: ui.ImageId { raw: 3u32 } })
+        let _ = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 6.0, image: "C:\\Temp\\f.png" } })
+        let _ = state_on(mut s, .FilmPictureIs { id: 1u64, at: 6.0, image: ui.ImageId { raw: 3u32 } })
         let _ = state_on(mut s, .DragTime { end: true, seconds: 40.0 })
         assert s.end.value == "00:00:40" && s.start.value == "00:00:00" && s.looking == .Nothing
         let _ = state_on(mut s, .FlashOver { flash: .Keyframe })
@@ -995,10 +995,35 @@ test "the picture follows the grip that was moved last" {
         let _ = state_on(mut s, .From { event: .NoPicture { id: 1u64, at: 40.0 } })
         assert !s.films[0].picture.never && s.films[0].picture.image == ui.ImageId { raw: 3u32 } && s.looking == .Nothing
         // The film's very end has no frame, so the last second is shown.
+        let _ = state_on(mut s, .EditStart { change: st29_type("00:00:10", 8u64) })
         let _ = state_on(mut s, .EditEnd { change: st29_type("00:01:00", 8u64) })
-        assert s.films[0].plan.cut is .None && picture_time_for(s, 0u64) == 59.0
+        assert s.films[0].plan.cut is .Some(_) && picture_time_for(s, 0u64) == 59.0
         let _ = state_on(mut s, .WholeFilm)
+        assert picture_time_for(s, 0u64) == 6.0
+    }
+}
+
+test "a film's picture is taken a tenth into it, ten minutes at most, whether it is open or not" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        let files = Vec.new<str>()
+        files.push("C:\\V\\a.mkv")
+        files.push("C:\\V\\b.mkv")
+        files.push("C:\\V\\c.mkv")
+        let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        // Nothing is known of its length yet.
         assert picture_time_for(s, 0u64) == 0.0
+        st29_read(mut s, 1u64, st29_probe(true, .Some("125.7"), false))
+        let _ = state_on(mut s, .From { event: .Read { id: 2u64, probe: st29_probe(true, .Some("9000"), false) } })
+        let _ = state_on(mut s, .From { event: .Read { id: 3u64, probe: st29_probe(true, .None, false) } })
+        assert picture_time_for(s, 0u64) == 12.0 && picture_time_for(s, 1u64) == 600.0
+        assert picture_time_for(s, 2u64) == 0.0
+        let _ = state_on(mut s, .Open { id: 2u64 })
+        assert picture_time_for(s, 1u64) == 600.0
+        let _ = state_on(mut s, .DragTime { end: false, seconds: 30.0 })
+        assert picture_time_for(s, 1u64) == 30.0
+        let _ = state_on(mut s, .Back)
+        assert picture_time_for(s, 1u64) == 600.0
     }
 }
 
@@ -1026,7 +1051,7 @@ test "the Workbench keeps showing the film one works on when it changes its grou
         let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
         st29_read(mut s, 1u64, st29_probe_for("C:\\V\\play.mkv"))
         // The film on the right gets its picture before the others are read.
-        let _ = state_on(mut s, .From { event: .NoPicture { id: 1u64, at: 0.0 } })
+        let _ = state_on(mut s, .From { event: .NoPicture { id: 1u64, at: 6.0 } })
         assert shown_film(s) == .Some(0u64)
         st29_read(mut s, 2u64, st29_probe(true, .Some("90.0"), true))
         assert s.open is .None && shown_film(s) == .Some(1u64) && s.range.total == 90.0

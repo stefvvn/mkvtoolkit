@@ -33,12 +33,21 @@ fn open_place(s: State) -> Option<u64> {
 
 priv fn film_is_open(s: State, f: u64) -> bool { open_place(s) == .Some(f) }
 
-/// The open film shows the grip that was moved last, every other film its beginning. The last second is
-/// left out, since a film ends before a frame could be taken there.
+/// Where a film's picture is taken while nobody chose a place: a tenth into it, ten minutes at most,
+/// since a film begins with black. In whole seconds, as the page says the time beside it.
+fn picture_rest(total: f64) -> f64 {
+    let at = std.f64.floor(std.num.min(total / 10.0, 600.0))
+    if std.f64.is_finite(at) && at > 0.0 { at } else { 0.0 }
+}
+
+/// The open film shows the grip that was moved last once it is cut. The last second is left out,
+/// since a film ends before a frame could be taken there.
 pub fn picture_time_for(s: State, f: u64) -> f64 {
-    if !film_is_open(s, f) { return 0.0 }
+    let film = s.films[f]
+    let total = film_total(film)
+    if !film_is_open(s, f) || film.plan.cut is .None { return picture_rest(total) }
     let at = if s.picture_end { s.range.end } else { s.range.start }
-    if s.range.total > 0.0 { at = std.num.min(at, s.range.total - 1.0) }
+    if total > 0.0 { at = std.num.min(at, total - 1.0) }
     if std.f64.is_finite(at) && at > 0.0 { at } else { 0.0 }
 }
 
@@ -215,12 +224,12 @@ pub fn handle_picture_is(mut s: State, id: u64, at: f64, image: str, mut out: Ve
     if image.len() > 0u64 { out.push(.DropFile { path: image.clone() }) }
 }
 
-/// None can be had at `at`. A film without one at its beginning has no picture to show at all; elsewhere the
+/// None can be had at `at`. A film without one at the place of its own has none to show at all; elsewhere the
 /// one that is there stays.
 priv fn no_picture(mut s: State, f: u64, at: f64) {
     s.films[f].picture.loading = false
     s.films[f].picture.at = at
-    if at <= 0.0 { s.films[f].picture.never = true }
+    if at == picture_rest(film_total(s.films[f])) { s.films[f].picture.never = true }
 }
 
 pub fn handle_no_picture(mut s: State, id: u64, at: f64) {

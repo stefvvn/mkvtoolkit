@@ -133,7 +133,7 @@ things; where this text says otherwise, the text counts. The film pictures in th
 1. A tube as long as the film with two grips, filled between them; the parts cut away are dark. `app/timeline.blood`'s rules stay (1 s apart, arrows, typing moves the grips and the other way round); its ticks and labels go.
 2. Below it one row that is always there, so nothing moves: the start's field, in the middle "Whole film" or "Keeps 0:12:00", the end's field. With a cut also "Fast | Exact" and a key "Whole film".
 3. Fast says in a second line that is always reserved: "Really starts at 0:11:58, 2 s earlier" with the key "Start there" (F1.2). Exact and burn show the quality field in its place, with the tip of 0.1.0.
-4. 150 ms after a grip or a field came to rest, the film's picture shows that place: the end's when the end was moved last.
+4. 150 ms after a grip or a field came to rest, the film's picture shows that place: the end's when the end was moved last. Every other picture of a film, on a card, in the rail and on the page of one without a cut, is taken a tenth into it, ten minutes at most, since a film begins with black.
 5. A film without a length has no tube: the row says "This film does not say how long it is", and the fields still work.
 
 ### R9. Menus
