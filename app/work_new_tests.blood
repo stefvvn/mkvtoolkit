@@ -14,15 +14,18 @@ priv fn wn_fixture(name: str) -> str fails { std.json.Bad } {
 test "F4 names that differ only in case are one file" {
     let json = wn_fixture("mixed_basic")?
     let probe = media.parse_probe(json)?
-    let opts = media.Options { tab: .Audio, folder: "C:\\Out" }
+    let outs = media.Outs {
+        film: .Some("C:\\Out\\Film.tv.mkv"),
+        files: Vec.new<media.SubFile>(),
+    }
+    let order = Order { id: 1u64, path: "C:\\A\\Film.mkv", probe, plan: media.FilmPlan {}, outs: outs.clone() }
     let claimed = Vec.new<str>()
-    let first = work_prepare_one("C:\\A\\Film.mkv", probe.clone(), probe.clone(), opts.clone(),
-        { _ => false }, { _ => "" }, mut claimed)
-    assert first.state == .Ready
-    for o in first.outs { claimed.push(o.clone()) }
-    let second = work_prepare_one("C:\\B\\FILM.mkv", probe.clone(), probe.clone(), opts,
-        { _ => false }, { _ => "" }, mut claimed)
-    assert second.state == .Skipped && second.reason == "Output already exists"
+    let first = work_choose_outs(order, false, { _ => false }, claimed.view_of())
+    assert first.0.film == .Some("C:\\Out\\Film.tv.mkv")
+    claimed.push("C:\\Out\\Film.tv.mkv")
+    let second = work_choose_outs(order, false, { _ => false }, claimed.view_of())
+    assert work_taken("c:\\out\\film.tv.mkv", { _ => false }, claimed.view_of())
+    assert second.0.film == .Some("C:\\Out\\Film.tv.mkv")
 }
 
 test "F4 live folder check sees missing folders and leaves no probe file behind" {
@@ -43,14 +46,12 @@ test "F4 live folder check sees missing folders and leaves no probe file behind"
 }
 
 test "F4 starting a job skips an existing output or a missing folder" {
-    let exists = work_start_reason("C:\\V\\Out.mkv", false, { _ => "" }, { _ => true }, Option<u64>.None, { _ => Option<u64>.None })
+    let exists = work_start_reason(["C:\\V\\Out.mkv"], { _ => "" }, { _ => true }, Option<u64>.None, { _ => Option<u64>.None })
     assert exists == "Output already exists"
-    let dry = work_start_reason("C:\\V\\Out.mkv", true, { _ => "" }, { _ => true }, Option<u64>.None, { _ => Option<u64>.None })
-    assert dry == ""
-    let no_folder = work_start_reason("C:\\V\\Out.mkv", false,
+    let no_folder = work_start_reason(["C:\\V\\Out.mkv"],
         { _ => "Output folder does not exist" }, { _ => false }, Option<u64>.None, { _ => Option<u64>.None })
     assert no_folder == "Output folder does not exist"
-    let clean = work_start_reason("C:\\V\\Out.mkv", false, { _ => "" }, { _ => false }, Option<u64>.None, { _ => Option<u64>.None })
+    let clean = work_start_reason(["C:\\V\\Out.mkv"], { _ => "" }, { _ => false }, Option<u64>.None, { _ => Option<u64>.None })
     assert clean == ""
 }
 
@@ -59,17 +60,17 @@ test "F11 free space skips with needed and free amounts and uses Crop's share" {
     let probe = media.parse_probe(json)?
     let needed = work_needed_bytes(probe, Option<f64>.None)
     assert needed is .Some(n) && n == 701u64
-    let full = work_start_reason("C:\\Videos\\Plain.nosubs.mkv", false,
+    let full = work_start_reason(["C:\\Videos\\Plain.nosubs.mkv"],
         { _ => "" }, { _ => false }, needed, { _ => Option<u64>.Some(100u64) })
     assert full == "Not enough free space: 701.0 B needed, 100.0 B free"
 
     // Crop needs the source's share of its time: 15 s of a 60 s, 701 B file is 175 B.
     let crop_need = work_needed_bytes(probe, Option<f64>.Some(15.0))
     assert crop_need is .Some(n) && n == 175u64
-    let crop_skip = work_start_reason("C:\\Videos\\Plain.crop_00-00-15_00-00-30.mkv", false,
+    let crop_skip = work_start_reason(["C:\\Videos\\Plain.crop_00-00-15_00-00-30.mkv"],
         { _ => "" }, { _ => false }, crop_need, { _ => Option<u64>.Some(174u64) })
     assert crop_skip == "Not enough free space: 175.0 B needed, 174.0 B free"
-    let crop_ok = work_start_reason("C:\\Videos\\Plain.crop_00-00-15_00-00-30.mkv", false,
+    let crop_ok = work_start_reason(["C:\\Videos\\Plain.crop_00-00-15_00-00-30.mkv"],
         { _ => "" }, { _ => false }, crop_need, { _ => Option<u64>.Some(175u64) })
     assert crop_ok == ""
 }

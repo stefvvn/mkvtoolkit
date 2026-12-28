@@ -155,12 +155,6 @@ priv fn look_as_sentence(text: str) -> str {
     "${text}."
 }
 
-priv fn look_join(base: str, name: str) -> str {
-    if base.is_empty() { return name.clone() }
-    let last = base.byte(base.len() - 1)
-    if last == '\\' || last == '/' { "${base}${name}" } else { "${base}\\${name}" }
-}
-
 priv fn look_exists(path: str) -> bool needs { std.sys.Fs } {
     try {
         std.sys.Fs.exists(path)?
@@ -302,8 +296,9 @@ priv fn look_preview(
         return .NoPreview { why: "Could not find a temporary folder." }
     }
     let pid = std.sys.Process.pid()
+    let thread = std.perf.thread_id()
     let stamp = std.perf.now_ns()
-    let image = look_join(temp, "mkvtoolkit_preview_${pid}_${stamp}.png")
+    let image = work_temp_name(temp, "mkvtoolkit_preview_${pid}_${thread}_${stamp}", { p => look_exists(p) })
     let mapped = media.looks_hdr(video)
     let cmd = media.preview_command(
         config.ffmpeg, path, image, track, sub, video, pick.at, pick.duration, start_time, mapped,

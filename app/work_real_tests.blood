@@ -1,0 +1,901 @@
+namespace app
+
+// Real ffmpeg/ffprobe runs for the redesigned Convert worker (T28).
+
+const WR_FFMPEG: str = r#"E:\DoVi Scripts\tools\ffmpeg.exe"#
+const WR_FFPROBE: str = r#"E:\DoVi Scripts\tools\ffprobe.exe"#
+const WR_PYTHON: str = r#"C:\Users\Stefan\AppData\Local\Python\pythoncore-3.14-64\python.exe"#
+
+priv fn wr_cfg() -> Config {
+    Config { ffmpeg: WR_FFMPEG, ffprobe: WR_FFPROBE }
+}
+
+priv fn wr_join(base: str, name: str) -> str {
+    if base.is_empty() { return name.clone() }
+    let last = base.byte(base.len() - 1)
+    if last == '\\' || last == '/' { "${base}${name}" } else { "${base}\\${name}" }
+}
+
+priv fn wr_exists(path: str) -> bool needs { std.sys.Fs } {
+    let got: Result<bool, std.sys.IoError> = try { std.sys.Fs.exists(path)? }
+    match got {
+        .Ok(v) => v,
+        .Err(_) => false,
+    }
+}
+
+priv fn wr_del(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn wr_cmd(args: [str]) -> bool needs { std.sys.Process } {
+    let outcome = run_command_impl(
+        args, Option<f64>.None, 0, { _ => () }, { _j, _p => () }, { => false }, media.ffmpeg_time)
+    outcome is .Done
+}
+
+priv fn wr_make_clip(path: str, seconds: str, audio_codec: str) -> bool needs { std.sys.Process } {
+    let args = Vec.new<str>()
+    args.push(WR_FFMPEG.clone())
+    args.push("-hide_banner")
+    args.push("-loglevel")
+    args.push("error")
+    args.push("-y")
+    args.push("-f")
+    args.push("lavfi")
+    args.push("-i")
+    args.push("color=c=black:s=160x90:r=24:d=${seconds}")
+    args.push("-f")
+    args.push("lavfi")
+    args.push("-i")
+    args.push("sine=frequency=440:sample_rate=48000:duration=${seconds}")
+    args.push("-map")
+    args.push("0:v")
+    args.push("-map")
+    args.push("1:a")
+    args.push("-c:v")
+    args.push("libx264")
+    args.push("-preset")
+    args.push("ultrafast")
+    args.push("-pix_fmt")
+    args.push("yuv420p")
+    args.push("-c:a")
+    args.push(audio_codec.clone())
+    args.push("-ac")
+    args.push("2")
+    args.push(path.clone())
+    wr_cmd(args.view_of())
+}
+
+priv fn wr_make_long_clip(path: str, short: str, seconds: str) -> bool needs { std.sys.Process } {
+    if !wr_make_clip(short, "1", "flac") { return false }
+    let args = Vec.new<str>()
+    args.push(WR_FFMPEG.clone())
+    args.push("-hide_banner")
+    args.push("-loglevel")
+    args.push("error")
+    args.push("-y")
+    args.push("-stream_loop")
+    args.push("9999")
+    args.push("-i")
+    args.push(short.clone())
+    args.push("-t")
+    args.push(seconds.clone())
+    args.push("-c")
+    args.push("copy")
+    args.push(path.clone())
+    wr_cmd(args.view_of())
+}
+
+priv fn wr_probe_file(path: str) -> media.Probe needs { std.sys.Process } fails { ProbeError, media.BadProbe } {
+    let json = probe_file_impl(WR_FFPROBE, path, { => false })?
+    media.parse_probe(json)?
+}
+
+priv fn wr_order(id: u64, path: str, probe: media.Probe, plan: media.FilmPlan, folder: str) -> Order {
+    let tidy = media.tidy_plan(probe, plan)
+    let saving = media.Saving { folder: folder.clone(), numbered: false }
+    let outs = media.film_outs(path, probe, tidy, media.TvFormats {}, saving, { _ => false })
+    Order { id, path: path.clone(), probe: probe.clone(), plan: tidy, outs }
+}
+
+priv fn wr_out_paths(order: Order) -> Vec<str> {
+    let out = Vec.new<str>()
+    if order.outs.film is .Some(f) { out.push(f.clone()) }
+    for f in order.outs.files { out.push(f.path.clone()) }
+    out
+}
+
+priv fn wr_find_sample(dir: str, prefix: str) -> Option<str> needs { std.sys.Fs } {
+    let listed: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try { std.sys.Fs.list(dir)? }
+    let entries = match listed {
+        .Ok(v) => v,
+        .Err(_) => return .None,
+    }
+    for e in entries {
+        if e.name.starts_with(prefix) { return .Some(wr_join(dir, e.name)) }
+    }
+    .None
+}
+
+priv fn wr_samples_script() -> Option<str> needs { std.sys.Fs } {
+    for p in ["tools/samples.py", "../tools/samples.py", "../../tools/samples.py"] {
+        if wr_exists(p) { return .Some(p.clone()) }
+    }
+    .None
+}
+
+priv fn wr_make_samples(samples_dir: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let .Some(script) = wr_samples_script() else { return false }
+    let args = Vec.new<str>()
+    args.push(WR_PYTHON.clone())
+    args.push(script)
+    args.push(samples_dir.clone())
+    wr_cmd(args.view_of())
+}
+
+priv fn wr_convert_live(
+    films: Vec<Order>, saving: media.Saving, cfg: Config,
+) -> Vec<Event> needs { win.Api, std.sys.Process, std.sys.Fs } {
+    let outbox = std.sync.Shared.new_mutex(Vec.new<Event>())
+    defer outbox.release_mutex()
+    let keep_cfg = cfg.clone()
+    perform_convert(
+        films, saving, cfg, { => false }, outbox,
+        { ffprobe, path, cancelled => live_probe(ffprobe, path, cancelled) },
+        { args, total, job, on_line, on_pct, cancelled =>
+            live_run(args, total, job, on_line, on_pct, cancelled) },
+        { p => live_exists(p) },
+        { p => live_size(p) },
+        { p => live_remove(p) },
+        { f => live_folder_problem(f) },
+        { f => win.free_space(f) },
+        { p, a, c, k => look_keyframe(p, a, c, k) },
+        { => live_clock_ms() },
+        { path, out, video, image =>
+            keep_mastering(keep_cfg, Option<str>.None, path, out, video, image) })
+    outbox.with_mutex { mut v => std.mem.take(mut v) }
+}
+
+priv fn wr_count_finished(events: [Event]) -> u64 {
+    let n: u64 = 0
+    for e in events {
+        if e is .Finished { .. } { n += 1 }
+    }
+    n
+}
+
+priv fn wr_last_finished(events: [Event], cancelled: bool) -> bool {
+    if events.len() == 0 { return false }
+    events[events.len() - 1] is .Finished { cancelled: was } && was == cancelled
+}
+
+priv fn wr_has_film(events: [Event], id: u64, stage: Stage, why: str) -> bool {
+    for e in events {
+        if e is .FilmIs { id: j, stage: st, why: r } {
+            if j == id && st == stage && r == why { return true }
+        }
+    }
+    false
+}
+
+priv fn wr_logs_with(events: [Event], prefix: str) -> bool {
+    for e in events {
+        if e is .Log { text } {
+            if text.starts_with(prefix) { return true }
+        }
+    }
+    false
+}
+
+priv fn wr_log_count(events: [Event], prefix: str) -> u64 {
+    let n: u64 = 0
+    for e in events {
+        if e is .Log { text } {
+            if text.starts_with(prefix) { n += 1 }
+        }
+    }
+    n
+}
+
+priv fn wr_wrote(events: [Event], id: u64) -> Option<u64> {
+    for e in events {
+        if e is .Wrote { id: j, bytes } {
+            if j == id { return .Some(bytes) }
+        }
+    }
+    .None
+}
+
+priv fn wr_check_output(path: str) -> bool needs { std.sys.Process } {
+    let got = try { wr_probe_file(path)? } catch {
+        ProbeError { .. } => return false,
+        media.BadProbe { .. } => return false,
+    }
+    let streams = got.streams
+    streams.len() > 0u64
+}
+
+// ---- Real run of three with a failure in the middle ----
+
+test "real convert run of three with the second changed fails it and finishes the others" {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("t28run3")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        let samples = wr_join(dir, "samples")
+        let out_dir = wr_join(dir, "Out")
+        std.sys.Fs.make_dir_all(samples)?
+        std.sys.Fs.make_dir_all(out_dir)?
+        assert wr_make_samples(samples)
+        let .Some(a) = wr_find_sample(samples, "01") else { assert false; return }
+        let .Some(b) = wr_find_sample(samples, "02") else { assert false; return }
+        let .Some(c) = wr_find_sample(samples, "03") else { assert false; return }
+        let .Some(replacement) = wr_find_sample(samples, "06") else { assert false; return }
+        let pa = wr_probe_file(a)?
+        let pb = wr_probe_file(b)?
+        let pc = wr_probe_file(c)?
+        let tv = media.TvFormats {}
+        let oa = wr_order(101u64, a, pa, media.tv_plan(pa, tv), out_dir)
+        let ob = wr_order(102u64, b, pb, media.tv_plan(pb, tv), out_dir)
+        let oc = wr_order(103u64, c, pc, media.tv_plan(pc, tv), out_dir)
+        let out_a = (oa.outs.film ?? "").clone()
+        let out_b = (ob.outs.film ?? "").clone()
+        let out_c = (oc.outs.film ?? "").clone()
+        // The second film is changed after its plan was made: the worker reads it again and fails it.
+        let bytes = std.sys.Fs.read(replacement)?
+        let _ = std.sys.Fs.write(b, bytes)?
+        let films = Vec.new<Order>()
+        films.push(oa.clone())
+        films.push(ob.clone())
+        films.push(oc.clone())
+        let events = wr_convert_live(films, media.Saving { folder: out_dir.clone(), numbered: false }, wr_cfg())
+        assert wr_count_finished(events.view_of()) == 1u64
+        assert wr_last_finished(events.view_of(), false)
+        assert wr_has_film(events.view_of(), 101u64, .Done, "")
+        assert wr_has_film(events.view_of(), 102u64, .Failed, "The film was changed since it was read")
+        assert wr_has_film(events.view_of(), 103u64, .Done, "")
+        assert wr_logs_with(events.view_of(), "\n=== [1/3] Processing: ${media.file_name(a)} ===\n")
+        assert wr_logs_with(events.view_of(), "\n=== [3/3] Processing: ${media.file_name(c)} ===\n")
+        assert wr_logs_with(events.view_of(), "[2/3] ❌ The film was changed since it was read\n")
+        assert wr_logs_with(events.view_of(), "▶ Command:\n  ")
+        assert wr_log_count(events.view_of(), "✅ Checked: ") == 2u64
+        assert wr_logs_with(events.view_of(), "📊 Size: ")
+        assert wr_wrote(events.view_of(), 101u64) is .Some(_)
+        assert wr_wrote(events.view_of(), 102u64) is .None
+        assert wr_wrote(events.view_of(), 103u64) is .Some(_)
+        assert wr_exists(out_a) && !wr_exists(out_b) && wr_exists(out_c)
+        assert wr_check_output(out_a)
+        assert wr_check_output(out_c)
+        let got_a = wr_probe_file(out_a)?
+        let audio_a = media.of_kind(got_a, "audio")
+        assert audio_a.len() >= 1u64 && audio_a[0].codec == .Some("eac3")
+        let got_c = wr_probe_file(out_c)?
+        let audio_c = media.of_kind(got_c, "audio")
+        assert audio_c.len() == 2u64 && audio_c[0].codec == .Some("eac3") && audio_c[1].codec == .Some("eac3")
+        assert wr_exists(a) && wr_exists(b) && wr_exists(c)
+    }
+}
+
+// ---- Real film with a film and two saved subtitle files ----
+
+test "real convert sample makes one film and two saved subtitle files checked by ffprobe" {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("t28files")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        let samples = wr_join(dir, "samples")
+        let out_dir = wr_join(dir, "Out")
+        std.sys.Fs.make_dir_all(samples)?
+        std.sys.Fs.make_dir_all(out_dir)?
+        assert wr_make_samples(samples)
+        let .Some(src) = wr_find_sample(samples, "04") else { assert false; return }
+        let probe = wr_probe_file(src)?
+        let plan = media.FilmPlan {
+            audio: wr_aud([media.AudioDo.Convert]),
+            subs: wr_subs([media.SubDo.File, media.SubDo.File]),
+            first_audio: .Some(0),
+            first_sub: .Some(0),
+        }
+        let order = wr_order(111u64, src, probe, plan, out_dir)
+        assert order.outs.film is .Some(_) && order.outs.files.len() == 2u64
+        let names = wr_out_paths(order)
+        let films = Vec.new<Order>()
+        films.push(order.clone())
+        let events = wr_convert_live(films, media.Saving { folder: out_dir.clone(), numbered: false }, wr_cfg())
+        assert wr_count_finished(events.view_of()) == 1u64
+        assert wr_last_finished(events.view_of(), false)
+        assert wr_has_film(events.view_of(), 111u64, .Done, "")
+        assert wr_log_count(events.view_of(), "✅ Checked: ") == 3u64
+        assert wr_logs_with(events.view_of(), "▶ Command:\n  ")
+        assert wr_log_count(events.view_of(), "📊 Size: ") == 1u64
+        for n in names { assert wr_exists(n) }
+        let film_out = order.outs.film ?? ""
+        let got = wr_probe_file(film_out)?
+        assert media.of_kind(got, "video").len() == 1u64
+        let auds = media.of_kind(got, "audio")
+        assert auds.len() == 1u64 && auds[0].codec == .Some("eac3") && auds[0].channels == .Some(6u64)
+        assert media.of_kind(got, "subtitle").len() == 2u64
+        // Each saved file has its own subtitle track and the right codec.
+        let f0 = wr_probe_file(order.outs.files[0].path.clone())?
+        let f1 = wr_probe_file(order.outs.files[1].path.clone())?
+        let s0 = media.of_kind(f0, "subtitle")
+        let s1 = media.of_kind(f1, "subtitle")
+        assert s0.len() == 1u64 && s1.len() == 1u64
+        assert s0[0].codec == .Some("ass") && s1[0].codec == .Some("subrip")
+        assert order.outs.files[0].path.ends_with(".ass") && order.outs.files[1].path.ends_with(".srt")
+        // Wrote is the bytes of the film and both saved files together.
+        let want_bytes = std.sys.Fs.stat(film_out)?.len + std.sys.Fs.stat(order.outs.files[0].path.clone())?.len + std.sys.Fs.stat(order.outs.files[1].path.clone())?.len
+        assert wr_wrote(events.view_of(), 111u64) is .Some(b) && b == want_bytes
+        assert wr_exists(src)
+    }
+}
+
+test "real exact cut on an HDR sample keeps mastering and light data" {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("t28hdr")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        let samples = wr_join(dir, "samples")
+        let out_dir = wr_join(dir, "Out")
+        std.sys.Fs.make_dir_all(samples)?
+        std.sys.Fs.make_dir_all(out_dir)?
+        assert wr_make_samples(samples)
+        let .Some(src) = wr_find_sample(samples, "05") else { assert false; return }
+        let probe = wr_probe_file(src)?
+        let raw = media.tv_plan(probe, media.TvFormats {})
+        raw.cut = .Some(media.Cut { start: "0.5", end: "2.5", exact: true })
+        let order = wr_order(112u64, src, probe, raw, out_dir)
+        let films = Vec.new<Order>()
+        films.push(order.clone())
+        let events = wr_convert_live(films, media.Saving { folder: out_dir.clone(), numbered: false }, wr_cfg())
+        assert wr_has_film(events.view_of(), 112u64, .Done, "")
+        let out = order.outs.film ?? ""
+        let got = wr_probe_file(out)?
+        let src_v = media.of_kind(probe, "video")
+        let got_v = media.of_kind(got, "video")
+        assert src_v.len() == 1u64 && got_v.len() == 1u64
+        assert media.has_mastering_data(got_v[0].side_data)
+        assert media.has_light_data(got_v[0].side_data)
+        assert media.has_mastering_data(src_v[0].side_data)
+        assert media.has_light_data(src_v[0].side_data)
+    }
+}
+
+priv fn wr_convert_live_full(
+    films: Vec<Order>, saving: media.Saving, cfg: Config,
+) -> Vec<Event> needs { win.Api, std.sys.Process, std.sys.Fs } {
+    let outbox = std.sync.Shared.new_mutex(Vec.new<Event>())
+    defer outbox.release_mutex()
+    let keep_cfg = cfg.clone()
+    perform_convert(
+        films, saving, cfg, { => false }, outbox,
+        { ffprobe, path, cancelled => live_probe(ffprobe, path, cancelled) },
+        { args, total, job, on_line, on_pct, cancelled =>
+            live_run(args, total, job, on_line, on_pct, cancelled) },
+        { p => live_exists(p) },
+        { p => live_size(p) },
+        { p => live_remove(p) },
+        { f => live_folder_problem(f) },
+        { _f => Option<u64>.Some(0u64) },
+        { p, a, c, k => look_keyframe(p, a, c, k) },
+        { => live_clock_ms() },
+        { path, out, video, image =>
+            keep_mastering(keep_cfg, Option<str>.None, path, out, video, image) })
+    outbox.with_mutex { mut v => std.mem.take(mut v) }
+}
+
+priv fn wr_copy_run(
+    short_path: str, args: [str], _total: Option<f64>, job: u64,
+    _on_line: str -> (), on_pct: (u64, f64) -> (),
+) -> Outcome needs { std.sys.Fs } {
+    let target = args[args.len() - 1]
+    let bytes = try { std.sys.Fs.read(short_path)? } catch {
+        std.sys.IoError { .. } => { return .Failed { code: 1 } }
+    }
+    let wrote = try {
+        std.sys.Fs.write(target, bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !wrote { return .Failed { code: 1 } }
+    on_pct(job, 100.0)
+    .Done
+}
+
+priv fn wr_has_writes_to(events: [Event], id: u64) -> bool {
+    for e in events {
+        if e is .WritesTo { id: j, .. } && j == id { return true }
+    }
+    false
+}
+
+priv fn wr_film_why(events: [Event], id: u64, stage: Stage) -> str {
+    for e in events {
+        if e is .FilmIs { id: j, stage: st, why } {
+            if j == id && st == stage { return why.clone() }
+        }
+    }
+    ""
+}
+
+const WR_ASS: str = r#"[Script Info]
+ScriptType: v4.00+
+PlayResX: 320
+PlayResY: 180
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,Hello
+"#
+
+priv fn wr_make_silent_ass(out: str, ass_file: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let wrote = try {
+        std.sys.write_text(ass_file, WR_ASS)?
+        true
+    } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    if !wrote { return false }
+    let args = Vec.new<str>()
+    args.push(WR_FFMPEG.clone())
+    args.push("-hide_banner")
+    args.push("-loglevel")
+    args.push("error")
+    args.push("-y")
+    args.push("-f")
+    args.push("lavfi")
+    args.push("-i")
+    args.push("color=c=black:s=160x90:r=24:d=2")
+    args.push("-i")
+    args.push(ass_file.clone())
+    args.push("-map")
+    args.push("0:v")
+    args.push("-map")
+    args.push("1:s")
+    args.push("-t")
+    args.push("2")
+    args.push("-c:v")
+    args.push("libx264")
+    args.push("-preset")
+    args.push("ultrafast")
+    args.push("-pix_fmt")
+    args.push("yuv420p")
+    args.push("-c:s")
+    args.push("ass")
+    args.push(out.clone())
+    wr_cmd(args.view_of())
+}
+
+test "real convert numbers two same-named films and skips a vanished folder or full drive" {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("t28names")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        let a_dir = wr_join(dir, "A")
+        let b_dir = wr_join(dir, "B")
+        let out_dir = wr_join(dir, "Out")
+        let out_full = wr_join(dir, "Full")
+        let gone = wr_join(dir, "Gone")
+        std.sys.Fs.make_dir_all(a_dir)?
+        std.sys.Fs.make_dir_all(b_dir)?
+        std.sys.Fs.make_dir_all(out_dir)?
+        std.sys.Fs.make_dir_all(out_full)?
+        std.sys.Fs.make_dir_all(gone)?
+        let base = wr_join(dir, "base.mkv")
+        assert wr_make_clip(base, "2", "flac")
+        let clip = std.sys.Fs.read(base)?
+        let a = wr_join(a_dir, "Episode.mkv")
+        let b = wr_join(b_dir, "Episode.mkv")
+        let _ = std.sys.Fs.write(a, clip)?
+        let _ = std.sys.Fs.write(b, clip)?
+        let pa = wr_probe_file(a)?
+        let pb = wr_probe_file(b)?
+        let tv = media.TvFormats {}
+        let oa = wr_order(121u64, a, pa, media.tv_plan(pa, tv), out_dir)
+        let ob = wr_order(122u64, b, pb, media.tv_plan(pb, tv), out_dir)
+        assert oa.outs.film == ob.outs.film
+        let films = Vec.new<Order>()
+        films.push(oa.clone())
+        films.push(ob.clone())
+        let events = wr_convert_live(films, media.Saving { folder: out_dir.clone(), numbered: true }, wr_cfg())
+        assert wr_has_film(events.view_of(), 121u64, .Done, "")
+        assert wr_has_film(events.view_of(), 122u64, .Done, "")
+        assert wr_has_writes_to(events.view_of(), 122u64)
+        let first = oa.outs.film ?? ""
+        let second = media.beside(first, " (2).mkv")
+        assert wr_exists(first) && wr_exists(second)
+        assert wr_check_output(first) && wr_check_output(second)
+
+        // A folder that vanished after the order was made.
+        let og = wr_order(123u64, a, pa, media.tv_plan(pa, tv), gone)
+        std.sys.Fs.remove_tree(gone)?
+        let films_g = Vec.new<Order>()
+        films_g.push(og)
+        let eg = wr_convert_live(films_g, media.Saving { folder: gone.clone(), numbered: false }, wr_cfg())
+        assert wr_has_film(eg.view_of(), 123u64, .Failed, "Output folder does not exist")
+        assert !wr_logs_with(eg.view_of(), "▶ Command:")
+
+        // A full drive from a stand-in for the free-space check.
+        let of = wr_order(124u64, a, pa, media.tv_plan(pa, tv), out_full)
+        let films_f = Vec.new<Order>()
+        films_f.push(of)
+        let ef = wr_convert_live_full(films_f, media.Saving { folder: out_full.clone(), numbered: false }, wr_cfg())
+        let why = wr_film_why(ef.view_of(), 124u64, .Failed)
+        assert why.starts_with("Not enough free space: ") && why.ends_with(" needed, 0.0 B free")
+        assert !wr_logs_with(ef.view_of(), "▶ Command:")
+    }
+}
+
+test "real short output from a stand-in ffmpeg fails the check, is kept and names its length" {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("t28short")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        let out_dir = wr_join(dir, "Out")
+        std.sys.Fs.make_dir_all(out_dir)?
+        let src = wr_join(dir, "Long.mkv")
+        let short = wr_join(dir, "short.mkv")
+        assert wr_make_clip(src, "4", "flac")
+        assert wr_make_clip(short, "1", "flac")
+        let probe = wr_probe_file(src)?
+        let order = wr_order(125u64, src, probe, media.tv_plan(probe, media.TvFormats {}), out_dir)
+        let out = order.outs.film ?? ""
+        let films = Vec.new<Order>()
+        films.push(order.clone())
+        let outbox = std.sync.Shared.new_mutex(Vec.new<Event>())
+        defer outbox.release_mutex()
+        let cfg = wr_cfg()
+        let keep_cfg = cfg.clone()
+        let short_path = short.clone()
+        perform_convert(
+            films, media.Saving { folder: out_dir.clone(), numbered: false }, cfg, { => false }, outbox,
+            { ffprobe, path, cancelled => live_probe(ffprobe, path, cancelled) },
+            { args, total, job, on_line, on_pct, _cancelled =>
+                wr_copy_run(short_path.clone(), args, total, job, on_line, on_pct) },
+            { p => live_exists(p) },
+            { p => live_size(p) },
+            { p => live_remove(p) },
+            { f => live_folder_problem(f) },
+            { f => win.free_space(f) },
+            { p, a, c, k => look_keyframe(p, a, c, k) },
+            { => live_clock_ms() },
+            { path, out, video, image =>
+                keep_mastering(keep_cfg, Option<str>.None, path, out, video, image) })
+        let events = outbox.with_mutex { mut v => std.mem.take(mut v) }
+        let why = wr_film_why(events.view_of(), 125u64, .Failed)
+        assert why == "Output is incomplete: 0:00:01 instead of 0:00:04"
+        assert wr_logs_with(events.view_of(), "[1/1] ❌ Output is incomplete: 0:00:01 instead of 0:00:04\n")
+        assert !wr_logs_with(events.view_of(), "✅ Checked:")
+        assert wr_exists(out)
+        assert wr_wrote(events.view_of(), 125u64) is .None
+    }
+}
+
+test "real convert a silent film with an ASS subtitle to SRT maps no audio" {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("t28noaudio")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        let out_dir = wr_join(dir, "Out")
+        std.sys.Fs.make_dir_all(out_dir)?
+        let ass = wr_join(dir, "subs.ass")
+        let src = wr_join(dir, "Silent ass.mkv")
+        assert wr_make_silent_ass(src, ass)
+        let probe = wr_probe_file(src)?
+        assert media.of_kind(probe, "audio").len() == 0u64
+        let plan = media.FilmPlan { subs: wr_subs([media.SubDo.ToSrt]) }
+        let order = wr_order(126u64, src, probe, plan, out_dir)
+        assert order.plan.audio.len() == 0u64
+        let films = Vec.new<Order>()
+        films.push(order.clone())
+        let events = wr_convert_live(films, media.Saving { folder: out_dir.clone(), numbered: false }, wr_cfg())
+        assert wr_has_film(events.view_of(), 126u64, .Done, "")
+        assert !wr_logs_with(events.view_of(), "Error:")
+        let out = order.outs.film ?? ""
+        assert wr_exists(out)
+        let got = wr_probe_file(out)?
+        assert media.of_kind(got, "video").len() == 1u64
+        assert media.of_kind(got, "audio").len() == 0u64
+        let subs = media.of_kind(got, "subtitle")
+        assert subs.len() == 1u64 && subs[0].codec == .Some("subrip")
+        assert wr_logs_with(events.view_of(), "✅ Checked: 0:00:02, 1 video, 0 audio, 1 subtitle\n")
+    }
+}
+
+test "real ffmpeg sends a pace reading while it runs" {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("t28pace")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        let out_dir = wr_join(dir, "Out")
+        std.sys.Fs.make_dir_all(out_dir)?
+        let src = wr_join(dir, "long pace.mkv")
+        let short = wr_join(dir, "short.mkv")
+        assert wr_make_long_clip(src, short, "2000")
+        let probe = wr_probe_file(src)?
+        let order = wr_order(127u64, src, probe, media.tv_plan(probe, media.TvFormats {}), out_dir)
+        let films = Vec.new<Order>()
+        films.push(order.clone())
+        let events = wr_convert_live(films, media.Saving { folder: out_dir.clone(), numbered: false }, wr_cfg())
+        assert wr_has_film(events.view_of(), 127u64, .Done, "")
+        let reset = false
+        let reading = false
+        for e in events {
+            if e is .Pace { id, left, speed } {
+                if id == 127u64 {
+                    if left is .None && speed is .None { reset = true }
+                    if left is .Some(_) && speed is .Some(_) { reading = true }
+                }
+            }
+        }
+        assert reset && reading
+    }
+}
+
+// ---- Real cancels at each step ----
+
+priv struct WrCancelState {
+    step: str = "",
+    source: str = "",
+    first_film: str = "",
+    killed: bool = false,
+    triggered: bool = false,
+    run_started: bool = false,
+    keep_called: bool = false,
+}
+
+priv fn wr_c_flag(h: std.sync.Shared<std.sync.Mutex<WrCancelState>>) -> bool {
+    h.with_mutex { s => s.killed }
+}
+
+priv fn wr_c_trigger(h: std.sync.Shared<std.sync.Mutex<WrCancelState>>) {
+    h.with_mutex { mut s =>
+        if !s.triggered {
+            s.triggered = true
+            s.killed = true
+        }
+    }
+}
+
+priv fn wr_c_step(h: std.sync.Shared<std.sync.Mutex<WrCancelState>>) -> str {
+    h.with_mutex { s => s.step.clone() }
+}
+
+priv fn wr_c_probe(
+    h: std.sync.Shared<std.sync.Mutex<WrCancelState>>,
+    ffprobe: str, path: str, cancelled: () -> bool,
+) -> ProbeResult needs { std.sys.Process } {
+    let step = wr_c_step(h)
+    let src = h.with_mutex { s => s.source.clone() }
+    if step == "read" && path == src && !(h.with_mutex { s => s.triggered }) {
+        wr_c_trigger(h)
+        // The real ffprobe starts and is told to cancel at once.
+        return live_probe(ffprobe, path, { => true })
+    }
+    if step == "check" && path != src && !(h.with_mutex { s => s.triggered }) {
+        let got = live_probe(ffprobe, path, cancelled)
+        wr_c_trigger(h)
+        return got
+    }
+    live_probe(ffprobe, path, cancelled)
+}
+
+priv fn wr_c_run(
+    h: std.sync.Shared<std.sync.Mutex<WrCancelState>>,
+    args: [str], total: Option<f64>, job: u64,
+    on_line: str -> (), on_pct: (u64, f64) -> (), cancelled: () -> bool,
+) -> Outcome needs { std.sys.Process } {
+    h.with_mutex { mut s => s.run_started = true }
+    live_run(args, total, job, on_line, on_pct, cancelled)
+}
+
+priv fn wr_c_free(
+    h: std.sync.Shared<std.sync.Mutex<WrCancelState>>, folder: str,
+) -> Option<u64> needs { win.Api } {
+    let got = win.free_space(folder)
+    if wr_c_step(h) == "before_ffmpeg" { wr_c_trigger(h) }
+    got
+}
+
+priv fn wr_c_keep(
+    h: std.sync.Shared<std.sync.Mutex<WrCancelState>>,
+    cfg: Config, path: str, out: str, video: media.Stream, image: bool,
+) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    h.with_mutex { mut s => s.keep_called = true }
+    let line = keep_mastering(cfg, Option<str>.None, path, out, video, image)
+    if wr_c_step(h) == "mastering" { wr_c_trigger(h) }
+    line
+}
+
+priv fn wr_c_size(
+    h: std.sync.Shared<std.sync.Mutex<WrCancelState>>, path: str,
+) -> Option<u64> needs { std.sys.Fs } {
+    let got = live_size(path)
+    let step = wr_c_step(h)
+    let first = h.with_mutex { s => s.first_film.clone() }
+    if step == "between" && path == first { wr_c_trigger(h) }
+    got
+}
+
+priv fn wr_c_cancel_when_running(
+    h: std.sync.Shared<std.sync.Mutex<WrCancelState>>,
+) needs { std.sys.Clock } {
+    let deadline = std.perf.now_ns() + 5_000_000_000u64
+    let started = false
+    while !started && std.perf.now_ns() < deadline {
+        if (h.with_mutex { s => s.run_started || s.killed }) { started = true; break }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    std.sys.Clock.sleep(std.time.millis(150))
+    h.with_mutex { mut s =>
+        if !s.triggered {
+            s.triggered = true
+            s.killed = true
+        }
+    }
+}
+
+priv fn wr_convert_cancelling(
+    films: Vec<Order>, saving: media.Saving, cfg: Config,
+    h: std.sync.Shared<std.sync.Mutex<WrCancelState>>,
+) -> Vec<Event> needs { win.Api, std.sys.Process, std.sys.Fs } {
+    let outbox = std.sync.Shared.new_mutex(Vec.new<Event>())
+    defer outbox.release_mutex()
+    let keep_cfg = cfg.clone()
+    let hk = h.share()
+    defer hk.release_mutex()
+    let hp = h.share()
+    defer hp.release_mutex()
+    let hr = h.share()
+    defer hr.release_mutex()
+    let hf = h.share()
+    defer hf.release_mutex()
+    let hs = h.share()
+    defer hs.release_mutex()
+    let hkeep = h.share()
+    defer hkeep.release_mutex()
+    perform_convert(
+        films, saving, cfg,
+        { => wr_c_flag(hk) },
+        outbox,
+        { ffprobe, path, cancelled => wr_c_probe(hp, ffprobe, path, cancelled) },
+        { args, total, job, on_line, on_pct, cancelled =>
+            wr_c_run(hr, args, total, job, on_line, on_pct, cancelled) },
+        { p => live_exists(p) },
+        { p => wr_c_size(hs, p) },
+        { p => live_remove(p) },
+        { f => live_folder_problem(f) },
+        { f => wr_c_free(hf, f) },
+        { p, a, c, k => look_keyframe(p, a, c, k) },
+        { => live_clock_ms() },
+        { path, out, video, image => wr_c_keep(hkeep, keep_cfg.clone(), path, out, video, image) })
+    outbox.with_mutex { mut v => std.mem.take(mut v) }
+}
+
+priv fn wr_aud(items: [media.AudioDo]) -> Vec<media.AudioDo> {
+    let out = Vec.new<media.AudioDo>()
+    for x in items { out.push(x) }
+    out
+}
+
+priv fn wr_subs(items: [media.SubDo]) -> Vec<media.SubDo> {
+    let out = Vec.new<media.SubDo>()
+    for x in items { out.push(x) }
+    out
+}
+
+priv fn wr_plan_tv(probe: media.Probe, exact_cut: bool) -> media.FilmPlan {
+    let tv = media.TvFormats {}
+    let raw = media.tv_plan(probe, tv)
+    if !exact_cut { return raw }
+    raw.cut = .Some(media.Cut { start: "0.5", end: "2", exact: true })
+    media.tidy_plan(probe, raw)
+}
+
+priv fn wr_real_cancel_step(
+    step: str, small_a: str, small_b: str, long_a: str, hdr_a: str, base: str,
+) needs { win.Api, std.sys.Host, std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, ProbeError, media.BadProbe } {
+    let out_dir = wr_join(base, step)
+    std.sys.Fs.make_dir_all(out_dir)?
+    let src_a = if step == "during_ffmpeg" { long_a.clone() } else if step == "mastering" { hdr_a.clone() } else { small_a.clone() }
+    let pa = wr_probe_file(src_a)?
+    let pb = wr_probe_file(small_b)?
+    let exact = step == "mastering"
+    let plan_a = wr_plan_tv(pa, exact)
+    let plan_b = wr_plan_tv(pb, false)
+    let oa = wr_order(201u64, src_a, pa, plan_a, out_dir)
+    let ob = wr_order(202u64, small_b, pb, plan_b, out_dir)
+    let out_a = oa.outs.film ?? ""
+    let out_b = ob.outs.film ?? ""
+    let films = Vec.new<Order>()
+    films.push(oa.clone())
+    films.push(ob.clone())
+    let init = WrCancelState {
+        step: step.clone(),
+        source: src_a.clone(),
+        first_film: out_a.clone(),
+        ..WrCancelState {}
+    }
+    let h = std.sync.Shared.new_mutex(init)
+    defer h.release_mutex()
+    let events = Vec.new<Event>()
+    if step == "during_ffmpeg" {
+        scope(max_concurrency = 2) {
+            let hc = h.share()
+            defer hc.release_mutex()
+            let canceller = fork { wr_c_cancel_when_running(hc) }
+            let got = wr_convert_cancelling(films, media.Saving { folder: out_dir.clone(), numbered: false }, wr_cfg(), h)
+            canceller.join_ok()
+            for e in got { events.push(e.clone()) }
+        }
+    } else {
+        let got = wr_convert_cancelling(films, media.Saving { folder: out_dir.clone(), numbered: false }, wr_cfg(), h)
+        for e in got { events.push(e.clone()) }
+    }
+    assert wr_count_finished(events.view_of()) == 1u64
+    assert wr_last_finished(events.view_of(), true)
+    assert wr_has_film(events.view_of(), 202u64, .Ready, "Cancelled")
+    if step == "between" {
+        // The first film finished before the cancel; its file stays and it is Done, not Ready.
+        assert wr_has_film(events.view_of(), 201u64, .Done, "")
+        assert wr_exists(out_a)
+        assert wr_wrote(events.view_of(), 201u64) is .Some(_)
+        assert !wr_exists(out_b)
+        return
+    }
+    assert wr_has_film(events.view_of(), 201u64, .Ready, "Cancelled")
+    if step == "read" || step == "before_ffmpeg" {
+        assert !wr_logs_with(events.view_of(), "▶ Command:")
+        assert !wr_exists(out_a)
+    } else {
+        assert wr_logs_with(events.view_of(), "▶ Command:")
+        assert !wr_exists(out_a)
+    }
+    if step == "mastering" {
+        assert h.with_mutex { s => s.keep_called }
+        assert !wr_logs_with(events.view_of(), "✅ Checked:")
+    }
+    if step == "check" {
+        assert !wr_logs_with(events.view_of(), "✅ Checked:")
+    }
+    if step == "during_ffmpeg" {
+        assert h.with_mutex { s => s.run_started }
+    }
+    assert !wr_exists(out_b)
+}
+
+test "real cancels at every step leave waiting films and their files alone" {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("t28cancel")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        let base = wr_join(dir, "cases")
+        std.sys.Fs.make_dir_all(base)?
+        let samples = wr_join(dir, "samples")
+        std.sys.Fs.make_dir_all(samples)?
+        assert wr_make_samples(samples)
+        let .Some(hdr) = wr_find_sample(samples, "05") else { assert false; return }
+        let .Some(a) = wr_find_sample(samples, "01") else { assert false; return }
+        let .Some(b) = wr_find_sample(samples, "02") else { assert false; return }
+        let long = wr_join(dir, "long.mkv")
+        let short = wr_join(dir, "short.mkv")
+        assert wr_make_long_clip(long, short, "600")
+        wr_real_cancel_step("read", a, b, long, hdr, base)?
+        wr_real_cancel_step("before_ffmpeg", a, b, long, hdr, base)?
+        wr_real_cancel_step("during_ffmpeg", a, b, long, hdr, base)?
+        wr_real_cancel_step("mastering", a, b, long, hdr, base)?
+        wr_real_cancel_step("check", a, b, long, hdr, base)?
+        wr_real_cancel_step("between", a, b, long, hdr, base)?
+    }
+}

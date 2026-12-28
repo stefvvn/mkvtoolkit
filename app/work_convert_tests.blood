@@ -1,0 +1,1491 @@
+namespace app
+
+// Stand-in worker tests for the redesigned Convert ask (T28).
+
+priv fn wc_fixture(name: str) -> str fails { std.json.Bad } {
+    let src = std.bytes.of_str(media.GOLDEN_PROBES)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { return "" }
+    while true {
+        let .Some(elem) = root.next_elem()? else { break }
+        if elem.field("name")?.as_str()? == name { return elem.field("json")?.as_str()? }
+    }
+    ""
+}
+
+priv fn wc_probe(name: str) -> media.Probe fails { std.json.Bad, media.BadProbe } {
+    media.parse_probe(wc_fixture(name)?)?
+}
+
+priv fn wc_aud(items: [media.AudioDo]) -> Vec<media.AudioDo> {
+    let out = Vec.new<media.AudioDo>()
+    for x in items { out.push(x) }
+    out
+}
+
+priv fn wc_subs(items: [media.SubDo]) -> Vec<media.SubDo> {
+    let out = Vec.new<media.SubDo>()
+    for x in items { out.push(x) }
+    out
+}
+
+priv fn wc_make_order(
+    id: u64,
+    path: str,
+    probe: media.Probe,
+    raw_plan: media.FilmPlan,
+    folder: str,
+    numbered: bool,
+) -> Order {
+    let plan = media.tidy_plan(probe, raw_plan)
+    let tv = media.TvFormats {}
+    let saving = media.Saving { folder: folder.clone(), numbered }
+    let outs = media.film_outs(path, probe, plan, tv, saving, { _ => false })
+    Order { id, path: path.clone(), probe: probe.clone(), plan, outs }
+}
+
+priv fn wc_out_paths(order: Order) -> Vec<str> {
+    let out = Vec.new<str>()
+    if order.outs.film is .Some(f) { out.push(f.clone()) }
+    for f in order.outs.files { out.push(f.path.clone()) }
+    out
+}
+
+priv fn wc_expected_json(expect: media.Expected) -> str {
+    let out = "{\"streams\":["
+    let idx: u64 = 0
+    let first = true
+    for _ in 0..expect.video {
+        if !first { out.push(",") }
+        first = false
+        out.push("{\"index\":${idx},\"codec_type\":\"video\",\"codec_name\":\"hevc\"}")
+        idx += 1
+    }
+    for _ in 0..expect.audio {
+        if !first { out.push(",") }
+        first = false
+        out.push("{\"index\":${idx},\"codec_type\":\"audio\",\"codec_name\":\"eac3\",\"channels\":2}")
+        idx += 1
+    }
+    for _ in 0..expect.subtitle {
+        if !first { out.push(",") }
+        first = false
+        out.push("{\"index\":${idx},\"codec_type\":\"subtitle\",\"codec_name\":\"subrip\"}")
+        idx += 1
+    }
+    out.push("],\"format\":{")
+    if expect.duration is .Some(d) {
+        out.push("\"duration\":\"${std.text.fmt_f64_fixed(d, 3)}\",")
+    }
+    out.push("\"size\":\"100\"}}")
+    out
+}
+
+priv fn wc_add_ok_output(mut st: WcState, path: str, expect: media.Expected) {
+    st.paths.push(path.clone())
+    st.probes.push(WcProbe { kind: "json", text: wc_expected_json(expect), cancel: false })
+}
+
+priv fn wc_add_probe(mut st: WcState, path: str, probe: WcProbe) {
+    st.paths.push(path.clone())
+    st.probes.push(probe.clone())
+}
+
+priv fn wc_vec(items: [str]) -> Vec<str> {
+    let out = Vec.new<str>()
+    for x in items { out.push(x.clone()) }
+    out
+}
+
+priv fn wc_args_contain(args: [str], value: str) -> bool {
+    for a in args {
+        if a == value { return true }
+    }
+    false
+}
+
+priv fn wc_arg_after(args: [str], flag: str) -> Option<str> {
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        if args[i] == flag { return .Some(args[i + 1].clone()) }
+        i += 1
+    }
+    .None
+}
+
+priv struct WcProbe {
+    kind: str,
+    text: str,
+    cancel: bool = false,
+}
+
+priv fn wc_probe_json(json: str) -> WcProbe { WcProbe { kind: "json", text: json.clone(), cancel: false } }
+priv fn wc_probe_json_cancel(json: str) -> WcProbe { WcProbe { kind: "json", text: json.clone(), cancel: true } }
+priv fn wc_probe_text_cancel() -> WcProbe { WcProbe { kind: "cancel", text: "", cancel: true } }
+
+priv struct WcOut {
+    status: str,
+    lines: Vec<str> = [],
+    code: i32 = 0,
+    message: str = "",
+    cancel_after: u64 = 0,
+    has_cancel_after: bool = false,
+    cancel_at_end: bool = false,
+    writes: Vec<str> = [],
+    clocks: Vec<f64> = [],
+}
+
+priv fn wc_ok() -> WcOut { WcOut { status: "ok" } }
+priv fn wc_ok_lines(items: [str]) -> WcOut { WcOut { status: "ok", lines: wc_vec(items) } }
+priv fn wc_fail() -> WcOut { WcOut { status: "fail", code: 1 } }
+priv fn wc_cancel_lines(items: [str], after: u64) -> WcOut {
+    WcOut { status: "cancel", lines: wc_vec(items), code: 1, cancel_after: after, has_cancel_after: true }
+}
+priv fn wc_cancel_at_end() -> WcOut { WcOut { status: "ok", cancel_at_end: true } }
+priv fn wc_not_started(why: str) -> WcOut {
+    WcOut { status: "no_program", message: why.clone(), code: 1 }
+}
+
+priv struct WcState {
+    paths: Vec<str> = [],
+    probes: Vec<WcProbe> = [],
+    outcomes: Vec<WcOut> = [],
+    outcome_i: u64 = 0,
+    cancelled: bool = false,
+    existing: Vec<str> = [],
+    sizes: Vec<(str, u64)> = [],
+    removed: Vec<str> = [],
+    commands: Vec<Vec<str>> = [],
+    problem: str = "",
+    kept: Vec<str> = [],
+    keyframes: Vec<str> = [],
+    keyframe_starts: Option<f64> = .None,
+    cancel_on_keyframe: bool = false,
+    cancel_on_free_space: bool = false,
+    cancel_on_keep: bool = false,
+    cancel_on_size: str = "",
+    keep_line: str = "",
+    folder_problem: str = "",
+    free_space: Option<u64> = .None,
+    clock_ms: f64 = 0.0,
+}
+
+priv struct WcResult {
+    events: Vec<Event>,
+    removed: Vec<str>,
+    commands: Vec<Vec<str>>,
+    kept: Vec<str>,
+    used: u64,
+    problem: str,
+    keyframes: Vec<str>,
+}
+
+priv fn wc_list_has(items: [str], value: str) -> bool {
+    for s in items {
+        if s == value { return true }
+    }
+    false
+}
+
+priv fn wc_fake_is_killed(h: std.sync.Shared<std.sync.Mutex<WcState>>) -> bool {
+    h.with_mutex { s => s.cancelled }
+}
+
+priv fn wc_fake_probe(h: std.sync.Shared<std.sync.Mutex<WcState>>, path: str) -> ProbeResult {
+    let found: Option<u64> = h.with_mutex { s =>
+        let at: Option<u64> = .None
+        for i in 0..s.paths.len() {
+            if s.paths[i] == path { at = .Some(i) }
+        }
+        at
+    }
+    let .Some(idx) = found else {
+        h.with_mutex { mut s => s.problem = "unexpected probe ${path}" }
+        return .Failed { why: "unexpected probe" }
+    }
+    let entry = h.with_mutex { s =>
+        if s.probes[idx].cancel { s.cancelled = true }
+        s.probes[idx].clone()
+    }
+    if entry.kind == "cancel" { return .Cancelled }
+    if entry.kind == "error" { return .Failed { why: entry.text.clone() } }
+    if entry.kind == "probe_exit" {
+        return .Exited { why: "ffprobe exited with a non-zero status" }
+    }
+    .Json { json: entry.text.clone() }
+}
+
+priv fn wc_fake_run(
+    h: std.sync.Shared<std.sync.Mutex<WcState>>,
+    args: [str],
+    total: Option<f64>,
+    job: u64,
+    on_line: str -> (),
+    on_pct: (u64, f64) -> (),
+    is_cancelled: () -> bool,
+) -> Outcome {
+    let cmd = Vec.new<str>()
+    for a in args { cmd.push(a.clone()) }
+    let out = h.with_mutex { mut s =>
+        s.commands.push(cmd)
+        let i = s.outcome_i
+        s.outcome_i += 1
+        if i >= s.outcomes.len() {
+            s.problem = "no scripted outcome for command loop"
+            wc_fail()
+        } else {
+            s.outcomes[i].clone()
+        }
+    }
+    if out.status == "no_program" { return .NotStarted { why: out.message.clone() } }
+    h.with_mutex { mut s =>
+        for p in out.writes {
+            if !wc_list_has(s.existing.view_of(), p) { s.existing.push(p.clone()) }
+        }
+    }
+    let li: u64 = 0
+    let triggered = false
+    while true {
+        let limit = if out.has_cancel_after { out.cancel_after } else { out.lines.len() }
+        if out.status == "cancel" && (li >= out.lines.len() || li >= limit) {
+            if !triggered {
+                triggered = true
+                h.with_mutex { mut s => s.cancelled = true }
+                let _ = is_cancelled()
+            }
+            break
+        }
+        if li < out.lines.len() {
+            let raw = out.lines[li].clone()
+            if li < out.clocks.len() {
+                let c = out.clocks[li]
+                h.with_mutex { mut s => s.clock_ms = c }
+            }
+            li += 1
+            let line = rstrip_line(raw)
+            if !line.is_empty() {
+                let logged = "${line}\n"
+                on_line(logged)
+                if total is .Some(secs) && secs > 0.0 {
+                    if media.ffmpeg_time(line) is .Some(elapsed) {
+                        let rawpct = elapsed / secs * 100.0
+                        let pct = if rawpct > 100.0 { 100.0 } else { rawpct }
+                        on_pct(job, pct)
+                    }
+                }
+            }
+            continue
+        }
+        break
+    }
+    if out.cancel_at_end && !triggered {
+        triggered = true
+        h.with_mutex { mut s => s.cancelled = true }
+        let _ = is_cancelled()
+    }
+    if out.code == 0 {
+        on_pct(job, 100.0)
+        return .Done
+    }
+    .Failed { code: out.code }
+}
+
+priv fn wc_fake_exists(h: std.sync.Shared<std.sync.Mutex<WcState>>, path: str) -> bool {
+    h.with_mutex { s => wc_list_has(s.existing.view_of(), path) }
+}
+
+priv fn wc_fake_size(h: std.sync.Shared<std.sync.Mutex<WcState>>, path: str) -> Option<u64> {
+    h.with_mutex { mut s =>
+        if !s.cancel_on_size.is_empty() && s.cancel_on_size == path { s.cancelled = true }
+        let found: Option<u64> = .None
+        for i in 0..s.sizes.len() {
+            if s.sizes[i].0 == path { found = .Some(s.sizes[i].1) }
+        }
+        found
+    }
+}
+
+priv fn wc_fake_remove(h: std.sync.Shared<std.sync.Mutex<WcState>>, path: str) {
+    h.with_mutex { mut s =>
+        s.removed.push(path.clone())
+        let kept = Vec.new<str>()
+        for x in s.existing {
+            if x != path { kept.push(x.clone()) }
+        }
+        s.existing = kept
+    }
+}
+
+priv fn wc_fake_folder(h: std.sync.Shared<std.sync.Mutex<WcState>>, folder: str) -> str {
+    let _ = folder
+    h.with_mutex { s => s.folder_problem.clone() }
+}
+
+priv fn wc_fake_free_space(h: std.sync.Shared<std.sync.Mutex<WcState>>, folder: str) -> Option<u64> {
+    let _ = folder
+    h.with_mutex { mut s =>
+        if s.cancel_on_free_space { s.cancelled = true }
+        s.free_space
+    }
+}
+
+priv fn wc_fake_keyframe(
+    h: std.sync.Shared<std.sync.Mutex<WcState>>, path: str, at: f64,
+) -> Option<f64> {
+    h.with_mutex { mut s =>
+        s.keyframes.push("${path}@${at}")
+        if s.cancel_on_keyframe { s.cancelled = true }
+        s.keyframe_starts
+    }
+}
+
+priv fn wc_fake_clock(h: std.sync.Shared<std.sync.Mutex<WcState>>) -> f64 {
+    h.with_mutex { s => s.clock_ms }
+}
+
+priv fn wc_fake_keep(
+    h: std.sync.Shared<std.sync.Mutex<WcState>>, path: str, out: str, image: bool,
+) -> Option<str> {
+    h.with_mutex { mut s =>
+        s.kept.push("${path} -> ${out} image=${image}")
+        if s.cancel_on_keep { s.cancelled = true }
+        if s.keep_line.is_empty() { Option<str>.None } else { .Some(s.keep_line.clone()) }
+    }
+}
+
+priv fn wc_drive(films: Vec<Order>, saving: media.Saving, state: WcState) -> WcResult {
+    let st = std.sync.Shared.new_mutex(state.clone())
+    defer st.release_mutex()
+    let outbox = std.sync.Shared.new_mutex(Vec.new<Event>())
+    defer outbox.release_mutex()
+    let hk = st.share()
+    defer hk.release_mutex()
+    let hp = st.share()
+    defer hp.release_mutex()
+    let hr = st.share()
+    defer hr.release_mutex()
+    let he = st.share()
+    defer he.release_mutex()
+    let hs = st.share()
+    defer hs.release_mutex()
+    let hm = st.share()
+    defer hm.release_mutex()
+    let hf = st.share()
+    defer hf.release_mutex()
+    let hfree = st.share()
+    defer hfree.release_mutex()
+    let hkey = st.share()
+    defer hkey.release_mutex()
+    let hclk = st.share()
+    defer hclk.release_mutex()
+    let hkeep = st.share()
+    defer hkeep.release_mutex()
+    perform_convert(
+        films,
+        saving,
+        wc_config(),
+        { => wc_fake_is_killed(hk) },
+        outbox,
+        { _ffprobe, path, _cancelled => wc_fake_probe(hp, path) },
+        { args, total, job, on_line, on_pct, cancelled =>
+            wc_fake_run(hr, args, total, job, on_line, on_pct, cancelled) },
+        { path => wc_fake_exists(he, path) },
+        { path => wc_fake_size(hs, path) },
+        { path => wc_fake_remove(hm, path) },
+        { folder => wc_fake_folder(hf, folder) },
+        { folder => wc_fake_free_space(hfree, folder) },
+        { path, at, _cfg, _killed => wc_fake_keyframe(hkey, path, at) },
+        { => wc_fake_clock(hclk) },
+        { path, out, _video, image => wc_fake_keep(hkeep, path, out, image) })
+    let events = outbox.with_mutex { mut v => std.mem.take(mut v) }
+    let removed = st.with_mutex { s => s.removed.clone() }
+    let commands = st.with_mutex { s => s.commands.clone() }
+    let kept = st.with_mutex { s => s.kept.clone() }
+    let used = st.with_mutex { s => s.outcome_i }
+    let problem = st.with_mutex { s => s.problem.clone() }
+    let keyframes = st.with_mutex { s => s.keyframes.clone() }
+    WcResult { events, removed, commands, kept, used, problem, keyframes }
+}
+
+priv fn wc_config() -> Config {
+    Config {
+        ffmpeg: r#"E:\DoVi Scripts\tools\ffmpeg.exe"#,
+        ffprobe: r#"E:\DoVi Scripts\tools\ffprobe.exe"#,
+    }
+}
+
+priv fn wc_logs_with(events: [Event], prefix: str) -> bool {
+    for e in events {
+        if e is .Log { text } {
+            if text.starts_with(prefix) { return true }
+        }
+    }
+    false
+}
+
+priv fn wc_log_count(events: [Event], prefix: str) -> u64 {
+    let n: u64 = 0
+    for e in events {
+        if e is .Log { text } {
+            if text.starts_with(prefix) { n += 1 }
+        }
+    }
+    n
+}
+
+priv fn wc_log_index(events: [Event], prefix: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < events.len() {
+        if events[i] is .Log { text } {
+            if text.starts_with(prefix) { return .Some(i) }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn wc_has_film(events: [Event], id: u64, stage: Stage, why: str) -> bool {
+    for e in events {
+        if e is .FilmIs { id: j, stage: st, why: r } {
+            if j == id && st == stage && r == why { return true }
+        }
+    }
+    false
+}
+
+priv fn wc_film_index(events: [Event], id: u64, stage: Stage) -> Option<u64> {
+    let i: u64 = 0
+    while i < events.len() {
+        if events[i] is .FilmIs { id: j, stage: st, .. } {
+            if j == id && st == stage { return .Some(i) }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn wc_count_finished(events: [Event]) -> u64 {
+    let n: u64 = 0
+    for e in events {
+        if e is .Finished { .. } { n += 1 }
+    }
+    n
+}
+
+priv fn wc_last_is_finished(events: [Event], cancelled: bool) -> bool {
+    if events.len() == 0 { return false }
+    let last = events[events.len() - 1]
+    last is .Finished { cancelled: was } && was == cancelled
+}
+
+priv fn wc_percents(events: [Event], id: u64) -> Vec<f64> {
+    let out = Vec.new<f64>()
+    for e in events {
+        if e is .Percent { id: j, percent } {
+            if j == id { out.push(percent) }
+        }
+    }
+    out
+}
+
+priv fn wc_wrote(events: [Event], id: u64) -> Option<u64> {
+    for e in events {
+        if e is .Wrote { id: j, bytes } {
+            if j == id { return .Some(bytes) }
+        }
+    }
+    .None
+}
+
+priv fn wc_writes_to(events: [Event], id: u64) -> Option<media.Outs> {
+    let found: Option<media.Outs> = .None
+    for e in events {
+        if e is .WritesTo { id: j, outs } {
+            if j == id { found = .Some(outs.clone()) }
+        }
+    }
+    found
+}
+
+priv fn wc_removed_list(removed: [str]) -> str {
+    let joined = ""
+    for i in 0..removed.len() {
+        if i > 0 { joined.push("|") }
+        joined.push(removed[i])
+    }
+    joined
+}
+
+priv fn wc_sleep_ms(ms: u64) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+}
+
+priv fn wc_two_orders(
+    a: Order, b: Order,
+) -> Vec<Order> {
+    let v = Vec.new<Order>()
+    v.push(a.clone())
+    v.push(b.clone())
+    v
+}
+
+priv fn wc_three_orders(a: Order, b: Order, c: Order) -> Vec<Order> {
+    let v = Vec.new<Order>()
+    v.push(a.clone())
+    v.push(b.clone())
+    v.push(c.clone())
+    v
+}
+
+// ---- Run of three, failure in the middle, log and events ----
+
+test "convert run of three with the second failing finishes all in order with one Finished" {
+    let probe = wc_probe("mixed_basic")?
+    let plan = media.FilmPlan { audio: wc_aud([.Convert, .Convert, .Keep]), first_audio: .Some(0) }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o1 = wc_make_order(11u64, r#"C:\V\One.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let o2 = wc_make_order(12u64, r#"C:\V\Two.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let o3 = wc_make_order(13u64, r#"C:\V\Three.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let st = WcState {}
+    for x in [o1.clone(), o2.clone(), o3.clone()] {
+        let o = x.clone()
+        wc_add_probe(mut st, o.path.clone(), wc_probe_json(wc_fixture("mixed_basic")?))
+        let out = (o.outs.film ?? "").clone()
+        wc_add_ok_output(mut st, out, media.expected_film(probe, o.plan, 0.0))
+        st.sizes.push((o.path.clone(), 1000u64))
+        st.sizes.push((out, 800u64))
+    }
+    let fail_out = o2.outs.film ?? ""
+    let mut_o2 = wc_fail()
+    mut_o2.writes = wc_vec([fail_out.clone()])
+    st.outcomes.push(wc_ok())
+    st.outcomes.push(mut_o2)
+    st.outcomes.push(wc_ok())
+    let r = wc_drive(wc_three_orders(o1, o2, o3), saving, st)
+    assert r.problem.is_empty()
+    assert r.used == 3u64
+    assert wc_count_finished(r.events.view_of()) == 1u64
+    assert wc_last_is_finished(r.events.view_of(), false)
+    assert wc_has_film(r.events.view_of(), 11u64, .Done, "")
+    assert wc_has_film(r.events.view_of(), 12u64, .Failed, "FFmpeg error")
+    assert wc_has_film(r.events.view_of(), 13u64, .Done, "")
+    assert wc_removed_list(r.removed.view_of()) == fail_out
+    assert wc_logs_with(r.events.view_of(), "\n=== [1/3] Processing: One.mkv ===\n")
+    assert wc_logs_with(r.events.view_of(), "\n=== [2/3] Processing: Two.mkv ===\n")
+    assert wc_logs_with(r.events.view_of(), "\n=== [3/3] Processing: Three.mkv ===\n")
+    assert wc_logs_with(r.events.view_of(), "[2/3] FFmpeg exited with an error. Check the log.\n")
+    assert wc_logs_with(r.events.view_of(), "▶ Command:\n  E:\\DoVi Scripts\\tools\\ffmpeg.exe")
+    assert wc_wrote(r.events.view_of(), 11u64) is .Some(800u64)
+    assert wc_wrote(r.events.view_of(), 12u64) is .None
+    assert wc_wrote(r.events.view_of(), 13u64) is .Some(800u64)
+    assert wc_log_count(r.events.view_of(), "✅ Checked: ") == 2u64
+    // Percent reaches 100 only at each finished film's end.
+    let p1 = wc_percents(r.events.view_of(), 11u64)
+    let p2 = wc_percents(r.events.view_of(), 12u64)
+    assert p1.len() >= 2u64 && p1[0] == 0.0 && p1[p1.len() - 1] == 100.0
+    assert p2.len() == 1u64 && p2[0] == 0.0
+}
+
+// ---- Cancel at each step ----
+
+priv fn wc_check_cancel_at(
+    events: [Event], current: u64, waiting: u64,
+) -> bool {
+    wc_count_finished(events) == 1u64 && wc_last_is_finished(events, true)
+        && wc_has_film(events, current, .Ready, "Cancelled")
+        && wc_has_film(events, waiting, .Ready, "Cancelled")
+        && wc_log_count(events, "\n⚠ Operation cancelled by user.\n") == 1u64
+}
+
+test "cancel while reading again leaves files and the waiting film untouched" {
+    let probe = wc_probe("mixed_basic")?
+    let plan = media.FilmPlan { audio: wc_aud([.Convert, .Convert, .Keep]), first_audio: .Some(0) }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o1 = wc_make_order(21u64, r#"C:\V\One.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let o2 = wc_make_order(22u64, r#"C:\V\Two.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let st = WcState {}
+    wc_add_probe(mut st, o1.path, wc_probe_text_cancel())
+    wc_add_ok_output(mut st, o1.outs.film ?? "", media.expected_film(probe, o1.plan, 0.0))
+    wc_add_ok_output(mut st, o2.outs.film ?? "", media.expected_film(probe, o2.plan, 0.0))
+    st.outcomes.push(wc_ok())
+    let r = wc_drive(wc_two_orders(o1, o2), saving, st)
+    assert r.problem.is_empty()
+    assert r.used == 0u64 && r.removed.len() == 0u64
+    assert wc_check_cancel_at(r.events.view_of(), 21u64, 22u64)
+    assert wc_percents(r.events.view_of(), 21u64).len() == 1u64
+}
+
+test "cancel before ffmpeg starts runs nothing and deletes nothing" {
+    let probe = wc_probe("mixed_basic")?
+    let plan = media.FilmPlan { audio: wc_aud([.Convert, .Convert, .Keep]), first_audio: .Some(0) }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o1 = wc_make_order(23u64, r#"C:\V\One.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let o2 = wc_make_order(24u64, r#"C:\V\Two.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let st = WcState {}
+    wc_add_probe(mut st, o1.path.clone(), wc_probe_json(wc_fixture("mixed_basic")?))
+    wc_add_ok_output(mut st, o1.outs.film ?? "", media.expected_film(probe, o1.plan, 0.0))
+    wc_add_ok_output(mut st, o2.outs.film ?? "", media.expected_film(probe, o2.plan, 0.0))
+    st.cancel_on_free_space = true
+    st.free_space = .Some(1000000000u64)
+    st.outcomes.push(wc_ok())
+    let r = wc_drive(wc_two_orders(o1, o2), saving, st)
+    assert r.problem.is_empty()
+    assert r.used == 0u64 && r.removed.len() == 0u64
+    assert wc_check_cancel_at(r.events.view_of(), 23u64, 24u64)
+    assert !wc_logs_with(r.events.view_of(), "▶ Command:")
+}
+
+test "cancel during ffmpeg deletes the film and every saved file of the film at work" {
+    let probe = wc_probe("subtitle_ass_only")?
+    let plan = media.FilmPlan {
+        audio: wc_aud([.Convert, .Keep]),
+        subs: wc_subs([.File, .File]),
+        first_audio: .Some(0),
+    }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o1 = wc_make_order(25u64, r#"C:\V\One.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let o2 = wc_make_order(26u64, r#"C:\V\Two.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let st = WcState {}
+    wc_add_probe(mut st, o1.path.clone(), wc_probe_json(wc_fixture("subtitle_ass_only")?))
+    wc_add_ok_output(mut st, o1.outs.film ?? "", media.expected_film(probe, o1.plan, 0.0))
+    for f in o1.outs.files {
+        wc_add_ok_output(mut st, f.path, media.expected_file())
+    }
+    wc_add_probe(mut st, o2.path.clone(), wc_probe_json(wc_fixture("subtitle_ass_only")?))
+    wc_add_ok_output(mut st, o2.outs.film ?? "", media.expected_film(probe, o2.plan, 0.0))
+    let names = wc_out_paths(o1)
+    let out = wc_cancel_lines([ "time=00:00:01.00 speed=1.0x" ], 0u64)
+    out.writes = names.clone()
+    st.outcomes.push(out)
+    let r = wc_drive(wc_two_orders(o1, o2), saving, st)
+    assert r.problem.is_empty()
+    assert r.used == 1u64
+    assert wc_check_cancel_at(r.events.view_of(), 25u64, 26u64)
+    // The source is never touched, every fresh output is removed.
+    let removed = wc_removed_list(r.removed.view_of())
+    assert removed == wc_removed_list(names.view_of())
+    assert !removed.contains(o1.path)
+    assert wc_percents(r.events.view_of(), 25u64).len() == 1u64
+}
+
+test "cancel during mastering deletes the film and files made before it" {
+    let probe = wc_probe("hdr10_mastering")?
+    let plan = media.FilmPlan {
+        subs: wc_subs([.Burn]),
+        first_audio: .Some(0),
+        cut: .Some(media.Cut { start: "1", end: "10", exact: false }),
+        cq: "16",
+    }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o1 = wc_make_order(27u64, r#"C:\V\One.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let o2 = wc_make_order(28u64, r#"C:\V\Two.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let st = WcState {}
+    wc_add_probe(mut st, o1.path.clone(), wc_probe_json(wc_fixture("hdr10_mastering")?))
+    wc_add_ok_output(mut st, o1.outs.film ?? "", media.expected_film(probe, o1.plan, 0.0))
+    wc_add_probe(mut st, o2.path.clone(), wc_probe_json(wc_fixture("hdr10_mastering")?))
+    wc_add_ok_output(mut st, o2.outs.film ?? "", media.expected_film(probe, o2.plan, 0.0))
+    let names = wc_out_paths(o1)
+    let out = wc_ok()
+    out.writes = names.clone()
+    st.outcomes.push(out)
+    st.cancel_on_keep = true
+    let r = wc_drive(wc_two_orders(o1, o2), saving, st)
+    assert r.problem.is_empty()
+    assert r.kept.len() == 1u64
+    assert wc_check_cancel_at(r.events.view_of(), 27u64, 28u64)
+    assert wc_removed_list(r.removed.view_of()) == wc_removed_list(names.view_of())
+    assert !wc_logs_with(r.events.view_of(), "✅ Checked:")
+}
+
+test "cancel during the check deletes the outputs of the film at work" {
+    let probe = wc_probe("subtitle_ass_only")?
+    let plan = media.FilmPlan {
+        audio: wc_aud([.Convert, .Keep]),
+        subs: wc_subs([.File, .File]),
+        first_audio: .Some(0),
+    }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o1 = wc_make_order(29u64, r#"C:\V\One.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let o2 = wc_make_order(30u64, r#"C:\V\Two.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let st = WcState {}
+    wc_add_probe(mut st, o1.path.clone(), wc_probe_json(wc_fixture("subtitle_ass_only")?))
+    let film_expected = media.expected_film(probe, o1.plan, 0.0)
+    wc_add_probe(mut st, o1.outs.film ?? "", wc_probe_json_cancel(wc_expected_json(film_expected)))
+    for f in o1.outs.files {
+        wc_add_ok_output(mut st, f.path, media.expected_file())
+    }
+    wc_add_probe(mut st, o2.path.clone(), wc_probe_json(wc_fixture("subtitle_ass_only")?))
+    wc_add_ok_output(mut st, o2.outs.film ?? "", media.expected_film(probe, o2.plan, 0.0))
+    let names = wc_out_paths(o1)
+    let out = wc_ok()
+    out.writes = names.clone()
+    st.outcomes.push(out)
+    let r = wc_drive(wc_two_orders(o1, o2), saving, st)
+    assert r.problem.is_empty()
+    assert wc_check_cancel_at(r.events.view_of(), 29u64, 30u64)
+    assert wc_removed_list(r.removed.view_of()) == wc_removed_list(names.view_of())
+    assert !wc_logs_with(r.events.view_of(), "✅ Checked:")
+}
+
+test "cancel between two films keeps the finished film and cancels the waiting one" {
+    let probe = wc_probe("mixed_basic")?
+    let plan = media.FilmPlan { audio: wc_aud([.Convert, .Convert, .Keep]), first_audio: .Some(0) }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o1 = wc_make_order(31u64, r#"C:\V\One.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let o2 = wc_make_order(32u64, r#"C:\V\Two.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let st = WcState {}
+    wc_add_probe(mut st, o1.path.clone(), wc_probe_json(wc_fixture("mixed_basic")?))
+    let out1 = o1.outs.film ?? ""
+    wc_add_ok_output(mut st, out1, media.expected_film(probe, o1.plan, 0.0))
+    wc_add_probe(mut st, o2.path.clone(), wc_probe_json(wc_fixture("mixed_basic")?))
+    wc_add_ok_output(mut st, o2.outs.film ?? "", media.expected_film(probe, o2.plan, 0.0))
+    st.sizes.push((o1.path.clone(), 1000u64))
+    st.sizes.push((out1.clone(), 800u64))
+    st.outcomes.push(wc_ok())
+    // The cancel arrives during the first film's size line, after its checks: that film is done,
+    // the next loop sees the cancel before the second film starts.
+    st.cancel_on_size = out1.clone()
+    let r = wc_drive(wc_two_orders(o1, o2), saving, st)
+    assert r.problem.is_empty()
+    assert r.used == 1u64 && r.removed.len() == 0u64
+    assert wc_has_film(r.events.view_of(), 31u64, .Done, "")
+    assert wc_has_film(r.events.view_of(), 32u64, .Ready, "Cancelled")
+    assert wc_count_finished(r.events.view_of()) == 1u64
+    assert wc_last_is_finished(r.events.view_of(), true)
+    assert wc_wrote(r.events.view_of(), 31u64) is .Some(800u64)
+    assert wc_percents(r.events.view_of(), 32u64).len() == 0u64
+}
+
+// ---- Changed film, full drive, names and numbers ----
+
+test "convert a film changed since it was read fails with the message and the next runs" {
+    let probe = wc_probe("mixed_basic")?
+    let plan = media.FilmPlan { audio: wc_aud([.Convert, .Convert, .Keep]), first_audio: .Some(0) }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o1 = wc_make_order(41u64, r#"C:\V\One.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let o2 = wc_make_order(42u64, r#"C:\V\Two.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let st = WcState {}
+    // Same duration and size, but another subtitle language: the plan no longer fits.
+    let changed = wc_fixture("mixed_basic")?.replace("\"jpn\"", "\"fra\"")
+    wc_add_probe(mut st, o1.path, wc_probe_json(changed))
+    wc_add_ok_output(mut st, o1.outs.film ?? "", media.expected_film(probe, o1.plan, 0.0))
+    wc_add_probe(mut st, o2.path.clone(), wc_probe_json(wc_fixture("mixed_basic")?))
+    wc_add_ok_output(mut st, o2.outs.film ?? "", media.expected_film(probe, o2.plan, 0.0))
+    st.outcomes.push(wc_ok())
+    let r = wc_drive(wc_two_orders(o1, o2), saving, st)
+    assert r.problem.is_empty()
+    assert r.used == 1u64
+    assert wc_has_film(r.events.view_of(), 41u64, .Failed, "The film was changed since it was read")
+    assert wc_has_film(r.events.view_of(), 42u64, .Done, "")
+    assert log_has_reason(r.events.view_of(), "[1/2] ❌ The film was changed since it was read\n")
+    assert !wc_logs_with(r.events.view_of(), "▶ Command:\n  E:\\DoVi Scripts\\tools\\ffmpeg.exe -noaccurate_seek")
+}
+
+priv fn log_has_reason(events: [Event], line: str) -> bool {
+    for e in events {
+        if e is .Log { text } {
+            if text == line { return true }
+        }
+    }
+    false
+}
+
+test "convert full drive fails before ffmpeg with needed and free amounts" {
+    let probe = wc_probe("hdr10_no_mastering")?
+    let plan = media.FilmPlan { audio: wc_aud([.Convert, .Keep]), first_audio: .Some(0) }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o1 = wc_make_order(43u64, r#"C:\V\One.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let st = WcState {}
+    wc_add_probe(mut st, o1.path.clone(), wc_probe_json(wc_fixture("hdr10_no_mastering")?))
+    wc_add_ok_output(mut st, o1.outs.film ?? "", media.expected_film(probe, o1.plan, 0.0))
+    st.free_space = .Some(100u64)
+    st.outcomes.push(wc_ok())
+    let films = Vec.new<Order>()
+    films.push(o1.clone())
+    let r = wc_drive(films, saving, st)
+    assert r.problem.is_empty()
+    assert r.used == 0u64 && r.removed.len() == 0u64
+    assert wc_has_film(r.events.view_of(), 43u64, .Failed, "Not enough free space: 701.0 B needed, 100.0 B free")
+    assert wc_logs_with(r.events.view_of(), "[1/1] ❌ Not enough free space: 701.0 B needed, 100.0 B free\n")
+}
+
+test "convert saved subtitles alone need no free space check" {
+    let probe = wc_probe("subtitle_ass_only")?
+    let plan = media.FilmPlan { subs: wc_subs([.File, .File]), first_audio: .Some(0) }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o1 = wc_make_order(44u64, r#"C:\V\One.mkv"#, probe, plan, r#"C:\Out"#, false)
+    assert o1.outs.film is .None && o1.outs.files.len() == 2u64
+    let st = WcState {}
+    wc_add_probe(mut st, o1.path.clone(), wc_probe_json(wc_fixture("subtitle_ass_only")?))
+    for f in o1.outs.files {
+        wc_add_ok_output(mut st, f.path, media.expected_file())
+    }
+    st.free_space = .Some(0u64)
+    st.outcomes.push(wc_ok())
+    let films = Vec.new<Order>()
+    films.push(o1.clone())
+    let r = wc_drive(films, saving, st)
+    assert r.problem.is_empty()
+    assert r.used == 1u64
+    assert wc_has_film(r.events.view_of(), 44u64, .Done, "")
+    assert wc_logs_with(r.events.view_of(), "[1/1] Extraction complete! — 2 file(s)\n")
+    assert !wc_logs_with(r.events.view_of(), "Not enough free space")
+}
+
+test "convert two films with one name get numbers together, case-insensitively" {
+    let probe = wc_probe("mixed_basic")?
+    let plan = media.FilmPlan { audio: wc_aud([.Convert, .Convert, .Keep]), first_audio: .Some(0) }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: true }
+    let o1 = wc_make_order(45u64, r#"C:\A\Film.mkv"#, probe, plan, r#"C:\Out"#, true)
+    let o2 = wc_make_order(46u64, r#"C:\B\Film.mkv"#, probe, plan, r#"C:\Out"#, true)
+    // Both prepared with the same free name; the first writes nothing to disk, so the second
+    // must still count the earlier film's name as taken and take the next number.
+    assert o1.outs.film == o2.outs.film
+    let st = WcState {}
+    wc_add_probe(mut st, o1.path.clone(), wc_probe_json(wc_fixture("mixed_basic")?))
+    let out1 = o1.outs.film ?? ""
+    wc_add_ok_output(mut st, out1, media.expected_film(probe, o1.plan, 0.0))
+    wc_add_probe(mut st, o2.path.clone(), wc_probe_json(wc_fixture("mixed_basic")?))
+    wc_add_ok_output(mut st, r#"C:\Out\Film.tv (2).mkv"#, media.expected_film(probe, o2.plan, 0.0))
+    st.outcomes.push(wc_ok())
+    st.outcomes.push(wc_ok())
+    let r = wc_drive(wc_two_orders(o1, o2), saving, st)
+    assert r.problem.is_empty()
+    assert r.used == 2u64
+    assert wc_has_film(r.events.view_of(), 45u64, .Done, "")
+    assert wc_has_film(r.events.view_of(), 46u64, .Done, "")
+    let written = wc_writes_to(r.events.view_of(), 46u64)
+    let .Some(w) = written else { assert false; return }
+    assert w.film == .Some(r#"C:\Out\Film.tv (2).mkv"#)
+    assert r.commands.len() == 2u64
+    assert r.commands[1][r.commands[1].len() - 1] == r#"C:\Out\Film.tv (2).mkv"#
+
+    // Without numbering the second film is refused and its existing image is left alone.
+    let plain_saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let p1 = wc_make_order(47u64, r#"C:\A\Same.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let p2 = wc_make_order(48u64, r#"C:\B\Same.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let st2 = WcState {}
+    wc_add_probe(mut st2, p1.path.clone(), wc_probe_json(wc_fixture("mixed_basic")?))
+    wc_add_probe(mut st2, p2.path.clone(), wc_probe_json(wc_fixture("mixed_basic")?))
+    wc_add_ok_output(mut st2, p1.outs.film ?? "", media.expected_film(probe, p1.plan, 0.0))
+    st2.outcomes.push(wc_ok())
+    let r2 = wc_drive(wc_two_orders(p1, p2), plain_saving, st2)
+    assert r2.used == 1u64
+    assert wc_has_film(r2.events.view_of(), 47u64, .Done, "")
+    assert wc_has_film(r2.events.view_of(), 48u64, .Failed, "Output already exists")
+    assert r2.removed.len() == 0u64
+}
+
+test "convert a prepared name is kept while free and WritesTo numbers all outputs together" {
+    let probe = wc_probe("subtitle_ass_only")?
+    let plan = media.FilmPlan {
+        audio: wc_aud([.Convert, .Keep]),
+        subs: wc_subs([.File, .File]),
+        first_audio: .Some(0),
+    }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: true }
+    let o = wc_make_order(49u64, r#"C:\V\Film.mkv"#, probe, plan, r#"C:\Out"#, true)
+    assert o.outs.film is .Some(_) && o.outs.files.len() == 2u64
+    let names = wc_out_paths(o)
+    // Keeping the prepared names when only another file is there.
+    let st = WcState {}
+    wc_add_probe(mut st, o.path.clone(), wc_probe_json(wc_fixture("subtitle_ass_only")?))
+    wc_add_ok_output(mut st, names[0].clone(), media.expected_film(probe, o.plan, 0.0))
+    for f in o.outs.files {
+        wc_add_ok_output(mut st, f.path, media.expected_file())
+    }
+    st.existing.push(r#"C:\Out\Other.mkv"#)
+    st.outcomes.push(wc_ok())
+    let films = Vec.new<Order>()
+    films.push(o.clone())
+    let r = wc_drive(films, saving, st)
+    assert r.problem.is_empty()
+    assert wc_has_film(r.events.view_of(), 49u64, .Done, "")
+    assert wc_writes_to(r.events.view_of(), 49u64) is .None
+    assert wc_args_contain(r.commands[0], names[0])
+    assert wc_args_contain(r.commands[0], names[1])
+    assert wc_args_contain(r.commands[0], names[2])
+    assert r.commands[0][r.commands[0].len() - 1] == names[2]
+
+    // The film's own prepared name is taken meanwhile: all three take (2) together and the
+    // window hears about it through WritesTo.
+    let st2 = WcState {}
+    wc_add_probe(mut st2, o.path.clone(), wc_probe_json(wc_fixture("subtitle_ass_only")?))
+    let new_names = [
+        media.beside(names[0].clone(), " (2).mkv"),
+        media.beside(names[1].clone(), " (2).ass"),
+        media.beside(names[2].clone(), " (2).ass"),
+    ]
+    // The names above via beside put the number before the extension, as free_outputs does.
+    let first_taken = names[0].clone()
+    st2.existing.push(first_taken)
+    wc_add_ok_output(mut st2, new_names[0].clone(), media.expected_film(probe, o.plan, 0.0))
+    wc_add_ok_output(mut st2, new_names[1].clone(), media.expected_file())
+    wc_add_ok_output(mut st2, new_names[2].clone(), media.expected_file())
+    st2.outcomes.push(wc_ok())
+    let r2 = wc_drive(films, saving, st2)
+    assert r2.problem.is_empty()
+    let told = wc_writes_to(r2.events.view_of(), 49u64)
+    let .Some(w) = told else { assert false; return }
+    assert w.film == .Some(new_names[0].clone())
+    assert w.files.len() == 2u64
+    assert w.files[0].path == new_names[1] && w.files[1].path == new_names[2]
+    assert wc_args_contain(r2.commands[0], new_names[0])
+    assert wc_args_contain(r2.commands[0], new_names[1])
+    assert r2.commands[0][r2.commands[0].len() - 1] == new_names[2]
+}
+
+test "convert an existing output or vanished folder fails before running and is left alone" {
+    let probe = wc_probe("hdr10_no_mastering")?
+    let plan = media.FilmPlan { audio: wc_aud([.Convert, .Keep]), first_audio: .Some(0) }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o = wc_make_order(50u64, r#"C:\V\One.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let out = o.outs.film ?? ""
+    let st = WcState {}
+    wc_add_probe(mut st, o.path.clone(), wc_probe_json(wc_fixture("hdr10_no_mastering")?))
+    wc_add_ok_output(mut st, out, media.expected_film(probe, o.plan, 0.0))
+    st.existing.push(out.clone())
+    st.outcomes.push(wc_ok())
+    let films = Vec.new<Order>()
+    films.push(o.clone())
+    let r = wc_drive(films, saving, st)
+    assert r.used == 0u64 && r.removed.len() == 0u64
+    assert wc_has_film(r.events.view_of(), 50u64, .Failed, "Output already exists")
+    assert r.problem.is_empty()
+
+    let st2 = WcState {}
+    wc_add_probe(mut st2, o.path.clone(), wc_probe_json(wc_fixture("hdr10_no_mastering")?))
+    st2.folder_problem = "Output folder does not exist"
+    st2.outcomes.push(wc_ok())
+    let r2 = wc_drive(films, saving, st2)
+    assert r2.used == 0u64 && r2.removed.len() == 0u64
+    assert wc_has_film(r2.events.view_of(), 50u64, .Failed, "Output folder does not exist")
+}
+
+test "convert checks the film and every saved file, keeping a failed check's files" {
+    let probe = wc_probe("subtitle_text_only")?
+    let plan = media.FilmPlan {
+        audio: wc_aud([.Convert]),
+        subs: wc_subs([.File, .File, .File, .File]),
+        first_audio: .Some(0),
+    }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o = wc_make_order(51u64, r#"C:\V\Film.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let names = wc_out_paths(o)
+    assert names.len() == 5u64
+    // A good run logs Checked for the film and each file, then Wrote and the size lines.
+    let st = WcState {}
+    wc_add_probe(mut st, o.path.clone(), wc_probe_json(wc_fixture("subtitle_text_only")?))
+    wc_add_ok_output(mut st, names[0].clone(), media.expected_film(probe, o.plan, 0.0))
+    for i in 1..names.len() {
+        wc_add_ok_output(mut st, names[i].clone(), media.expected_file())
+    }
+    let out = wc_ok()
+    out.writes = names.clone()
+    st.outcomes.push(out)
+    st.sizes.push((o.path.clone(), 2000u64))
+    st.sizes.push((names[0].clone(), 1500u64))
+    st.sizes.push((names[1].clone(), 100u64))
+    st.sizes.push((names[2].clone(), 120u64))
+    st.sizes.push((names[3].clone(), 140u64))
+    st.sizes.push((names[4].clone(), 160u64))
+    st.keep_line = ""
+    let films = Vec.new<Order>()
+    films.push(o.clone())
+    let r = wc_drive(films, saving, st)
+    assert r.problem.is_empty()
+    assert wc_has_film(r.events.view_of(), 51u64, .Done, "")
+    assert wc_log_count(r.events.view_of(), "✅ Checked: ") == 5u64
+    assert wc_wrote(r.events.view_of(), 51u64) is .Some(2020u64)
+    // Wrote comes before the size line, which shows real sizes (D3) and only the film's.
+    let wrote_ev = for e in r.events {
+        if e is .Wrote { id, .. } && id == 51u64 { break true }
+    } else { false }
+    assert wrote_ev
+    assert wc_log_count(r.events.view_of(), "📊 Size: 2.0 KB") == 1u64
+    assert wc_logs_with(r.events.view_of(), "Output: ${names[0]}\n")
+    assert wc_logs_with(r.events.view_of(), "Output: ${names[4]}\n")
+
+    // A short film output fails the check, is kept, and is not Wrote.
+    let st2 = WcState {}
+    wc_add_probe(mut st2, o.path.clone(), wc_probe_json(wc_fixture("subtitle_text_only")?))
+    let bad_expect = media.expected_film(probe, o.plan, 0.0)
+    let short_expect = media.Expected { duration: .Some(10.0), ..bad_expect }
+    wc_add_probe(mut st2, names[0].clone(), wc_probe_json(wc_expected_json(short_expect)))
+    for i in 1..names.len() {
+        wc_add_ok_output(mut st2, names[i].clone(), media.expected_file())
+    }
+    let out2 = wc_ok()
+    out2.writes = names.clone()
+    st2.outcomes.push(out2)
+    let r2 = wc_drive(films, saving, st2)
+    assert wc_has_film(r2.events.view_of(), 51u64, .Failed, "Output is incomplete: 0:00:10 instead of 0:01:40")
+    assert r2.removed.len() == 0u64
+    assert wc_wrote(r2.events.view_of(), 51u64) is .None
+    assert wc_logs_with(r2.events.view_of(), "[1/1] ❌ Output is incomplete: 0:00:10 instead of 0:01:40\n")
+    assert wc_log_count(r2.events.view_of(), "✅ Checked: ") == 0u64
+}
+
+test "convert logs the mastering line before the check and passes the image flag" {
+    let probe = wc_probe("hdr10_mastering")?
+    let plan = media.FilmPlan { subs: wc_subs([.Burn]), first_audio: .Some(0), cq: "15" }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o = wc_make_order(52u64, r#"C:\V\HDR.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let names = wc_out_paths(o)
+    let st = WcState {}
+    wc_add_probe(mut st, o.path.clone(), wc_probe_json(wc_fixture("hdr10_mastering")?))
+    wc_add_ok_output(mut st, names[0].clone(), media.expected_film(probe, o.plan, 0.0))
+    let out = wc_ok()
+    out.writes = names.clone()
+    st.outcomes.push(out)
+    st.sizes.push((o.path.clone(), 2000u64))
+    st.sizes.push((names[0].clone(), 1500u64))
+    st.keep_line = "⚠ HDR10 mastering data was lost: not found.\n"
+    let films = Vec.new<Order>()
+    films.push(o.clone())
+    let r = wc_drive(films, saving, st)
+    assert r.problem.is_empty()
+    assert wc_has_film(r.events.view_of(), 52u64, .Done, "")
+    assert r.kept.len() == 1u64 && r.kept[0].contains("image=false")
+    let lost = wc_log_index(r.events.view_of(), "⚠ HDR10 mastering data was lost: not found.\n")
+    let checked = wc_log_index(r.events.view_of(), "✅ Checked: ")
+    let .Some(a) = lost else { assert false; return }
+    let .Some(b) = checked else { assert false; return }
+    assert a < b
+    // The size line comes after both.
+    let size_at = wc_log_index(r.events.view_of(), "📊 Size:")
+    let .Some(c) = size_at else { assert false; return }
+    assert b < c
+
+    // An image subtitle burn asks mastering to treat both kinds as lost by ffmpeg.
+    let pgs_probe = wc_probe("subtitle_image_only")?
+    let pgs_plan = media.FilmPlan { subs: wc_subs([.Burn, .Keep, .Keep, .Keep]), first_audio: .Some(0), cq: "15" }
+    let o2 = wc_make_order(53u64, r#"C:\V\PGS.mkv"#, pgs_probe, pgs_plan, r#"C:\Out"#, false)
+    let st2 = WcState {}
+    wc_add_probe(mut st2, o2.path.clone(), wc_probe_json(wc_fixture("subtitle_image_only")?))
+    wc_add_ok_output(mut st2, o2.outs.film ?? "", media.expected_film(pgs_probe, o2.plan, 0.0))
+    st2.outcomes.push(wc_ok())
+    let films2 = Vec.new<Order>()
+    films2.push(o2.clone())
+    let r2 = wc_drive(films2, saving, st2)
+    assert r2.kept.len() == 1u64 && r2.kept[0].contains("image=true")
+}
+
+test "convert fast cut checks with the keyframe lead and exact cut without it" {
+    let probe = wc_probe("mixed_basic")?
+    let fast_plan = media.FilmPlan {
+        audio: wc_aud([.Convert, .Convert, .Keep]),
+        first_audio: .Some(0),
+        cut: .Some(media.Cut { start: "5", end: "10", exact: false }),
+    }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o = wc_make_order(54u64, r#"C:\V\Fast.mkv"#, probe, fast_plan, r#"C:\Out"#, false)
+    let out = o.outs.film ?? ""
+    let st = WcState {}
+    wc_add_probe(mut st, o.path.clone(), wc_probe_json(wc_fixture("mixed_basic")?))
+    let expect = media.expected_film(probe, o.plan, 1.5)
+    assert expect.duration == .Some(5.0) && expect.longer_by == 1.5
+    // 8 s is longer than 5 s + tolerance (7 s) unless the keyframe lead of 1.5 s is allowed.
+    let long_expect = media.Expected { duration: .Some(8.0), ..expect }
+    wc_add_probe(mut st, out, wc_probe_json(wc_expected_json(long_expect)))
+    st.keyframe_starts = .Some(3.5)
+    let ok = wc_ok()
+    ok.writes = wc_vec([out.clone()])
+    st.outcomes.push(ok)
+    let films = Vec.new<Order>()
+    films.push(o.clone())
+    let r = wc_drive(films, saving, st)
+    assert r.problem.is_empty()
+    assert wc_has_film(r.events.view_of(), 54u64, .Done, "")
+    assert r.keyframes.len() == 1u64 && r.keyframes[0] == r#"C:\V\Fast.mkv@5.0"#
+
+    let exact_plan = media.FilmPlan {
+        audio: wc_aud([.Convert, .Convert, .Keep]),
+        first_audio: .Some(0),
+        cut: .Some(media.Cut { start: "5", end: "10", exact: true }),
+    }
+    let o2 = wc_make_order(55u64, r#"C:\V\Exact.mkv"#, probe, exact_plan, r#"C:\Out"#, false)
+    let out2 = o2.outs.film ?? ""
+    let st2 = WcState {}
+    wc_add_probe(mut st2, o2.path.clone(), wc_probe_json(wc_fixture("mixed_basic")?))
+    wc_add_probe(mut st2, out2, wc_probe_json(wc_expected_json(media.expected_film(probe, o2.plan, 0.0))))
+    st2.keyframe_starts = .Some(3.5)
+    let ok2 = wc_ok()
+    ok2.writes = wc_vec([out2.clone()])
+    st2.outcomes.push(ok2)
+    let films2 = Vec.new<Order>()
+    films2.push(o2.clone())
+    let r2 = wc_drive(films2, saving, st2)
+    assert r2.problem.is_empty()
+    assert wc_has_film(r2.events.view_of(), 55u64, .Done, "")
+    assert r2.keyframes.len() == 0u64
+    assert r2.kept.len() == 1u64 && r2.kept[0].contains("image=false")
+}
+
+test "convert sends monotonic percent and 100 only at the film's end" {
+    let probe = wc_probe("hdr10_no_mastering")?
+    let plan = media.FilmPlan { audio: wc_aud([.Convert, .Keep]), first_audio: .Some(0) }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o = wc_make_order(56u64, r#"C:\V\Film.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let out = o.outs.film ?? ""
+    let st = WcState {}
+    wc_add_probe(mut st, o.path.clone(), wc_probe_json(wc_fixture("hdr10_no_mastering")?))
+    wc_add_ok_output(mut st, out, media.expected_film(probe, o.plan, 0.0))
+    let outcome = wc_ok_lines([
+        "time=00:00:12.00",
+        "time=00:00:06.00",
+        "time=00:00:30.00",
+        "time=00:01:00.00",
+    ])
+    outcome.writes = wc_vec([out.clone()])
+    st.outcomes.push(outcome)
+    let films = Vec.new<Order>()
+    films.push(o.clone())
+    let r = wc_drive(films, saving, st)
+    assert r.problem.is_empty()
+    assert wc_has_film(r.events.view_of(), 56u64, .Done, "")
+    let p = wc_percents(r.events.view_of(), 56u64)
+    assert p.len() == 4u64
+    assert p[0] == 0.0
+    assert p[1] == 20.0
+    assert p[2] == 50.0
+    assert p[3] == 100.0
+    // The run's own 100 at exit is not repeated; only the final event is 100.
+    assert p[p.len() - 1] == 100.0
+    let done_at = wc_film_index(r.events.view_of(), 56u64, .Done) ?? 0
+    let last_pct_at = for i in 0..r.events.len() {
+        if r.events[i] is .Percent { id, percent } && id == 56u64 && percent == 100.0 { break i }
+    } else { 0u64 }
+    assert last_pct_at < done_at
+}
+
+test "convert pace is smoothed and sent at most twice a second" {
+    let probe = wc_probe("hdr10_no_mastering")?
+    let plan = media.FilmPlan { audio: wc_aud([.Convert, .Keep]), first_audio: .Some(0) }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o = wc_make_order(57u64, r#"C:\V\Film.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let out = o.outs.film ?? ""
+    let st = WcState {}
+    wc_add_probe(mut st, o.path.clone(), wc_probe_json(wc_fixture("hdr10_no_mastering")?))
+    wc_add_ok_output(mut st, out, media.expected_film(probe, o.plan, 0.0))
+    let outcome = wc_ok_lines([
+        "time=00:00:10.00 speed=2.0x",
+        "time=00:00:10.50 speed=2.0x",
+        "time=00:00:11.00 speed=2.0x",
+        "time=00:00:12.00 speed=4.0x",
+    ])
+    outcome.clocks = [3000.0, 3000.0, 3200.0, 3600.0]
+    outcome.writes = wc_vec([out.clone()])
+    st.outcomes.push(outcome)
+    let films = Vec.new<Order>()
+    films.push(o.clone())
+    let r = wc_drive(films, saving, st)
+    assert r.problem.is_empty()
+    let mut_readings: u64 = 0
+    let reset = false
+    let lefts = Vec.new<f64>()
+    let speeds = Vec.new<f64>()
+    for e in r.events {
+        if e is .Pace { id, left, speed } {
+            if id == 57u64 {
+                if left is .None && speed is .None { reset = true }
+                if left is .Some(l) {
+                    mut_readings += 1
+                    lefts.push(l)
+                    match speed { .Some(s) => speeds.push(s), .None => {} }
+                }
+            }
+        }
+    }
+    assert reset
+    assert mut_readings == 2u64
+    assert std.f64.abs(lefts[0] - 25.0) < 1.0e-9
+    assert std.f64.abs(speeds[1] - 2.6) < 1.0e-9
+    assert std.f64.abs(lefts[1] - 48.0 / 2.6) < 1.0e-9
+}
+
+test "convert a film with no audio and an ASS subtitle maps no audio" {
+    let probe = wc_probe("no_audio")?
+    let plan = media.FilmPlan { subs: wc_subs([.ToSrt]), first_audio: .None }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o = wc_make_order(58u64, r#"C:\V\Silent.mkv"#, probe, plan, r#"C:\Out"#, false)
+    assert o.plan.audio.len() == 0u64 && o.plan.subs[0] == .ToSrt
+    let out = o.outs.film ?? ""
+    let st = WcState {}
+    wc_add_probe(mut st, o.path.clone(), wc_probe_json(wc_fixture("no_audio")?))
+    wc_add_ok_output(mut st, out, media.expected_film(probe, o.plan, 0.0))
+    let outcome = wc_ok()
+    outcome.writes = wc_vec([out.clone()])
+    st.outcomes.push(outcome)
+    let films = Vec.new<Order>()
+    films.push(o.clone())
+    let r = wc_drive(films, saving, st)
+    assert r.problem.is_empty()
+    assert wc_has_film(r.events.view_of(), 58u64, .Done, "")
+    assert r.commands.len() == 1u64
+    let has_audio_map = for i in 0..r.commands[0].len() {
+        if r.commands[0][i].starts_with("0:a:") { break true }
+    } else { false }
+    assert !has_audio_map
+    assert wc_logs_with(r.events.view_of(), "✅ Checked: 0:01:00, 1 video, 0 audio, 1 subtitle\n")
+}
+
+test "cancel at the end of ffmpeg still deletes fresh outputs" {
+    let probe = wc_probe("hdr10_no_mastering")?
+    let plan = media.FilmPlan { audio: wc_aud([.Convert, .Keep]), first_audio: .Some(0) }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o1 = wc_make_order(59u64, r#"C:\V\One.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let out_a = (o1.outs.film ?? "").clone()
+    let st = WcState {}
+    wc_add_probe(mut st, o1.path.clone(), wc_probe_json(wc_fixture("hdr10_no_mastering")?))
+    wc_add_ok_output(mut st, out_a, media.expected_film(probe, o1.plan, 0.0))
+    let outcome = wc_cancel_at_end()
+    outcome.writes = wc_vec([out_a.clone()])
+    st.outcomes.push(outcome)
+    let films = Vec.new<Order>()
+    films.push(o1)
+    let r = wc_drive(films, saving, st)
+    assert r.problem.is_empty()
+    assert wc_removed_list(r.removed.view_of()) == out_a
+    assert wc_check_cancel_at(r.events.view_of(), 59u64, 59u64)
+}
+
+test "ffmpeg that never starts fails the film with the reason and leaves no file" {
+    let probe = wc_probe("hdr10_no_mastering")?
+    let plan = media.FilmPlan { audio: wc_aud([.Convert, .Keep]), first_audio: .Some(0) }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o1 = wc_make_order(61u64, r#"C:\V\One.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let out_a = (o1.outs.film ?? "").clone()
+    let st = WcState {}
+    wc_add_probe(mut st, o1.path.clone(), wc_probe_json(wc_fixture("hdr10_no_mastering")?))
+    wc_add_ok_output(mut st, out_a, media.expected_film(probe, o1.plan, 0.0))
+    st.outcomes.push(wc_not_started("ffmpeg not found"))
+    let films = Vec.new<Order>()
+    films.push(o1)
+    let r = wc_drive(films, saving, st)
+    assert r.problem.is_empty()
+    assert r.removed.len() == 0u64
+    assert wc_has_film(r.events.view_of(), 61u64, .Failed, "ffmpeg not found")
+    assert wc_logs_with(r.events.view_of(), "[1/1] Error: ffmpeg not found\n")
+    assert wc_wrote(r.events.view_of(), 61u64) is .None
+}
+
+test "Desk at_work counts open asks and pending answers as work" {
+    let d = desk_new(.None)
+    assert !d.at_work()
+    desk_add(d, .Gather { paths: [], mine: [] })
+    assert d.at_work()
+    d.state.with { mut i => i.open = 0 }
+    send(d.outbox, .Log { text: "still here\n" })
+    assert d.at_work()
+    let _ = desk_take(d)
+    assert !d.at_work()
+    desk_close(d)
+}
+
+test "a killed Gather still answers with the chosen files" {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("t28gather")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let chosen = wr_path(t.path().clone(), "Chosen.mkv")
+        std.sys.write_text(chosen, "")?
+        let d = desk_new(.None)
+        let paths = Vec.new<str>()
+        paths.push(chosen.clone())
+        desk_add(d, .Gather { paths, mine: Vec.new<str>() })
+        desk_add(d, .Convert { films: Vec.new<Order>(), saving: media.Saving {}, config: wc_config() })
+        desk_kill(d)
+        let events = Vec.new<Event>()
+        let got_files = Vec.new<str>()
+        let finished = false
+        scope(max_concurrency = 2) {
+            let worker = fork { work(d) }
+            for _ in 0..600u32 {
+                for e in desk_take(d) {
+                    if e is .Gathered { files, .. } {
+                        for f in files { got_files.push(f.clone()) }
+                    }
+                    if e is .Finished { .. } { finished = true }
+                    events.push(e.clone())
+                }
+                if finished && got_files.len() > 0u64 { break }
+                wc_sleep_ms(5)
+            }
+            desk_quit(d)
+            worker.join_ok()
+        }
+        assert finished
+        assert got_files.len() == 1u64 && got_files[0] == chosen
+        desk_close(d)
+    }
+}
+
+priv fn wr_path(dir: str, name: str) -> str {
+    if dir.len() > 0 && (dir.byte(dir.len() - 1) == '\\' || dir.byte(dir.len() - 1) == '/') {
+        return "${dir}${name}"
+    }
+    "${dir}\\${name}"
+}
+
+// ---- Picture section 4.8 ----
+
+priv struct PcState {
+    exists: bool = false,
+    calls: Vec<Vec<str>> = [],
+}
+
+priv fn pc_cap_first_two_fail(
+    h: std.sync.Shared<std.sync.Mutex<PcState>>,
+    he: std.sync.Shared<std.sync.Mutex<PcState>>,
+    args: [str],
+) -> LookCapture {
+    let saved = Vec.new<str>()
+    for a in args { saved.push(a.clone()) }
+    let call_no = h.with_mutex { mut s =>
+        s.calls.push(saved)
+        s.calls.len()
+    }
+    if call_no < 3u64 {
+        return .Done { out: "", err: "", code: 0 }
+    }
+    he.with_mutex { mut s => s.exists = true }
+    .Done { out: "", err: "", code: 0 }
+}
+
+priv fn pc_cap_never(
+    h: std.sync.Shared<std.sync.Mutex<PcState>>,
+    args: [str],
+) -> LookCapture {
+    let saved = Vec.new<str>()
+    for a in args { saved.push(a.clone()) }
+    h.with_mutex { mut s => s.calls.push(saved) }
+    .Done { out: "", err: "", code: 0 }
+}
+
+test "picture tries keyframes first then plain then zero and answers PictureIs" {
+    let st = std.sync.Shared.new_mutex(PcState {})
+    defer st.release_mutex()
+    let outbox = std.sync.Shared.new_mutex(Vec.new<Event>())
+    defer outbox.release_mutex()
+    let h = st.share()
+    defer h.release_mutex()
+    let he = st.share()
+    defer he.release_mutex()
+    let probe = media.Probe {
+        streams: [
+            media.Stream { index: 0u64, kind: "video", codec: .Some("h264") },
+        ],
+    }
+    let cfg = wc_config()
+    let image = r#"C:\Temp\pic.png"#
+    perform_picture_core(
+        7u64, r#"C:\V\Film.mkv"#, 12.5, probe, cfg, image, { => false }, outbox,
+        { args, _killed => pc_cap_first_two_fail(h, he, args) },
+        { _p => he.with_mutex { s => s.exists } },
+        { _p => he.with_mutex { mut s => s.exists = false } })
+    let events = outbox.with_mutex { mut v => std.mem.take(mut v) }
+    assert events.len() == 1u64 && events[0] is .PictureIs { id, at, image: got } && id == 7u64 && at == 12.5 && got == image
+    let calls = st.with_mutex { s => s.calls.clone() }
+    assert calls.len() == 3u64
+    let has_key = for i in 0..calls[0].len() - 1 {
+        if calls[0][i] == "-skip_frame" && calls[0][i + 1] == "nokey" { break true }
+    } else { false }
+    assert has_key
+    let second_has_key = for i in 0..calls[1].len() - 1 {
+        if calls[1][i] == "-skip_frame" && calls[1][i + 1] == "nokey" { break true }
+    } else { false }
+    assert !second_has_key
+    assert wc_arg_after(calls[1], "-ss") == .Some("12.500")
+    assert wc_arg_after(calls[2], "-ss") == .Some("0.000")
+    assert wc_arg_after(calls[0], "-ss") == .Some("12.500")
+}
+
+test "picture with no file from all three tries answers NoPicture and leaves none" {
+    let st = std.sync.Shared.new_mutex(PcState {})
+    defer st.release_mutex()
+    let outbox = std.sync.Shared.new_mutex(Vec.new<Event>())
+    defer outbox.release_mutex()
+    let h = st.share()
+    defer h.release_mutex()
+    let he = st.share()
+    defer he.release_mutex()
+    let hr = st.share()
+    defer hr.release_mutex()
+    let probe = media.Probe {
+        streams: [
+            media.Stream { index: 0u64, kind: "video", codec: .Some("h264") },
+        ],
+    }
+    perform_picture_core(
+        8u64, r#"C:\V\Film.mkv"#, 4.0, probe, wc_config(), r#"C:\Temp\pic.png"#, { => false }, outbox,
+        { args, _killed => pc_cap_never(h, args) },
+        { _p => he.with_mutex { s => s.exists } },
+        { _p => hr.with_mutex { mut s => s.exists = false } })
+    let events = outbox.with_mutex { mut v => std.mem.take(mut v) }
+    assert events.len() == 1u64 && events[0] is .NoPicture { id, at } && id == 8u64 && at == 4.0
+    assert st.with_mutex { s => s.calls.len() } == 3u64
+}
+
+test "a kill during a picture removes its temporary file and answers LookEnded once" {
+    let init = PcState {}
+    init.exists = true
+    let st = std.sync.Shared.new_mutex(init)
+    defer st.release_mutex()
+    let outbox = std.sync.Shared.new_mutex(Vec.new<Event>())
+    defer outbox.release_mutex()
+    let he = st.share()
+    defer he.release_mutex()
+    let hr = st.share()
+    defer hr.release_mutex()
+    let probe = media.Probe {
+        streams: [
+            media.Stream { index: 0u64, kind: "video", codec: .Some("h264") },
+        ],
+    }
+    perform_picture_core(
+        9u64, r#"C:\V\Film.mkv"#, 1.0, probe, wc_config(), r#"C:\Temp\pic.png"#, { => true }, outbox,
+        { _args, _killed => .Cancelled },
+        { _p => he.with_mutex { s => s.exists } },
+        { _p => hr.with_mutex { mut s => s.exists = false } })
+    let events = outbox.with_mutex { mut v => std.mem.take(mut v) }
+    assert events.len() == 1u64 && events[0] is .LookEnded { id } && id == 9u64
+    assert !st.with_mutex { s => s.exists }
+}
+
+test "temporary picture names do not collide and live in the temporary folder" {
+    let temp = r#"C:\Users\Stefan\AppData\Local\Temp\"#
+    let first = work_temp_name(temp, "mkvtoolkit_picture_1_2_3", { _ => false })
+    assert first == r#"C:\Users\Stefan\AppData\Local\Temp\mkvtoolkit_picture_1_2_3.png"#
+    let second = work_temp_name(temp, "mkvtoolkit_picture_1_2_3", { p => p == first })
+    assert second == r#"C:\Users\Stefan\AppData\Local\Temp\mkvtoolkit_picture_1_2_3_1.png"#
+}
+
+// ---- Quitting before a Convert begins ----
+
+test "Convert queued before quit still answers one Finished last" {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
+        let probe = wc_probe("mixed_basic")?
+        let plan = media.FilmPlan { audio: wc_aud([.Convert, .Convert, .Keep]), first_audio: .Some(0) }
+        let o = wc_make_order(60u64, r#"C:\V\One.mkv"#, probe, plan, r#"C:\Out"#, false)
+        let films = Vec.new<Order>()
+        films.push(o)
+        let d = desk_new(.None)
+        desk_add(d, .Convert { films, saving: media.Saving {}, config: wc_config() })
+        desk_quit(d)
+        let events = Vec.new<Event>()
+        scope(max_concurrency = 2) {
+            let worker = fork { work(d) }
+            for _ in 0..400u32 {
+                for e in desk_take(d) { events.push(e.clone()) }
+                let done = for e in events.view_of() { if e is .Finished { break true } } else { false }
+                if done { break }
+                wc_sleep_ms(5)
+            }
+            worker.join_ok()
+        }
+        assert wc_count_finished(events.view_of()) == 1u64
+        assert wc_last_is_finished(events.view_of(), true)
+        assert wc_has_film(events.view_of(), 60u64, .Ready, "Cancelled")
+        desk_close(d)
+    }
+}

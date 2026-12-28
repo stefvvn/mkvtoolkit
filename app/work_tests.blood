@@ -314,9 +314,9 @@ priv fn wk_kill_looks(dir: str, script: str) needs { win.Api, std.sys.Host, std.
 
         // Running Read.
         let pipe1 = wk_pipe_path("r")
-        let r1 = wk_child(dir.clone(), "ready1")
-        let c1 = wk_child(dir.clone(), "conn1")
-        let s1 = wk_child(dir.clone(), "stop1")
+        let r1 = wk_child(dir, "ready1")
+        let c1 = wk_child(dir, "conn1")
+        let s1 = wk_child(dir, "stop1")
         let srv1 = fork { wk_run_python_quiet(script.clone(), pipe1.clone(), r1.clone(), c1.clone(), s1.clone()) }
         assert wk_file_is(r1, true, 600)
         desk_add(d, .Read { id: 11u64, path: pipe1.clone(), config: cfg.clone() })
@@ -337,9 +337,9 @@ priv fn wk_kill_looks(dir: str, script: str) needs { win.Api, std.sys.Host, std.
 
         // Running Keyframe.
         let pipe2 = wk_pipe_path("k")
-        let r2 = wk_child(dir.clone(), "ready2")
-        let c2 = wk_child(dir.clone(), "conn2")
-        let s2 = wk_child(dir.clone(), "stop2")
+        let r2 = wk_child(dir, "ready2")
+        let c2 = wk_child(dir, "conn2")
+        let s2 = wk_child(dir, "stop2")
         let srv2 = fork { wk_run_python_quiet(script.clone(), pipe2.clone(), r2.clone(), c2.clone(), s2.clone()) }
         assert wk_file_is(r2, true, 600)
         desk_add(d, .Keyframe { id: 12u64, path: pipe2.clone(), at: 1.0, config: cfg.clone() })
@@ -360,23 +360,25 @@ priv fn wk_kill_looks(dir: str, script: str) needs { win.Api, std.sys.Host, std.
 
         // Running Preview.
         let pipe3 = wk_pipe_path("p")
-        let r3 = wk_child(dir.clone(), "ready3")
-        let c3 = wk_child(dir.clone(), "conn3")
-        let s3 = wk_child(dir.clone(), "stop3")
+        let r3 = wk_child(dir, "ready3")
+        let c3 = wk_child(dir, "conn3")
+        let s3 = wk_child(dir, "stop3")
         let srv3 = fork { wk_run_python_quiet(script.clone(), pipe3.clone(), r3.clone(), c3.clone(), s3.clone()) }
         assert wk_file_is(r3, true, 600)
         desk_add(d, .Preview { path: pipe3.clone(), probe, track: 0u64, from: .None, seek: .Here, config: cfg })
         assert wk_file_is(c3, true, 1200)
         desk_kill(d)
-        let got3 = false
+        let got3 = 0u64
+        let wrong3 = false
         for _ in 0..600u32 {
             for e in desk_take(d) {
-                if e is .LookEnded { .. } { got3 = true }
+                if e is .LookEnded { .. } { got3 += 1u64 }
+                if e is .PreviewIs { .. } || e is .NoPreview { .. } { wrong3 = true }
             }
-            if got3 { break }
+            if got3 > 0u64 { break }
             wk_sleep_ms(5)
         }
-        assert got3
+        assert got3 == 1u64 && !wrong3
         let _ = wk_write_file(s3, "")
         srv3.join_ok()
 
@@ -391,8 +393,8 @@ test "Desk.kill ends a running Read, Preview and Keyframe" {
         let t = std.r#test.TempDir.with_prefix("t24looks")?
         defer std.r#test.TempDir.close_quiet(move t)
         let dir = t.path().clone()
-        let script = wk_child(dir.clone(), "pipe.py")
-        let _w = wk_write_file(script.clone(), WK_PIPE_SCRIPT.clone())
+        let script = wk_child(dir, "pipe.py")
+        let _w = wk_write_file(script, WK_PIPE_SCRIPT.clone())
         wk_kill_looks(dir, script)
     }
 }
@@ -410,9 +412,9 @@ priv fn wk_cancel_quit_ffmpeg(dir: str, script: str) needs { win.Api, std.sys.Ho
     // Cancel a running Picture (ffmpeg on a pipe) and let the worker answer.
     let d = desk_new(.None)
     let pipe1 = wk_pipe_path("c")
-    let r1 = wk_child(dir.clone(), "ready1")
-    let c1 = wk_child(dir.clone(), "conn1")
-    let s1 = wk_child(dir.clone(), "stop1")
+    let r1 = wk_child(dir, "ready1")
+    let c1 = wk_child(dir, "conn1")
+    let s1 = wk_child(dir, "stop1")
     scope(max_concurrency = 4) {
         let worker = fork { work(d) }
         let srv = fork { wk_run_python_quiet(script.clone(), pipe1.clone(), r1.clone(), c1.clone(), s1.clone()) }
@@ -442,9 +444,9 @@ priv fn wk_cancel_quit_ffmpeg(dir: str, script: str) needs { win.Api, std.sys.Ho
     // Quit a running Picture: ffmpeg stops and work returns.
     let d2 = desk_new(.None)
     let pipe2 = wk_pipe_path("q")
-    let r2 = wk_child(dir.clone(), "ready2")
-    let c2 = wk_child(dir.clone(), "conn2")
-    let s2 = wk_child(dir.clone(), "stop2")
+    let r2 = wk_child(dir, "ready2")
+    let c2 = wk_child(dir, "conn2")
+    let s2 = wk_child(dir, "stop2")
     scope(max_concurrency = 4) {
         let worker = fork { work(d2) }
         let srv = fork { wk_run_python_quiet(script, pipe2.clone(), r2.clone(), c2.clone(), s2.clone()) }
@@ -467,8 +469,8 @@ test "cancel and quit stop ffmpeg and return work" {
         let t = std.r#test.TempDir.with_prefix("t24quit")?
         defer std.r#test.TempDir.close_quiet(move t)
         let dir = t.path().clone()
-        let script = wk_child(dir.clone(), "pipe.py")
-        let _w = wk_write_file(script.clone(), WK_PIPE_SCRIPT.clone())
+        let script = wk_child(dir, "pipe.py")
+        let _w = wk_write_file(script, WK_PIPE_SCRIPT.clone())
         wk_cancel_quit_ffmpeg(dir, script)
     }
 }

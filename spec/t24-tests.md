@@ -70,7 +70,7 @@ tests is marked exactly once below: moved + gone + for later = 160.
 | 18 | settings follow the original buttons, save and verify, and save affects the next ask | moved to `settings_tests.blood` ("settings follow the original buttons, save and verify, and save reaches the config") |
 | 19 | tips wait 450 ms, hush on a press, and reset on another control | for T29 — State's tip hushing with the new Msg; the pure 450 ms rules stay in `tips_tests.blood` |
 | 20 | every namespace event in every busy state leaves a known state and nothing sticks | for T29 — every Event in every Busy and Modal leaves a known state |
-| 21 | golden transcript events give the original final status, log and jobs | for T28 — R11.6 keeps the old log lines; the old transcript event bridge is gone |
+| 21 | golden transcript events give the original final status, log and jobs | for T28 — R11.6 keeps the old log lines; the old transcript event bridge is gone — held by `work_convert_tests.blood` "convert run of three with the second failing finishes all in order with one Finished"; the old golden transcript event bridge is gone with the old tabs and `run_one`/`run_crop` (its data is left for T34). |
 | 22 | a job that writes to another name than prepared shows it | for T29 — the new `WritesTo` event updates a film's outs; T28 decides names taken meanwhile |
 | 23 | convert starts with both groups on ForTv and sends the Combined tab options | for T25 — the starting plan is `tv_plan`; old tabs/actions are gone; held by `media/film_tests.blood` "film tv_plan starts every film as ForTv with both sound and subtitles" |
 | 24 | every audio action of the convert page sends the original tab's options | gone, because the old audio actions and tabs are removed; their effects are `AudioDo` and `tv_plan` in T25 |
@@ -81,7 +81,7 @@ tests is marked exactly once below: moved + gone + for later = 160.
 | 29 | gathered files replace or extend the list, and why goes to the status | for T29 — R4 always adds films and puts the reason in `said`; gathering stays tested in `gather_tests.blood` |
 | 30 | removing files keeps the selection and probes the new first, clearing resets the start state | for T29 — R4 taking films off and taking all off, keeping the open film and scroll where possible |
 | 31 | retry checks only failed rows from the whole list and maps the subset run back to its rows | gone, because Retry and the review/queue rows are removed; a failed film can simply be converted again (R11.3) |
-| 32 | pace reads as minutes, hours and less than a minute, and resets per job and at the end | for T28 — R10.2 pace reading from ffmpeg's speed/time; T27 and T33 show it (T27 delivery test: "events from both desks reach the state") |
+| 32 | pace reads as minutes, hours and less than a minute, and resets per job and at the end | for T28 — R10.2 pace reading from ffmpeg's speed/time; T27 and T33 show it (T27 delivery test: "events from both desks reach the state") — worker `Pace` events held by `work_convert_tests.blood` "convert pace is smoothed and sent at most twice a second" and `work_real_tests.blood` "real ffmpeg sends a pace reading while it runs"; the words are T33. |
 | 33 | output folder settings edit, save, warn about a missing folder, and reset | moved to `settings_tests.blood` ("layout, folder and numbering are remembered and saved with the settings") |
 | 34 | taskbar and notification effects follow a run, and open folder picks a completed output | for T27 — taskbar, notification and Show in folder wiring; T33 has the menu entry (test: "taskbar, notification and Show in folder wiring") |
 
@@ -89,8 +89,8 @@ tests is marked exactly once below: moved + gone + for later = 160.
 
 | # | Test | Mark and what it protects |
 | ---: | --- | --- |
-| 1 | the window keeps looking until every answer was given and taken | for T28 — the Desk's open asks plus a pending answer count as work |
-| 2 | chosen files arrive although something before them was cancelled | for T28 — Kill ends a look but a Gather still answers with the chosen files |
+| 1 | the window keeps looking until every answer was given and taken | for T28 — the Desk's open asks plus a pending answer count as work — held by `work_convert_tests.blood` "Desk at_work counts open asks and pending answers as work". |
+| 2 | chosen files arrive although something before them was cancelled | for T28 — Kill ends a look but a Gather still answers with the chosen files — held by `work_convert_tests.blood` "a killed Gather still answers with the chosen files". |
 | 3 | an answer for Add adds and one for Browse replaces, in any order | gone, because the old Gather `add` flag is removed; R4.1 always adds |
 | 4 | Retry reads the first film again when it could not be read | gone, because Retry is removed; reading films again is R4 in T29/T28 |
 | 5 | Settings stay open when a film cannot be read, and the alert follows them | for T29 — a reading failure queues its alert after Settings/preview (`modal_next`) |
@@ -138,11 +138,11 @@ tests is marked exactly once below: moved + gone + for later = 160.
 | 2 | F1 exact cut is unavailable without a video stream and nothing is looked up then or during a run | for T29 — R8 exact cut off without a picture and while a run is on |
 | 3 | F3 preview opens, steps earlier and later, and drops answers for another file or track | moved to `preview_state_tests.blood` ("preview opens, steps earlier and later, and drops answers for another film") |
 | 4 | F3 NoPreview shows in the panel, closing cancels a look, and stale pictures are deleted | moved to `preview_state_tests.blood` ("NoPreview shows in the panel, closing ends a look, and stale pictures are deleted") |
-| 5 | F1 exact crop runs the NVENC command, keeps mastering data after success, and checks without keyframe lead | for T28 — running an exact cut, keeping mastering data and checking without keyframe lead; builders stay in `media/exact_tests.blood` |
+| 5 | F1 exact crop runs the NVENC command, keeps mastering data after success, and checks without keyframe lead | for T28 — running an exact cut, keeping mastering data and checking without keyframe lead; builders stay in `media/exact_tests.blood` — held by `work_convert_tests.blood` "convert fast cut checks with the keyframe lead and exact cut without it" (checks without keyframe lead and calls keep) and `work_real_tests.blood` "real exact cut on an HDR sample keeps mastering and light data". |
 | 6 | F1 keyframe timer replaces an older wait while other timers stay | for T27 — Later timers replace an older keyframe wait and keep the others (test: "F1 keyframe timer replaces an older wait while other timers stay") |
 | 7 | F3 preview files are deleted whether decoding works or fails | for T27 — main's LoadPreview deletes its temporary file on success and failure (test: "F3 preview files are deleted whether decoding works or fails") |
 | 8 | F3 closing the program deletes a preview picture still waiting in the outbox | for T27 — shutdown deletes preview files left in the worker's outbox (test: "F3 closing the program deletes a preview picture still waiting in the outbox") |
-| 9 | F3 a preview that was closed sends no answer and leaves no file | for T28 — the worker's closed-preview drop and R4.2 LookEnded handling |
+| 9 | F3 a preview that was closed sends no answer and leaves no file | for T28 — the worker's closed-preview drop and R4.2 LookEnded handling — held by `work_tests.blood` "Desk.kill ends a running Read, Preview and Keyframe" (one `LookEnded`, no `PreviewIs`/`NoPreview`) and `work_convert_tests.blood` "temporary picture names do not collide and live in the temporary folder". |
 
 ## app/enabled_tests.blood (2)
 
@@ -255,18 +255,18 @@ The kept helpers are tested now (names that differ only in case, the live folder
 
 | # | Test | Mark and what it protects |
 | ---: | --- | --- |
-| 1 | F4 two sources with one output name are numbered or the second is skipped in Prepare | for T28 — R11 names taken by another film: numbering or the second film Left out |
-| 2 | F4 Extract numbers all outputs of one job with the same number in Prepare | for T28 — saved subtitle files of one film share one number |
+| 1 | F4 two sources with one output name are numbered or the second is skipped in Prepare | for T28 — R11 names taken by another film: numbering or the second film Left out — held by `work_convert_tests.blood` "convert two films with one name get numbers together, case-insensitively" and `work_real_tests.blood` "real convert numbers two same-named films and skips a vanished folder or full drive". |
+| 2 | F4 Extract numbers all outputs of one job with the same number in Prepare | for T28 — saved subtitle files of one film share one number — held by `work_convert_tests.blood` "convert a prepared name is kept while free and WritesTo numbers all outputs together". |
 | 3 | F4 existing output is numbered at the start, D18 removes the name really used, and a missing folder skips | moved to `work_new_tests.blood` as "F4 starting a job skips an existing output or a missing folder" (kept helper work_start_reason; numbering and D18 run deletion are T28) |
-| 4 | F4 a prepared name is kept while it is free, and the window hears of another one | for T28 — WritesTo when a prepared name was taken meanwhile |
+| 4 | F4 a prepared name is kept while it is free, and the window hears of another one | for T28 — WritesTo when a prepared name was taken meanwhile — held by `work_convert_tests.blood` "convert a prepared name is kept while free and WritesTo numbers all outputs together". |
 | 5 | F4 names that differ only in case are one file | moved to `work_new_tests.blood` (same name; work_prepare_one/work_path_in case-insensitive claimed names) |
 | 6 | F4 live folder check sees missing folders and leaves no probe file behind | moved to `work_new_tests.blood` (same name; live_folder_problem checks writable folder and cleans its probe file) |
 | 7 | F11 free space skips with needed and free amounts, uses Crop's share, and never checks Extract | moved to `work_new_tests.blood` as "F11 free space skips with needed and free amounts and uses Crop's share" (work_needed_bytes and work_start_reason; the Extract run rule is T28) |
-| 8 | F11 checks output afterwards, logs Checked only in real runs, and keeps a failed file | for T28 — checking each output, Checked log only in real runs, failed file kept |
-| 9 | F11 mastering step is logged before the output check on a good burn | for T28 — D17 mastering line before the Checked line |
-| 10 | F8.3 the run uses the job's track when set and the option's number otherwise | for T28 — per-job chosen track beats the fallback |
-| 11 | F2 the worker sends smoothed pace at most twice a second and none in a dry run | for T28 — R10.2 Pace events, smoothing and dry run |
-| 12 | Combined and Audio Leave and ForTv accept an empty audio plan and map no audio | for T28 — Leave/ForTv may make no audio track |
+| 8 | F11 checks output afterwards, logs Checked only in real runs, and keeps a failed file | for T28 — checking each output, Checked log only in real runs, failed file kept — held by `work_convert_tests.blood` "convert checks the film and every saved file, keeping a failed check's files" and `work_real_tests.blood` "real short output from a stand-in ffmpeg fails the check, is kept and names its length"; Dry Run is gone from the window and worker, so Checked appears in every worker run. |
+| 9 | F11 mastering step is logged before the output check on a good burn | for T28 — D17 mastering line before the Checked line — held by `work_convert_tests.blood` "convert logs the mastering line before the check and passes the image flag". |
+| 10 | F8.3 the run uses the job's track when set and the option's number otherwise | for T28 — per-job chosen track beats the fallback — gone: each film's `Order` carries its own plan and tracks, so there is no per-job track fallback to a global option; chosen tracks are held by the `media` film tests and `work_convert_tests.blood` "convert a film with no audio and an ASS subtitle maps no audio". |
+| 11 | F2 the worker sends smoothed pace at most twice a second and none in a dry run | for T28 — R10.2 Pace events, smoothing and dry run — held by `work_convert_tests.blood` "convert pace is smoothed and sent at most twice a second" and `work_real_tests.blood` "real ffmpeg sends a pace reading while it runs"; Dry Run is gone from the window and worker (only the command line keeps `--dry-run`), so there is no worker dry-run case. |
+| 12 | Combined and Audio Leave and ForTv accept an empty audio plan and map no audio | for T28 — Leave/ForTv may make no audio track — held by `work_convert_tests.blood` "convert a film with no audio and an ASS subtitle maps no audio" and `work_real_tests.blood` "real convert a silent film with an ASS subtitle to SRT maps no audio". |
 
 ## app/work_real_tests.blood (4)
 
@@ -274,10 +274,10 @@ All four are Convert-side real runs; they are for T28.
 
 | # | Test | Mark and what it protects |
 | ---: | --- | --- |
-| 1 | F4 and F11 real runs cover a vanished folder, two same names, numbering, and a full drive stand-in | for T28 — real names, numbered outputs, vanished folder and free-space failure |
-| 2 | F11 a real short output from a stand-in ffmpeg is Failed, kept, and named with its duration | for T28 — output check fails a short file, keeps it and names the length |
-| 3 | Combined without audio and with an ASS subtitle runs for Leave and ForTv | for T28 — real combined run with no audio plan and an ASS subtitle |
-| 4 | F2 real ffmpeg sends a pace reading while it runs | for T28 — real ffmpeg Pace event |
+| 1 | F4 and F11 real runs cover a vanished folder, two same names, numbering, and a full drive stand-in | for T28 — real names, numbered outputs, vanished folder and free-space failure — held by `work_real_tests.blood` "real convert numbers two same-named films and skips a vanished folder or full drive" and `work_convert_tests.blood` "convert full drive fails before ffmpeg with needed and free amounts". |
+| 2 | F11 a real short output from a stand-in ffmpeg is Failed, kept, and named with its duration | for T28 — output check fails a short file, keeps it and names the length — held by `work_real_tests.blood` "real short output from a stand-in ffmpeg fails the check, is kept and names its length". |
+| 3 | Combined without audio and with an ASS subtitle runs for Leave and ForTv | for T28 — real combined run with no audio plan and an ASS subtitle — held by `work_real_tests.blood` "real convert a silent film with an ASS subtitle to SRT maps no audio". |
+| 4 | F2 real ffmpeg sends a pace reading while it runs | for T28 — real ffmpeg Pace event — held by `work_real_tests.blood` "real ffmpeg sends a pace reading while it runs". |
 
 ## app/work_tests.blood (13)
 
@@ -285,19 +285,19 @@ The worker run and D18 tests are for T28. The kept worker pieces are tested now:
 
 | # | Test | Mark and what it protects |
 | ---: | --- | --- |
-| 1 | every golden transcript case gives the original events in order | for T28 — R11.6 log lines and the old transcript event mapping (golden transcript goes with T28) |
-| 2 | crop keeps output on success and removes it on fail, cancel or cancel at end | for T28 — D18 cut output removal on failure/cancel |
-| 3 | an output that exists at run time is skipped and never touched | for T28 — D18 existing output at run time is left alone |
-| 4 | audio removes only its own fresh output, never the source | for T28 — D18 removes only the job's owned output |
-| 5 | extract removes only the command that failed or was cancelled | for T28 — D18 for one failed saved subtitle while earlier files stay |
-| 6 | remove, burn, subsfix and combined remove their fresh outputs on fail and cancel | for T28 — D18 for the other Convert outputs |
+| 1 | every golden transcript case gives the original events in order | for T28 — R11.6 log lines and the old transcript event mapping (golden transcript goes with T28) — held for R11.6 log lines by `work_convert_tests.blood` "convert run of three with the second failing finishes all in order with one Finished" and `work_real_tests.blood` "real convert run of three with the second changed fails it and finishes the others"; the golden transcript event mapping is gone with the old tabs and `run_one`/`run_crop` (data left for T34). |
+| 2 | crop keeps output on success and removes it on fail, cancel or cancel at end | for T28 — D18 cut output removal on failure/cancel — held by `work_convert_tests.blood` "cancel at the end of ffmpeg still deletes fresh outputs" and "cancel during ffmpeg deletes the film and every saved file of the film at work"; a successful film keeps its outputs in "convert run of three with the second failing finishes all in order with one Finished" (unified Convert replaces crop's own run). |
+| 3 | an output that exists at run time is skipped and never touched | for T28 — D18 existing output at run time is left alone — held by `work_convert_tests.blood` "convert an existing output or vanished folder fails before running and is left alone" (the worker now marks it Failed because the redesign has no Skipped stage). |
+| 4 | audio removes only its own fresh output, never the source | for T28 — D18 removes only the job's owned output — held by `work_convert_tests.blood` "cancel during ffmpeg deletes the film and every saved file of the film at work" (asserts the source is not removed) and "convert run of three with the second failing finishes all in order with one Finished" (only the failing film's fresh film output is removed). |
+| 5 | extract removes only the command that failed or was cancelled | for T28 — D18 for one failed saved subtitle while earlier files stay — gone as separate commands: the redesigned one ffmpeg run writes the film and all saved files (R2.1); held by `work_convert_tests.blood` "cancel during ffmpeg deletes the film and every saved file of the film at work" (cancel removes every fresh output) and "convert checks the film and every saved file, keeping a failed check's files" (a failed check keeps all). |
+| 6 | remove, burn, subsfix and combined remove their fresh outputs on fail and cancel | for T28 — D18 for the other Convert outputs — held for the unified Convert by `work_convert_tests.blood` "cancel during ffmpeg deletes the film and every saved file of the film at work", "cancel during mastering deletes the film and files made before it" and "convert run of three with the second failing finishes all in order with one Finished" (the old per-tab outputs are gone). |
 | 7 | kill ends asks added before it and not one added right after | moved to `work_tests.blood` (same name; Desk.kill numbering, adapted to queued Convert asks) |
 | 8 | real cancel and quit stop ffmpeg, remove partial output and return work | moved to `work_tests.blood` as "cancel and quit stop ffmpeg and return work" (cancel a running Picture ffmpeg and quit it; the old job output deletion is T28) |
 | 9 | real Desk.kill cancels a running Probe and a running Prepare | moved to `work_tests.blood` as "Desk.kill ends a running Read, Preview and Keyframe" (running look killed on a named pipe; Probe became Read, Prepare replaced by Preview and Keyframe) |
 | 10 | probe answers one event for success, errors and cancellation | moved to `work_tests.blood` as "perform_read answers exactly one event for success, errors and cancellation" (success, Exit, Failed, probe cancel and killed each answer once) |
-| 11 | prepare reuses the first probe, keeps going after a failed file and marks Crop extras | for T28 — R11.4 re-reads each film at the start of a run; unreadable films are handled in groups in T29 |
-| 12 | real runs on small files cover audio, subtitle, combined, crop, dry and existing outputs | for T28 — real runs for the new film plan and saved files |
-| 13 | a burn that went well is handed on for its HDR10 data, before the size | for T28 — D17 mastering data after a good burn, logged before the size |
+| 11 | prepare reuses the first probe, keeps going after a failed file and marks Crop extras | for T28 — R11.4 re-reads each film at the start of a run; unreadable films are handled in groups in T29 — held by `work_convert_tests.blood` "convert a film changed since it was read fails with the message and the next runs" and `work_real_tests.blood` "real convert run of three with the second changed fails it and finishes the others"; unreadable films are handled in groups by T29. |
+| 12 | real runs on small files cover audio, subtitle, combined, crop, dry and existing outputs | for T28 — real runs for the new film plan and saved files — held for the new plan by `work_real_tests.blood` "real convert sample makes one film and two saved subtitle files checked by ffprobe", "real convert run of three with the second changed fails it and finishes the others", "real cancels at every step leave waiting films and their files alone" and "real exact cut on an HDR sample keeps mastering and light data"; the old tabs and Dry Run are gone (only the command line keeps `--dry-run`). |
+| 13 | a burn that went well is handed on for its HDR10 data, before the size | for T28 — D17 mastering data after a good burn, logged before the size — held by `work_convert_tests.blood` "convert logs the mastering line before the check and passes the image flag"; the exact-cut half by `work_real_tests.blood` "real exact cut on an HDR sample keeps mastering and light data". |
 
 ## New test files and what stayed
 

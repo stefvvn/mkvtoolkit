@@ -384,7 +384,16 @@ test "cancel is noticed within 150 ms while the child is silent or chatty" {
     }
 }
 
-test "cancel after 300 ms kills the long ffmpeg run and its child" {
+priv fn run_tests_lines(path: str) -> u64 needs { std.sys.Fs } {
+    // Not there yet: the program that writes it is still starting.
+    let read: Option<str> = try { .Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => Option<str>.None }
+    let .Some(text) = read else { return 0u64 }
+    let n: u64 = 0
+    for i in 0..text.len() { if text.byte(i) == 10u8 { n += 1u64 } }
+    n
+}
+
+test "a cancel kills the long ffmpeg run and its child" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("run")?
         defer std.r#test.TempDir.close_quiet(move t)
@@ -440,11 +449,16 @@ open(status, "w", encoding="utf-8").write("dead" if len(pids) >= 2 and not left 
         args.push(FFMPEG_T4.clone())
         args.push(out.clone())
         let started = std.perf.now_ns()
-        let outcome = run_command_impl(args, Option<f64>.None, 0, { _ => () }, { _j, _p => () }, { => std.perf.now_ns() - started >= 300_000_000 }, test_ffmpeg_time)
-        let elapsed = std.perf.now_ns() - started
+        // The cancel waits for the child, which can be slow to start when the computer is busy.
+        let both: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+        let outcome = run_command_impl(args, Option<f64>.None, 0, { _ => () }, { _j, _p => () }, { =>
+            let now = std.perf.now_ns()
+            if both.get() == 0u64 && (run_tests_lines(pidfile) >= 2u64 || now - started > 20_000_000_000) { both.set(now) }
+            both.get() != 0u64
+        }, test_ffmpeg_time)
         assert outcome is .Cancelled
-        assert elapsed >= 300_000_000
-        assert elapsed < 2_000_000_000
+        assert run_tests_lines(pidfile) == 2u64
+        assert std.perf.now_ns() - both.get() < 2_000_000_000
 
         let check_args: [str] = [PYTHON_T4.clone(), alive_script.clone(), pidfile.clone(), status.clone()]
         let check = run_simple(check_args, Option<f64>.None)
