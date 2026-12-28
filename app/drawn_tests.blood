@@ -320,6 +320,13 @@ priv fn dt_msg_tag(m: Msg) -> str {
             .Some(t) => "tell:${t.said}"
             .None => "tell:none"
         }
+        .Top { key } => match key {
+            .Minimize => "top-minimize",
+            .Maximize => "top-maximize",
+            .Close => "top-close",
+        }
+        .WindowLook { .. } => "window-look"
+        .HeaderIcon { .. } => "header-icon"
         .From { .. } => "from"
     }
 }
@@ -1216,7 +1223,8 @@ test "a small window shortens the details before the console, a large one shows 
     let one = dt_one()
     let small = window_layout(one, 650.0)
     assert small.result_h <= 64.0
-    let usual = window_layout(one, 780.0)
+    // With the one bar the default window's inside is about a title bar taller than 780.
+    let usual = window_layout(one, 811.0)
     assert usual.result_h >= 100.0
     // Six lines: file, video, two audio, two subtitle tracks.
     let large = window_layout(one, 1000.0)
@@ -1714,7 +1722,7 @@ test "T20 preview button and panel send their messages, show Why and fit the pic
     dt_clear(mut lb)
     dt_click(mut lb, mut scene, ex, ey)
     assert dt_action_count(lb) == 0u64
-    assert press_id(mut lb, mut scene, pm.child("preview_head").child("preview_close"), "close-modal")
+    assert press_id(mut lb, mut scene, q.child("head").child("close"), "close-modal")
 
     // A NoPreview message is panel text, not an alert.
     let none = dt_one_clean()
@@ -1745,7 +1753,7 @@ test "T20 preview button and panel send their messages, show Why and fit the pic
         let qq = ui.key("root").child("question").child("place").child("panel")
         let modal = qq.child("modal").child("preview_panel")
         assert rect_known(sc, modal.child("preview_hdr"))
-        assert rect_known(sc, modal.child("preview_head").child("preview_time"))
+        assert rect_known(sc, modal.child("preview_time"))
         assert rect_known(sc, modal.child("preview_picture_row").child("preview_picture_frame").child("preview_picture"))
         let .Some(pr) = sc.rect_of(modal.child("preview_picture_row").child("preview_picture_frame")) else { assert false; return }
         assert std.f32.abs(pr.w / pr.h - 320.0 / 180.0) < 0.02
@@ -1753,10 +1761,9 @@ test "T20 preview button and panel send their messages, show Why and fit the pic
         assert pr.w <= panel.w && pr.h <= panel.h && pr.x >= 0.0 && pr.x + pr.w <= w + 0.5 && pr.y + pr.h <= h + 0.5
         assert press_id(mut pb, mut sc, modal.child("preview_buttons").child("preview-earlier"), "preview-earlier")
         assert press_id(mut pb, mut sc, modal.child("preview_buttons").child("preview-later"), "preview-later")
-        // Clicking outside the sheet closes the panel.
-        let .Some((bx, by)) = dt_center(sc, idf("file_bar").child("browse")) else { assert false; return }
+        // Clicking beside the sheet closes the panel.
         dt_clear(mut pb)
-        dt_click(mut pb, mut sc, bx, by)
+        dt_click(mut pb, mut sc, 5.0, 300.0)
         assert dt_last_action(pb) == "close-modal"
     }
 
@@ -1779,4 +1786,25 @@ test "T20 preview button and panel send their messages, show Why and fit the pic
     dt_clear(mut eb)
     dt_click(mut eb, mut scene, lx2, ly2)
     assert dt_action_count(eb) == 0u64
+}
+
+test "no panel reaches the bar or the window's lower edge" {
+    let p = ui.key("root").child("question").child("place").child("panel")
+    for h in [650.0f32, 780.0, 1000.0] {
+        for i in 0..4u64 {
+            let s = dt_three()
+            let many = Vec.new<media.Job>()
+            for n in 0..60u64 { many.push(media.Job { path: "C:\\V\\Film ${n}.mkv", state: .Ready }) }
+            s.jobs = many
+            s.preview = PreviewState { path: DT_PATH_LONG, track: 1u64, pending: true, have: true, mapped: true, why: "x",
+                image: ui.ImageId { raw: 7u32 }, image_w: 400u32, image_h: 1000u32 }
+            s.modal = if i == 0 { .Settings } else if i == 1 { .Review } else if i == 2 { .Preview } else { .Alert { title: "T", text: "a\nb" } }
+            let b = DTBoard { s }
+            let scene = ui.Scene.open<Msg>(4096, 700.0, h)
+            scene.prefer(.Instant)
+            dt_redraw(b, mut scene)
+            let .Some(r) = scene.rect_of(p) else { assert false; return }
+            assert r.y >= HEADER_H && r.y + r.h <= h
+        }
+    }
 }

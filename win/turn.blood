@@ -12,6 +12,8 @@ priv const CLOCK: u64 = 0x4d4b
 priv const WM_MOUSEMOVE: u32 = 0x200
 priv const WM_NCLBUTTONDOWN: u32 = 0xa1
 priv const WM_SYSCOMMAND: u32 = 0x112
+/// Asks a window for its menu at the point in `l`. Not in the documents, but Explorer sends it since ever.
+pub const POPUP_MENU: u32 = 0x313
 
 /// Whether Windows answers this with a loop of its own: the title bar, its icon or an edge was pressed,
 /// or moving, resizing or the window's menu was asked for.
@@ -24,6 +26,8 @@ priv fn has_loop(msg: u32, w: u64) -> bool {
             let what = w & 0xfff0
             what == 0xf000 || what == 0xf010 || what == 0xf090 || what == 0xf100 && w >> 16 == 0
         }
+        // The window's menu at a point.
+        POPUP_MENU => true
         _ => false
     }
 }

@@ -1,0 +1,174 @@
+// Adapted from Phial (library/top.blood, MIT); see LICENSE-THIRD-PARTY.md.
+/// The one bar at the top of the window: the icon, the name, the update offer and the keys that
+/// minimize, maximize or restore and close. Windows' own title bar is gone (`win/top.blood`).
+namespace app
+
+pub const HEADER_H: f32 = win.HEAD_H
+pub const KEYS_W: f32 = win.KEYS_W
+pub const KEYS_ROOM: f32 = win.KEYS_ROOM
+pub const KEYS_TOP: f32 = win.KEYS_TOP
+pub const KEY_W: f32 = win.KEY_W
+pub const KEY_H: f32 = win.KEY_H
+/// The app's edge in the header, shared by the keys and the content beside them.
+pub const HEAD_EDGE: f32 = win.EDGE
+
+priv const ICON_SIZE: f32 = 24.0
+priv const APART: f32 = 10.0
+priv const CUT_H: f32 = 20.0
+priv const NAME: ui.Font = ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
+
+/// The thin line of the glass rim between groups in the header.
+pub fn cut_ink() -> ui.Color { rgb(0xe0c284, 0.22) }
+
+pub fn key_tip(key: win.TopKey, maximised: bool) -> str {
+    match key {
+        .Minimize => "Minimize the window",
+        .Maximize => if maximised { "Restore the window" } else { "Maximize the window" },
+        .Close => "Close the window",
+    }
+}
+
+/// The icon at the start of the header, 24 x 24, loaded when the window has a picture.
+pub fn load_icon(host: u64, hwnd: u64) -> ui.ImageId needs { win.Os, ui.WindowHost } {
+    let scale = std.num.max(win.Api.window_dpi(hwnd), 96).to_f32() / 96.0
+    let png = if scale <= 1.0 { ICON_24[..] } else if scale <= 1.5 { ICON_40[..] } else { ICON_48[..] }
+    let decoded: Option<image.Image> = try {
+        .Some(image.decode(png, image.Caps {})?)
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => Option<image.Image>.None
+    }
+    let .Some(picture) = decoded else { return ui.ImageId.none() }
+    if host == 0u64 { return ui.ImageId.none() }
+    let id = ui.WindowHost.image(host, 0u64, picture.pixels.view_of(), picture.w.to_u64(), picture.h.to_u64())
+    ui.ImageId { raw: id.to_u32() }
+}
+
+/// One thin line standing in the header.
+priv fn cut_line(mut v: ui.View<Msg>, key: str, hair: f32) {
+    v.rect(key, ui.Box {
+        w: .Fixed(hair), h: .Fixed(CUT_H),
+        style: v.style(ui.Style { bg: .Some(cut_ink()) })
+    })
+}
+
+/// The top of the window, which it is also moved by. Says where nothing in it can be pressed.
+pub fn header(s: State, mut v: ui.View<Msg>, win_w: f32) -> Option<[f32; 4]> {
+    let update_label = header_update_label(s)
+    let update_shown = header_update_shown(s)
+    let update_w = if update_shown {
+        std.num.min(app.button_width(mut v, update_label), std.num.max(win_w * 0.4, 80.0))
+    } else { 0.0 }
+    let has_icon = !s.icon.is_none()
+    let icon_room = if has_icon { ICON_SIZE + APART } else { 0.0 }
+    let content_right = win_w - win.EDGE - KEYS_ROOM
+    let update_left = content_right - update_w
+    let name_x = win.EDGE + icon_room
+    let right_bound = if update_shown { update_left } else { content_right }
+    let title_room = std.num.max(right_bound - name_x - 3.0 * APART - s.hair, 0.0)
+    let title = fit_text(mut v, "MKV Toolkit", NAME, title_room)
+    let free: [f32; 4] = if update_shown {
+        [0.0, std.num.max(update_left - APART, 0.0), update_left + update_w, win_w]
+    } else {
+        [0.0, win_w, 0.0, 0.0]
+    }
+
+    v.row("header", ui.Box {
+        w: .Fill, h: .Fixed(HEADER_H), gap: APART, align: .Center,
+        pad: ui.Insets { left: win.EDGE, top: 0.0, right: win.EDGE, bottom: 0.0 }
+    }) { mut v =>
+        if has_icon {
+            v.stack("icon", ui.Box { w: .Fixed(ICON_SIZE), h: .Fixed(ICON_SIZE) }) { mut v =>
+                v.decorative()
+                v.image("art", ui.Size { w: ICON_SIZE, h: ICON_SIZE }, s.icon)
+            }
+        }
+        if title.len() > 0u64 {
+            v.text("name", title, v.style(ui.Style { font: NAME, color: .Some(text_ink()) }))
+        }
+        v.space()
+        if update_shown {
+            app.wide_button(mut v, "update_banner", update_label, .Blood, update_w, .OpenUpdates, update_allowed(s))
+            tell(mut v, header_update_tip(s), { move opt => .Tell { tip: opt } })
+        }
+        // Between the offer and the keys; alone it would part nothing.
+        if update_shown { cut_line(mut v, "cut_before", s.hair) } else { v.spacer("cut_before", .Fixed(s.hair), .Fixed(1.0)) }
+        // The keys are drawn over this, at the right edge.
+        v.spacer("keys", .Fixed(std.num.max(KEYS_ROOM - APART * 2.0 - s.hair, 0.0)), .Fixed(KEY_H))
+    }
+    .Some(free)
+}
+
+/// The window's keys: one piece of cut glass, over everything else, as they work whatever is asked.
+pub fn window_keys(s: State, mut v: ui.View<Msg>) {
+    let area = v.style(ui.Style {
+        overlay: true, blocks_input: false,
+        pad: ui.Insets { left: 0.0, top: KEYS_TOP, right: win.EDGE, bottom: 0.0 }
+    })
+    let hair = s.hair
+    let width = KEY_W
+    v.row("window_keys", ui.Box { h: .Fixed(KEYS_TOP + KEY_H), style: area }) { mut v =>
+        v.space()
+        v.stack("glass", ui.Box {
+            w: .Fixed(KEYS_W), h: .Fixed(KEY_H),
+            style: v.style(ui.Style { clip_children: true, ..key_glass(8.0) })
+        }) { mut v =>
+            v.row("keys", ui.Box { h: .Fill, w: .Fill, align: .Center }) { mut v =>
+                window_key(mut v, "minimize", "Minimize", .Minimize, s.maximised, width)
+                window_key(mut v, "maximize", if s.maximised { "Restore" } else { "Maximize" }, .Maximize, s.maximised, width)
+                window_key(mut v, "close", "Close", .Close, s.maximised, width)
+            }
+            // The hairlines sit over the glass, between the keys, without moving their hit boxes.
+            v.row("cuts", ui.Box { h: .Fill, w: .Fill, align: .Center }) { mut v =>
+                v.decorative()
+                v.spacer("before_one", .Fixed(std.num.max(KEY_W - hair / 2.0, 0.0)), .Fixed(1.0))
+                v.rect("one", ui.Box { w: .Fixed(hair), h: .Fixed(CUT_H), style: v.style(ui.Style { bg: .Some(cut_ink()) }) })
+                v.spacer("between", .Fixed(std.num.max(KEY_W - hair, 0.0)), .Fixed(1.0))
+                v.rect("two", ui.Box { w: .Fixed(hair), h: .Fixed(CUT_H), style: v.style(ui.Style { bg: .Some(cut_ink()) }) })
+                v.spacer("after_two", .Fixed(std.num.max(KEY_W - hair / 2.0, 0.0)), .Fixed(1.0))
+            }
+        }
+    }
+}
+
+priv fn window_key(
+    mut v: ui.View<Msg>, key: str, label: str, what: win.TopKey, maximised: bool, width: f32,
+) {
+    v.stack(key, ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
+        let on = v.hover_within(v.scope_id())
+        let bright = if what == .Close { rgb(0x4a1a22, 1.0) } else { key_hover() }
+        let deep = if what == .Close { rgb(0x2a0d14, 1.0) } else { key_pressed() }
+        let hit = v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()),
+            hover_bg: .Some(bright), pressed_bg: .Some(deep)
+        })
+        v.button_box("hit", label, .Fill, .Fill, hit, .Top { key: what })
+        let ink = if !on { text_ink() } else if what == .Close { bad() } else { rgb(0xf0cd86, 1.0) }
+        v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.canvas_static(if on { "lit" } else { "sign" }, ui.Size { w: 12.0, h: 12.0 }) { mut c =>
+                let pen = ui.canvas.StrokeStyle { ink, width: 1.2 }
+                match what {
+                    .Minimize => c.line(pt(1.5, 6.5), pt(10.5, 6.5), pen)
+                    .Maximize => if maximised {
+                        box_line(mut c, 1.5, 3.5, 8.5, 10.5, pen)
+                        // Of the one behind it, what is not hidden.
+                        c.line(pt(3.5, 1.5), pt(10.5, 1.5), pen)
+                        c.line(pt(10.5, 1.5), pt(10.5, 8.5), pen)
+                    } else {
+                        box_line(mut c, 1.5, 1.5, 10.5, 10.5, pen)
+                    }
+                    .Close => { c.line(pt(1.8, 1.8), pt(10.2, 10.2), pen); c.line(pt(10.2, 1.8), pt(1.8, 10.2), pen) }
+                }
+            }
+        }
+    }
+    let said = key_tip(what, maximised)
+    tell(mut v, said, { move opt => .Tell { tip: opt } })
+}
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
+
+priv fn box_line(mut c: ui.canvas.Ctx, l: f32, t: f32, r: f32, b: f32, pen: ui.canvas.StrokeStyle) {
+    let corners = [pt(l, t), pt(r, t), pt(r, b), pt(l, b), pt(l, t)]
+    for i in 1..corners.len() { c.line(corners[i - 1], corners[i], pen) }
+}

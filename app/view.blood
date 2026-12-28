@@ -10,7 +10,6 @@ priv const DETAIL_STEP: f32 = 22.0
 priv const DETAILS_MIN_H: f32 = 44.0
 priv const RESULT_MIN_H: f32 = 32.0
 priv const CONSOLE_MIN_H: f32 = 28.0
-priv const HEADER_H: f32 = 34.0
 priv const FILE_ROW_H: f32 = 32.0
 priv const FILES_LABEL_H: f32 = 32.0
 priv const QUEUE_DETAIL_H: f32 = 14.0
@@ -172,31 +171,7 @@ priv fn files_tip(s: State) -> str {
     out
 }
 
-// ---- Header and file row ---------------------------------------------------------------------
-
-priv fn header_bar(s: State, mut v: ui.View<Msg>, win_w: f32) {
-    let update_label = header_update_label(s)
-    let update_shown = header_update_shown(s)
-    let update_w = if update_shown {
-        std.num.min(app.button_width(mut v, update_label), std.num.max(win_w * 0.4, 80.0))
-    } else { 0.0 }
-    let reserve = if update_shown { update_w + 12.0 } else { 0.0 }
-    v.row("header", ui.Box {
-        w: .Fill, h: .Fixed(HEADER_H), gap: 0.0, align: .Center,
-        pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 },
-        style: v.style(ui.Style { bg: .Some(surface()) })
-    }) { mut v =>
-        v.rect("accent", ui.Box { w: .Fixed(3.0), h: .Fixed(HEADER_H), style: v.style(ui.Style { bg: .Some(accent()) }) })
-        v.row("title_pad", ui.Box { w: .Fixed(12.0) }) { mut v => v.space() }
-        let title = fit_text(mut v, "MKV Toolkit", ui.Font.sized(17.0, ui.FACE_SEMIBOLD), std.num.max(win_w - 60.0 - reserve, 40.0))
-        v.text("title", title, v.style(text_style(17.0, ui.FACE_SEMIBOLD, text_ink())))
-        if update_shown {
-            v.space()
-            app.wide_button(mut v, "update_banner", update_label, .Blood, update_w, .OpenUpdates, update_allowed(s))
-            tell_tip(mut v, header_update_tip(s))
-        }
-    }
-}
+// ---- File row --------------------------------------------------------------------------------
 
 priv fn file_bar(s: State, mut v: ui.View<Msg>, win_w: f32) {
     let inner_w = std.num.max(win_w - 2.0 * EDGE, 40.0)
@@ -909,17 +884,21 @@ priv fn status_bar(s: State, mut v: ui.View<Msg>, win_w: f32) {
 }
 
 /// Draws the whole window for `s` and sends every control's `Msg` through `v`.
-pub fn draw(s: State, mut v: ui.View<Msg>) {
+pub fn draw(s: State, mut v: ui.View<Msg>) { let _ = draw_free(s, mut v) }
+
+/// Draws the whole window and says where the header has room to drag the window.
+pub fn draw_free(s: State, mut v: ui.View<Msg>) -> Option<[f32; 4]> {
     let win_w = v.width()
     let win_h = v.height()
     let layout = window_layout(s, win_h)
     let listed = has_files(s)
     let det = has_selected_detail(s)
+    let free: Option<[f32; 4]> = .None
 
     v.stack("root", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
         backdrop(mut v)
         v.col("frame", ui.Box { h: .Fill, w: .Fill, gap: ROOT_GAP, align: .Center }) { mut v =>
-            header_bar(s, mut v, win_w)
+            free = header(s, mut v, win_w)
             file_bar(s, mut v, win_w)
             if details_shown(s) { details_card(s, mut v, win_w, layout.details_h) }
             if listed {
@@ -937,6 +916,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             status_bar(s, mut v, win_w)
         }
         if !(s.modal is .Closed) { modal_panel(s, mut v, win_w, win_h) }
+        window_keys(s, mut v)
         tip_label(s.hint, mut v)
     }
+    free
 }

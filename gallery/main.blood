@@ -584,6 +584,11 @@ priv fn gwin_state(id: u64) -> app.State {
         }
         return s
     }
+    if id == 20u64 || id == 21u64 {
+        let s = gwin_one_with(gwin_base(), gwin_probe_plain())
+        if id == 21u64 { s.maximised = true }
+        return s
+    }
     let s = gwin_one_with(gwin_base(), gwin_probe_plain())
     s.modal = .Settings
     if id == 11u64 {
@@ -619,7 +624,9 @@ priv fn gwin_name(id: u64) -> str {
         16u64 => "settings-updates-found"
         17u64 => "settings-updates-downloading"
         18u64 => "settings-updates-not-installed"
-        _ => "header-update"
+        19u64 => "header-update"
+        20u64 => "header-hover-close"
+        _ => "header-maximised"
     }
 }
 
@@ -687,6 +694,24 @@ priv fn gwin_shot(id: u64, w: f32, h: f32, scale: ui.BackingScale, path: str) ->
             k += 1u32
         }
     }
+    if ok && id == 20u64 {
+        // Resting on Close is a drawn state: move the pointer there and draw it lit.
+        let px: i32 = ((w - app.HEAD_EDGE - app.KEY_W * 0.5) * 16.0).to_i32()
+        let py: i32 = (app.HEADER_H * 0.5 * 16.0).to_i32()
+        let _ = r.with_window(ui.app.MAIN, { mut win => {
+            let _ = win.post_event(3u32, 0u32, px, py)
+        } })
+        let k: u32 = 0u32
+        while k < 4u32 {
+            let on = r.next(mut st, { ws, mut sh => sh.window_with(ui.app.MAIN, "MKV Toolkit", ui.app.WindowSpec {
+                kind: .Standard { initial_size: ui.app.Size { w: ws.w, h: ws.h }, visible: true }
+                capacity: 4096u64
+            }) }, { _, ws, mut v => app.draw(ws.s, mut v) }, { mut _ws, move _m, mut _c => {} })
+            if !on { break }
+            r.invalidate(ui.app.MAIN)
+            k += 1u32
+        }
+    }
     let host = r.window_handle(ui.app.MAIN)
     let bytes = std.bytes.of_str(path)
     let wrote = ui.WindowHost.screenshot(host, bytes.view_of())
@@ -707,7 +732,7 @@ pub fn main() -> u8 {
         ok = gallery_shot(1u64, .Retina2x, "${out}\\question-2x.png") && ok
         ok = gallery_shot(2u64, .Scale1x, "${out}\\tip-1x.png") && ok
         ok = gallery_shot(2u64, .Retina2x, "${out}\\tip-2x.png") && ok
-        for id in 0..20u64 {
+        for id in 0..22u64 {
             let name = gwin_name(id)
             ok = gwin_shot(id, 700.0, 650.0, .Scale1x, "${out}\\${name}-700x650.png") && ok
             ok = gwin_shot(id, 820.0, 780.0, .Scale1x, "${out}\\${name}-820x780.png") && ok

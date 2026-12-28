@@ -1,0 +1,214 @@
+// Adapted from Phial (MIT); see LICENSE-THIRD-PARTY.md.
+/// The top of the window. Windows' own bar is gone: the header is what the window is moved by, and the
+/// keys that minimize, maximize and close it are drawn there. Windows is told what is where, so that
+/// dragging, double clicks, the edges, snapping and the layouts it offers over the middle key all work.
+namespace win
+
+pub const HEAD_H: f32 = 48.0
+pub const KEY_W: f32 = 40.0
+pub const KEYS_W: f32 = KEY_W * 3.0
+/// The room the window's keys take at the right of the header: a line between two gaps, and themselves.
+pub const KEYS_ROOM: f32 = KEYS_W + 21.0
+pub const KEY_H: f32 = 32.0
+pub const KEYS_TOP: f32 = (HEAD_H - KEY_H) / 2.0
+/// The app's edge in the header, so keys and content share one margin.
+pub const EDGE: f32 = 14.0
+
+/// What Windows calls the parts of a window.
+pub const INSIDE: u64 = 1
+pub const HANDLE: u64 = 2
+pub const MINIMIZE: u64 = 8
+pub const MAXIMIZE: u64 = 9
+pub const UPPER: u64 = 12
+pub const UPPER_LEFT: u64 = 13
+pub const UPPER_RIGHT: u64 = 14
+pub const CLOSE: u64 = 20
+
+priv const MOVED: u32 = 0x200
+priv const PRESSED: u32 = 0x201
+priv const LET_GO: u32 = 0x202
+
+/// "MkvTop" and its NUL, for the window property that holds where the header can be dragged.
+priv const TOP_PROPERTY: [u16; 7] = [77, 107, 118, 84, 111, 112, 0]
+priv const FREE: u64 = 1 << 60
+
+/// Which part of a window `w` wide is at a point, none of it an edge. `free` is where nothing in the header
+/// can be pressed: from the first to the second, and from the third to the fourth.
+pub fn part_at(x: f32, y: f32, w: f32, whole_screen: bool, free: Option<[f32; 4]>) -> u64 {
+    if y < 0.0 || y >= HEAD_H || x < 0.0 || x >= w { return INSIDE }
+    let keys = w - EDGE - KEYS_W
+    let beside = y >= KEYS_TOP && y < KEYS_TOP + KEY_H
+    // In a corner of the screen the pointer stops by itself, so there it closes too.
+    if whole_screen && x >= w - EDGE - KEY_W && y < KEYS_TOP + KEY_H { return CLOSE }
+    if beside && x >= keys && x < w - EDGE { return if x < keys + KEY_W { MINIMIZE } else if x < keys + KEY_W * 2.0 { MAXIMIZE } else { CLOSE } }
+    let .Some(f) = free else { return INSIDE }
+    if !beside || x >= w - EDGE - KEYS_ROOM || x >= f[0] && x < f[1] || x >= f[2] && x < f[3] { HANDLE } else { INSIDE }
+}
+
+priv fn is_key(part: u64) -> bool { part == MINIMIZE || part == MAXIMIZE || part == CLOSE }
+
+/// The middle of a key.
+pub fn middle(part: u64, w: f32) -> (f32, f32) {
+    let n: f32 = if part == MINIMIZE { 0.5 } else if part == MAXIMIZE { 1.5 } else { 2.5 }
+    (w - EDGE - KEYS_W + KEY_W * n, HEAD_H / 2.0)
+}
+
+/// `free` in one number, for a window property. A window is at most 16384 wide.
+pub fn packed(free: [f32; 4], drags: bool) -> u64 {
+    let out: u64 = if drags { FREE } else { 0 }
+    for i in 0..4u64 { out |= std.num.clamp(free[i], 0.0, 16_384.0).to_u64() << i * 15 }
+    out
+}
+
+pub fn unpacked(v: u64) -> Option<[f32; 4]> {
+    if (v & FREE) == 0 { return .None }
+    let out = [0.0f32, 0.0, 0.0, 0.0]
+    for i in 0..4u64 { out[i] = (v >> i * 15 & 0x7fff).to_f32() }
+    .Some(out)
+}
+
+/// The header's free places in the form the window property holds them; 0 for none.
+pub fn pack_free(free: Option<[f32; 4]>) -> u64 {
+    match free {
+        .Some(f) => packed(f, true),
+        .None => 0u64,
+    }
+}
+
+/// The free places from the window property, or none when a press there is not dragging.
+pub fn free_of(v: u64) -> Option<[f32; 4]> { unpacked(v) }
+
+priv fn scale_of(hwnd: u64) -> f32 needs { Os } { std.num.max(Api.window_dpi(hwnd), 96).to_f32() / 96.0 }
+
+/// How far inside its edge a window is resized, in pixels.
+priv fn border(hwnd: u64) -> i32 needs { Os } {
+    let dpi = std.num.max(Api.window_dpi(hwnd), 96)
+    Api.metric_for_dpi(33, dpi) + Api.metric_for_dpi(92, dpi)
+}
+
+/// The signed 16 bits a message holds for each side.
+pub fn both(l: u64) -> [i32; 2] { [signed_word(l & 0xffff), signed_word(l >> 16 & 0xffff)] }
+priv fn signed_word(n: u64) -> i32 { if n >= 0x8000 { n.to_i32() - 0x10000 } else { n.to_i32() } }
+
+pub fn joined(x: i32, y: i32) -> u64 { (x & 0xffff).to_u64() | (y & 0xffff).to_u64() << 16 }
+
+priv fn call_old(old: u64, hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { Os } {
+    if old != 0 { Api.call_window_proc(old, hwnd, msg, w, l) } else { Api.def_window_proc(hwnd, msg, w, l) }
+}
+
+/// The part at a point inside the window, in pixels, and for a key that point's stand-in, its middle: the
+/// toolkit only knows the key as large as it is drawn.
+priv fn part_and_place(hwnd: u64, at: [i32; 2]) -> (u64, u64) needs { Os } {
+    let scale = scale_of(hwnd)
+    let size = [0i32, 0, 0, 0]
+    let _ = Api.client_rect(hwnd, mut size)
+    let w = size[2].to_f32() / scale
+    let free = unpacked(Api.get_prop(hwnd, TOP_PROPERTY))
+    let part = part_at(at[0].to_f32() / scale, at[1].to_f32() / scale, w, Api.is_zoomed(hwnd) != 0, free)
+    if !is_key(part) { return (part, joined(at[0], at[1])) }
+    let (x, y) = middle(part, w)
+    (part, joined((x * scale).to_i32(), (y * scale).to_i32()))
+}
+
+/// Answers what Windows asks and says about the top of the window, or leaves it. `old` is the toolkit's own
+/// procedure, which gets what happens to the keys as if they were like all others.
+pub fn top_proc(old: u64, hwnd: u64, msg: u32, w: u64, l: u64) -> Option<u64> needs { Os } {
+    match msg {
+        // WM_NCCALCSIZE: what is left of the window for what is drawn. All of it, to the top.
+        0x83 => {
+            if w == 0 { return .None }
+            let r = [0i32, 0, 0, 0]
+            let _ = Api.rect_from(mut r, l, 16)
+            let top = r[1]
+            let answer = call_old(old, hwnd, msg, w, l)
+            let _ = Api.rect_from(mut r, l, 16)
+            // One that fills the screen is larger than it, by its border.
+            r[1] = top + if Api.is_zoomed(hwnd) != 0 { border(hwnd) } else { 0 }
+            let _ = Api.rect_to(l, r, 16)
+            .Some(answer)
+        }
+        // WM_NCHITTEST
+        0x84 => {
+            let answer = call_old(old, hwnd, msg, w, l)
+            if answer != INSIDE { return .Some(answer) }
+            let at = both(l)
+            let _ = Api.to_client(hwnd, mut at)
+            let edge = border(hwnd)
+            if Api.is_zoomed(hwnd) == 0 && at[1] < edge {
+                let size = [0i32, 0, 0, 0]
+                let _ = Api.client_rect(hwnd, mut size)
+                return .Some(if at[0] < edge * 2 { UPPER_LEFT } else if at[0] >= size[2] - edge * 2 { UPPER_RIGHT } else { UPPER })
+            }
+            .Some(part_and_place(hwnd, at).0)
+        }
+        // The pointer over what is not the inside: the toolkit hears of it too, so what it was on goes out.
+        0xa0 => {
+            let at = both(l)
+            let _ = Api.to_client(hwnd, mut at)
+            let (part, place) = part_and_place(hwnd, at)
+            let _ = call_old(old, hwnd, MOVED, 0, if is_key(w) && part == w { place } else { joined(at[0], at[1]) })
+            // TME_LEAVE | TME_NONCLIENT, or nothing tells that it left by the upper edge.
+            let watch = [24u64 | 0x12 << 32, hwnd, 0u64]
+            let _ = Api.track_mouse(mut watch)
+            if is_key(w) { .Some(0) } else { .None }
+        }
+        // Pressed, let go, and pressed twice. Windows would draw keys of its own.
+        0xa1 | 0xa2 | 0xa3 => {
+            if !is_key(w) { return .None }
+            let at = both(l)
+            let _ = Api.to_client(hwnd, mut at)
+            let place = part_and_place(hwnd, at).1
+            let _ = call_old(old, hwnd, MOVED, 0, place)
+            let _ = call_old(old, hwnd, if msg == 0xa2 { LET_GO } else { PRESSED }, if msg == 0xa2 { 0 } else { 1 }, place)
+            .Some(0)
+        }
+        // WM_NCRBUTTONUP on what the window is moved by: its menu, as on a title bar. By way of a message, since
+        // it runs a loop of its own (`win/turn.blood`).
+        0xa5 => {
+            if w != HANDLE { return .None }
+            let _ = Api.post_message(hwnd, POPUP_MENU, 0, l)
+            .Some(0)
+        }
+        // Once a key is pressed the pointer is held, and all of this counts as inside.
+        MOVED | LET_GO => {
+            let (part, place) = part_and_place(hwnd, both(l))
+            if is_key(part) { .Some(call_old(old, hwnd, msg, w, place)) } else { .None }
+        }
+        // It left the window, or only its inside.
+        0x2a2 | 0x2a3 => {
+            let at = [0i32, 0]
+            let r = [0i32, 0, 0, 0]
+            let _ = Api.cursor_pos(mut at)
+            let _ = Api.window_rect(hwnd, mut r)
+            if at[0] < r[0] || at[0] >= r[2] || at[1] < r[1] || at[1] >= r[3] { let _ = call_old(old, hwnd, MOVED, 0, joined(-1, -1)) }
+            .None
+        }
+        _ => .None,
+    }
+}
+
+/// Takes Windows' bar off. Call it once the window procedure is in front.
+pub fn take_top(hwnd: u64) needs { Os } {
+    // SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED.
+    let _ = Api.set_window_pos(hwnd, 0, 0, 0, 0, 0, 0x37)
+}
+
+/// Says where the header can be dragged. Not while something is open that a press beside it closes.
+pub fn set_top(hwnd: u64, free: [f32; 4], drags: bool) needs { Os } { let _ = Api.set_prop(hwnd, TOP_PROPERTY, packed(free, drags)) }
+
+/// What the window's keys do: as if they were Windows' own, so it looks and sounds the same.
+pub fn press_top(hwnd: u64, key: TopKey) needs { Os } {
+    match key {
+        .Minimize => { let _ = Api.post_message(hwnd, 0x112, 0xf020, 0) }
+        .Maximize => { let _ = Api.post_message(hwnd, 0x112, if Api.is_zoomed(hwnd) != 0 { 0xf120 } else { 0xf030 }, 0) }
+        .Close => { let _ = Api.post_message(hwnd, 0x10, 0, 0) }
+    }
+}
+
+@derive(Copy, Eq) pub enum TopKey { Minimize, Maximize, Close }
+
+/// The thinnest line that is the same wherever it falls.
+pub fn hair(hwnd: u64) -> f32 needs { Os } {
+    let scale = scale_of(hwnd)
+    std.num.max(scale.to_u32(), 1).to_f32() / scale
+}

@@ -12,6 +12,7 @@ test "only what Windows answers with a loop of its own has to wait" {
     assert has_loop(0x112, 0xf012) && has_loop(0x112, 0xf001) && has_loop(0x112, 0xf100)
     // Maximizing and closing.
     assert !has_loop(0x112, 0xf030) && !has_loop(0x112, 0xf060)
+    assert has_loop(POPUP_MENU, 0)
 }
 
 test "a move waits for the program and is then handed on with what the timer needs" {

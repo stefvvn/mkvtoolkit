@@ -200,6 +200,12 @@ pub struct State {
     /// What waits until Settings or a preview is closed, so that it does not take their place.
     pub modal_next: Modal = .Closed
     pub hint: Hint = Hint {}
+    /// The header icon's uploaded picture; none while no window picture exists.
+    pub icon: ui.ImageId = ui.ImageId.none()
+    /// The thinnest line at this window's scale, in points.
+    pub hair: f32 = 1.0
+    /// Whether the window fills its screen, for the Restore sign.
+    pub maximised: bool = false
     pub form: SettingsForm = SettingsForm { ffmpeg: ui.TextField {}, ffprobe: ui.TextField {} }
     pub program_path: str = ""
     pub window_memory: WindowMemory = WindowMemory {}
@@ -283,6 +289,12 @@ pub enum Msg {
     FlashOver { flash: Flash }
     /// The pointer came over something that has a tip, or left it.
     Tell { tip: Option<Tip> }
+    /// One of the window's keys in the header bar.
+    Top { key: win.TopKey }
+    /// Internal: the window's hairline width and whether it is maximised.
+    WindowLook { hair: f32, maximised: bool }
+    /// Internal: the uploaded header icon.
+    HeaderIcon { id: ui.ImageId }
     From { event: Event }
 }
 
@@ -294,6 +306,8 @@ pub enum Effect {
     Tell { ask: Ask }
     /// Kills the running ffmpeg. Not an `Ask`: the worker is busy and would only read it afterwards.
     Kill
+    /// One of the window's keys in the header bar.
+    Top { key: win.TopKey }
     Copy { text: str }
     OpenFolder { path: str }
     Taskbar { progress: TaskProgress }
@@ -310,4 +324,6 @@ pub enum Effect {
     OpenUrl { url: str }
     FocusBrowse
     ScrollSettings
+    /// A choice opened a card of the Convert page: it comes into sight.
+    ShowCard { key: str }
 }

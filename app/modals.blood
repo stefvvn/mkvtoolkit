@@ -115,8 +115,8 @@ priv fn settings_tv_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
     }
 }
 
-/// The title, the note and the buttons around the scrolling part, and the window's margin.
-priv const SETTINGS_FRAME_H: f32 = 180.0
+/// The title, the note and the buttons around the scrolling part, the window's bar and the margins.
+priv const SETTINGS_FRAME_H: f32 = 240.0
 /// The height the cards need; a lower window scrolls them.
 priv const SETTINGS_CARDS_H: f32 = 620.0
 
@@ -163,7 +163,7 @@ priv fn settings_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
 
 priv fn settings_modal(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {
     let width = std.num.min(670.0, win_w - 48.0)
-    app.question(mut v, "Settings · MKV Toolkit", width, .CloseModal, { mut v =>
+    app.question(mut v, "Settings", width, .CloseModal, { mut v =>
         settings_body(s, mut v, width, win_h)
     })
 }
@@ -237,7 +237,7 @@ priv fn review_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
             let row_h: f32 = 24.0
             let rows: f32 = total.to_f32()
             let desired = head_h + rows * row_h + 4.0
-            let room = std.num.max(win_h - 208.0, head_h + 2.0 * row_h + 4.0)
+            let room = std.num.max(win_h - 230.0, head_h + 2.0 * row_h + 4.0)
             let list_h = std.num.min(desired, room)
             let list_style = v.style(ui.Style {
                 radius: 8.0, bg: .Some(card_bg()), border_w: 1.0,
@@ -290,7 +290,7 @@ priv fn review_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
 
 priv fn review_modal(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {
     let width = std.num.min(820.0, win_w - 48.0)
-    app.question(mut v, "Review jobs · MKV Toolkit", width, .CloseModal, { mut v =>
+    app.question(mut v, "Review jobs", width, .CloseModal, { mut v =>
         review_body(s, mut v, width, win_h)
     })
 }
@@ -308,18 +308,11 @@ priv fn preview_fit(w: u32, h: u32, max_w: f32, max_h: f32) -> (f32, f32) {
 priv fn preview_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
     let p = s.preview.clone()
     let inner = std.num.max(width - 44.0, 100.0)
-    let max_h = std.num.max(win_h - 250.0, 140.0)
+    let max_h = std.num.max(win_h - 290.0, 140.0)
     v.col("modal", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
     v.col("preview_panel", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
         let time_text = if p.have { crop_tenths_text(p.at) } else { "" }
-        let close_w = app.button_width(mut v, "✕")
-        v.row("preview_head", ui.Box { w: .Fixed(inner), h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
-            v.text_box("preview_time", time_text, .Fixed(std.num.max(inner - close_w - 8.0, 20.0)), .Hug,
-                v.style(text_style(12.0, ui.FACE_MONO, text_ink())))
-            v.space()
-            app.wide_button(mut v, "preview_close", "✕", .Glass, close_w, .CloseModal)
-            tell_tip(mut v, "Close the preview")
-        }
+        v.text_box("preview_time", time_text, .Fixed(inner), .Fixed(18.0), v.style(text_style(12.0, ui.FACE_MONO, text_ink())))
         if !p.image.is_none() && p.image_w > 0u32 && p.image_h > 0u32 {
             let (dw, dh) = preview_fit(p.image_w, p.image_h, inner, max_h)
             v.row("preview_picture_row", ui.Box {
@@ -399,7 +392,7 @@ priv fn preview_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
 
 priv fn preview_modal(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {
     let width = std.num.min(760.0, win_w - 48.0)
-    app.question(mut v, "Preview · MKV Toolkit", width, .CloseModal, { mut v =>
+    app.question(mut v, "Preview", width, .CloseModal, { mut v =>
         preview_body(s, mut v, width, win_h)
     })
 }

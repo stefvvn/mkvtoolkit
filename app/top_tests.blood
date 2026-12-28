@@ -1,0 +1,221 @@
+/// Headless checks of the one bar: its parts never overlap, its keys sit where Windows is told, and
+/// they work over a panel with a name and a tip.
+namespace app
+
+priv const TB_FMT: str = "E:\\DoVi Scripts\\tools\\ffmpeg.exe"
+priv const TB_PRB: str = "E:\\DoVi Scripts\\tools\\ffprobe.exe"
+
+priv struct TB {
+    s: State
+    said: Vec<Msg> = []
+}
+
+priv fn tb_state() -> State {
+    State { config: Config { ffmpeg: TB_FMT, ffprobe: TB_PRB }, config_path: "C:\\Temp\\.mkvtoolkit_config.json" }
+}
+
+priv fn tb_with_update(mut s: State) {
+    s.update = UpdateState {
+        installed: true,
+        version: "0.1.0",
+        found: .Some(Release {
+            version: "0.1.7",
+            file: "MKVToolkit-0.1.7-full.nupkg",
+            size: 12_345_678u64,
+            sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        }),
+    }
+}
+
+priv fn tb_draw(b: TB, mut v: ui.View<Msg>) { draw(b.s, mut v) }
+
+priv fn tb_hear(mut b: TB, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    b.said.push(m)
+    c
+}
+
+priv fn tb_redraw(b: TB, mut scene: ui.Scene<Msg>) {
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, tb_draw)
+}
+
+priv fn tb_click(mut b: TB, mut scene: ui.Scene<Msg>, x: f32, y: f32) {
+    scene.input_with(mut b, .Move { x, y }, tb_draw, tb_hear)
+    scene.input_with(mut b, .Down { x, y }, tb_draw, tb_hear)
+    scene.input_with(mut b, .Up { x, y }, tb_draw, tb_hear)
+}
+
+priv fn tb_rect(scene: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    match scene.rect_of(id) {
+        .Some(r) => r,
+        .None => { assert false; ui.Rect.zero() }
+    }
+}
+
+priv fn tb_header_id() -> ui.Id { ui.key("root").child("frame").child("header") }
+priv fn tb_key_id(key: str) -> ui.Id { ui.key("root").child("window_keys").child("glass").child("keys").child(key) }
+
+priv fn tb_apart(a: ui.Rect, b: ui.Rect) -> bool {
+    a.x + a.w <= b.x + 0.5 || b.x + b.w <= a.x + 0.5 || a.y + a.h <= b.y + 0.5 || b.y + b.h <= a.y + 0.5
+}
+
+priv fn tb_saw_top(b: TB, want: win.TopKey) -> bool {
+    for m in b.said {
+        if m is .Top { key } {
+            if key == want { return true }
+        }
+    }
+    false
+}
+
+priv fn tb_saw_close_modal(b: TB) -> bool {
+    for m in b.said { if m is .CloseModal { return true } }
+    false
+}
+
+priv fn tb_saw_tip(b: TB, want: str) -> bool {
+    for m in b.said {
+        if m is .Tell { tip: .Some(t) } {
+            if t.said == want { return true }
+        }
+    }
+    false
+}
+
+test "header name, update button and keys stay apart at 700, 820 and 1600 with and without an update" {
+    for width in [700.0f32, 820.0f32, 1600.0f32] {
+        for update in [false, true] {
+            let s = tb_state()
+            if update { tb_with_update(mut s) }
+            let s = s
+            let b = TB { s }
+            let scene = ui.Scene.open<Msg>(4096, width, 780.0)
+            scene.prefer(.Instant)
+            tb_redraw(b, mut scene)
+
+            let header = tb_rect(scene, tb_header_id())
+            assert header.x == 0.0 && header.y == 0.0 && header.w == width && std.f32.abs(header.h - HEADER_H) < 0.01
+            let name = tb_rect(scene, tb_header_id().child("name"))
+            assert name.w > 0.0 && name.x >= 0.0 && name.x + name.w <= width + 0.5
+            assert name.y >= header.y - 0.5 && name.y + name.h <= header.y + header.h + 0.5
+            let min_r = tb_rect(scene, tb_key_id("minimize"))
+            let max_r = tb_rect(scene, tb_key_id("maximize"))
+            let close_r = tb_rect(scene, tb_key_id("close"))
+            for r in [min_r, max_r, close_r] {
+                assert r.x >= 0.0 && r.x + r.w <= width + 0.5
+                assert r.y >= header.y - 0.5 && r.y + r.h <= header.y + header.h + 0.5
+                assert tb_apart(name, r)
+            }
+            assert tb_apart(name, min_r) && tb_apart(min_r, max_r) && tb_apart(max_r, close_r)
+            // No blue accent stripe on the left any more.
+            assert !scene.rect_of(tb_header_id().child("accent")).is_some()
+            if update {
+                let update_r = tb_rect(scene, tb_header_id().child("update_banner"))
+                assert update_r.w > 0.0 && update_r.h > 0.0
+                assert update_r.y >= header.y - 0.5 && update_r.y + update_r.h <= header.y + header.h + 0.5
+                assert update_r.x + update_r.w <= width + 0.5
+                assert tb_apart(name, update_r)
+                assert tb_apart(update_r, min_r)
+                let cut_before = tb_rect(scene, tb_header_id().child("cut_before"))
+                assert update_r.x + update_r.w <= cut_before.x + 0.5
+                assert cut_before.x + cut_before.w <= min_r.x + 0.5
+            }
+        }
+    }
+}
+
+test "the drawn window keys lie exactly where part_at says" {
+    for width in [700.0f32, 820.0f32, 1600.0f32] {
+        for maximised in [false, true] {
+            let s = tb_state()
+            s.maximised = maximised
+            let b = TB { s }
+            let scene = ui.Scene.open<Msg>(4096, width, 780.0)
+            scene.prefer(.Instant)
+            tb_redraw(b, mut scene)
+            let expected = [("minimize", win.MINIMIZE), ("maximize", win.MAXIMIZE), ("close", win.CLOSE)]
+            for i in 0..3u64 {
+                let id = tb_key_id(expected[i].0)
+                let r = tb_rect(scene, id)
+                let want_x = width - win.EDGE - win.KEYS_W + win.KEY_W * i.to_f32()
+                assert std.f32.abs(r.x - want_x) < 0.01
+                assert std.f32.abs(r.y - win.KEYS_TOP) < 0.01
+                assert std.f32.abs(r.w - win.KEY_W) < 0.01
+                assert std.f32.abs(r.h - win.KEY_H) < 0.01
+                let cx = r.x + r.w * 0.5
+                let cy = r.y + r.h * 0.5
+                assert win.part_at(cx, cy, width, maximised, .None) == expected[i].1
+                let hit = tb_rect(scene, id.child("hit"))
+                assert std.f32.abs(hit.x - r.x) < 0.01 && std.f32.abs(hit.y - r.y) < 0.01
+                assert std.f32.abs(hit.w - r.w) < 0.01 && std.f32.abs(hit.h - r.h) < 0.01
+            }
+        }
+    }
+}
+
+test "window keys work over Settings and Review while a press beside the panel closes it" {
+    for review in [false, true] {
+        let s = tb_state()
+        s.modal = if review { .Review } else { .Settings }
+        let b = TB { s }
+        let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+        scene.prefer(.Instant)
+        tb_redraw(b, mut scene)
+        let keys = [("minimize", win.TopKey.Minimize), ("maximize", win.TopKey.Maximize), ("close", win.TopKey.Close)]
+        for item in keys {
+            let r = tb_rect(scene, tb_key_id(item.0))
+            b.said.clear()
+            tb_click(mut b, mut scene, r.x + r.w * 0.5, r.y + r.h * 0.5)
+            assert tb_saw_top(b, item.1)
+            assert !tb_saw_close_modal(b)
+            tb_redraw(b, mut scene)
+        }
+        b.said.clear()
+        tb_click(mut b, mut scene, 5.0, 300.0)
+        assert tb_saw_close_modal(b)
+        // Also where the header would drag the window when no panel is open.
+        b.said.clear()
+        tb_click(mut b, mut scene, 5.0, 24.0)
+        assert tb_saw_close_modal(b)
+    }
+}
+
+test "every window key has a name for screen readers and a tip" {
+    for maximised in [false, true] {
+        let s = tb_state()
+        s.maximised = maximised
+        let max_label = if maximised { "Restore" } else { "Maximize" }
+        let keys = [
+            ("minimize", win.TopKey.Minimize, "Minimize", "Minimize the window"),
+            ("maximize", win.TopKey.Maximize, max_label, if maximised { "Restore the window" } else { "Maximize the window" }),
+            ("close", win.TopKey.Close, "Close", "Close the window"),
+        ]
+        let b = TB { s }
+        let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+        scene.prefer(.Instant)
+        tb_redraw(b, mut scene)
+        for item in keys {
+            let id = tb_key_id(item.0)
+            let spoken = scene.a11y.speak(id.child("hit"))
+            assert spoken.starts_with(item.2)
+            assert spoken.contains("button")
+            let tip_text = key_tip(item.1, maximised)
+            assert tip_text == item.3 && tip_text.len() > 0u64
+            let r = tb_rect(scene, id)
+            b.said.clear()
+            scene.input_with(mut b, .Move { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, tb_draw, tb_hear)
+            assert tb_saw_tip(b, tip_text)
+            tb_redraw(b, mut scene)
+        }
+    }
+}
+
+test "the embedded header icon is a PNG at all three window scales" {
+    assert ICON_24[0] == 0x89 && ICON_24[1] == 0x50 && ICON_24[2] == 0x4e && ICON_24[3] == 0x47
+    assert ICON_40[0] == 0x89 && ICON_48[0] == 0x89
+    assert ICON_24[16] == 0u8 && ICON_24[19] == 24u8
+    assert ICON_40[16] == 0u8 && ICON_40[19] == 40u8
+    assert ICON_48[16] == 0u8 && ICON_48[19] == 48u8
+    assert ICON_24.len() > 100u64 && ICON_40.len() > 100u64 && ICON_48.len() > 100u64
+}

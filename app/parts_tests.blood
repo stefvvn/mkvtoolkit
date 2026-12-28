@@ -280,7 +280,7 @@ test "question closes on Escape and outside presses, and its button still works"
     scene.prefer(.Instant)
     q_redraw(board, mut scene)
     let .Some(panel) = scene.rect_of(ui.key("root").child("question").child("place").child("panel")) else { assert false; return }
-    let .Some(title) = scene.rect_of(ui.key("root").child("question").child("place").child("panel").child("title")) else { assert false; return }
+    let .Some(title) = scene.rect_of(ui.key("root").child("question").child("place").child("panel").child("head").child("title")) else { assert false; return }
     assert title.x >= panel.x && title.x + title.w <= panel.x + panel.w
     // Outside click.
     scene.input_with(mut board, .Move { x: 5.0, y: 5.0 }, q_draw, q_hear)

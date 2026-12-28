@@ -466,6 +466,8 @@ pub fn typing<M>(
 
 /// The width that suits a short question.
 pub const QUESTION_W: f32 = 420.0
+/// Between a sheet and the bar above it, and the window's lower edge.
+pub const SHEET_GAP: f32 = 8.0
 
 /// What is not the sheet: a press on it sends `no`. The toolkit makes whatever hears the pointer a stop for
 /// Tab, also this. Not with `on_click`, so that Space and Enter do nothing there.
@@ -489,13 +491,22 @@ pub fn question<Msg: std.Clone>(
         overlay: true, blocks_input: true, bg: .Some(rgb(0x02040a, 0.74))
     }) }) { mut v =>
         beside_sheet(mut v, no)
-        v.col("place", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        // Below the bar, whose keys lie over everything.
+        v.col("place", ui.Box {
+            h: .Fill, align: .Center, justify: .Center,
+            pad: ui.Insets { left: 0.0, top: HEADER_H + SHEET_GAP, right: 0.0, bottom: SHEET_GAP }
+        }) { mut v =>
             v.col("panel", ui.Box { w: .Fixed(width), h: .Hug, gap: 14.0, style: v.style(ui.Style { pad: ui.Insets.all(22.0), ..sheet(14.0) }) }) { mut v =>
                 v.describe_dialog()
                 edge(mut v, width)
                 v.key(.Escape, ui.Mods {}, no.clone())
-                let fitted = fit_text(mut v, title, ui.Font.sized(16.0, ui.FACE_SEMIBOLD), width - 44.0)
-                v.text("title", fitted, v.style(text_style(16.0, ui.FACE_SEMIBOLD, t.text)))
+                let close_w = button_width(mut v, "✕")
+                let fitted = fit_text(mut v, title, ui.Font.sized(16.0, ui.FACE_SEMIBOLD), width - 44.0 - close_w - 8.0)
+                v.row("head", ui.Box { w: .Fill, h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
+                    v.text("title", fitted, v.style(text_style(16.0, ui.FACE_SEMIBOLD, t.text)))
+                    v.space()
+                    wide_button(mut v, "close", "✕", .Glass, close_w, no.clone())
+                }
                 body(mut v)
             }
         }

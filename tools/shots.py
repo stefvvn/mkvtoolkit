@@ -19,7 +19,7 @@ WINDOWS = [
     "queue-one", "queue-mixed", "running-pace", "settings-scrolled",
     "crop-fast", "crop-exact", "preview",
     "settings-updates-newest", "settings-updates-found", "settings-updates-downloading",
-    "settings-updates-not-installed", "header-update",
+    "settings-updates-not-installed", "header-update", "header-hover-close", "header-maximised",
 ]
 SHOTS = [f"{base}-{scale}.png" for base in PARTS for scale in ("1x", "2x")]
 for _name in WINDOWS:

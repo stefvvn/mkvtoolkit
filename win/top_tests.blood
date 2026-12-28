@@ -1,0 +1,41 @@
+// Adapted from Phial (MIT); see LICENSE-THIRD-PARTY.md.
+namespace win
+
+test "the header is a handle where nothing can be pressed" {
+    let free = Option<[f32; 4]>.Some([0.0, 200.0, 240.0, 600.0])
+    assert part_at(100.0, 30.0, 1000.0, false, free) == HANDLE && part_at(220.0, 30.0, 1000.0, false, free) == INSIDE && part_at(300.0, 30.0, 1000.0, false, free) == HANDLE && part_at(700.0, 30.0, 1000.0, false, free) == INSIDE
+    // Above and below the buttons, and around the window's keys.
+    assert part_at(220.0, 4.0, 1000.0, false, free) == HANDLE && part_at(700.0, 44.0, 1000.0, false, free) == HANDLE && part_at(850.0, 30.0, 1000.0, false, free) == HANDLE && part_at(990.0, 30.0, 1000.0, false, free) == HANDLE
+    assert part_at(300.0, 60.0, 1000.0, false, free) == INSIDE && part_at(-1.0, 30.0, 1000.0, false, free) == INSIDE && part_at(1000.0, 30.0, 1000.0, false, free) == INSIDE
+    // While a menu is open a press there closes it, and the keys still work.
+    assert part_at(100.0, 30.0, 1000.0, false, .None) == INSIDE && part_at(920.0, 30.0, 1000.0, false, .None) == MAXIMIZE
+    // With the header's free places, the icon, name and gap around the update button drag the window.
+    let around_update = Option<[f32; 4]>.Some([0.0, 420.0, 545.0, 1000.0])
+    assert part_at(419.0, 24.0, 1000.0, false, around_update) == HANDLE && part_at(421.0, 24.0, 1000.0, false, around_update) == INSIDE && part_at(545.0, 24.0, 1000.0, false, around_update) == HANDLE
+}
+
+test "the window's keys are where they are drawn" {
+    assert part_at(880.0, 30.0, 1000.0, false, .None) == MINIMIZE && part_at(920.0, 14.0, 1000.0, false, .None) == MAXIMIZE && part_at(975.0, 35.0, 1000.0, false, .None) == CLOSE
+    for p in [MINIMIZE, MAXIMIZE, CLOSE] {
+        let (x, y) = middle(p, 1000.0)
+        assert part_at(x, y, 1000.0, false, .None) == p
+    }
+    assert middle(MINIMIZE, 1000.0) == (886.0, 24.0) && middle(MAXIMIZE, 1000.0) == (926.0, 24.0) && middle(CLOSE, 1000.0) == (966.0, 24.0)
+    assert HEAD_H == 48.0 && KEY_H == 32.0 && KEY_W == 40.0 && KEYS_W == 120.0 && KEYS_TOP == 8.0 && EDGE == 14.0
+    // The corner closes when it is the screen's too.
+    assert part_at(999.0, 0.0, 1000.0, true, .None) == CLOSE && part_at(999.0, 0.0, 1000.0, false, .None) == INSIDE
+}
+
+test "where the header is free fits in a window property" {
+    let v = packed([0.0, 212.5, 254.0, 16_384.0], true)
+    let .Some(f) = unpacked(v) else { assert false; return }
+    assert f[0] == 0.0 && f[1] == 212.0 && f[2] == 254.0 && f[3] == 16_384.0
+    assert unpacked(packed([0.0, 1.0, 2.0, 3.0], false)).is_none()
+    let .Some(back) = free_of(pack_free(.Some([10.0, 20.0, 30.0, 50.0]))) else { assert false; return }
+    assert back[0] == 10.0 && back[1] == 20.0 && back[2] == 30.0 && back[3] == 50.0
+    assert free_of(0u64).is_none() && unpacked(0u64).is_none()
+    // Also on a screen left of the main one.
+    let at = both(joined(-300, 12))
+    assert at[0] == -300 && at[1] == 12
+    assert joined(-300, 12) == 0x000c_fed4
+}

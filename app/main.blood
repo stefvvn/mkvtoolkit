@@ -11,6 +11,7 @@ priv enum Action {
     PickFolder
     Tell { ask: Ask }
     Kill
+    Top { key: win.TopKey }
     Copy { text: str }
     OpenFolder { path: str }
     Taskbar { progress: TaskProgress }
@@ -22,6 +23,7 @@ priv enum Action {
     OpenUrl { url: str }
     FocusBrowse
     ScrollSettings
+    ShowCard { key: str }
 }
 
 struct App {
@@ -33,14 +35,20 @@ struct App {
     dirty: bool
     /// The window, once there is one; the toolkit's own handle is not Windows'.
     window: u64
-    /// The toolkit host that holds the preview picture.
+    /// The toolkit host that holds the preview picture and the header icon.
     host: u64 = 0u64
     preview_image: ui.ImageId = ui.ImageId.none()
+    top_image: ui.ImageId = ui.ImageId.none()
+    /// The header's free places, packed for the window property between turns.
+    header_free: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
     visible: bool
-    /// Starts hidden so the saved rectangle can be set before the first show.
+    /// Starts hidden so the bar can be taken off and the saved rectangle set before the first show.
     reveal_after_place: bool = false
     want_focus_browse: bool = false
     want_scroll_updates: bool = false
+    /// The card a choice opened, until it was drawn and can be scrolled to; and the turns waited for it.
+    want_card: str = ""
+    card_looks: u32 = 0u32
     closing_for_update: bool = false
     taskbar: Option<win.Taskbar> = .None
     notifier: Option<win.Notifier> = .None
@@ -176,6 +184,7 @@ priv fn action_of(move e: Effect, now_ns: u64) -> Action {
         .PickFolder => .PickFolder,
         .Tell { ask } => .Tell { ask },
         .Kill => .Kill,
+        .Top { key } => .Top { key },
         .Copy { text } => .Copy { text },
         .OpenFolder { path } => .OpenFolder { path },
         .Taskbar { progress } => .Taskbar { progress },
@@ -187,6 +196,7 @@ priv fn action_of(move e: Effect, now_ns: u64) -> Action {
         .OpenUrl { url } => .OpenUrl { url },
         .FocusBrowse => .FocusBrowse,
         .ScrollSettings => .ScrollSettings,
+        .ShowCard { key } => .ShowCard { key },
     }
 }
 
@@ -214,6 +224,15 @@ fn App.release_preview_image(mut a: App) needs { ui.WindowHost } {
             let _ = ui.WindowHost.release_image(a.host, a.preview_image.raw.to_u64())
         }
         a.preview_image = ui.ImageId.none()
+    }
+}
+
+fn App.release_top_image(mut a: App) needs { ui.WindowHost } {
+    if !a.top_image.is_none() {
+        if a.host != 0u64 {
+            let _ = ui.WindowHost.release_image(a.host, a.top_image.raw.to_u64())
+        }
+        a.top_image = ui.ImageId.none()
     }
 }
 
@@ -334,6 +353,7 @@ fn App.carry_out(mut a: App, d: Desk) needs { win.Os, win.NotifyProc, std.Unsafe
                 }
                 .Tell { ask } => d.add(ask),
                 .Kill => d.kill(),
+                .Top { key } => win.press_top(a.window, key),
                 .Copy { text } => { let _ = win.copy_text(text) }
                 .OpenFolder { path } => { let _ = win.show_in_explorer(path) }
                 .Taskbar { progress } => a.show_taskbar(progress),
@@ -345,6 +365,7 @@ fn App.carry_out(mut a: App, d: Desk) needs { win.Os, win.NotifyProc, std.Unsafe
                 .OpenUrl { url } => { let _ = win.open_path(url, ""); }
                 .FocusBrowse => { a.want_focus_browse = true }
                 .ScrollSettings => { a.want_scroll_updates = true }
+                .ShowCard { key } => { a.want_card = key; a.card_looks = 0u32 }
             }
         }
     }
@@ -403,14 +424,21 @@ priv fn App.note_place(mut a: App) needs { win.Os, win.MonitorProc, std.Unsafe, 
     }
 }
 
-/// What the toolkit does not do for its window: dropped files, the wheel, the icon and the title's colour.
-priv fn App.take_window(mut a: App) needs { win.Os, win.MonitorProc, win.WindowProc, std.Unsafe } {
+/// What the toolkit does not do for its window: dropped files, the wheel, the one bar, the icon and the
+/// title's colour.
+priv fn App.take_window(mut a: App) needs { win.Os, win.MonitorProc, win.WindowProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     if a.window != 0u64 { return }
     a.window = win.own_window(TITLE)
     if a.window == 0u64 { return }
     win.watch_window(a.window)
+    win.take_top(a.window)
     win.set_window_icon(a.window)
     win.set_title_colour(a.window, top_ink())
+    let icon = load_icon(a.host, a.window)
+    if !icon.is_none() {
+        a.top_image = icon
+        a.hear(.HeaderIcon { id: icon })
+    }
     let mem = a.s.window_memory
     match mem.place {
         .Some(saved) => { let _ = win.apply_saved(a.window, saved, mem.maximised) }
@@ -445,7 +473,8 @@ priv fn new_app_for(
     let installed_version = if installed { read_installed_version(program) } else { Option<str>.None }
     state.update.installed = installed
     state.update.version = shown_version(installed, installed_version)
-    let hide_first = visible && (mem.place is .Some(_) || mem.maximised)
+    // The window starts hidden so the bar can be taken off before it is first shown.
+    let hide_first = visible
     let app = App {
         s: state,
         messages: Vec.new<Msg>(),
@@ -465,21 +494,81 @@ priv fn new_app(cfg: Config, cfg_path: str, visible: bool) -> App needs { std.sy
     new_app_for("", cfg_path, visible, startup)
 }
 
+/// Notes the DPI hairline and maximised state when either changed.
+priv fn App.sync_window(mut a: App) needs { win.Os, std.sys.Fs, std.sys.Clock } {
+    if a.window == 0u64 { return }
+    let hair = win.hair(a.window)
+    let maximised = win.Api.is_zoomed(a.window) != 0
+    if hair != a.s.hair || maximised != a.s.maximised {
+        a.hear(.WindowLook { hair, maximised })
+    }
+}
+
+/// How far a page scrolls so that a card on it is seen: whole, or from its top when it is too tall.
+pub fn card_scroll(page: ui.Rect, card: ui.Rect) -> f32 {
+    let below = card.y + card.h - (page.y + page.h)
+    if below <= 0.0 { return 0.0 }
+    std.num.clamp(card.y - page.y, 0.0, below)
+}
+
+/// Scrolls the Convert page to the card a choice opened. The toolkit scrolls only for the wheel, so one is
+/// turned over the page, and the pointer is put back where it is.
+priv fn show_card(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App) needs { win.Os, ui.WindowHost } {
+    let page_id = ui.key("root").child("frame").child("page")
+    let page: Option<ui.Rect> = .None
+    let card: Option<ui.Rect> = .None
+    if r.take_slot(0u64) is .Some(one_) {
+        let one = move one_
+        page = one.session.scene.rect_of(page_id)
+        card = one.session.scene.rect_of(page_id.child(a.want_card))
+        r.restore_slot(0u64, move one)
+    }
+    a.card_looks += 1u32
+    let (.Some(p), .Some(c)) = (page, card) else {
+        // Not drawn yet; it is with the next turn or the one after.
+        if a.card_looks > 3u32 { a.want_card = "" } else { a.dirty = true }
+        return
+    }
+    a.want_card = ""
+    let by = card_scroll(p, c)
+    if by <= 0.0 { return }
+    let at = [0i32, 0]
+    let _ = win.Api.cursor_pos(mut at)
+    let _ = win.Api.to_client(a.window, mut at)
+    let scale = std.num.max(win.Api.window_dpi(a.window), 96).to_f32() / 96.0
+    let steps = [
+        (3u32, ((p.x + p.w / 2.0) * 16.0).to_i32(), ((p.y + p.h / 2.0) * 16.0).to_i32()),
+        (6u32, 0i32, 0 - (by * 16.0).to_i32()),
+        (3u32, (at[0].to_f32() / scale * 16.0).to_i32(), (at[1].to_f32() / scale * 16.0).to_i32()),
+    ]
+    for i in 0..steps.len() {
+        let step = steps[i]
+        let _ = r.with_window(ui.app.MAIN, { mut win => { let _ = win.post_event(step.0, 0u32, step.1, step.2) } })
+    }
+}
+
 /// One turn of the window. False when it was closed.
 priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desk) -> bool needs { win.Os, win.MonitorProc, win.WindowProc, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    a.sync_window()
     let busy_now = if a.s.busy != .Idle || d.at_work() { Busy.Running } else { Busy.Idle }
-    r.set_idle_wait_ms(wait_ms(busy_now, a.timers.view_of(), a.s.hint, std.sys.Clock.now()))
+    // No rest before the window was found and may show itself: the start would last two seconds longer.
+    r.set_idle_wait_ms(if a.window == 0u64 { 0u64 } else { wait_ms(busy_now, a.timers.view_of(), a.s.hint, std.sys.Clock.now()) })
     let on = r.next(mut a,
         { a, mut sh => sh.window_with(ui.app.MAIN, TITLE, window_spec(a.visible)) },
-        { _, a, mut v => app.draw(a.s, mut v) },
+        { _, a, mut v => a.header_free.set(win.pack_free(app.draw_free(a.s, mut v))) },
         // At once, not after the turn: the toolkit builds the next key's change on the text as it stands, and
         // throws it away when that is stale. What the message asks for still waits for `look`.
         { mut a, move msg, mut _cmds => a.hear(msg) })
     if !on { return false }
     a.host = r.window_handle(ui.app.MAIN)
     a.take_window()
+    a.sync_window()
     a.look(d)
     a.note_place()
+    if a.window != 0u64 {
+        let free = win.free_of(a.header_free.get()) ?? [0.0, 0.0, 0.0, 0.0]
+        win.set_top(a.window, free, a.s.modal is .Closed)
+    }
     if a.want_scroll_updates {
         a.want_scroll_updates = false
         let .Some(info) = r.window(ui.app.MAIN) else { return true }
@@ -494,6 +583,7 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desk) -> boo
             let _ = win.post_event(6u32, 0u32, 0, wheel_y)
         } })
     }
+    if a.want_card.len() > 0u64 { show_card(mut r, mut a) }
     if a.want_focus_browse {
         a.want_focus_browse = false
         let _ = r.send(mut a, ui.app.MAIN, .FocusBrowseNow, { mut a, move msg, mut cmds => {
@@ -531,6 +621,7 @@ priv fn window_loop(d: Desk, program: str, cfg_path: str, startup: ProgramStartu
         }
     }
     a.release_preview_image()
+    a.release_top_image()
     let package = if a.s.update.ready && a.s.update.package.len() > 0u64 {
         Option<str>.Some(a.s.update.package.clone())
     } else { Option<str>.None }

@@ -517,6 +517,7 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
     let out = Vec.new<Effect>()
     let quiet = msg is .Tell { .. } || msg is .From { .. } || msg is .FlashOver { .. }
         || msg is .RememberWindow { .. } || msg is .FocusBrowseNow
+        || msg is .WindowLook { .. } || msg is .HeaderIcon { .. }
     if !quiet {
         s.hint = hush(s.hint.clone())
         if s.taskbar_error && s.busy == .Idle {
@@ -576,6 +577,7 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                     refresh_summary(mut s)
                     note_choice_status(mut s)
                 }
+                if action == .KeepOne || action == .ConvertOne { out.push(.ShowCard { key: "audio_track_card" }) }
             }
         }
         .PickAudioTrack { track } => {
@@ -596,6 +598,8 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                 refresh_summary(mut s)
                 note_choice_status(mut s)
             }
+            if action == .KeepOne { out.push(.ShowCard { key: "sub_track_card" }) }
+            if action == .Burn { out.push(.ShowCard { key: "sub_burn_card" }) }
         }
         .PickSubTrack { track } => {
             if s.options.both_sub.action == .KeepOne && s.probe is .Some(_) {
@@ -1091,6 +1095,14 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
         .Tell { tip } => {
             s.hint = retune(s.hint.clone(), tip, u64.MAX)
         }
+        .Top { key } => out.push(.Top { key }),
+        .WindowLook { hair, maximised } => {
+            s.hair = hair
+            s.maximised = maximised
+        }
+        .HeaderIcon { id } => {
+            s.icon = id
+        }
         .From { event } => {
             match move event {
                 .Probed { path, probe } => {
@@ -1228,7 +1240,8 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                     append_log(mut s, text)
                 }
                 .Status { text } => {
-                    s.status = text
+                    // The original's tab of that name is the Convert page now.
+                    s.status = if text.starts_with("Combined") { "Convert${text[8..]}" } else { text }
                 }
                 .Command { text } => {
                     s.command = text

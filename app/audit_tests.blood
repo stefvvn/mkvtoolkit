@@ -131,3 +131,27 @@ test "RESULT keeps its own words for an output that exists and a track not chose
     let said = media.skipped_lines(["Audio: no eligible tracks; this file will be skipped", "Output: C:\\V\\A.mkv"], "No supported audio tracks")
     assert said.len() == 2 && said[1] == "Output: none"
 }
+
+test "a choice that opens a card asks to bring it into sight" {
+    provide { std.sys.Host } {
+        let s = au_state()
+        let e = state_on(mut s, .PickSub { action: .Burn })
+        assert e.len() == 1 && e[0] is .ShowCard { key } && key == "sub_burn_card"
+        assert state_on(mut s, .PickSub { action: .Copy }).len() == 0
+    }
+    let page = ui.Rect { x: 0.0, y: 100.0, w: 500.0, h: 300.0 }
+    // In sight already, below the edge, and taller than the page.
+    assert card_scroll(page, ui.Rect { x: 0.0, y: 120.0, w: 500.0, h: 100.0 }) == 0.0
+    assert card_scroll(page, ui.Rect { x: 0.0, y: 350.0, w: 500.0, h: 100.0 }) == 50.0
+    assert card_scroll(page, ui.Rect { x: 0.0, y: 350.0, w: 500.0, h: 900.0 }) == 250.0
+}
+
+test "the status line speaks of the Convert page, not of the original's tab" {
+    provide { std.sys.Host } {
+        let s = au_state()
+        let _ = state_on(mut s, .From { event: .Status { text: "Combined: 1 completed, 0 skipped, 0 failed." } })
+        assert s.status == "Convert: 1 completed, 0 skipped, 0 failed."
+        let _ = state_on(mut s, .From { event: .Status { text: "Processing file 1 of 1: Combined.mkv" } })
+        assert s.status == "Processing file 1 of 1: Combined.mkv"
+    }
+}

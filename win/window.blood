@@ -1,5 +1,5 @@
 // Adapted from Phial (MIT); see LICENSE-THIRD-PARTY.md.
-/// The procedure in front of the window: dropped files, the faster wheel and the title colour.
+/// The procedure in front of the window: dropped files, the faster wheel, the one bar and the title colour.
 namespace win
 
 priv const WM_NCDESTROY: u32 = 0x82
@@ -87,6 +87,7 @@ priv fn answer(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { Os, std.Unsaf
         return Api.def_window_proc(hwnd, msg, turned, l)
     }
     if hold_loop(hwnd, msg, w, l) { return 0 }
+    if top_proc(old, hwnd, msg, w, l) is .Some(answer) { return answer }
     if old != 0 { Api.call_window_proc(old, hwnd, msg, w, l) } else { Api.def_window_proc(hwnd, msg, w, l) }
 }
 
