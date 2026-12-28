@@ -48,6 +48,108 @@ priv fn count_run_rows(s: State) -> u64 {
     n
 }
 
+// ---- F1: crop keyframe and F3: burn preview -------------------------------------------------
+
+priv const KEYFRAME_DELAY_MS: u64 = 400
+
+priv fn crop_has_video(s: State) -> bool {
+    let .Some(p) = s.probe else { return false }
+    for i in 0..p.streams.len() {
+        let st = p.streams[i]
+        if st.kind == "video" && has_stream(s.options.crop_streams.view_of(), st.index) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn keyframe_ready(s: State) -> bool {
+    if s.options.page != .Crop || s.busy != .Idle || s.options.crop_exact { return false }
+    if s.files.len() == 0 || !crop_has_video(s) { return false }
+    media.parse_time(s.start.value) is .Some(_)
+}
+
+/// Schedules one lookup after the last start change; without a chosen video or in exact mode nothing is asked.
+priv fn keyframe_restart(mut s: State) -> Option<Effect> {
+    if keyframe_ready(s) {
+        if s.keyframe.path.len() > 0 && s.keyframe.path != s.files[0] {
+            s.keyframe = KeyframeState {}
+        }
+        .Some(.Later { ms: KEYFRAME_DELAY_MS, flash: .Keyframe })
+    } else {
+        s.keyframe = KeyframeState {}
+        .None
+    }
+}
+
+/// The asked-for start and the keyframe it really starts at, when that is more than 0.05 s earlier.
+priv fn keyframe_effective(s: State) -> Option<(f64, f64)> {
+    if s.options.page != .Crop || s.options.crop_exact || !crop_has_video(s) { return .None }
+    if s.files.len() == 0 { return .None }
+    if s.keyframe.path != s.files[0] { return .None }
+    let .Some(at) = media.parse_time(s.start.value) else { return .None }
+    if at != s.keyframe.at { return .None }
+    let .Some(starts) = s.keyframe.starts else { return .None }
+    if at - starts > 0.05 + 1.0e-9 { .Some((at, starts)) } else { .None }
+}
+
+priv fn preview_target(s: State) -> Option<(str, u64)> {
+    if s.files.len() == 0 || s.options.both_sub.action != .Burn { return .None }
+    let .Some(p) = s.probe else { return .None }
+    let .Some(track) = s.options.both_sub.burn else { return .None }
+    if track >= media.of_kind(p, "subtitle").len() { return .None }
+    .Some((s.files[0].clone(), track))
+}
+
+priv fn preview_answer_expected(s: State) -> bool {
+    if !(s.modal is .Preview) { return false }
+    if !s.preview.pending { return false }
+    let .Some((path, track)) = preview_target(s) else { return false }
+    path == s.preview.path && track == s.preview.track
+}
+
+priv fn preview_continue(mut s: State, earlier: bool) -> Option<Effect> {
+    if !(s.modal is .Preview) || s.preview.pending || !s.preview.have { return .None }
+    let target = match preview_target(s) {
+        .Some(t) => t,
+        .None => return .None,
+    }
+    if target.0 != s.preview.path || target.1 != s.preview.track { return .None }
+    let probe = match s.probe.clone() {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let blocked = if earlier { s.preview.first } else { s.preview.last }
+    if blocked { return .None }
+    let path = s.preview.path.clone()
+    let track = s.preview.track
+    let from = s.preview.at
+    s.preview.pending = true
+    s.preview.why = ""
+    .Some(.Tell { ask: .Preview {
+        path, probe, track, from: .Some(from),
+        seek: if earlier { .Earlier } else { .Later }, config: s.config.clone()
+    } })
+}
+
+priv fn state_two(n: u64) -> str { if n < 10u64 { "0${n}" } else { "${n}" } }
+priv fn state_three(n: u64) -> str {
+    if n < 10u64 { "00${n}" } else if n < 100u64 { "0${n}" } else { "${n}" }
+}
+
+/// A start text whose parsed value is never behind the keyframe; ceiling to milliseconds.
+priv fn keyframe_start_text(seconds: f64) -> str {
+    let safe = if std.f64.is_finite(seconds) && seconds > 0.0 { seconds } else { 0.0 }
+    let micros = std.f64.round(safe * 1_000_000.0).to_u64()
+    let ms = if micros > u64.MAX - 999u64 { u64.MAX } else { (micros + 999u64) / 1000u64 }
+    let total_s = ms / 1000u64
+    let frac = ms % 1000u64
+    let h = total_s / 3600u64
+    let m = (total_s % 3600u64) / 60u64
+    let sec = total_s % 60u64
+    "${state_two(h)}:${state_two(m)}:${state_two(sec)}.${state_three(frac)}"
+}
+
 priv fn taskbar_value(s: State) -> TaskProgress {
     let total_jobs = std.num.max(count_run_rows(s), 1u64)
     let total = total_jobs * 100u64
@@ -151,6 +253,7 @@ priv fn choose_files(mut s: State, move paths: Vec<str>) -> bool {
 priv fn probe_first(mut s: State) {
     s.probe = .None
     s.busy = .Probing
+    s.keyframe = KeyframeState {}
     let first = s.files[0].clone()
     s.status = "Probing ${media.file_name(first)} …"
 }
@@ -218,6 +321,7 @@ priv fn apply_loaded(mut s: State, total: Option<f64>) {
             if p.streams[i].kind != "cover" { crops.push(p.streams[i].index) }
         }
         s.options.crop_streams = crops
+        if !crop_has_video(s) { s.options.crop_exact = false }
     }
     if total is .Some(t) && t > 0.0 {
         let end_label = media.hms(t)
@@ -254,6 +358,7 @@ priv fn apply_loaded(mut s: State, total: Option<f64>) {
     s.percent = 0.0
     s.pace_left = Option<f64>.None
     s.pace_speed = Option<f64>.None
+    s.keyframe = KeyframeState {}
 }
 
 /// F10: emptying the queue returns to the start state with no file.
@@ -269,6 +374,8 @@ priv fn clear_to_empty(mut s: State) needs { std.sys.Fs } {
     s.options.crop_start = ""
     s.options.crop_end = ""
     s.options.crop_streams = Vec.new<u64>()
+    s.options.crop_exact = false
+    s.keyframe = KeyframeState {}
     s.ran = Option<media.Options>.None
     s.review_rows = Vec.new<u64>()
     s.prep_retry_rows = Vec.new<u64>()
@@ -346,6 +453,7 @@ priv fn toggle_stream(mut s: State, index: u64) {
         if on { next.push(idx) }
     }
     s.options.crop_streams = next
+    if !crop_has_video(s) { s.options.crop_exact = false }
 }
 
 priv fn run_success(s: State, why: Option<str>) -> bool {
@@ -428,6 +536,7 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                     refresh_summary(mut s)
                     note_choice_status(mut s)
                 }
+                if keyframe_restart(mut s) is .Some(eff) { out.push(eff) }
             }
         }
         .PickAudio { action } => {
@@ -479,6 +588,30 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
             s.options.both_sub.cq = s.cq.value.clone()
             if !in_run(s) { refresh_summary(mut s) }
         }
+        .EditCropCq { change } => {
+            s.crop_cq.apply_change(change)
+            s.options.crop_cq = s.crop_cq.value.clone()
+            if !in_run(s) { refresh_summary(mut s) }
+        }
+        .PickCut { exact } => {
+            if !exact || crop_has_video(s) {
+                s.options.crop_exact = exact
+                if !in_run(s) { refresh_summary(mut s) }
+                if keyframe_restart(mut s) is .Some(eff) { out.push(eff) }
+            }
+        }
+        .StartAtKeyframe => {
+            if keyframe_effective(s) is .Some(found) {
+                let starts = found.1
+                let text = keyframe_start_text(starts)
+                let parsed = media.parse_time(text.clone()) ?? starts
+                s.start.set(text.clone())
+                s.options.crop_start = text
+                s.range.start = parsed
+                s.keyframe = KeyframeState { path: s.files[0].clone(), at: parsed, starts: .Some(starts) }
+                if !in_run(s) { refresh_summary(mut s) }
+            }
+        }
         .EditStart { change } => {
             s.start.apply_change(change)
             s.options.crop_start = s.start.value.clone()
@@ -488,6 +621,7 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                 }
             }
             if !in_run(s) { refresh_summary(mut s) }
+            if keyframe_restart(mut s) is .Some(eff) { out.push(eff) }
         }
         .EditEnd { change } => {
             s.end.apply_change(change)
@@ -513,11 +647,15 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                 s.end.set(el.clone())
                 s.options.crop_end = el
                 if !in_run(s) { refresh_summary(mut s) }
+                if !end {
+                    if keyframe_restart(mut s) is .Some(eff) { out.push(eff) }
+                }
             }
         }
         .ToggleStream { index } => {
             toggle_stream(mut s, index)
             if !in_run(s) { refresh_summary(mut s) }
+            if keyframe_restart(mut s) is .Some(eff) { out.push(eff) }
         }
         .ToggleDry => {
             s.options.dry = !s.options.dry
@@ -656,8 +794,56 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
             }
         }
         .CloseModal => {
-            if s.modal is .Review { s.review_rows = Vec.new<u64>() }
-            s.modal = .Closed
+            if s.modal is .Preview {
+                let was_pending = s.preview.pending
+                let has_image = !s.preview.image.is_none()
+                s.preview = PreviewState {}
+                s.modal = .Closed
+                if has_image { out.push(.ReleasePreview) }
+                if was_pending { out.push(.Kill) }
+            } else {
+                if s.modal is .Review { s.review_rows = Vec.new<u64>() }
+                s.modal = .Closed
+            }
+        }
+        .OpenPreview => {
+            if s.modal is .Closed && can_preview(s) {
+                if preview_target(s) is .Some(target) && s.probe is .Some(probe) {
+                    let path = target.0
+                    let track = target.1
+                    s.modal = .Preview
+                    s.preview = PreviewState { path: path.clone(), track, pending: true }
+                    out.push(.Tell { ask: .Preview {
+                        path, probe: probe.clone(), track, from: Option<f64>.None, seek: .Here, config: s.config.clone()
+                    }})
+                }
+            }
+        }
+        .PreviewEarlier => {
+            if preview_continue(mut s, true) is .Some(eff) { out.push(eff) }
+        }
+        .PreviewLater => {
+            if preview_continue(mut s, false) is .Some(eff) { out.push(eff) }
+        }
+        .PreviewPicture { id, w, h } => {
+            if s.modal is .Preview && s.preview.pending && s.preview.have {
+                s.preview.image = id
+                s.preview.image_w = w
+                s.preview.image_h = h
+                s.preview.pending = false
+                s.preview.why = ""
+            } else {
+                out.push(.ReleasePreview)
+            }
+        }
+        .PreviewBad { why } => {
+            if s.modal is .Preview && s.preview.pending && s.preview.have {
+                s.preview.pending = false
+                s.preview.why = why
+                s.preview.image = ui.ImageId.none()
+                s.preview.image_w = 0u32
+                s.preview.image_h = 0u32
+            }
         }
         .OpenSettings => {
             if s.modal is .Closed {
@@ -806,7 +992,13 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
             }
         }
         .FlashOver { flash } => {
-            if s.flash == flash {
+            if flash == .Keyframe {
+                if keyframe_ready(s) {
+                    if media.parse_time(s.start.value) is .Some(at) {
+                        out.push(.Tell { ask: .Keyframe { path: s.files[0].clone(), at, config: s.config.clone() } })
+                    }
+                }
+            } else if s.flash == flash {
                 s.flash = .Off
             }
         }
@@ -824,6 +1016,7 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                         apply_loaded(mut s, total)
                         refresh_summary(mut s)
                         note_choice_status(mut s)
+                        if keyframe_restart(mut s) is .Some(eff) { out.push(eff) }
                     }
                 }
                 .Gathered { files, why } => {
@@ -857,6 +1050,7 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                         s.status = "Error probing file"
                         s.range = Range {}
                         s.options.crop_streams = []
+                        s.keyframe = KeyframeState {}
                         s.modal = .Alert { title: "Probe Error", text: "Could not read file:\n${why}" }
                         refresh_summary(mut s)
                     }
@@ -1041,9 +1235,34 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                         s.review_rows = Vec.new<u64>()
                     }
                 }
-                // Shown from T20 on.
-                .KeyframeIs { .. } | .PreviewIs { .. } | .NoPreview { .. }
-                | .UpdateIs { .. } | .UpdatePercent { .. } | .UpdateReady | .UpdateFailed { .. } => ()
+                .KeyframeIs { path, at, starts } => {
+                    if s.options.page == .Crop && !s.options.crop_exact && s.busy == .Idle &&
+                       s.files.len() > 0 && s.files[0] == path && crop_has_video(s) {
+                        if media.parse_time(s.start.value) is .Some(now_at) && now_at == at {
+                            s.keyframe = KeyframeState { path, at, starts }
+                        }
+                    }
+                }
+                .PreviewIs { image, at, mapped, first, last } => {
+                    if preview_answer_expected(s) {
+                        s.preview.have = true
+                        s.preview.at = at
+                        s.preview.mapped = mapped
+                        s.preview.first = first
+                        s.preview.last = last
+                        s.preview.why = ""
+                        out.push(.LoadPreview { path: image })
+                    } else {
+                        out.push(.DropPreviewFile { path: image })
+                    }
+                }
+                .NoPreview { why } => {
+                    if s.modal is .Preview && s.preview.pending {
+                        s.preview.pending = false
+                        s.preview.why = why
+                    }
+                }
+                .UpdateIs { .. } | .UpdatePercent { .. } | .UpdateReady | .UpdateFailed { .. } => ()
             }
         }
     }

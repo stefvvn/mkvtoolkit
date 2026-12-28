@@ -14,6 +14,18 @@ actions the original had. **Extract** writes separate subtitle files, so the aud
 group is greyed out. **Crop** cuts a time range without re-encoding the video. The
 details card marks each track your TV does not play.
 
+In **Crop**, **Fast, starts at a keyframe** copies the streams and may begin a
+little before the chosen start; under the times it says where the cut really
+starts and offers **Start there**, and the timeline marks that place. **Exact,
+encodes the video again** re-encodes the film video with HEVC NVENC (with its own
+CQ field and HDR10 mastering data put back afterwards) so the cut begins at the
+wanted time. It is available only when a video track is kept.
+
+In **Burn** settings, **Preview** shows one frame with the chosen subtitle on it
+before the long encode. Earlier and Later step to the neighbouring subtitles,
+closing cancels the look, and HDR films are shown in SDR colours with a note
+that says so.
+
 **Browse Files**, dropping video files or folders, and **Add** gather any number of
 files. The first is probed, and at most 2000 files are added at a time. The queue shows
 from the first file on: each row can be removed with its ✕, **Clear** empties the list,

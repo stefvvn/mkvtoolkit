@@ -118,10 +118,21 @@ pub fn check_job(path: str, probe: Probe, first: Probe, options: Options, exists
         let start_opt = parse_time(options.crop_start.trim())
         let end_opt = parse_time(options.crop_end.trim())
         let selected_count: u64 = 0
+        let kept_video: Option<Stream> = .None
         for i in 0..streams.len() {
             let idx = streams[i].index
             for j in 0..options.crop_streams.len() {
-                if options.crop_streams[j] == idx { selected_count += 1; break }
+                if options.crop_streams[j] == idx {
+                    selected_count += 1
+                    if streams[i].kind == "video" { kept_video = .Some(streams[i].clone()) }
+                    break
+                }
+            }
+        }
+        if options.crop_exact && kept_video is .Some(video) {
+            warning = "Video: re-encode HEVC (NVENC)"
+            if has_dovi(video) {
+                warning = "Video: re-encode HEVC (NVENC) · Dolby Vision RPU will not be preserved"
             }
         }
         let in_order = false

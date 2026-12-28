@@ -16,6 +16,9 @@ priv enum Action {
     Taskbar { progress: TaskProgress }
     RunEnded { completed: u64, failed: u64 }
     Later { due_ns: u64, flash: Flash }
+    LoadPreview { path: str }
+    DropPreviewFile { path: str }
+    ReleasePreview
 }
 
 struct App {
@@ -27,6 +30,9 @@ struct App {
     dirty: bool
     /// The window, once there is one; the toolkit's own handle is not Windows'.
     window: u64
+    /// The toolkit host that holds the preview picture.
+    host: u64 = 0u64
+    preview_image: ui.ImageId = ui.ImageId.none()
     visible: bool
     taskbar: Option<win.Taskbar> = .None
     notifier: Option<win.Notifier> = .None
@@ -101,6 +107,18 @@ priv fn later_due(now_ns: u64, ms: u64) -> u64 {
     now_ns + ms * 1_000_000u64
 }
 
+/// Adds a due timer; a new keyframe wait replaces the older one so typing and dragging ask once.
+priv fn push_timer(mut timers: Vec<LaterTimer>, due_ns: u64, flash: Flash) {
+    if flash == .Keyframe {
+        let kept = Vec.new<LaterTimer>()
+        for t in std.mem.take(mut timers) {
+            if t.flash != .Keyframe { kept.push(t) }
+        }
+        timers = kept
+    }
+    timers.push(LaterTimer { due_ns, flash })
+}
+
 /// Takes the timers that are due and leaves the others waiting.
 priv fn due_flashes(mut timers: Vec<LaterTimer>, now_ns: u64) -> Vec<Flash> {
     let due = Vec.new<Flash>()
@@ -155,7 +173,74 @@ priv fn action_of(move e: Effect, now_ns: u64) -> Action {
         .Taskbar { progress } => .Taskbar { progress },
         .RunEnded { completed, failed } => .RunEnded { completed, failed },
         .Later { ms, flash } => .Later { due_ns: later_due(now_ns, ms), flash },
+        .LoadPreview { path } => .LoadPreview { path },
+        .DropPreviewFile { path } => .DropPreviewFile { path },
+        .ReleasePreview => .ReleasePreview,
     }
+}
+
+// ---- Preview pictures -------------------------------------------------------------------------
+
+priv fn preview_delete(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// A preview picture that arrived while the window was closing is only a temporary file to delete.
+priv fn drop_preview_events(d: Desk) needs { std.sys.Fs } {
+    for e in desk_take(d) {
+        if e is .PreviewIs { image, .. } { preview_delete(image) }
+    }
+}
+
+fn App.release_preview_image(mut a: App) needs { ui.WindowHost } {
+    if !a.preview_image.is_none() {
+        if a.host != 0u64 {
+            let _ = ui.WindowHost.release_image(a.host, a.preview_image.raw.to_u64())
+        }
+        a.preview_image = ui.ImageId.none()
+    }
+}
+
+/// Reads and decodes the temporary preview PNG, deletes it whatever happens, then hands the picture over.
+fn App.load_preview(mut a: App, path: str) needs { std.sys.Fs, ui.WindowHost } {
+    let got: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { .. } => Option<Vec<u8>>.None
+    }
+    preview_delete(path)
+    a.release_preview_image()
+    let .Some(data) = got else {
+        a.hear(.PreviewBad { why: "Could not read the preview picture." })
+        return
+    }
+    let decoded: Option<image.Image> = try {
+        .Some(image.decode(data.view_of(), image.Caps {})?)
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => Option<image.Image>.None
+    }
+    let .Some(picture) = decoded else {
+        a.hear(.PreviewBad { why: "Could not read the preview picture." })
+        return
+    }
+    if a.host == 0u64 {
+        a.hear(.PreviewBad { why: "Could not show the preview." })
+        return
+    }
+    let id = ui.ImageId {
+        raw: ui.WindowHost.image(a.host, 0u64, picture.pixels.view_of(), picture.w.to_u64(), picture.h.to_u64()).to_u32()
+    }
+    if id.is_none() {
+        a.hear(.PreviewBad { why: "Could not show the preview." })
+        return
+    }
+    a.preview_image = id
+    a.hear(.PreviewPicture { id, w: picture.w, h: picture.h })
 }
 
 fn App.hear(mut a: App, move msg: Msg) needs { std.sys.Fs } {
@@ -219,7 +304,7 @@ fn App.close_services(mut a: App) needs { win.Os, std.Unsafe } {
 }
 
 /// Does what the messages asked for. A choice in a dialog is heard like a message; an empty one is none.
-fn App.carry_out(mut a: App, d: Desk) needs { win.Os, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock } {
+fn App.carry_out(mut a: App, d: Desk) needs { win.Os, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     while a.effects.len() > 0u64 {
         for e in std.mem.take(mut a.effects) {
             match action_of(e.clone(), std.sys.Clock.now()) {
@@ -241,14 +326,17 @@ fn App.carry_out(mut a: App, d: Desk) needs { win.Os, win.NotifyProc, std.Unsafe
                 .OpenFolder { path } => { let _ = win.show_in_explorer(path) }
                 .Taskbar { progress } => a.show_taskbar(progress),
                 .RunEnded { completed, failed } => a.flash_and_notify(completed, failed),
-                .Later { due_ns, flash } => a.timers.push(LaterTimer { due_ns, flash }),
+                .Later { due_ns, flash } => push_timer(mut a.timers, due_ns, flash),
+                .LoadPreview { path } => a.load_preview(path),
+                .DropPreviewFile { path } => preview_delete(path),
+                .ReleasePreview => a.release_preview_image(),
             }
         }
     }
 }
 
 /// One look after the toolkit's turn: drops, messages, the worker's events, flashes and tips.
-priv fn App.look(mut a: App, d: Desk) needs { win.Os, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock } {
+priv fn App.look(mut a: App, d: Desk) needs { win.Os, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     // What a loop of Windows' left to do.
     a.carry_out(d)
     if a.notifier is .Some(n) {
@@ -319,6 +407,7 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desk) -> boo
         { _, a, mut v => app.draw(a.s, mut v) },
         { mut a, move msg, mut _cmds => a.messages.push(msg) })
     if !on { return false }
+    a.host = r.window_handle(ui.app.MAIN)
     a.take_window()
     a.look(d)
     if a.dirty {
@@ -340,6 +429,7 @@ priv fn window_loop(d: Desk, cfg: Config, cfg_path: str) needs { win.Os, win.Win
             a = move a_
         }
     }
+    a.release_preview_image()
     r.close()
     a.close_services()
 }
@@ -354,6 +444,7 @@ priv fn window_main() needs { win.Os, win.WindowProc, win.NotifyProc, Tick, std.
         window_loop(d, cfg, cfg_path)
         d.quit()
         worker.join_ok()
+        drop_preview_events(d)
     }
     d.close()
 }

@@ -266,9 +266,17 @@ priv fn dt_msg_tag(m: Msg) -> str {
         .PickSubTrack { track } => "pick-sub-track:${track}"
         .PickBurnTrack { track } => "pick-burn:${track}"
         .EditCq { .. } => "edit-cq"
+        .EditCropCq { .. } => "edit-crop-cq"
+        .PickCut { exact } => if exact { "pick-cut:exact" } else { "pick-cut:fast" }
+        .StartAtKeyframe => "start-there"
         .EditStart { .. } => "edit-start"
         .EditEnd { .. } => "edit-end"
         .DragTime { end, seconds } => "drag:${end}:${std.text.fmt_f64_fixed_ties_even(seconds, 1)}"
+        .OpenPreview => "open-preview"
+        .PreviewEarlier => "preview-earlier"
+        .PreviewLater => "preview-later"
+        .PreviewPicture { .. } => "preview-picture"
+        .PreviewBad { .. } => "preview-bad"
         .ToggleStream { index } => "stream:${index}"
         .ToggleDry => "toggle-dry"
         .SelectJob { job } => "select-job:${job}"
@@ -468,7 +476,7 @@ test "view sends the message of every control across pages and pickers" {
     assert dt_edit_field(mut b4, mut scene, time_frame.child("time_row").child("start"), "00:01:00", "edit-start")
     assert dt_edit_field(mut b4, mut scene, time_frame.child("time_row").child("end"), "00:02:00", "edit-end")
     let tl = idf("page").child("timeline_card").child("frame").child("timeline")
-    let start_h = tl.child("surface").child("start")
+    let start_h = tl.child("track").child("surface").child("start")
     let .Some(sr) = scene.rect_of(start_h) else { assert false; return }
     // Press the start handle, then Right moves it by one second.
     dt_clear(mut b4)
@@ -490,6 +498,7 @@ test "view sends the message of every control across pages and pickers" {
     scene.input_with(mut b4, .Up { x: tlr.x + 250.0, y: mid_y }, dt_draw, dt_hear)
     assert dt_last_action(b4).starts_with("drag:")
     dt_redraw(b4, mut scene)
+    dt_scroll_page(mut b4, mut scene, 400.0)
     let streams_frame = idf("page").child("streams_card").child("frame")
     for i in 0..5u64 {
         assert press_id(mut b4, mut scene, streams_frame.child("rows").child("stream-${i}"), "stream:${i}")
@@ -943,7 +952,7 @@ test "Tab reaches on controls in reading order, skips off ones, and arrows chang
     let b4 = DTBoard { s: sc }
     dt_redraw(b4, mut scene)
     let tl = idf("page").child("timeline_card").child("frame").child("timeline");
-    let start_h = tl.child("surface").child("start");
+    let start_h = tl.child("track").child("surface").child("start");
     let .Some(sr) = scene.rect_of(start_h) else { assert false; return }
     dt_clear(mut b4)
     dt_click(mut b4, mut scene, sr.x + sr.w / 2.0, sr.y + sr.h / 2.0)
@@ -1564,4 +1573,199 @@ test "everything under the header keeps the same edge" {
         let .Some(r) = scene.rect_of(id) else { assert false; return }
         assert std.f32.abs(r.x - tabs.x) < 0.5 && std.f32.abs(r.x + r.w - tabs.x - tabs.w) < 0.5
     }
+}
+
+// ---- T20: crop cut choices, keyframe note and preview panel -----------------------------------
+
+priv fn t20_crop_panel(with_note: bool) -> State {
+    let s = dt_one_clean()
+    s.options.page = .Crop
+    s.options.crop_start = "00:00:07"
+    s.options.crop_end = "00:00:12"
+    s.start = ui.TextField { value: "00:00:07" }
+    s.end = ui.TextField { value: "00:00:12" }
+    s.range = Range { total: 3725.0, start: 7.0, end: 12.0 }
+    if with_note { s.keyframe = KeyframeState { path: DT_PATH_LONG, at: 7.0, starts: .Some(5.4) } }
+    s
+}
+
+test "T20 crop page Cut choices, keyframe line, Start there and reserved height" {
+    let scene = ui.Scene.open<Msg>(4096, 1000.0, 1000.0)
+    scene.prefer(.Instant)
+    let with_note = t20_crop_panel(true)
+    let b = DTBoard { s: with_note }
+    dt_redraw(b, mut scene)
+    let time_frame = idf("page").child("time_range_card").child("frame")
+    let cut_frame = idf("page").child("cut_card").child("frame")
+    assert rect_known(scene, time_frame.child("keyframe_row").child("keyframe_note"))
+    assert rect_known(scene, time_frame.child("keyframe_row").child("start_there"))
+    assert press_id(mut b, mut scene, time_frame.child("keyframe_row").child("start_there"), "start-there")
+    assert press_id(mut b, mut scene, cut_frame.child("rows").child("cut-1"), "pick-cut:exact")
+    assert press_id(mut b, mut scene, cut_frame.child("rows").child("cut-0"), "pick-cut:fast")
+    let .Some(tl_with) = scene.rect_of(idf("page").child("timeline_card")) else { assert false; return }
+    let .Some(cut_with) = scene.rect_of(idf("page").child("cut_card")) else { assert false; return }
+    // The note's row is reserved, so the cards below do not move when it appears.
+    let without = t20_crop_panel(false)
+    let b2 = DTBoard { s: without }
+    dt_redraw(b2, mut scene)
+    let .Some(tl_without) = scene.rect_of(idf("page").child("timeline_card")) else { assert false; return }
+    let .Some(cut_without) = scene.rect_of(idf("page").child("cut_card")) else { assert false; return }
+    assert std.f32.abs(tl_with.y - tl_without.y) < 0.5 && std.f32.abs(cut_with.y - cut_without.y) < 0.5
+    assert !rect_known(scene, time_frame.child("keyframe_row").child("start_there"))
+
+    // Exact shows its CQ field only then, and edits reach the options.
+    let ex = t20_crop_panel(false)
+    ex.options.crop_exact = true
+    ex.crop_cq = ui.TextField { value: "18" }
+    let eb = DTBoard { s: ex }
+    dt_redraw(eb, mut scene)
+    assert rect_known(scene, cut_frame.child("crop_cq_row").child("crop-cq"))
+    assert dt_edit_field(mut eb, mut scene, cut_frame.child("crop_cq_row").child("crop-cq"), "20", "edit-crop-cq")
+    let no_ex = t20_crop_panel(false)
+    let nb = DTBoard { s: no_ex }
+    dt_redraw(nb, mut scene)
+    assert !rect_known(scene, cut_frame.child("crop_cq_row"))
+
+    // Without a video stream Exact is off and its tip says why; no message is sent.
+    let no_video = t20_crop_panel(false)
+    no_video.options.crop_streams = [1u64, 2u64, 3u64, 4u64]
+    let vb = DTBoard { s: no_video }
+    dt_redraw(vb, mut scene)
+    let .Some((cx, cy)) = dt_center(scene, cut_frame.child("rows").child("cut-1")) else { assert false; return }
+    dt_clear(mut vb)
+    dt_click(mut vb, mut scene, cx, cy)
+    assert dt_action_count(vb) == 0u64
+    dt_redraw(vb, mut scene)
+    dt_clear(mut vb)
+    scene.input_with(mut vb, .Move { x: cx, y: cy }, dt_draw, dt_hear)
+    let saw_tip = for m in vb.said {
+        if dt_msg_tag(m) == "tell:Select a video track to cut exactly" { break true }
+    } else { false }
+    assert saw_tip
+    // The Start there button has a tip too.
+    let back = DTBoard { s: t20_crop_panel(true) }
+    dt_redraw(back, mut scene)
+    let .Some((sx, sy)) = dt_center(scene, time_frame.child("keyframe_row").child("start_there")) else { assert false; return }
+    dt_clear(mut back)
+    scene.input_with(mut back, .Move { x: sx, y: sy }, dt_draw, dt_hear)
+    let start_tip = for m in back.said {
+        if dt_msg_tag(m) == "tell:Move the start time to where the fast cut really starts" { break true }
+    } else { false }
+    assert start_tip
+}
+
+test "T20 preview button and panel send their messages, show Why and fit the picture" {
+    let scene = ui.Scene.open<Msg>(4096, 1000.0, 1000.0)
+    scene.prefer(.Instant)
+    let s = dt_one_clean()
+    s.options.both_audio.action = .Leave
+    s.options.both_sub.action = .Burn
+    s.options.both_sub.burn = .Some(1u64)
+    let b = DTBoard { s }
+    dt_redraw(b, mut scene)
+    dt_scroll_page(mut b, mut scene, 700.0)
+    let burn_frame = idf("page").child("sub_burn_card").child("frame")
+    assert press_id(mut b, mut scene, burn_frame.child("burn_head").child("preview"), "open-preview")
+
+    // With no track chosen Preview is off and says why.
+    let off = dt_one_clean()
+    off.options.both_audio.action = .Leave
+    off.options.both_sub.action = .Burn
+    let ob = DTBoard { s: off }
+    dt_redraw(ob, mut scene)
+    dt_scroll_page(mut ob, mut scene, 700.0)
+    let .Some((px, py)) = dt_center(scene, burn_frame.child("burn_head").child("preview")) else { assert false; return }
+    dt_clear(mut ob)
+    dt_click(mut ob, mut scene, px, py)
+    assert dt_action_count(ob) == 0u64
+    dt_redraw(ob, mut scene)
+    dt_clear(mut ob)
+    scene.input_with(mut ob, .Move { x: px, y: py }, dt_draw, dt_hear)
+    let off_tip = for m in ob.said {
+        if dt_msg_tag(m) == "tell:Choose a subtitle track to preview" { break true }
+    } else { false }
+    assert off_tip
+
+    // Reading the film while the worker looks; Earlier and Later are off.
+    let loading = dt_one_clean()
+    loading.options.both_audio.action = .Leave
+    loading.options.both_sub.action = .Burn
+    loading.options.both_sub.burn = .Some(1u64)
+    loading.modal = .Preview
+    loading.preview = PreviewState { path: DT_PATH_LONG, track: 1u64, pending: true, have: false }
+    let lb = DTBoard { s: loading }
+    dt_redraw(lb, mut scene)
+    let q = ui.key("root").child("question").child("place").child("panel")
+    let pm = q.child("modal").child("preview_panel")
+    assert rect_known(scene, pm.child("preview_loading"))
+    assert !rect_known(scene, pm.child("preview_hdr"))
+    let .Some((ex, ey)) = dt_center(scene, pm.child("preview_buttons").child("preview-earlier")) else { assert false; return }
+    dt_clear(mut lb)
+    dt_click(mut lb, mut scene, ex, ey)
+    assert dt_action_count(lb) == 0u64
+    assert press_id(mut lb, mut scene, pm.child("preview_head").child("preview_close"), "close-modal")
+
+    // A NoPreview message is panel text, not an alert.
+    let none = dt_one_clean()
+    none.options.both_sub.action = .Burn
+    none.options.both_sub.burn = .Some(1u64)
+    none.modal = .Preview
+    none.preview = PreviewState { path: DT_PATH_LONG, track: 1u64, pending: false, have: false, why: "No subtitles in this track." }
+    let nb = DTBoard { s: none }
+    dt_redraw(nb, mut scene)
+    assert rect_known(scene, pm.child("preview_why"))
+    assert !rect_known(scene, pm.child("preview_hdr"))
+
+    // A picture with HDR mapping, its time, and Earlier/Later enabled.
+    for (w, h) in [(700.0f32, 650.0f32), (820.0f32, 780.0f32)] {
+        let sc = ui.Scene.open<Msg>(4096, w, h)
+        sc.prefer(.Instant)
+        let with_pic = dt_one_clean()
+        with_pic.options.both_audio.action = .Leave
+        with_pic.options.both_sub.action = .Burn
+        with_pic.options.both_sub.burn = .Some(1u64)
+        with_pic.modal = .Preview
+        with_pic.preview = PreviewState {
+            path: DT_PATH_LONG, track: 1u64, pending: false, have: true, at: 62.5, mapped: true,
+            first: false, last: false, image: ui.ImageId { raw: 5u32 }, image_w: 320u32, image_h: 180u32
+        }
+        let pb = DTBoard { s: with_pic }
+        dt_redraw(pb, mut sc)
+        let qq = ui.key("root").child("question").child("place").child("panel")
+        let modal = qq.child("modal").child("preview_panel")
+        assert rect_known(sc, modal.child("preview_hdr"))
+        assert rect_known(sc, modal.child("preview_head").child("preview_time"))
+        assert rect_known(sc, modal.child("preview_picture_row").child("preview_picture_frame").child("preview_picture"))
+        let .Some(pr) = sc.rect_of(modal.child("preview_picture_row").child("preview_picture_frame")) else { assert false; return }
+        assert std.f32.abs(pr.w / pr.h - 320.0 / 180.0) < 0.02
+        let .Some(panel) = sc.rect_of(qq) else { assert false; return }
+        assert pr.w <= panel.w && pr.h <= panel.h && pr.x >= 0.0 && pr.x + pr.w <= w + 0.5 && pr.y + pr.h <= h + 0.5
+        assert press_id(mut pb, mut sc, modal.child("preview_buttons").child("preview-earlier"), "preview-earlier")
+        assert press_id(mut pb, mut sc, modal.child("preview_buttons").child("preview-later"), "preview-later")
+        // Clicking outside the sheet closes the panel.
+        let .Some((bx, by)) = dt_center(sc, idf("file_bar").child("browse")) else { assert false; return }
+        dt_clear(mut pb)
+        dt_click(mut pb, mut sc, bx, by)
+        assert dt_last_action(pb) == "close-modal"
+    }
+
+    // First and last turn the matching button off.
+    let edge = dt_one_clean()
+    edge.options.both_sub.action = .Burn
+    edge.options.both_sub.burn = .Some(1u64)
+    edge.modal = .Preview
+    edge.preview = PreviewState {
+        path: DT_PATH_LONG, track: 1u64, pending: false, have: true, at: 2.0, mapped: false,
+        first: true, last: true, image: ui.ImageId { raw: 5u32 }, image_w: 320u32, image_h: 180u32
+    }
+    let eb = DTBoard { s: edge }
+    dt_redraw(eb, mut scene)
+    let .Some((ex2, ey2)) = dt_center(scene, pm.child("preview_buttons").child("preview-earlier")) else { assert false; return }
+    dt_clear(mut eb)
+    dt_click(mut eb, mut scene, ex2, ey2)
+    assert dt_action_count(eb) == 0u64
+    let .Some((lx2, ly2)) = dt_center(scene, pm.child("preview_buttons").child("preview-later")) else { assert false; return }
+    dt_clear(mut eb)
+    dt_click(mut eb, mut scene, lx2, ly2)
+    assert dt_action_count(eb) == 0u64
 }

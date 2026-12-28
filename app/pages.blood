@@ -225,8 +225,21 @@ priv fn burn_body(s: State, mut v: ui.View<Msg>, card_inner: f32) {
     burn_cq_row(s, mut v)
     v.text("burn_note", "ℹ  HDR10 metadata preserved.  Dolby Vision RPU cannot be preserved during re-encode.",
         v.style(text_style(11.0, ui.FACE_REGULAR, warning())))
-    v.text("burn_lbl", "Select subtitle track to burn:",
-        v.style(text_style(12.0, ui.FACE_SEMIBOLD, accent())))
+    let preview_w = app.button_width(mut v, "Preview")
+    v.row("burn_head", ui.Box { w: .Fill, h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
+        v.text("burn_lbl", "Select subtitle track to burn:",
+            v.style(text_style(12.0, ui.FACE_SEMIBOLD, accent())))
+        v.space()
+        app.wide_button(mut v, "preview", "Preview", .Glass, preview_w, .OpenPreview, can_preview(s))
+        let tip = if can_preview(s) {
+            "Show one frame with the subtitle burned in"
+        } else if s.busy != .Idle {
+            "Not while a file is being processed"
+        } else {
+            "Choose a subtitle track to preview"
+        }
+        tell_tip(mut v, tip)
+    }
     v.col("burn_rows", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
         for i in 0..subs.len() {
             let label = sub_track_label(subs[i], i)
@@ -326,6 +339,40 @@ priv fn crop_stream_label(st: media.Stream) -> str {
     if title.len() > 0u64 { "${base}  «${title}»" } else { base }
 }
 
+priv fn crop_two(n: u64) -> str { if n < 10u64 { "0${n}" } else { "${n}" } }
+
+priv fn crop_tenths_text(seconds: f64) -> str {
+    let safe = if std.f64.is_finite(seconds) && seconds > 0.0 { seconds } else { 0.0 }
+    let t = std.f64.round_ties_even(safe * 10.0).to_u64()
+    let frac = t % 10u64
+    let total_s = t / 10u64
+    let h = total_s / 3600u64
+    let m = (total_s % 3600u64) / 60u64
+    let sec = total_s % 60u64
+    "${crop_two(h)}:${crop_two(m)}:${crop_two(sec)}.${frac}"
+}
+
+priv fn keyframe_note_row(s: State, mut v: ui.View<Msg>, card_inner: f32) {
+    let note = match keyframe_effective(s) {
+        .Some(found) => "Really starts at ${crop_tenths_text(found.1)}, ${std.text.fmt_f64_fixed_ties_even(found.0 - found.1, 1)} s earlier",
+        .None => "",
+    }
+    v.row("keyframe_row", ui.Box { w: .Fixed(card_inner), h: .Fixed(34.0), gap: 8.0, align: .Center }) { mut v =>
+        if note.len() > 0u64 {
+            let btn_w = app.button_width(mut v, "Start there")
+            let room = std.num.max(card_inner - btn_w - 8.0, 20.0)
+            let shown = fit_text(mut v, note, ui.Font.sized(12.0, ui.FACE_REGULAR), room)
+            v.text_box("keyframe_note", shown, .Fixed(room), .Hug,
+                v.style(text_style(12.0, ui.FACE_REGULAR, warning())))
+            if shown != note { tell_tip(mut v, note) }
+            app.wide_button(mut v, "start_there", "Start there", .Glass, btn_w, .StartAtKeyframe)
+            tell_tip(mut v, "Move the start time to where the fast cut really starts")
+        } else {
+            v.spacer("keyframe_gap", .Fill, .Fixed(34.0))
+        }
+    }
+}
+
 priv fn time_range_body(s: State, mut v: ui.View<Msg>, card_inner: f32) {
     v.row("time_row", ui.Box { w: .Fill, h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
         v.text("start_lbl", "Start Time:", v.style(text_style(12.0, ui.FACE_REGULAR, text_ink())))
@@ -339,10 +386,61 @@ priv fn time_range_body(s: State, mut v: ui.View<Msg>, card_inner: f32) {
     let (seg, seg_color) = crop_segment_text(s)
     let seg_shown = fit_text(mut v, seg, ui.Font.sized(12.0, ui.FACE_REGULAR), card_inner)
     v.text("segment", seg_shown, v.style(text_style(12.0, ui.FACE_REGULAR, seg_color)))
+    keyframe_note_row(s, mut v, card_inner)
+}
+
+priv fn crop_cq_row(s: State, mut v: ui.View<Msg>) {
+    v.row("crop_cq_row", ui.Box { w: .Fill, h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
+        v.text("crop_cq_lbl", "Video quality (CQ):", v.style(text_style(12.0, ui.FACE_REGULAR, text_ink())))
+        app.typing(mut v, "crop-cq", "", s.crop_cq, .Fixed(64.0), 28.0, { move c => .EditCropCq { change: c } })
+        tell_tip(mut v, "NVENC CQ: lower values prioritize quality and larger files")
+        v.text("crop_cq_hint", "Lower = higher quality / larger file",
+            v.style(text_style(11.0, ui.FACE_REGULAR, muted())))
+    }
+}
+
+priv fn cut_body(s: State, mut v: ui.View<Msg>, card_inner: f32) {
+    let has_video = crop_has_video(s)
+    let exact = s.options.crop_exact && has_video
+    let exact_tip = if has_video {
+        "Encode the video again so the cut starts at the exact time"
+    } else {
+        "Select a video track to cut exactly"
+    }
+    v.col("rows", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+        app.radio_row(mut v, "cut-0", "Fast, starts at a keyframe", !exact, .PickCut { exact: false }, true, card_inner)
+        tell_tip(mut v, "Copy the streams and start at the keyframe before the chosen time")
+        app.radio_row(mut v, "cut-1", "Exact, encodes the video again", exact, .PickCut { exact: true }, has_video, card_inner)
+        tell_tip(mut v, exact_tip)
+    }
+    if exact { crop_cq_row(s, mut v) }
 }
 
 priv fn timeline_body(s: State, mut v: ui.View<Msg>, card_inner: f32) {
-    app.timeline(mut v, "timeline", s.range, card_inner, { end, seconds => .DragTime { end, seconds } })
+    let mark = match keyframe_effective(s) {
+        .Some(found) => Option<f64>.Some(found.1),
+        .None => Option<f64>.None,
+    }
+    v.stack("timeline", ui.Box { w: .Fixed(card_inner), h: .Fixed(CANVAS_H) }) { mut v =>
+        app.timeline(mut v, "track", s.range, card_inner, { end, seconds => .DragTime { end, seconds } })
+        if mark is .Some(starts) && s.range.total > 0.0 {
+            let mx = app.sec_to_x(s.range, card_inner, starts)
+            v.col("keyframe_layer", ui.Box {
+                h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false })
+            }) { mut v =>
+                v.decorative()
+                v.canvas_static("keyframe_mark", ui.Size { w: card_inner, h: CANVAS_H }) { mut c =>
+                    let ink = warning()
+                    c.line(ui.canvas.Pt { x: mx, y: BAR_TOP - 2.0 }, ui.canvas.Pt { x: mx, y: BAR_BOTTOM + 6.0 },
+                        ui.canvas.StrokeStyle { ink, width: 2.0 })
+                    c.tri_solid(
+                        ui.canvas.Pt { x: mx - 5.0, y: BAR_BOTTOM + 6.0 },
+                        ui.canvas.Pt { x: mx + 5.0, y: BAR_BOTTOM + 6.0 },
+                        ui.canvas.Pt { x: mx, y: BAR_BOTTOM + 14.0 }, ink, 0u32)
+                }
+            }
+        }
+    }
 }
 
 priv fn streams_body(s: State, mut v: ui.View<Msg>, card_inner: f32) {
@@ -371,6 +469,9 @@ priv fn crop_page(s: State, mut v: ui.View<Msg>, win_w: f32) {
 
     app.card(mut v, "time_range_card", "Time Range", page_w, { mut v =>
         time_range_body(s, mut v, card_inner)
+    })
+    app.card(mut v, "cut_card", "Cut", page_w, { mut v =>
+        cut_body(s, mut v, card_inner)
     })
     app.card(mut v, "timeline_card", "Timeline", page_w, { mut v =>
         timeline_body(s, mut v, card_inner)

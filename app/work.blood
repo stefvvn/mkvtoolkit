@@ -919,7 +919,7 @@ priv fn perform_run(
     let c = make_run_ctx(jobs, options, config)
     let announced = std.sync.Atomic.new(false)
     if c.options.tab == .Crop {
-        run_crop(mut c, announced, is_killed, outbox, probe, run, exists, remove, folder_problem, free_space, keyframe, check_outputs, clock_ms)
+        run_crop(mut c, announced, is_killed, outbox, probe, run, exists, remove, folder_problem, free_space, keyframe, check_outputs, clock_ms, keep)
         return
     }
     let idx: u64 = 0
@@ -1314,6 +1314,7 @@ priv fn run_crop(
     keyframe: (str, f64, Config, () -> bool) -> Option<f64>,
     check_outputs: bool,
     clock_ms: () -> f64,
+    keep: (str, str, media.Stream, bool) -> Option<str>,
 ) {
     if cancel_seen(is_killed, announced, outbox) {
         c.finish(true, Option<str>.None, outbox)
@@ -1394,7 +1395,55 @@ priv fn run_crop(
             }
         }
     }
-    let cmd = media.crop_command(c.config.ffmpeg.clone(), path.clone(), out.clone(), start, end, selected.view_of())
+    if c.options.crop_exact && source_probe is .None {
+        let got = probe_path(ffprobe.clone(), path.clone(), { => false }, probe)
+        match got {
+            .Ok { probe: p } => source_probe = .Some(p),
+            .Cancelled => {
+                c.finish(true, Option<str>.None, outbox)
+                return
+            }
+            .Exited { .. } => {
+                let n = c.total_files
+                send(outbox, .Log { text: "[1/${n}] FFmpeg exited with an error. Check the log.\n" })
+                c.mark(0, .Failed, "FFmpeg error", outbox)
+                c.finish(false, Option<str>.None, outbox)
+                return
+            }
+            .Failed { why } => {
+                let n = c.total_files
+                send(outbox, .Log { text: "[1/${n}] Error: ${why}\n" })
+                c.mark(0, .Failed, why, outbox)
+                c.finish(false, Option<str>.None, outbox)
+                return
+            }
+        }
+    }
+    let exact_video: Option<media.Stream> = .None
+    if c.options.crop_exact && source_probe is .Some(info) {
+        let videos = media.of_kind(info, "video")
+        let vi: u64 = 0
+        while vi < videos.len() && exact_video is .None {
+            let v = videos[vi].clone()
+            let sj: u64 = 0
+            while sj < selected.len() {
+                if selected[sj] == v.index { exact_video = .Some(v.clone()); break }
+                sj += 1
+            }
+            vi += 1
+        }
+    }
+    let exact = exact_video is .Some(_)
+    if exact_video is .Some(vs) && media.has_dovi(vs) {
+        let n = c.total_files
+        send(outbox, .Log { text: "[1/${n}] ⚠ Dolby Vision RPU detected — it will NOT be preserved during re-encode.\n" })
+    }
+    let cmd = match exact_video {
+        .Some(vs) => media.exact_crop_command(
+            c.config.ffmpeg.clone(), path.clone(), out.clone(), start.clone(), end.clone(),
+            selected.view_of(), vs, media.cq_of(c.options.crop_cq)),
+        .None => media.crop_command(c.config.ffmpeg.clone(), path.clone(), out.clone(), start, end, selected.view_of()),
+    }
     let fresh = !dry
     let segment = Option<f64>.Some(segment_sec)
     let outcome = execute_command(cmd, segment, dry, true, 0, outbox, is_killed, announced, run, clock_ms)
@@ -1406,28 +1455,35 @@ priv fn run_crop(
     }
     match outcome {
         .Done => {
-            if !dry && check_outputs {
-                if source_probe is .None {
-                    let got = probe_path(ffprobe.clone(), path.clone(), { => false }, probe)
-                    if got is .Ok { probe: p } { source_probe = .Some(p) }
+            if !dry {
+                if exact_video is .Some(vs) {
+                    if keep(path.clone(), out.clone(), vs, false) is .Some(lost) {
+                        send(outbox, .Log { text: lost })
+                    }
                 }
-                if source_probe is .Some(p) {
-                    let longer = if c.options.crop_exact {
-                        0.0
-                    } else {
-                        match keyframe(path.clone(), s_sec, c.config.clone(), is_killed) {
-                            .Some(starts) => if starts < s_sec { s_sec - starts } else { 0.0 },
-                            .None => 0.0,
+                if check_outputs {
+                    if source_probe is .None {
+                        let got = probe_path(ffprobe.clone(), path.clone(), { => false }, probe)
+                        if got is .Ok { probe: p } { source_probe = .Some(p) }
+                    }
+                    if source_probe is .Some(p) {
+                        let longer = if exact {
+                            0.0
+                        } else {
+                            match keyframe(path.clone(), s_sec, c.config.clone(), is_killed) {
+                                .Some(starts) => if starts < s_sec { s_sec - starts } else { 0.0 },
+                                .None => 0.0,
+                            }
                         }
-                    }
-                    let duration = match media.seconds_of(p) {
-                        .Some(_) => Option<f64>.Some(segment_sec),
-                        .None => Option<f64>.None,
-                    }
-                    let expected = media.expected_crop(p, selected.view_of(), duration, longer)
-                    if c.checked(0, ffprobe.clone(), out.clone(), expected, outbox, probe) is .Some(_) {
-                        c.finish(false, Option<str>.None, outbox)
-                        return
+                        let duration = match media.seconds_of(p) {
+                            .Some(_) => Option<f64>.Some(segment_sec),
+                            .None => Option<f64>.None,
+                        }
+                        let expected = media.expected_crop(p, selected.view_of(), duration, longer)
+                        if c.checked(0, ffprobe.clone(), out.clone(), expected, outbox, probe) is .Some(_) {
+                            c.finish(false, Option<str>.None, outbox)
+                            return
+                        }
                     }
                 }
             }

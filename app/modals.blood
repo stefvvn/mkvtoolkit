@@ -293,6 +293,115 @@ priv fn review_modal(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {
     })
 }
 
+// ---- Preview ---------------------------------------------------------------------------------
+
+priv fn preview_fit(w: u32, h: u32, max_w: f32, max_h: f32) -> (f32, f32) {
+    if w == 0u32 || h == 0u32 { return (max_w, max_h) }
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+    let scale = std.num.min(max_w / wf, max_h / hf)
+    (std.num.max(wf * scale, 1.0), std.num.max(hf * scale, 1.0))
+}
+
+priv fn preview_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
+    let p = s.preview.clone()
+    let inner = std.num.max(width - 44.0, 100.0)
+    let max_h = std.num.max(win_h - 250.0, 140.0)
+    v.col("modal", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+    v.col("preview_panel", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+        let time_text = if p.have { crop_tenths_text(p.at) } else { "" }
+        let close_w = app.button_width(mut v, "✕")
+        v.row("preview_head", ui.Box { w: .Fixed(inner), h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
+            v.text_box("preview_time", time_text, .Fixed(std.num.max(inner - close_w - 8.0, 20.0)), .Hug,
+                v.style(text_style(12.0, ui.FACE_MONO, text_ink())))
+            v.space()
+            app.wide_button(mut v, "preview_close", "✕", .Glass, close_w, .CloseModal)
+            tell_tip(mut v, "Close the preview")
+        }
+        if !p.image.is_none() && p.image_w > 0u32 && p.image_h > 0u32 {
+            let (dw, dh) = preview_fit(p.image_w, p.image_h, inner, max_h)
+            v.row("preview_picture_row", ui.Box {
+                w: .Fixed(inner), h: .Fixed(dh), align: .Center, justify: .Center
+            }) { mut v =>
+                v.stack("preview_picture_frame", ui.Box {
+                    w: .Fixed(dw), h: .Fixed(dh),
+                    style: v.style(ui.Style {
+                        radius: 8.0, clip_children: true, bg: .Some(card_bg()),
+                        border_w: 1.0, border: .Some(badge_border())
+                    })
+                }) { mut v =>
+                    v.image("preview_picture", ui.Size { w: dw, h: dh }, p.image)
+                }
+            }
+        } else {
+            let ph_h = std.num.min(220.0, max_h)
+            v.row("preview_placeholder_row", ui.Box { w: .Fixed(inner), h: .Fixed(ph_h), align: .Center, justify: .Center }) { mut v =>
+                v.col("preview_placeholder", ui.Box {
+                    w: .Fill, h: .Fill, align: .Center, justify: .Center,
+                    style: v.style(ui.Style {
+                        radius: 8.0, bg: .Some(card_bg()), border_w: 1.0, border: .Some(badge_border())
+                    })
+                }) { mut v =>
+                    if p.have && p.why.len() > 0u64 {
+                        v.text("preview_empty", "No preview picture",
+                            v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
+                    } else if !p.pending && p.why.len() == 0u64 {
+                        v.text("preview_empty", "No picture yet",
+                            v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
+                    }
+                }
+            }
+        }
+        if p.mapped {
+            let hdr = "HDR shown in SDR colours"
+            let shown = fit_text(mut v, hdr, ui.Font.sized(12.0, ui.FACE_REGULAR), inner)
+            v.text("preview_hdr", shown, v.style(text_style(12.0, ui.FACE_REGULAR, warning())))
+            if shown != hdr { tell_tip(mut v, hdr) }
+        }
+        if p.pending {
+            v.text("preview_loading", "Reading the film …",
+                v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
+        }
+        if p.why.len() > 0u64 {
+            let shown = fit_text(mut v, p.why, ui.Font.sized(12.0, ui.FACE_REGULAR), inner)
+            v.text("preview_why", shown, v.style(text_style(12.0, ui.FACE_REGULAR, bad())))
+            if shown != p.why { tell_tip(mut v, p.why) }
+        }
+        let earlier_w = app.button_width(mut v, "Earlier")
+        let later_w = app.button_width(mut v, "Later")
+        let earlier_on = p.have && !p.pending && !p.first
+        let later_on = p.have && !p.pending && !p.last
+        v.row("preview_buttons", ui.Box { w: .Fixed(inner), h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
+            v.space()
+            app.wide_button(mut v, "preview-earlier", "Earlier", .Glass, earlier_w, .PreviewEarlier, earlier_on)
+            tell_tip(mut v, if earlier_on {
+                "Show the subtitle before this one"
+            } else if p.first {
+                "This is the first subtitle"
+            } else {
+                "The previous subtitle is not known yet"
+            })
+            app.wide_button(mut v, "preview-later", "Later", .Glass, later_w, .PreviewLater, later_on)
+            tell_tip(mut v, if later_on {
+                "Show the subtitle after this one"
+            } else if p.last {
+                "This is the last subtitle"
+            } else {
+                "The next subtitle is not known yet"
+            })
+            v.space()
+        }
+    }
+    }
+}
+
+priv fn preview_modal(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {
+    let width = std.num.min(760.0, win_w - 48.0)
+    app.question(mut v, "Preview · MKV Toolkit", width, .CloseModal, { mut v =>
+        preview_body(s, mut v, width, win_h)
+    })
+}
+
 // ---- Alerts ----------------------------------------------------------------------------------
 
 priv fn alert_body(mut v: ui.View<Msg>, text: str, width: f32) {
@@ -323,5 +432,6 @@ priv fn modal_panel(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {
         .Settings => settings_modal(s, mut v, win_w, win_h)
         .Review => review_modal(s, mut v, win_w, win_h)
         .Alert { title, text } => alert_modal(mut v, title, text, win_w)
+        .Preview => preview_modal(s, mut v, win_w, win_h)
     }
 }

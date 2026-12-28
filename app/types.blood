@@ -59,9 +59,32 @@ pub enum Event {
 // ---- The window ----
 
 @derive(Copy, Eq) pub enum Busy { Idle, Probing, Preparing, Running, Cancelling }
-@derive(Copy, Eq) pub enum Flash { Off, Done, Copied }
+@derive(Copy, Eq) pub enum Flash { Off, Done, Copied, Keyframe }
 @derive(Copy, Eq) pub enum Tone { Plain, Good, Warn, Bad }
-pub enum Modal { Closed, Settings, Review, Alert { title: str, text: str } }
+pub enum Modal { Closed, Settings, Review, Alert { title: str, text: str }, Preview }
+
+/// F1: the keyframe found for a fast cut, for the start that was asked about.
+pub struct KeyframeState {
+    pub path: str = "",
+    pub at: f64 = 0.0,
+    pub starts: Option<f64> = .None,
+}
+
+/// F3: the preview panel and the picture the window holds for it.
+pub struct PreviewState {
+    pub path: str = ""
+    pub track: u64 = 0,
+    pub pending: bool = false,
+    pub have: bool = false,
+    pub at: f64 = 0.0,
+    pub mapped: bool = false,
+    pub first: bool = false,
+    pub last: bool = false,
+    pub why: str = "",
+    pub image: ui.ImageId = ui.ImageId.none(),
+    pub image_w: u32 = 0,
+    pub image_h: u32 = 0,
+}
 
 /// F4.1: what the config's `output` key holds; each value has its own fallback.
 pub struct OutputSettings { pub folder: str = "", pub numbered: bool = false }
@@ -106,7 +129,10 @@ pub struct State {
     pub start: ui.TextField = ui.TextField {}
     pub end: ui.TextField = ui.TextField {}
     pub cq: ui.TextField = ui.TextField { value: "15" }
+    pub crop_cq: ui.TextField = ui.TextField { value: "15" }
     pub range: Range = Range {}
+    pub keyframe: KeyframeState = KeyframeState {}
+    pub preview: PreviewState = PreviewState {}
     pub busy: Busy = .Idle
     /// Index of the job at work in the run, counted among the jobs sent to the worker.
     pub active: u64 = 0
@@ -158,9 +184,17 @@ pub enum Msg {
     PickSubTrack { track: u64 }
     PickBurnTrack { track: u64 }
     EditCq { change: ui.FieldChange }
+    EditCropCq { change: ui.FieldChange }
+    PickCut { exact: bool }
+    StartAtKeyframe
     EditStart { change: ui.FieldChange }
     EditEnd { change: ui.FieldChange }
     DragTime { end: bool, seconds: f64 }
+    OpenPreview
+    PreviewEarlier
+    PreviewLater
+    PreviewPicture { id: ui.ImageId, w: u32, h: u32 }
+    PreviewBad { why: str }
     ToggleStream { index: u64 }
     ToggleDry
     SelectJob { job: u64 }
@@ -215,4 +249,10 @@ pub enum Effect {
     RunEnded { completed: u64, failed: u64 }
     /// Sends `FlashOver` after so many milliseconds.
     Later { ms: u64, flash: Flash }
+    /// Reads, decodes and uploads a temporary preview PNG, deletes it, then sends `PreviewPicture` or `PreviewBad`.
+    LoadPreview { path: str }
+    /// Deletes a preview PNG that is no longer wanted.
+    DropPreviewFile { path: str }
+    /// Frees the preview picture the window holds.
+    ReleasePreview
 }

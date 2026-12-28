@@ -43,7 +43,8 @@ priv fn t8_replace(text: str, old_len: u64) -> ui.FieldChange {
 priv fn t8_probed(mut s: State, path: str) needs { std.sys.Fs } fails { media.BadProbe, std.json.Bad } {
     let p = t8_probe("mixed_basic")?
     let effects = state_on(mut s, .From { event: .Probed { path: path.clone(), probe: p } })
-    assert effects.len() == 0
+    // On the Crop page a loaded file starts the debounced keyframe lookup.
+    assert effects.len() == 0 || (effects.len() == 1 && effects[0] is .Later { ms: 400u64, flash: .Keyframe })
 }
 
 /// Presses Browse's outcome and lets the fake worker gather the same files straight away, so
@@ -648,7 +649,7 @@ test "changing page after a run clears jobs and marks crop files after the first
         s.jobs[2].reason = "Not run"
         s.list_scroll = 40.0
         let e = state_on(mut s, .PickPage { page: .Crop })
-        assert e.len() == 0 && s.options.page == .Crop
+        assert e.len() == 1 && e[0] is .Later { ms: 400u64, flash: .Keyframe } && s.options.page == .Crop
         assert s.jobs.len() == 3
         assert s.jobs[0].state == .Selected && s.jobs[0].reason == ""
         assert s.jobs[1].state == .NotInCrop && s.jobs[1].reason == "Not in crop"

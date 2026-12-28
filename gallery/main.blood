@@ -527,6 +527,39 @@ priv fn gwin_state(id: u64) -> app.State {
         gwin_summary(mut s)
         return s
     }
+    if id == 12u64 || id == 13u64 {
+        let s = gwin_one_with(gwin_base(), gwin_probe())
+        s.details_open = false
+        s.options.page = .Crop
+        s.options.crop_start = "00:00:07"
+        s.options.crop_end = "00:00:12"
+        s.start = ui.TextField { value: "00:00:07" }
+        s.end = ui.TextField { value: "00:00:12" }
+        s.range = app.Range { total: 3725.0, start: 7.0, end: 12.0 }
+        if id == 12u64 {
+            s.keyframe = app.KeyframeState { path: G_WIN_PATH, at: 7.0, starts: .Some(5.4) }
+        } else {
+            s.options.crop_exact = true
+            s.options.crop_cq = "18"
+            s.crop_cq = ui.TextField { value: "18" }
+        }
+        gwin_summary(mut s)
+        return s
+    }
+    if id == 14u64 {
+        let s = gwin_one_with(gwin_base(), gwin_probe_plain())
+        s.details_open = false
+        s.options.both_audio.action = .Leave
+        s.options.both_sub.action = .Burn
+        s.options.both_sub.burn = .Some(1u64)
+        s.modal = .Preview
+        s.preview = app.PreviewState {
+            path: G_WIN_PATH, track: 1u64, pending: false, have: true, at: 62.5,
+            mapped: true, first: false, last: false
+        }
+        gwin_summary(mut s)
+        return s
+    }
     let s = gwin_one_with(gwin_base(), gwin_probe_plain())
     s.modal = .Settings
     if id == 11u64 {
@@ -554,7 +587,10 @@ priv fn gwin_name(id: u64) -> str {
         8u64 => "queue-one"
         9u64 => "queue-mixed"
         10u64 => "running-pace"
-        _ => "settings-scrolled"
+        11u64 => "settings-scrolled"
+        12u64 => "crop-fast"
+        13u64 => "crop-exact"
+        _ => "preview"
     }
 }
 
@@ -562,6 +598,7 @@ priv fn gwin_scroll_for(id: u64, h: f32) -> f32 {
     if id == 2u64 { return if h < 700.0 { 300.0 } else { 120.0 } }
     if id == 3u64 || id == 4u64 { return 2000.0 }
     if id == 11u64 { return 2000.0 }
+    if id == 13u64 { return if h < 700.0 { 120.0 } else { 0.0 } }
     0.0
 }
 
@@ -573,18 +610,34 @@ priv fn gwin_shot(id: u64, w: f32, h: f32, scale: ui.BackingScale, path: str) ->
     let st = shot
     let n: u32 = 0u32
     let ok = true
+    let uploaded = ui.ImageId.none()
     while n < 4u32 {
         let on = r.next(mut st, { ws, mut sh => sh.window_with(ui.app.MAIN, "MKV Toolkit", ui.app.WindowSpec {
             kind: .Standard { initial_size: ui.app.Size { w: ws.w, h: ws.h }, visible: true }
             capacity: 4096u64
         }) }, { _, ws, mut v => app.draw(ws.s, mut v) }, { mut _ws, move _m, mut _c => {} })
         if !on { ok = false; break }
+        if id == 14u64 && uploaded.is_none() {
+            let decoded: Option<image.Image> = try {
+                .Some(image.decode(PREVIEW_PNG[..], image.Caps {})?)
+            } catch {
+                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => Option<image.Image>.None
+            }
+            if decoded is .Some(pic) {
+                let host = r.window_handle(ui.app.MAIN)
+                let raw = ui.WindowHost.image(host, 0u64, pic.pixels.view_of(), pic.w.to_u64(), pic.h.to_u64())
+                uploaded = ui.ImageId { raw: raw.to_u32() }
+                st.s.preview.image = uploaded
+                st.s.preview.image_w = pic.w
+                st.s.preview.image_h = pic.h
+            }
+        }
         r.invalidate(ui.app.MAIN)
         n += 1u32
     }
     if ok && scroll > 0.0 {
         let px: i32 = (w / 2.0).to_i32() * 16
-        let py: i32 = 200 * 16
+        let py: i32 = 300 * 16
         let wheel_y: i32 = 0 - (scroll * 16.0).to_i32()
         let moved = r.with_window(ui.app.MAIN, { mut win => {
             let _ = win.post_event(3u32, 0u32, px, py)
@@ -607,6 +660,7 @@ priv fn gwin_shot(id: u64, w: f32, h: f32, scale: ui.BackingScale, path: str) ->
     let host = r.window_handle(ui.app.MAIN)
     let bytes = std.bytes.of_str(path)
     let wrote = ui.WindowHost.screenshot(host, bytes.view_of())
+    if !uploaded.is_none() { let _ = ui.WindowHost.release_image(host, uploaded.raw.to_u64()) }
     r.close()
     ok && wrote != 0u64
 }
@@ -623,7 +677,7 @@ pub fn main() -> u8 {
         ok = gallery_shot(1u64, .Retina2x, "${out}\\question-2x.png") && ok
         ok = gallery_shot(2u64, .Scale1x, "${out}\\tip-1x.png") && ok
         ok = gallery_shot(2u64, .Retina2x, "${out}\\tip-2x.png") && ok
-        for id in 0..12u64 {
+        for id in 0..15u64 {
             let name = gwin_name(id)
             ok = gwin_shot(id, 700.0, 650.0, .Scale1x, "${out}\\${name}-700x650.png") && ok
             ok = gwin_shot(id, 820.0, 780.0, .Scale1x, "${out}\\${name}-820x780.png") && ok

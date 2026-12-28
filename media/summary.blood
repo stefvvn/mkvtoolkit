@@ -160,7 +160,11 @@ pub fn result_lines(path: Option<str>, probe: Option<Probe>, options: Options, e
             }
         }
         if any_video {
-            lines.push("Video: copy without re-encoding")
+            if options.crop_exact {
+                lines.push("Video: re-encode HEVC (NVENC)")
+            } else {
+                lines.push("Video: copy without re-encoding")
+            }
         } else {
             lines.push("Video: not included")
         }

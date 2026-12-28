@@ -21,6 +21,11 @@ priv fn can_copy(s: State) -> bool { s.command.len() > 0 }
 
 priv fn can_copy_log(s: State) -> bool { s.log.len() > 0 }
 
+/// F3: a preview can be asked for only with a subtitle track chosen and while nothing is at work.
+priv fn can_preview(s: State) -> bool {
+    s.busy == .Idle && preview_target(s) is .Some(_)
+}
+
 /// `py:1702-1706`, `py:2946`, `py:3025`
 priv fn process_label(s: State) -> str {
     match s.busy {

@@ -218,7 +218,7 @@ priv fn hidden_say(text: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(text)
 }
 
-priv fn hidden_send(mut a: App, d: Desk, move msg: Msg) needs { win.Os, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock } {
+priv fn hidden_send(mut a: App, d: Desk, move msg: Msg) needs { win.Os, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     a.hear(move msg)
     a.carry_out(d)
 }
