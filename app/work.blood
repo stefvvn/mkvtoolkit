@@ -668,7 +668,7 @@ priv fn work_start_reason(
     for out in names {
         let problem = folder_problem(work_folder_prefix(out))
         if !problem.is_empty() { return problem }
-        if exists(out) { return "Output already exists" }
+        if exists(out) { return "${media.file_name(out)} is already there" }
     }
     if names.len() > 0 && needed is .Some(need) {
         if free_space(work_folder_prefix(names[0])) is .Some(free) && free < need {
@@ -1087,10 +1087,10 @@ priv fn perform_convert(
             continue
         }
         let taken_now = for n in names {
-            if work_taken(n, exists, claimed.view_of()) { break true }
-        } else { false }
-        if taken_now {
-            let why = "Output already exists"
+            if work_taken(n, exists, claimed.view_of()) { break media.file_name(n) }
+        } else { "" }
+        if !taken_now.is_empty() {
+            let why = "${taken_now} is already there"
             send(outbox, .Log { text: "[${i}/${total}] ❌ ${why}\n" })
             work_fail_film(id, why, outbox)
             idx += 1

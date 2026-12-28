@@ -872,7 +872,7 @@ test "convert two films with one name get numbers together, case-insensitively" 
     let r2 = wc_drive(wc_two_orders(p1, p2), plain_saving, st2)
     assert r2.used == 1u64
     assert wc_has_film(r2.events.view_of(), 47u64, .Done, "")
-    assert wc_has_film(r2.events.view_of(), 48u64, .Failed, "Output already exists")
+    assert wc_has_film(r2.events.view_of(), 48u64, .Failed, "${media.file_name(p2.outs.film ?? "")} is already there")
     assert r2.removed.len() == 0u64
 }
 
@@ -950,7 +950,7 @@ test "convert an existing output or vanished folder fails before running and is 
     films.push(o.clone())
     let r = wc_drive(films, saving, st)
     assert r.used == 0u64 && r.removed.len() == 0u64
-    assert wc_has_film(r.events.view_of(), 50u64, .Failed, "Output already exists")
+    assert wc_has_film(r.events.view_of(), 50u64, .Failed, "${media.file_name(out)} is already there")
     assert r.problem.is_empty()
 
     let st2 = WcState {}

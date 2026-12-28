@@ -47,7 +47,7 @@ test "F4 live folder check sees missing folders and leaves no probe file behind"
 
 test "F4 starting a job skips an existing output or a missing folder" {
     let exists = work_start_reason(["C:\\V\\Out.mkv"], { _ => "" }, { _ => true }, Option<u64>.None, { _ => Option<u64>.None })
-    assert exists == "Output already exists"
+    assert exists == "Out.mkv is already there"
     let no_folder = work_start_reason(["C:\\V\\Out.mkv"],
         { _ => "Output folder does not exist" }, { _ => false }, Option<u64>.None, { _ => Option<u64>.None })
     assert no_folder == "Output folder does not exist"
