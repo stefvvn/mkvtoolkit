@@ -1,9 +1,237 @@
-/// One film's page in the Shelf (R6.3). T30 fills it; T24 keeps the name.
+/// One film's page in the Shelf (R6.3, R8): the picture, the title and body of R5, the cut strip
+/// and the two track lists. It only reads `State`; its controls send `Msg` through the view.
 namespace app
 
+priv fn film_can_take_off(s: State, f: u64) -> bool {
+    !(in_run(s) && s.run.contains(s.films[f].id))
+}
+
+priv fn film_pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
+
+priv fn film_sign(mut v: ui.View<Msg>) {
+    let ink = muted().with_alpha(0.55)
+    v.canvas_static("sign", ui.Size { w: 56.0, h: 44.0 }) { mut c =>
+        let st = ui.canvas.StrokeStyle { ink, width: 2.0 }
+        c.line(film_pt(4.0, 6.0), film_pt(52.0, 6.0), st)
+        c.line(film_pt(52.0, 6.0), film_pt(52.0, 38.0), st)
+        c.line(film_pt(52.0, 38.0), film_pt(4.0, 38.0), st)
+        c.line(film_pt(4.0, 38.0), film_pt(4.0, 6.0), st)
+        c.line(film_pt(4.0, 14.0), film_pt(52.0, 14.0), st)
+        c.line(film_pt(4.0, 30.0), film_pt(52.0, 30.0), st)
+        c.line(film_pt(18.0, 14.0), film_pt(18.0, 30.0), st)
+        c.line(film_pt(38.0, 14.0), film_pt(38.0, 30.0), st)
+    }
+}
+
+priv fn film_picture_tag(mut v: ui.View<Msg>, text: str) {
+    v.col("tag", ui.Box {
+        w: .Hug, h: .Hug, align: .Center, justify: .Center,
+        pad: ui.Insets { left: 7.0, top: 2.0, right: 7.0, bottom: 2.0 },
+        style: v.style(ui.Style {
+            radius: 5.0, bg: .Some(rgb(TAG_HEX, TAG_ALPHA)),
+            border_w: 1.0, border: .Some(rgb(0xb0ceff, 0.25))
+        })
+    }) { mut v =>
+        v.text("text", text, v.style(ui.Style {
+            font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(text_ink())
+        }))
+    }
+}
+
+priv fn film_picture(mut v: ui.View<Msg>, s: State, f: u64, w: f32, h: f32) {
+    let image = s.films[f].picture.image
+    let never = s.films[f].picture.never
+    let stage = s.films[f].stage
+    let r: f32 = 9.0
+    let frame_style = if image.is_none() {
+        glass(r)
+    } else {
+        ui.Style {
+            radius: r, clip_children: true, bg: .Some(rgb(0x05070d, 1.0)),
+            border_w: 1.0, border: .Some(rgb(0xb0ceff, 0.18))
+        }
+    }
+    v.stack("picture", ui.Box {
+        w: .Fixed(w), h: .Fixed(h), style: v.style(frame_style)
+    }) { mut v =>
+        if image.is_none() {
+            if never {
+                v.col("empty", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    film_sign(mut v)
+                }
+            } else {
+                // Dark glass and nothing that moves until the first frame is there.
+                v.rect("glass", ui.Box {
+                    h: .Fill, w: .Fill,
+                    style: v.style(ui.Style { radius: r, bg: .Some(rgb(0x05070d, 0.0)) })
+                })
+            }
+        } else {
+            v.image("image", ui.Size { w, h }, image)
+        }
+        if stage == .Running {
+            let pct_f = std.num.clamp(s.films[f].percent, 0.0, 100.0)
+            let share = (pct_f / 100.0).to_f32()
+            let pct = "${std.f64.round(pct_f).to_u64()}%"
+            v.col("tube_place", ui.Box {
+                h: .Fill, w: .Fill, justify: .End,
+                pad: ui.Insets { left: 7.0, top: 0.0, right: 7.0, bottom: 7.0 }
+            }) { mut v =>
+                v.decorative()
+                vessel(mut v, "run_tube", std.num.max(w - 14.0, 20.0), 22.0, share, pct, s.fill, 6.0)
+            }
+        } else if !image.is_none() {
+            let tag = media.format_seconds(picture_time_for(s, f))
+            v.col("tag_place", ui.Box {
+                h: .Fill, w: .Fill, align: .End, justify: .End,
+                pad: ui.Insets { left: 7.0, top: 0.0, right: 7.0, bottom: 7.0 }
+            }) { mut v =>
+                v.decorative()
+                film_picture_tag(mut v, tag)
+            }
+        }
+    }
+}
+
+priv fn film_fact_line(mut v: ui.View<Msg>, key: str, text: str, room: f32) {
+    let font = ui.Font.sized(12.0, ui.FACE_REGULAR)
+    let fit = fit_text(mut v, text, font, room)
+    v.text(key, fit, v.style(text_style(12.0, ui.FACE_REGULAR, rgb(0x8294b8, 1.0))))
+    if fit != text { tell_tip(mut v, text) }
+}
+
+priv fn film_failed_row(mut v: ui.View<Msg>, why: str, room_w: f32) {
+    let btn_w = app.button_width(mut v, "Show the log")
+    let text_room = std.num.max(room_w - btn_w - 8.0, 40.0)
+    let font = ui.Font.sized(12.0, ui.FACE_REGULAR)
+    let shown = fit_text(mut v, why, font, text_room)
+    v.row("failed_row", ui.Box { w: .Fixed(room_w), gap: 8.0, align: .Center }) { mut v =>
+        v.col("why_place", ui.Box { w: .Fill, align: .Start }) { mut v =>
+            v.text("why", shown, v.style(text_style(12.0, ui.FACE_REGULAR, bad())))
+            if shown != why { tell_tip(mut v, why) }
+        }
+        wide_button(mut v, "show-log", "Show the log", .Glass, btn_w, .OpenLog)
+        tell_tip(mut v, "Show the log of the conversion")
+    }
+}
+
+/// One film's page in the Shelf, within the body `w` by `h` wide and tall.
 pub fn film_page(s: State, f: u64, mut v: ui.View<Msg>, w: f32, h: f32) {
-    let _ = s
-    let _ = f
-    let _ = w
-    let _ = h
+    if f >= s.films.len() { return }
+    let id = s.films[f].id
+    let stage = s.films[f].stage
+    let page_w = std.num.clamp(w, 120.0, 1100.0)
+
+    if s.films[f].probe is .None {
+        if stage == .Unreadable {
+            let words_title = s.films[f].words.title.clone()
+            let title = if words_title.len() > 0u64 { words_title } else { "This file could not be read" }
+            let body = s.films[f].words.body.clone()
+            v.col("film_page", ui.Box { w: .Fill, h: .Fill, align: .Start }) { mut v =>
+                v.col("unreadable", ui.Box {
+                    w: .Fixed(page_w), h: .Fill, gap: 12.0,
+                    pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 }
+                }) { mut v =>
+                    let title_font = ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+                    let title_fit = fit_text(mut v, title, title_font, page_w)
+                    v.text("title", title_fit, v.style(text_style(17.0, ui.FACE_SEMIBOLD, text_ink())))
+                    if title_fit != title { tell_tip(mut v, title) }
+                    if body.len() > 0u64 {
+                        v.text_box("body", body, .Fixed(page_w), .Hug,
+                            v.style(text_style(13.0, ui.FACE_REGULAR, muted())))
+                    }
+                    if h >= 200.0 {
+                        let btn_w = app.button_width(mut v, "Take off the list")
+                        wide_button(mut v, "take-off", "Take off the list", .Glass, btn_w,
+                            .TakeOff { id }, film_can_take_off(s, f))
+                        tell_tip(mut v, "Take this film off the list. The file stays.")
+                    }
+                }
+            }
+            return
+        }
+        v.col("film_page", ui.Box { w: .Fill, h: .Fill, align: .Start }) { mut v =>
+            v.col("reading", ui.Box {
+                w: .Fill, h: .Fill, align: .Center, justify: .Center
+            }) { mut v =>
+                v.text("reading_text", "Reading the film \u{2026}",
+                    v.style(text_style(14.0, ui.FACE_REGULAR, muted())))
+            }
+        }
+        return
+    }
+
+    let .Some(probe) = s.films[f].probe.clone() else { return }
+    let title = s.films[f].words.title.clone()
+    let body = s.films[f].words.body.clone()
+    let why = s.films[f].why.clone()
+    let gap: f32 = 14.0
+    let pic_w = std.num.min(
+        std.num.max(page_w / 3.0, 252.0), std.num.min(420.0, page_w))
+    let pic_h = pic_w * 9.0 / 16.0
+    // The top row keeps one height whatever the words or the failure line say, so nothing below
+    // moves when a choice changes or a run ends.
+    let top_h = std.num.max(pic_h, 154.0)
+    let info_w = std.num.max(page_w - pic_w - gap, 80.0)
+    let title_font = ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+    let title_fit = fit_text(mut v, title, title_font, info_w)
+    let body_font = ui.Font.sized(13.0, ui.FACE_REGULAR)
+    let body_lines = if body.len() > 0u64 { wrap_text(mut v, body, body_font, info_w) } else { Vec.new<str>() }
+    let body_more = body_lines.len() > 2u64
+
+    v.col("film_page", ui.Box { w: .Fill, h: .Fill, align: .Start }) { mut v =>
+        v.col("content", ui.Box { w: .Fixed(page_w), h: .Fill, gap: 12.0 }) { mut v =>
+            v.row("top", ui.Box { w: .Fixed(page_w), h: .Fixed(top_h), gap, align: .Start }) { mut v =>
+                film_picture(mut v, s, f, pic_w, pic_h)
+                v.col("info", ui.Box {
+                    w: .Fill, h: .Fixed(top_h), gap: 0.0,
+                    pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 },
+                    style: v.style(ui.Style { clip_children: true })
+                }) { mut v =>
+                    v.text("title", title_fit, v.style(text_style(17.0, ui.FACE_SEMIBOLD, text_ink())))
+                    if title_fit != title { tell_tip(mut v, title) }
+                    v.spacer("gap_title_body", .Fixed(1.0), .Fixed(6.0))
+                    v.col("body_box", ui.Box { w: .Fixed(info_w), h: .Fixed(36.0), gap: 0.0 }) { mut v =>
+                        if body_lines.len() > 0u64 {
+                            v.text("body_1", body_lines[0].clone(), v.style(text_style(13.0, ui.FACE_REGULAR, muted())))
+                        }
+                        if body_lines.len() > 1u64 {
+                            let second = if body_more {
+                                fit_text(mut v, "${body_lines[1]}…", body_font, info_w)
+                            } else {
+                                body_lines[1].clone()
+                            }
+                            v.text("body_2", second, v.style(text_style(13.0, ui.FACE_REGULAR, muted())))
+                        }
+                    }
+                    if body_more { tell_tip(mut v, body) }
+                    let (facts1, facts2) = media.film_facts(probe)
+                    if facts1.len() > 0u64 || facts2.len() > 0u64 {
+                        v.spacer("gap_body_facts", .Fixed(1.0), .Fixed(10.0))
+                        v.col("facts", ui.Box { w: .Fixed(info_w), gap: 0.0 }) { mut v =>
+                            if facts1.len() > 0u64 {
+                                film_fact_line(mut v, "facts_1", facts1, info_w)
+                            }
+                            if facts2.len() > 0u64 {
+                                film_fact_line(mut v, "facts_2", facts2, info_w)
+                            }
+                        }
+                    }
+                    v.spacer("gap_facts_failed", .Fixed(1.0), .Fixed(8.0))
+                    v.col("failed_slot", ui.Box {
+                        w: .Fixed(info_w), h: .Fixed(32.0), justify: .Center
+                    }) { mut v =>
+                        if stage == .Failed {
+                            film_failed_row(mut v, why, info_w)
+                        }
+                    }
+                }
+            }
+            cut_strip(s, f, mut v, page_w)
+            scroll_page(mut v, "tracks_scroll", 0.0, 0.0, { mut v =>
+                tracks_two(s, f, mut v, page_w)
+            })
+        }
+    }
 }

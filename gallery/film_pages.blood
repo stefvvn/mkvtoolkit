@@ -1,0 +1,345 @@
+/// The headless pictures of one film's page and of the Workbench's table with the cut strip.
+/// They use the real `app.draw`, real probes and the film picture from `gallery/preview_png.blood`.
+namespace gallery
+
+const FPG_MAIN: u64 = 0u64
+const FPG_FAST: u64 = 1u64
+const FPG_EXACT: u64 = 2u64
+const FPG_BURN: u64 = 3u64
+const FPG_MANY: u64 = 4u64
+const FPG_NOLENGTH: u64 = 5u64
+const FPG_NOPICTURE: u64 = 6u64
+const FPG_ONLYPICTURE: u64 = 7u64
+const FPG_UNREADABLE: u64 = 8u64
+const FPG_RUNNING: u64 = 9u64
+const FPG_FAILED: u64 = 10u64
+const FPG_TABLE: u64 = 11u64
+
+priv fn fpg_video(i: u64, codec: str, w: u64, h: u64, transfer: str) -> media.Stream {
+    media.Stream {
+        index: i, kind: "video", codec: .Some(codec.clone()), width: .Some(w), height: .Some(h),
+        pix_fmt: "yuv420p10le", color_transfer: transfer.clone(), color_primaries: "bt2020",
+        color_space: "bt2020nc"
+    }
+}
+
+priv fn fpg_audio(
+    i: u64, codec: str, ch: u64, lang: str, title: str, profile: str, default: bool,
+) -> media.Stream {
+    media.Stream {
+        index: i, kind: "audio", codec: .Some(codec.clone()), channels: .Some(ch),
+        language: lang.clone(), title: title.clone(), profile: profile.clone(), is_default: default
+    }
+}
+
+priv fn fpg_sub(i: u64, codec: str, lang: str, title: str, default: bool) -> media.Stream {
+    media.Stream {
+        index: i, kind: "subtitle", codec: .Some(codec.clone()), language: lang.clone(),
+        title: title.clone(), is_default: default
+    }
+}
+
+priv fn fpg_probe_main() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(fpg_video(0u64, "hevc", 3840u64, 2160u64, "smpte2084"))
+    streams.push(fpg_audio(1u64, "dts", 6u64, "eng", "", "DTS-HD MA", true))
+    streams.push(fpg_audio(2u64, "ac3", 6u64, "jpn", "", "", false))
+    streams.push(fpg_audio(3u64, "ac3", 2u64, "eng", "Commentary", "", false))
+    streams.push(fpg_sub(4u64, "hdmv_pgs_subtitle", "eng", "", true))
+    streams.push(fpg_sub(5u64, "ass", "eng", "signs", false))
+    streams.push(fpg_sub(6u64, "subrip", "jpn", "", false))
+    media.Probe { streams, size: .Some("19756849562"), duration: .Some("6372") }
+}
+
+priv fn fpg_probe_no_length() -> media.Probe {
+    let p = fpg_probe_main()
+    media.Probe { streams: p.streams, size: p.size, duration: .None }
+}
+
+priv fn fpg_probe_no_picture() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(fpg_audio(0u64, "dts", 6u64, "eng", "", "DTS-HD MA", true))
+    streams.push(fpg_audio(1u64, "ac3", 2u64, "eng", "", "", false))
+    streams.push(fpg_sub(2u64, "subrip", "eng", "", true))
+    media.Probe { streams, size: .Some("4638564352"), duration: .Some("4210") }
+}
+
+priv fn fpg_probe_only_picture() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(fpg_video(0u64, "hevc", 1920u64, 1080u64, "bt709"))
+    media.Probe { streams, size: .Some("2473901162"), duration: .Some("2140") }
+}
+
+priv fn fpg_probe_many() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(fpg_video(0u64, "hevc", 3840u64, 2160u64, "smpte2084"))
+    let acodecs = ["dts", "truehd", "flac", "opus", "ac3", "aac", "eac3", "dts"]
+    let achans: [u64; 8] = [6u64, 6u64, 8u64, 2u64, 6u64, 2u64, 6u64, 6u64]
+    let alangs = ["eng", "jpn", "fre", "ger", "spa", "ita", "por", "kor"]
+    let aprofs = ["DTS-HD MA", "Atmos", "", "", "", "", "", "DTS-HD MA"]
+    for i in 0..8u64 {
+        let title = if i == 1u64 {
+            "日本語のとても長い音声トラックのタイトル 第1話 完全版"
+        } else {
+            ""
+        }
+        streams.push(fpg_audio(i + 1u64, acodecs[i], achans[i], alangs[i], title, aprofs[i], i == 0u64))
+    }
+    let scodecs = ["hdmv_pgs_subtitle", "ass", "subrip", "subrip"]
+    let slang = ["eng", "jpn", "eng", "fre", "ger", "spa"]
+    for i in 0..30u64 {
+        let title = if i == 1u64 {
+            "日本語の字幕 とても長いタイトル 第1話 完全版 追加の説明がここに続きます"
+        } else if i == 2u64 {
+            "signs"
+        } else {
+            ""
+        }
+        streams.push(fpg_sub(9u64 + i, scodecs[i % 4u64], slang[i % 6u64], title, i == 0u64))
+    }
+    media.Probe { streams, size: .Some("19756849562"), duration: .Some("6372") }
+}
+
+priv fn fpg_film(
+    id: u64, path: str, probe: media.Probe, plan: media.FilmPlan, stage: app.Stage,
+) -> app.Film {
+    let check = media.Check {}
+    let words = media.film_words(probe, plan, media.TvFormats {}, check, false)
+    app.Film {
+        id, path: path.clone(), stage, probe: .Some(probe.clone()), plan: plan.clone(), words, check
+    }
+}
+
+priv fn fpg_apply_fields(mut s: app.State, f: u64) {
+    let total = app.film_total(s.films[f])
+    let plan = s.films[f].plan.clone()
+    s.keyframe = app.KeyframeState {}
+    s.picture_end = false
+    s.range = app.Range { total, start: 0.0, end: total }
+    s.cq.set(plan.cq)
+    match plan.cut {
+        .Some(c) => {
+            s.start.set(c.start)
+            s.end.set(c.end)
+            let a = media.parse_time(c.start) ?? 0.0
+            let b = media.parse_time(c.end) ?? total
+            let a0 = std.num.max(a, 0.0)
+            let b0 = std.num.max(b, 0.0)
+            if total > 0.0 {
+                s.range.start = std.num.min(a0, total)
+                s.range.end = std.num.min(b0, total)
+            } else {
+                s.range.start = a0
+                s.range.end = b0
+            }
+        }
+        .None => {
+            s.start.set("00:00:00")
+            s.end.set(if total > 0.0 { media.hms(total) } else { "" })
+        }
+    }
+    s.fields_of = s.films[f].id
+}
+
+priv fn fpg_base() -> app.State {
+    app.State {
+        config: app.Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" },
+        config_path: "C:\\Temp\\.mkvtoolkit_config.json",
+    }
+}
+
+priv fn fpg_state(screen: u64, w: f32, h: f32) -> app.State {
+    let _ = w
+    let _ = h
+    let s = fpg_base()
+    if screen == FPG_UNREADABLE {
+        let why = "Cannot inspect file: invalid data found when processing input"
+        let film = app.Film {
+            id: 1u64, path: "C:\\Films\\Broken file.mkv", stage: .Unreadable, why: why.clone(),
+            words: media.Words {
+                badge: "Left out", line: why.clone(), title: why.clone(),
+                body: "This file could not be read."
+            },
+            check: media.Check { why: why, warning: "" }
+        }
+        s.films = [film]
+        s.open = .Some(1u64)
+        s.shown = 1u64
+        s.next_id = 2u64
+        return s
+    }
+    let probe = if screen == FPG_MANY {
+        fpg_probe_many()
+    } else if screen == FPG_NOLENGTH {
+        fpg_probe_no_length()
+    } else if screen == FPG_NOPICTURE {
+        fpg_probe_no_picture()
+    } else if screen == FPG_ONLYPICTURE {
+        fpg_probe_only_picture()
+    } else {
+        fpg_probe_main()
+    }
+    let plan = media.tv_plan(probe, media.TvFormats {})
+    if screen == FPG_FAST || screen == FPG_TABLE {
+        plan.cut = .Some(media.Cut { start: "00:08:00", end: "00:54:00", exact: false })
+    } else if screen == FPG_EXACT {
+        plan.cut = .Some(media.Cut { start: "00:08:00", end: "00:54:00", exact: true })
+        plan.cq = "18"
+    } else if screen == FPG_BURN {
+        plan.subs[1] = media.SubDo.Burn
+        plan = media.tidy_plan(probe, plan)
+    }
+    let stage = if screen == FPG_RUNNING {
+        app.Stage.Running
+    } else if screen == FPG_FAILED {
+        app.Stage.Failed
+    } else {
+        app.Stage.Ready
+    }
+    let film = fpg_film(1u64, "C:\\Films\\Sintel.mkv", probe, plan, stage)
+    if screen == FPG_NOPICTURE {
+        film.picture.never = true
+    }
+    if screen == FPG_RUNNING {
+        film.percent = 41.0
+        film.left = .Some(720.0)
+        film.speed = .Some(3.4)
+    }
+    if screen == FPG_FAILED {
+        film.why = "ffmpeg exited with code 1: Invalid data found when processing input"
+    }
+    s.films = [film]
+    s.open = .Some(1u64)
+    s.shown = 1u64
+    s.next_id = 2u64
+    if screen == FPG_RUNNING {
+        s.busy = .Running
+        s.run = [1u64]
+    } else if screen == FPG_FAILED {
+        s.busy = .Idle
+        s.run = [1u64]
+    }
+    fpg_apply_fields(mut s, 0u64)
+    if screen == FPG_FAST || screen == FPG_TABLE {
+        s.keyframe = app.KeyframeState { id: 1u64, at: 480.0, starts: .Some(478.0) }
+        s.picture_end = true
+    }
+    if screen == FPG_EXACT || screen == FPG_BURN {
+        s.picture_end = false
+    }
+    s
+}
+
+priv fn fpg_table_draw(ws: FilmShot, mut v: ui.View<app.Msg>) {
+    v.stack("root", ui.Box {
+        h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(app.bg()) })
+    }) { mut v =>
+        app.backdrop(mut v)
+        v.col("page", ui.Box {
+            h: .Fill, w: .Fill, align: .Start, gap: 12.0,
+            pad: ui.Insets { left: 14.0, top: 14.0, right: 14.0, bottom: 14.0 }
+        }) { mut v =>
+            app.tracks_table(ws.s, 0u64, mut v, 560.0)
+            app.cut_strip(ws.s, 0u64, mut v, 560.0)
+        }
+    }
+}
+
+priv fn fpg_draw(ws: FilmShot, mut v: ui.View<app.Msg>) {
+    if ws.screen == FPG_TABLE {
+        fpg_table_draw(ws, mut v)
+    } else {
+        app.draw(ws.s, mut v)
+    }
+}
+
+priv fn fpg_upload(host: u64, png: [u8]) -> ui.ImageId needs { ui.WindowHost } {
+    if host == 0u64 { return ui.ImageId.none() }
+    let decoded: Option<image.Image> = try {
+        .Some(image.decode(png, image.Caps {})?)
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => Option<image.Image>.None
+    }
+    let .Some(pic) = decoded else { return ui.ImageId.none() }
+    let id = ui.WindowHost.image(host, 0u64, pic.pixels.view_of(), pic.w.to_u64(), pic.h.to_u64())
+    ui.ImageId { raw: id.to_u32() }
+}
+
+struct FilmShot {
+    s: app.State
+    screen: u64
+    w: f32
+    h: f32
+}
+
+priv fn fpg_shot(
+    screen: u64, w: f32, h: f32, scale: ui.BackingScale, path: str,
+) -> bool needs { ui.WindowHost } {
+    let shot = FilmShot { s: fpg_state(screen, w, h), screen, w, h }
+    let r = ui.app.Runner.open_headless<ui.app.Main, app.Msg>(scale)
+    r.set_idle_wait_ms(10u64)
+    let n: u32 = 0u32
+    let ok = true
+    while n < 8u32 {
+        let on = r.next(mut shot, { ws, mut sh => sh.window_with(ui.app.MAIN, "MKV Toolkit", ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.app.Size { w: ws.w, h: ws.h }, visible: true }
+            capacity: 4096u64
+        }) }, { _, ws, mut v => fpg_draw(ws, mut v) }, { mut _ws, move _m, mut _c => {} })
+        if !on { ok = false; break }
+        if n == 0u32 && shot.s.fill.is_none() {
+            let host = r.window_handle(ui.app.MAIN)
+            shot.s.fill = fpg_upload(host, app.FILL_PNG[..])
+            if shot.s.films.len() > 0u64 {
+                let place = 0u64
+                if shot.s.open is .Some(id) {
+                    if app.film_of(shot.s, id) is .Some(p) { place = p }
+                }
+                if !shot.s.films[place].picture.never {
+                    shot.s.films[place].picture.image = fpg_upload(host, PREVIEW_PNG[..])
+                    shot.s.films[place].picture.at = 0.0
+                }
+            }
+            r.invalidate(ui.app.MAIN)
+        }
+        r.invalidate(ui.app.MAIN)
+        n += 1u32
+    }
+    let host = r.window_handle(ui.app.MAIN)
+    let bytes = std.bytes.of_str(path)
+    let wrote = ui.WindowHost.screenshot(host, bytes.view_of())
+    r.close()
+    ok && wrote != 0u64
+}
+
+/// Writes every picture of one film's page and of the 560 pt table into `out`.
+pub fn film_pages(out: str) -> bool needs { ui.WindowHost } {
+    let screens: [(u64, str); 12] = [
+        (FPG_MAIN, "film-main"),
+        (FPG_FAST, "film-fast"),
+        (FPG_EXACT, "film-exact"),
+        (FPG_BURN, "film-burn"),
+        (FPG_MANY, "film-many"),
+        (FPG_NOLENGTH, "film-nolength"),
+        (FPG_NOPICTURE, "film-nopicture"),
+        (FPG_ONLYPICTURE, "film-onlypicture"),
+        (FPG_UNREADABLE, "film-unreadable"),
+        (FPG_RUNNING, "film-running"),
+        (FPG_FAILED, "film-failed"),
+        (FPG_TABLE, "film-table"),
+    ]
+    let sizes: [(str, f32, f32); 3] = [
+        ("700x650", 700.0, 650.0),
+        ("820x780", 820.0, 780.0),
+        ("1600x900", 1600.0, 900.0),
+    ]
+    let ok = true
+    for entry in screens {
+        let (screen, name) = entry
+        for size in sizes {
+            let (label, w, h) = size
+            let path = "${out}\\${name}-${label}.png"
+            ok = fpg_shot(screen, w, h, .Scale1x, path) && ok
+        }
+    }
+    ok
+}

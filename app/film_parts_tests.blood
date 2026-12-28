@@ -1,0 +1,890 @@
+/// Headless checks of the pieces of one film: the two track lists, the Workbench's table and the
+/// cut strip. Keys are pressed by mouse and keyboard and their places compared across changes.
+namespace app
+
+priv fn nt_probe() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(media.Stream {
+        index: 0u64, kind: "video", codec: .Some("hevc"), width: .Some(1920), height: .Some(1080),
+        pix_fmt: "yuv420p10le", color_transfer: "smpte2084", color_primaries: "bt2020", color_space: "bt2020nc"
+    })
+    streams.push(media.Stream {
+        index: 1u64, kind: "audio", codec: .Some("dts"), channels: .Some(6), language: "eng",
+        profile: "DTS-HD MA", is_default: true
+    })
+    streams.push(media.Stream {
+        index: 2u64, kind: "audio", codec: .Some("ac3"), channels: .Some(2), language: "jpn"
+    })
+    streams.push(media.Stream {
+        index: 3u64, kind: "subtitle", codec: .Some("ass"), language: "eng", title: "signs", is_default: true
+    })
+    streams.push(media.Stream {
+        index: 4u64, kind: "subtitle", codec: .Some("hdmv_pgs_subtitle"), language: "jpn"
+    })
+    media.Probe { streams, size: .Some("19756849562"), duration: .Some("6372") }
+}
+
+priv fn nt_long_probe() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(media.Stream {
+        index: 0u64, kind: "video", codec: .Some("hevc"), width: .Some(1920), height: .Some(1080)
+    })
+    streams.push(media.Stream {
+        index: 1u64, kind: "audio", codec: .Some("dts"), channels: .Some(6), language: "eng",
+        title: "日本語のとても長い音声トラックのタイトル 第1話 完全版 追加の説明がここに続きます",
+        profile: "DTS-HD MA", is_default: true
+    })
+    streams.push(media.Stream {
+        index: 2u64, kind: "subtitle", codec: .Some("ass"), language: "jpn",
+        title: "日本語の字幕 とても長いタイトル 第1話 完全版 追加の説明がここに続きます"
+    })
+    media.Probe { streams, size: .Some("1000000"), duration: .Some("3600") }
+}
+
+priv fn nt_state_with(probe: media.Probe, plan: media.FilmPlan) -> State {
+    let s = State {
+        config: Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" },
+        config_path: "C:\\Temp\\config.json",
+    }
+    let words = media.film_words(probe, plan, s.tv, media.Check {}, false)
+    let film = Film {
+        id: 7u64, path: "C:\\Films\\Sintel.mkv", stage: .Ready,
+        probe: .Some(probe.clone()), plan: plan.clone(), words
+    }
+    s.films = [film]
+    s.open = .Some(7u64)
+    s.shown = 7u64
+    s.next_id = 8u64
+    let total = media.seconds_of(probe) ?? 0.0
+    s.range = Range { total, start: 0.0, end: total }
+    s.start.set("00:00:00")
+    s.end.set(if total > 0.0 { media.hms(total) } else { "" })
+    s.cq.set(plan.cq.clone())
+    s.fields_of = 7u64
+    s
+}
+
+priv fn nt_state() -> State {
+    let probe = nt_probe()
+    let plan = media.tv_plan(probe, media.TvFormats {})
+    nt_state_with(probe, plan)
+}
+
+priv fn nt_cut_state(start: str, end: str, exact: bool) -> State {
+    let probe = nt_probe()
+    let plan = media.tv_plan(probe, media.TvFormats {})
+    plan.cut = .Some(media.Cut { start: start.clone(), end: end.clone(), exact })
+    let s = nt_state_with(probe, plan)
+    let a = media.parse_time(start) ?? 0.0
+    let b = media.parse_time(end) ?? 0.0
+    s.start.set(start)
+    s.end.set(end)
+    s.range.start = a
+    s.range.end = b
+    s
+}
+
+struct NTBoard {
+    s: State,
+    msgs: Vec<Msg> = []
+    w: f32 = 560.0
+}
+
+priv fn nt_hear(mut b: NTBoard, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    b.msgs.push(m)
+    c
+}
+
+priv fn nt_tag(m: Msg) -> str {
+    match m {
+        .StarAudio { id, track } => "star-audio:${id}:${track}"
+        .StarSub { id, track } => "star-sub:${id}:${track}"
+        .OpenMenu { menu } => match menu {
+            .Track { id, sub, track, .. } => "menu-track:${id}:${if sub { 1u64 } else { 0u64 }}:${track}"
+            .Closed => "menu-closed"
+            _ => "menu-other"
+        }
+        .EditStart { .. } => "edit-start"
+        .EditEnd { .. } => "edit-end"
+        .EditCq { .. } => "edit-cq"
+        .DragTime { end, seconds } => {
+            let which = if end { "end" } else { "start" }
+            "drag:${which}:${std.f32.round_ties_even(seconds.to_f32() * 10.0).to_u64()}"
+        }
+        .PickCut { exact } => if exact { "pick-cut:exact" } else { "pick-cut:fast" }
+        .WholeFilm => "whole-film"
+        .StartAtKeyframe => "start-there"
+        .OpenLog => "open-log"
+        .TakeOff { id } => "take-off:${id}"
+        .Tell { tip } => match tip {
+            .Some(t) => "tip:${t.said}"
+            .None => "tip:none"
+        }
+        _ => "other"
+    }
+}
+
+priv fn nt_last(b: NTBoard) -> str {
+    if b.msgs.len() == 0u64 { return "" }
+    nt_tag(b.msgs[b.msgs.len() - 1u64].clone())
+}
+
+priv fn nt_has_said(b: NTBoard, text: str) -> bool {
+    for m in b.msgs {
+        if nt_tag(m) == text { return true }
+    }
+    false
+}
+
+priv fn nt_center(scene: ui.Scene<Msg>, id: ui.Id) -> (f32, f32) {
+    let .Some(r) = scene.rect_of(id) else { return (0.0, 0.0) }
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+priv fn nt_same_rect(a: ui.Rect, b: ui.Rect) -> bool {
+    std.f32.abs(a.x - b.x) < 0.7 && std.f32.abs(a.y - b.y) < 0.7
+        && std.f32.abs(a.w - b.w) < 0.7 && std.f32.abs(a.h - b.h) < 0.7
+}
+
+// ---- tracks_two -------------------------------------------------------------------------------
+
+priv fn nt_two_draw(b: NTBoard, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
+        app.tracks_two(b.s, 0u64, mut v, b.w)
+    }
+}
+
+priv fn nt_two_redraw(b: NTBoard, mut scene: ui.Scene<Msg>) {
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, nt_two_draw)
+}
+
+priv fn nt_two_press(mut b: NTBoard, mut scene: ui.Scene<Msg>, x: f32, y: f32) {
+    scene.input_with(mut b, .Move { x, y }, nt_two_draw, nt_hear)
+    scene.input_with(mut b, .Down { x, y }, nt_two_draw, nt_hear)
+    scene.input_with(mut b, .Up { x, y }, nt_two_draw, nt_hear)
+}
+
+priv fn nt_two_tab_to(mut b: NTBoard, mut scene: ui.Scene<Msg>, target: ui.Id) -> bool {
+    for _ in 0..40u64 {
+        if scene.focused() == target { return true }
+        scene.input_with(mut b, .Key { key: .Tab }, nt_two_draw, nt_hear)
+    }
+    scene.focused() == target
+}
+
+test "tracks_two lays out two cards of 50 rows and 136 pickers and sends their messages" {
+    let b = NTBoard { s: nt_state(), w: 560.0 }
+    let scene = ui.Scene.open<Msg>(4096, 620.0, 420.0)
+    scene.prefer(.Instant)
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, nt_two_draw)
+    let root = ui.key("root")
+    let two = root.child("tracks_two")
+    let sound = two.child("sound_col").child("sound_card")
+    let subs = two.child("sub_col").child("sub_card")
+    let .Some(sr) = scene.rect_of(sound) else { assert false; return }
+    let .Some(ur) = scene.rect_of(subs) else { assert false; return }
+    // The two cards are side by side with a gap of 12.
+    assert std.f32.abs(ur.x - (sr.x + sr.w) - 12.0) < 0.7
+    let .Some(r0) = scene.rect_of(sound.child("row-0")) else { assert false; return }
+    let .Some(r1) = scene.rect_of(sound.child("row-1")) else { assert false; return }
+    assert std.f32.abs(r0.h - 50.0) < 0.7 && std.f32.abs(r1.y - (r0.y + r0.h)) < 0.7
+    let pick = sound.child("row-0").child("content").child("sound-0")
+    let .Some(pr) = scene.rect_of(pick) else { assert false; return }
+    assert std.f32.abs(pr.w - 136.0) < 0.7 && std.f32.abs(pr.h - 30.0) < 0.7
+    let .Some(sp) = scene.rect_of(subs.child("row-0").child("content").child("subtitle-0")) else { assert false; return }
+    assert std.f32.abs(sp.w - 136.0) < 0.7
+
+    // Stars send StarAudio and StarSub.
+    let (sx, sy) = nt_center(scene, sound.child("row-0").child("content").child("sound-star-0"))
+    nt_two_press(mut b, mut scene, sx, sy)
+    assert nt_last(b) == "star-audio:7:0"
+    b.msgs.clear()
+    nt_two_redraw(b, mut scene)
+    let (ssx, ssy) = nt_center(scene, subs.child("row-0").child("content").child("subtitle-star-0"))
+    nt_two_press(mut b, mut scene, ssx, ssy)
+    assert nt_last(b) == "star-sub:7:0"
+    b.msgs.clear()
+    nt_two_redraw(b, mut scene)
+
+    // A picker opens the track menu with its own rectangle.
+    let .Some(pr2) = scene.rect_of(pick) else { assert false; return }
+    let (px, py) = nt_center(scene, pick)
+    b.msgs.clear()
+    scene.input_with(mut b, .Down { x: px, y: py }, nt_two_draw, nt_hear)
+    scene.input_with(mut b, .Up { x: px, y: py }, nt_two_draw, nt_hear)
+    assert nt_last(b) == "menu-track:7:0:0"
+    let got_menu = match b.msgs[b.msgs.len() - 1u64].clone() {
+        .OpenMenu { menu } => match menu {
+            .Track { at, .. } => std.f32.abs(at[0] - pr2.x) < 0.7 && std.f32.abs(at[1] - pr2.y) < 0.7
+                && std.f32.abs(at[2] - pr2.w) < 0.7 && std.f32.abs(at[3] - pr2.h) < 0.7,
+            _ => false
+        }
+        _ => false
+    }
+    assert got_menu
+    b.msgs.clear()
+    nt_two_redraw(b, mut scene)
+
+    // Tab reaches the stars and pickers, and Space and Enter send the same messages.
+    let star_hit = sound.child("row-0").child("content").child("sound-star-0").child("hit")
+    assert nt_two_tab_to(mut b, mut scene, star_hit)
+    b.msgs.clear()
+    scene.input_with(mut b, .Key { key: .Space }, nt_two_draw, nt_hear)
+    assert nt_last(b) == "star-audio:7:0"
+    nt_two_redraw(b, mut scene)
+    let pick_hit = pick.child("pick").child("hit")
+    assert nt_two_tab_to(mut b, mut scene, pick_hit)
+    b.msgs.clear()
+    scene.input_with(mut b, .Key { key: .Enter }, nt_two_draw, nt_hear)
+    assert nt_last(b) == "menu-track:7:0:0"
+    nt_two_redraw(b, mut scene)
+    let sub_pick_hit = subs.child("row-0").child("content").child("subtitle-0").child("pick").child("hit")
+    assert nt_two_tab_to(mut b, mut scene, sub_pick_hit)
+    b.msgs.clear()
+    scene.input_with(mut b, .Key { key: .Space }, nt_two_draw, nt_hear)
+    assert nt_last(b) == "menu-track:7:1:0"
+    nt_two_redraw(b, mut scene)
+    let sub_star_hit = subs.child("row-0").child("content").child("subtitle-star-0").child("hit")
+    assert nt_two_tab_to(mut b, mut scene, sub_star_hit)
+    b.msgs.clear()
+    scene.input_with(mut b, .Key { key: .Enter }, nt_two_draw, nt_hear)
+    assert nt_last(b) == "star-sub:7:0"
+}
+
+test "tracks_two cuts long Japanese names and picker labels with an ellipsis and a full tip" {
+    let probe = nt_long_probe()
+    let plan = media.tv_plan(probe, media.TvFormats {})
+    let b = NTBoard { s: nt_state_with(probe, plan), w: 560.0 }
+    let scene = ui.Scene.open<Msg>(4096, 620.0, 420.0)
+    scene.prefer(.Instant)
+    nt_two_redraw(b, mut scene)
+    let sound = ui.key("root").child("tracks_two").child("sound_col").child("sound_card")
+    let name = sound.child("row-0").child("content").child("words").child("name")
+    let .Some(nr) = scene.rect_of(name) else { assert false; return }
+    let .Some(wr) = scene.rect_of(sound.child("row-0").child("content").child("words")) else { assert false; return }
+    assert nr.x >= wr.x - 0.1 && nr.x + nr.w <= wr.x + wr.w + 0.1
+    let audio = media.of_kind(probe, "audio")
+    let full_name = media.track_name(audio[0], 0u64)
+    assert full_name.len() > 10u64
+    b.msgs.clear()
+    scene.input_with(mut b, .Move { x: nr.x + 5.0, y: nr.y + nr.h / 2.0 }, nt_two_draw, nt_hear)
+    assert nt_has_said(b, "tip:${full_name}")
+
+    // The picker says its choice in few words that always fit, so it needs no tip.
+    let pick = sound.child("row-0").child("content").child("sound-0")
+    let .Some(pr) = scene.rect_of(pick) else { assert false; return }
+    b.msgs.clear()
+    scene.input_with(mut b, .Move { x: pr.x + pr.w / 2.0, y: pr.y + pr.h / 2.0 }, nt_two_draw, nt_hear)
+    let word = media.audio_word_short(audio[0], .Convert)
+    assert !nt_has_said(b, "tip:${word}")
+}
+
+test "a removed sound track and a burnt subtitle have their stars off and send nothing" {
+    let probe = nt_probe()
+    let plan = media.tv_plan(probe, media.TvFormats {})
+    plan.audio[1] = .Remove
+    plan.subs[0] = .Burn
+    plan = media.tidy_plan(probe, plan)
+    let b = NTBoard { s: nt_state_with(probe, plan), w: 560.0 }
+    let scene = ui.Scene.open<Msg>(4096, 620.0, 420.0)
+    scene.prefer(.Instant)
+    nt_two_redraw(b, mut scene)
+    let root = ui.key("root")
+    let sound = root.child("tracks_two").child("sound_col").child("sound_card")
+    let subs = root.child("tracks_two").child("sub_col").child("sub_card")
+    let (sx, sy) = nt_center(scene, sound.child("row-1").child("content").child("sound-star-1"))
+    b.msgs.clear()
+    scene.input_with(mut b, .Down { x: sx, y: sy }, nt_two_draw, nt_hear)
+    scene.input_with(mut b, .Up { x: sx, y: sy }, nt_two_draw, nt_hear)
+    let (ux, uy) = nt_center(scene, subs.child("row-0").child("content").child("subtitle-star-0"))
+    scene.input_with(mut b, .Down { x: ux, y: uy }, nt_two_draw, nt_hear)
+    scene.input_with(mut b, .Up { x: ux, y: uy }, nt_two_draw, nt_hear)
+    assert b.msgs.len() == 0u64
+    // Its picker still works, so a removed track can be brought back.
+    let pick = sound.child("row-1").child("content").child("sound-1")
+    let (px, py) = nt_center(scene, pick)
+    scene.input_with(mut b, .Down { x: px, y: py }, nt_two_draw, nt_hear)
+    scene.input_with(mut b, .Up { x: px, y: py }, nt_two_draw, nt_hear)
+    assert nt_last(b) == "menu-track:7:0:1"
+}
+
+// ---- tracks_table -----------------------------------------------------------------------------
+
+priv fn nt_table_draw(b: NTBoard, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
+        app.tracks_table(b.s, 0u64, mut v, b.w)
+    }
+}
+
+priv fn nt_table_redraw(b: NTBoard, mut scene: ui.Scene<Msg>) {
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, nt_table_draw)
+}
+
+priv fn nt_table_press(mut b: NTBoard, mut scene: ui.Scene<Msg>, x: f32, y: f32) {
+    scene.input_with(mut b, .Move { x, y }, nt_table_draw, nt_hear)
+    scene.input_with(mut b, .Down { x, y }, nt_table_draw, nt_hear)
+    scene.input_with(mut b, .Up { x, y }, nt_table_draw, nt_hear)
+}
+
+priv fn nt_table_tab_to(mut b: NTBoard, mut scene: ui.Scene<Msg>, target: ui.Id) -> bool {
+    for _ in 0..60u64 {
+        if scene.focused() == target { return true }
+        scene.input_with(mut b, .Key { key: .Tab }, nt_table_draw, nt_hear)
+    }
+    scene.focused() == target
+}
+
+test "tracks_table has 43 rows, 162 pickers, natural height, and sends its messages" {
+    let b = NTBoard { s: nt_state(), w: 560.0 }
+    let scene = ui.Scene.open<Msg>(4096, 620.0, 480.0)
+    scene.prefer(.Instant)
+    nt_table_redraw(b, mut scene)
+    let root = ui.key("root")
+    let table = root.child("tracks_table")
+    let .Some(tr) = scene.rect_of(table) else { assert false; return }
+    assert std.f32.abs(tr.w - 560.0) < 0.7
+    let sound = table.child("sound_card")
+    let subs = table.child("sub_card")
+    let .Some(r0) = scene.rect_of(sound.child("row-0")) else { assert false; return }
+    let .Some(r1) = scene.rect_of(sound.child("row-1")) else { assert false; return }
+    assert std.f32.abs(r0.h - 43.0) < 0.7 && std.f32.abs(r1.y - (r0.y + r0.h)) < 0.7
+    let pick = sound.child("row-0").child("content").child("sound-0")
+    let .Some(pr) = scene.rect_of(pick) else { assert false; return }
+    assert std.f32.abs(pr.w - 162.0) < 0.7 && std.f32.abs(pr.h - 30.0) < 0.7
+    // The table's own height is its content's: two more rows add 2 * 43.
+    let probe = nt_probe()
+    let plan = media.tv_plan(probe, media.TvFormats {})
+    let streams = Vec.new<media.Stream>()
+    for i in 0..probe.streams.len() { streams.push(probe.streams[i].clone()) }
+    streams.push(media.Stream { index: 6u64, kind: "audio", codec: .Some("ac3"), channels: .Some(2), language: "fre" })
+    streams.push(media.Stream { index: 7u64, kind: "subtitle", codec: .Some("subrip"), language: "fre" })
+    let big_probe = media.Probe { streams, size: probe.size, duration: probe.duration }
+    let plan2 = media.tv_plan(big_probe, media.TvFormats {})
+    let b2 = NTBoard { s: nt_state_with(big_probe, plan2), w: 560.0 }
+    nt_table_redraw(b2, mut scene)
+    let .Some(tr2) = scene.rect_of(table) else { assert false; return }
+    assert std.f32.abs((tr2.h - tr.h) - 86.0) < 0.7
+    let _ = plan
+
+    // At 420 wide every part stays inside the table.
+    let b3 = NTBoard { s: nt_state(), w: 420.0 }
+    let scene3 = ui.Scene.open<Msg>(4096, 500.0, 480.0)
+    scene3.prefer(.Instant)
+    nt_table_redraw(b3, mut scene3)
+    let .Some(t3) = scene3.rect_of(table) else { assert false; return }
+    assert std.f32.abs(t3.w - 420.0) < 0.7
+    for id in [
+        table.child("sound_card").child("row-0").child("content").child("sound-0"),
+        table.child("sub_card").child("row-1").child("content").child("subtitle-1"),
+    ] {
+        let .Some(r) = scene3.rect_of(id) else { assert false; return }
+        assert r.x >= t3.x - 0.1 && r.x + r.w <= t3.x + t3.w + 0.1
+    }
+
+    // Messages: stars, picker with rectangle, keyboard.
+    let (sx, sy) = nt_center(scene, sound.child("row-0").child("content").child("sound-star-0"))
+    nt_table_press(mut b, mut scene, sx, sy)
+    assert nt_last(b) == "star-audio:7:0"
+    b.msgs.clear()
+    nt_table_redraw(b, mut scene)
+    let (ux, uy) = nt_center(scene, subs.child("row-0").child("content").child("subtitle-star-0"))
+    nt_table_press(mut b, mut scene, ux, uy)
+    assert nt_last(b) == "star-sub:7:0"
+    b.msgs.clear()
+    nt_table_redraw(b, mut scene)
+    let .Some(pr2) = scene.rect_of(pick) else { assert false; return }
+    let (px, py) = nt_center(scene, pick)
+    scene.input_with(mut b, .Down { x: px, y: py }, nt_table_draw, nt_hear)
+    scene.input_with(mut b, .Up { x: px, y: py }, nt_table_draw, nt_hear)
+    assert nt_last(b) == "menu-track:7:0:0"
+    let got_menu = match b.msgs[b.msgs.len() - 1u64].clone() {
+        .OpenMenu { menu } => match menu {
+            .Track { at, .. } => std.f32.abs(at[0] - pr2.x) < 0.7 && std.f32.abs(at[1] - pr2.y) < 0.7
+                && std.f32.abs(at[2] - pr2.w) < 0.7 && std.f32.abs(at[3] - pr2.h) < 0.7,
+            _ => false
+        }
+        _ => false
+    }
+    assert got_menu
+    b.msgs.clear()
+    nt_table_redraw(b, mut scene)
+    let pick_hit = pick.child("pick").child("hit")
+    assert nt_table_tab_to(mut b, mut scene, pick_hit)
+    b.msgs.clear()
+    scene.input_with(mut b, .Key { key: .Space }, nt_table_draw, nt_hear)
+    assert nt_last(b) == "menu-track:7:0:0"
+    nt_table_redraw(b, mut scene)
+    let star_hit = sound.child("row-1").child("content").child("sound-star-1").child("hit")
+    assert nt_table_tab_to(mut b, mut scene, star_hit)
+    b.msgs.clear()
+    scene.input_with(mut b, .Key { key: .Enter }, nt_table_draw, nt_hear)
+    assert nt_last(b) == "star-audio:7:1"
+}
+
+priv fn nt_table_long_draw(b: NTBoard, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
+        app.tracks_table(b.s, 0u64, mut v, b.w)
+    }
+}
+
+test "tracks_table cuts long Japanese names and keeps the arrow and codec in their places" {
+    let probe = nt_long_probe()
+    let plan = media.tv_plan(probe, media.TvFormats {})
+    let b = NTBoard { s: nt_state_with(probe, plan), w: 420.0 }
+    let scene = ui.Scene.open<Msg>(4096, 500.0, 300.0)
+    scene.prefer(.Instant)
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, nt_table_long_draw)
+    let row = ui.key("root").child("tracks_table").child("sound_card").child("row-0").child("content")
+    let .Some(nr) = scene.rect_of(row.child("words").child("name")) else { assert false; return }
+    let .Some(wr) = scene.rect_of(row.child("words")) else { assert false; return }
+    assert nr.x >= wr.x - 0.1 && nr.x + nr.w <= wr.x + wr.w + 0.1
+    let audio = media.of_kind(probe, "audio")
+    let full_name = media.track_name(audio[0], 0u64)
+    b.msgs.clear()
+    scene.input_with(mut b, .Move { x: nr.x + 4.0, y: nr.y + nr.h / 2.0 }, nt_table_long_draw, nt_hear)
+    assert nt_has_said(b, "tip:${full_name}")
+}
+
+// ---- cut_strip --------------------------------------------------------------------------------
+
+priv fn nt_cut_draw(b: NTBoard, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
+        app.cut_strip(b.s, 0u64, mut v, b.w)
+    }
+}
+
+priv fn nt_cut_redraw(b: NTBoard, mut scene: ui.Scene<Msg>) {
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, nt_cut_draw)
+}
+
+priv fn nt_cut_press(mut b: NTBoard, mut scene: ui.Scene<Msg>, x: f32, y: f32) {
+    scene.input_with(mut b, .Move { x, y }, nt_cut_draw, nt_hear)
+    scene.input_with(mut b, .Down { x, y }, nt_cut_draw, nt_hear)
+    scene.input_with(mut b, .Up { x, y }, nt_cut_draw, nt_hear)
+}
+
+priv fn nt_cut_tab_to(mut b: NTBoard, mut scene: ui.Scene<Msg>, target: ui.Id) -> bool {
+    for _ in 0..60u64 {
+        if scene.focused() == target { return true }
+        scene.input_with(mut b, .Key { key: .Tab }, nt_cut_draw, nt_hear)
+    }
+    scene.focused() == target
+}
+
+test "cut_strip keeps its rows and presses fields, modes, whole film, note and quality" {
+    let b = NTBoard { s: nt_state(), w: 672.0 }
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 640.0)
+    scene.prefer(.Instant)
+    nt_cut_redraw(b, mut scene)
+    let strip = ui.key("root").child("cut_strip")
+    let .Some(base_r) = scene.rect_of(strip) else { assert false; return }
+    let .Some(cut_r) = scene.rect_of(strip.child("cut")) else { assert false; return }
+    assert std.f32.abs(cut_r.h - 38.0) < 0.7 && std.f32.abs(cut_r.w - 672.0) < 0.7
+    let .Some(sr) = scene.rect_of(strip.child("time_row").child("cut-start")) else { assert false; return }
+    assert std.f32.abs(sr.h - 30.0) < 0.7
+    assert scene.rect_of(strip.child("extra_row").child("mode_place").child("cut_mode").child("cut-fast")).is_none()
+    assert scene.rect_of(strip.child("extra_row").child("whole_place").child("cut-whole")).is_none()
+    // Without a cut a quality field for a burn still lives in the reserved line.
+    let probe_burn = nt_probe()
+    let burn_plan = media.tv_plan(probe_burn, media.TvFormats {})
+    burn_plan.subs[0] = .Burn
+    let burn_s = nt_state_with(probe_burn, media.tidy_plan(probe_burn, burn_plan))
+    let bb = NTBoard { s: burn_s.clone(), w: 672.0 }
+    nt_cut_redraw(bb, mut scene)
+    let q_plain = scene.rect_of(strip.child("extra_row").child("cut_middle").child("cut-quality"))
+    assert q_plain.is_some()
+
+    // Typing the start and end fields sends EditStart and EditEnd.
+    let (sx, sy) = nt_center(scene, strip.child("time_row").child("cut-start"))
+    b.msgs.clear()
+    nt_cut_press(mut b, mut scene, sx, sy)
+    nt_cut_redraw(b, mut scene)
+    scene.input_with(mut b, .Commit { text: "00:00:20" }, nt_cut_draw, nt_hear)
+    assert nt_has_said(b, "edit-start")
+    b.msgs.clear()
+    nt_cut_redraw(b, mut scene)
+    let (ex, ey) = nt_center(scene, strip.child("time_row").child("cut-end"))
+    nt_cut_press(mut b, mut scene, ex, ey)
+    nt_cut_redraw(b, mut scene)
+    scene.input_with(mut b, .Commit { text: "00:00:40" }, nt_cut_draw, nt_hear)
+    assert nt_has_said(b, "edit-end")
+    // The field's tip is the format hint.
+    b.msgs.clear()
+    scene.input_with(mut b, .Move { x: sx, y: sy }, nt_cut_draw, nt_hear)
+    assert nt_has_said(b, "tip:Format: HH:MM:SS  or  MM:SS  or  seconds")
+
+    // A fast cut brings Fast | Exact and Whole film into the reserved row.
+    let fast_b = NTBoard { s: nt_cut_state("00:00:10", "00:00:50", false), w: 672.0 }
+    fast_b.s.keyframe = KeyframeState { id: 7u64, at: 10.0, starts: .Some(8.0) }
+    nt_cut_redraw(fast_b, mut scene)
+    let fast = strip.child("extra_row").child("mode_place").child("cut_mode").child("cut-fast")
+    let exact = strip.child("extra_row").child("mode_place").child("cut_mode").child("cut-exact")
+    let whole = strip.child("extra_row").child("whole_place").child("cut-whole")
+    let there = strip.child("extra_row").child("cut_middle").child("cut-there")
+    assert scene.rect_of(fast).is_some() && scene.rect_of(exact).is_some()
+    assert scene.rect_of(whole).is_some() && scene.rect_of(there).is_some()
+    let .Some(strip2) = scene.rect_of(strip) else { assert false; return }
+    assert std.f32.abs(strip2.h - base_r.h) < 0.7
+    // Start there sends StartAtKeyframe; its tip is the old one.
+    let (tx, ty) = nt_center(scene, there)
+    fast_b.msgs.clear()
+    nt_cut_press(mut fast_b, mut scene, tx, ty)
+    assert nt_last(fast_b) == "start-there"
+    fast_b.msgs.clear()
+    scene.input_with(mut fast_b, .Move { x: tx, y: ty }, nt_cut_draw, nt_hear)
+    assert nt_has_said(fast_b, "tip:Move the start time to where the fast cut really starts")
+    // Fast and Exact send PickCut; Whole film sends WholeFilm.
+    let (fx, fy) = nt_center(scene, fast)
+    fast_b.msgs.clear()
+    nt_cut_press(mut fast_b, mut scene, fx, fy)
+    assert nt_last(fast_b) == "pick-cut:fast"
+    nt_cut_redraw(fast_b, mut scene)
+    let (exx, exy) = nt_center(scene, exact)
+    fast_b.msgs.clear()
+    nt_cut_press(mut fast_b, mut scene, exx, exy)
+    assert nt_last(fast_b) == "pick-cut:exact"
+    nt_cut_redraw(fast_b, mut scene)
+    let (wx, wy) = nt_center(scene, whole)
+    fast_b.msgs.clear()
+    nt_cut_press(mut fast_b, mut scene, wx, wy)
+    assert nt_last(fast_b) == "whole-film"
+
+    // Keyboard: Tab reaches the fields, Fast/Exact and Whole film and activates them.
+    let kb = NTBoard { s: nt_cut_state("00:00:10", "00:00:50", false), w: 672.0 }
+    kb.s.keyframe = KeyframeState { id: 7u64, at: 10.0, starts: .Some(8.0) }
+    let scene_k = ui.Scene.open<Msg>(4096, 700.0, 640.0)
+    scene_k.prefer(.Instant)
+    nt_cut_redraw(kb, mut scene_k)
+    assert nt_cut_tab_to(mut kb, mut scene_k, strip.child("extra_row").child("mode_place").child("cut_mode").child("cut-fast").child("hit"))
+    kb.msgs.clear()
+    scene_k.input_with(mut kb, .Key { key: .Space }, nt_cut_draw, nt_hear)
+    assert nt_last(kb) == "pick-cut:fast"
+    assert nt_cut_tab_to(mut kb, mut scene_k, strip.child("extra_row").child("mode_place").child("cut_mode").child("cut-exact").child("hit"))
+    kb.msgs.clear()
+    scene_k.input_with(mut kb, .Key { key: .Enter }, nt_cut_draw, nt_hear)
+    assert nt_last(kb) == "pick-cut:exact"
+    assert nt_cut_tab_to(mut kb, mut scene_k, strip.child("extra_row").child("whole_place").child("cut-whole").child("hit"))
+    kb.msgs.clear()
+    scene_k.input_with(mut kb, .Key { key: .Enter }, nt_cut_draw, nt_hear)
+    assert nt_last(kb) == "whole-film"
+    assert nt_cut_tab_to(mut kb, mut scene_k, strip.child("extra_row").child("cut_middle").child("cut-there").child("hit"))
+    kb.msgs.clear()
+    scene_k.input_with(mut kb, .Key { key: .Space }, nt_cut_draw, nt_hear)
+    assert nt_last(kb) == "start-there"
+    assert nt_cut_tab_to(mut kb, mut scene_k, strip.child("time_row").child("cut-start").child("text"))
+    kb.msgs.clear()
+    scene_k.input_with(mut kb, .Commit { text: "00:00:11" }, nt_cut_draw, nt_hear)
+    assert nt_has_said(kb, "edit-start")
+    assert nt_cut_tab_to(mut kb, mut scene_k, strip.child("time_row").child("cut-end").child("text"))
+    kb.msgs.clear()
+    scene_k.input_with(mut kb, .Commit { text: "00:00:49" }, nt_cut_draw, nt_hear)
+    assert nt_has_said(kb, "edit-end")
+
+    // Exact shows the quality field in the note's place, with the CQ tip and EditCq.
+    let exact_b = NTBoard { s: nt_cut_state("00:00:10", "00:00:50", true), w: 672.0 }
+    nt_cut_redraw(exact_b, mut scene)
+    let qkey = strip.child("extra_row").child("cut_middle").child("cut-quality")
+    assert scene.rect_of(qkey).is_some()
+    assert scene.rect_of(there).is_none()
+    let (qx, qy) = nt_center(scene, qkey)
+    exact_b.msgs.clear()
+    nt_cut_press(mut exact_b, mut scene, qx, qy)
+    nt_cut_redraw(exact_b, mut scene)
+    scene.input_with(mut exact_b, .Commit { text: "20" }, nt_cut_draw, nt_hear)
+    assert nt_has_said(exact_b, "edit-cq")
+    exact_b.msgs.clear()
+    scene.input_with(mut exact_b, .Move { x: qx, y: qy }, nt_cut_draw, nt_hear)
+    assert nt_has_said(exact_b, "tip:NVENC CQ: lower values prioritize quality and larger files")
+    // The quality field is reached and edited by keyboard too.
+    let kbq = NTBoard { s: nt_cut_state("00:00:10", "00:00:50", true), w: 672.0 }
+    let skq = ui.Scene.open<Msg>(4096, 700.0, 640.0)
+    skq.prefer(.Instant)
+    nt_cut_redraw(kbq, mut skq)
+    assert nt_cut_tab_to(mut kbq, mut skq, qkey.child("text"))
+    kbq.msgs.clear()
+    skq.input_with(mut kbq, .Commit { text: "22" }, nt_cut_draw, nt_hear)
+    assert nt_has_said(kbq, "edit-cq")
+    // Burn with and without a cut shows the same quality field in the same place.
+    let burn_cut = nt_cut_state("00:00:10", "00:00:50", true)
+    burn_cut.films[0].plan.subs[0] = .Burn
+    burn_cut.keyframe = KeyframeState {}
+    let bbc = NTBoard { s: burn_cut, w: 672.0 }
+    nt_cut_redraw(bbc, mut scene)
+    let .Some(qcut) = scene.rect_of(qkey) else { assert false; return }
+    let bb2 = NTBoard { s: burn_s, w: 672.0 }
+    nt_cut_redraw(bb2, mut scene)
+    let .Some(qnocut) = scene.rect_of(qkey) else { assert false; return }
+    assert nt_same_rect(qcut, qnocut)
+}
+
+test "the keyframe note reads Really starts at ... with its tenths and has a full tip when cut short" {
+    let probe = nt_probe()
+    let plan = media.tv_plan(probe, media.TvFormats {})
+    plan.cut = .Some(media.Cut { start: "00:00:10", end: "00:00:50", exact: false })
+    let s = nt_state_with(probe, plan)
+    s.range.start = 10.0
+    s.range.end = 50.0
+    s.start.set("00:00:10")
+    s.end.set("00:00:50")
+    s.keyframe = KeyframeState { id: 7u64, at: 10.0, starts: .Some(8.0) }
+    let b = NTBoard { s, w: 420.0 }
+    let scene = ui.Scene.open<Msg>(4096, 460.0, 300.0)
+    scene.prefer(.Instant)
+    nt_cut_redraw(b, mut scene)
+    let note = ui.key("root").child("cut_strip").child("extra_row").child("cut_middle").child("cut_note")
+    let .Some(nr) = scene.rect_of(note) else { assert false; return }
+    assert scene.rect_of(ui.key("root").child("cut_strip").child("extra_row").child("cut_middle").child("cut-there")).is_some()
+    b.msgs.clear()
+    scene.input_with(mut b, .Move { x: nr.x + 5.0, y: nr.y + nr.h / 2.0 }, nt_cut_draw, nt_hear)
+    assert nt_has_said(b, "tip:Really starts at 0:00:08, 2 s earlier")
+}
+
+test "cut_strip without a length shows the sentence and still edits its fields" {
+    let probe = nt_probe()
+    let p2 = media.Probe { streams: probe.streams, size: probe.size, duration: .None }
+    let plan = media.tv_plan(p2, media.TvFormats {})
+    let b = NTBoard { s: nt_state_with(p2, plan), w: 560.0 }
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 300.0)
+    scene.prefer(.Instant)
+    nt_cut_redraw(b, mut scene)
+    let strip = ui.key("root").child("cut_strip")
+    let .Some(cut_r) = scene.rect_of(strip.child("cut")) else { assert false; return }
+    assert std.f32.abs(cut_r.h - 38.0) < 0.7
+    assert scene.rect_of(strip.child("cut").child("no_length")).is_some()
+    assert scene.rect_of(strip.child("extra_row").child("mode_place").child("cut_mode").child("cut-fast")).is_none()
+    let (sx, sy) = nt_center(scene, strip.child("time_row").child("cut-start"))
+    nt_cut_press(mut b, mut scene, sx, sy)
+    nt_cut_redraw(b, mut scene)
+    b.msgs.clear()
+    scene.input_with(mut b, .Commit { text: "00:00:05" }, nt_cut_draw, nt_hear)
+    assert nt_has_said(b, "edit-start")
+    b.msgs.clear()
+    nt_cut_redraw(b, mut scene)
+    let (ex, ey) = nt_center(scene, strip.child("time_row").child("cut-end"))
+    nt_cut_press(mut b, mut scene, ex, ey)
+    nt_cut_redraw(b, mut scene)
+    scene.input_with(mut b, .Commit { text: "00:00:30" }, nt_cut_draw, nt_hear)
+    assert nt_has_said(b, "edit-end")
+}
+
+test "cut_strip drags and arrows through timeline and sends DragTime" {
+    let b = NTBoard { s: nt_state(), w: 400.0 }
+    let scene = ui.Scene.open<Msg>(4096, 440.0, 260.0)
+    scene.prefer(.Instant)
+    nt_cut_redraw(b, mut scene)
+    let cut = ui.key("root").child("cut_strip").child("cut")
+    let .Some(r) = scene.rect_of(cut) else { assert false; return }
+    let x10 = r.x + (10.0 / 6372.0) * 400.0
+    let x100 = r.x + (100.0 / 6372.0) * 400.0
+    b.msgs.clear()
+    scene.input_with(mut b, .Move { x: x10, y: r.y + 19.0 }, nt_cut_draw, nt_hear)
+    scene.input_with(mut b, .Down { x: x10, y: r.y + 19.0 }, nt_cut_draw, nt_hear)
+    scene.input_with(mut b, .Move { x: x100, y: r.y + 19.0 }, nt_cut_draw, nt_hear)
+    scene.input_with(mut b, .Up { x: x100, y: r.y + 19.0 }, nt_cut_draw, nt_hear)
+    let saw_drag = for m in b.msgs { if nt_tag(m).contains("drag:") { break true } } else { false }
+    assert saw_drag
+    // The focused handle moves with Right and sends DragTime too.
+    nt_cut_redraw(b, mut scene)
+    b.msgs.clear()
+    scene.input_with(mut b, .Key { key: .Right }, nt_cut_draw, nt_hear)
+    let saw_arrow = for m in b.msgs { if nt_tag(m).contains("drag:") { break true } } else { false }
+    assert saw_arrow
+}
+
+// ---- Places do not move -----------------------------------------------------------------------
+
+priv fn nt_all_control_ids() -> Vec<ui.Id> {
+    let root = ui.key("root")
+    let ids = Vec.new<ui.Id>()
+    let content = root.child("film_page").child("content")
+    let strip = content.child("cut_strip")
+    ids.push(strip.child("cut"))
+    ids.push(strip.child("time_row").child("cut-start"))
+    ids.push(strip.child("time_row").child("cut-end"))
+    ids.push(strip.child("extra_row").child("mode_place").child("cut_mode").child("cut-fast"))
+    ids.push(strip.child("extra_row").child("mode_place").child("cut_mode").child("cut-exact"))
+    ids.push(strip.child("extra_row").child("whole_place").child("cut-whole"))
+    ids.push(strip.child("extra_row").child("cut_middle").child("cut-there"))
+    ids.push(strip.child("extra_row").child("cut_middle").child("cut-quality"))
+    let two = content.child("tracks_scroll").child("tracks_two")
+    let sound = two.child("sound_col").child("sound_card")
+    let subs = two.child("sub_col").child("sub_card")
+    for i in 0..2u64 {
+        ids.push(sound.child("row-${i}").child("content").child("sound-star-${i}"))
+        ids.push(sound.child("row-${i}").child("content").child("sound-${i}"))
+        ids.push(subs.child("row-${i}").child("content").child("subtitle-star-${i}"))
+        ids.push(subs.child("row-${i}").child("content").child("subtitle-${i}"))
+    }
+    ids
+}
+
+priv fn nt_places(scene: ui.Scene<Msg>, ids: [ui.Id]) -> Vec<Option<ui.Rect>> {
+    let out = Vec.new<Option<ui.Rect>>()
+    for id in ids { out.push(scene.rect_of(id)) }
+    out
+}
+
+priv fn nt_unchanged(scene: ui.Scene<Msg>, ids: [ui.Id], before: [Option<ui.Rect>]) -> bool {
+    for i in 0..ids.len() {
+        let now = scene.rect_of(ids[i])
+        if before[i] is .Some(old) {
+            if now is .Some(fresh) {
+                if !nt_same_rect(old, fresh) { return false }
+            }
+        }
+    }
+    true
+}
+
+priv fn nt_page_draw(b: NTBoard, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
+        app.film_page(b.s, 0u64, mut v, b.w, 520.0)
+    }
+}
+
+priv fn nt_page_redraw(b: NTBoard, mut scene: ui.Scene<Msg>) {
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, nt_page_draw)
+}
+
+test "cut_strip changes never move the other controls" {
+    let scene = ui.Scene.open<Msg>(4096, 720.0, 600.0)
+    scene.prefer(.Instant)
+    let ids = nt_all_control_ids()
+
+    // Whole film -> fast cut -> exact -> burn: existing keys keep their places.
+    let whole = NTBoard { s: nt_cut_state("00:00:00", "00:01:46", false), w: 672.0 }
+    whole.s.films[0].plan.cut = .None
+    whole.s.range.start = 0.0
+    whole.s.range.end = 6372.0
+    whole.s.start.set("00:00:00")
+    whole.s.end.set("01:46:12")
+    nt_page_redraw(whole, mut scene)
+    let p_whole = nt_places(scene, ids.view_of())
+
+    let fast = NTBoard { s: nt_cut_state("00:00:10", "00:00:50", false), w: 672.0 }
+    nt_page_redraw(fast, mut scene)
+    assert nt_unchanged(scene, ids.view_of(), p_whole.view_of())
+    let p_fast = nt_places(scene, ids.view_of())
+
+    let answered = NTBoard { s: nt_cut_state("00:00:10", "00:00:50", false), w: 672.0 }
+    answered.s.keyframe = KeyframeState { id: 7u64, at: 10.0, starts: .Some(8.0) }
+    nt_page_redraw(answered, mut scene)
+    assert nt_unchanged(scene, ids.view_of(), p_fast.view_of())
+    let p_answered = nt_places(scene, ids.view_of())
+
+    let exact = NTBoard { s: nt_cut_state("00:00:10", "00:00:50", true), w: 672.0 }
+    nt_page_redraw(exact, mut scene)
+    assert nt_unchanged(scene, ids.view_of(), p_answered.view_of())
+
+    // Dragging the end grip leaves the start, its keyframe note and every control in place.
+    let dragging = NTBoard { s: nt_cut_state("00:00:10", "00:00:50", false), w: 672.0 }
+    dragging.s.keyframe = KeyframeState { id: 7u64, at: 10.0, starts: .Some(8.0) }
+    dragging.s.range.end = 65.5
+    dragging.s.end.set("00:01:05")
+    nt_page_redraw(dragging, mut scene)
+    assert nt_unchanged(scene, ids.view_of(), p_answered.view_of())
+
+    // Removing the cut again.
+    nt_page_redraw(whole, mut scene)
+    let p_after = nt_places(scene, ids.view_of())
+    assert nt_unchanged(scene, ids.view_of(), p_whole.view_of())
+    let _ = p_after
+}
+
+test "a changed choice and a run never move the page's keys" {
+    let scene = ui.Scene.open<Msg>(4096, 720.0, 600.0)
+    scene.prefer(.Instant)
+    let ids = nt_all_control_ids()
+    let base = NTBoard { s: nt_cut_state("00:00:10", "00:00:50", false), w: 672.0 }
+    base.s.keyframe = KeyframeState { id: 7u64, at: 10.0, starts: .Some(8.0) }
+    nt_page_redraw(base, mut scene)
+    let p0 = nt_places(scene, ids.view_of())
+    let present = 0u64
+    for r in p0 { if r is .Some(_) { present += 1u64 } }
+    assert present >= 12u64
+
+    // Change a choice: keep -> convert (same label length class) and subtitle -> burn adds quality.
+    let probe = nt_probe()
+    let plan = media.tv_plan(probe, media.TvFormats {})
+    plan.cut = .Some(media.Cut { start: "00:00:10", end: "00:00:50", exact: false })
+    plan.audio[1] = .Convert
+    let changed = NTBoard { s: nt_state_with(probe, plan), w: 672.0 }
+    changed.s.keyframe = KeyframeState { id: 7u64, at: 10.0, starts: .Some(8.0) }
+    changed.s.range.start = 10.0
+    changed.s.range.end = 50.0
+    changed.s.start.set("00:00:10")
+    changed.s.end.set("00:00:50")
+    nt_page_redraw(changed, mut scene)
+    assert nt_unchanged(scene, ids.view_of(), p0.view_of())
+
+    let probe_b = nt_probe()
+    let plan_b = media.tv_plan(probe_b, media.TvFormats {})
+    plan_b.cut = .Some(media.Cut { start: "00:00:10", end: "00:00:50", exact: true })
+    plan_b.subs[0] = .Burn
+    let burned = NTBoard { s: nt_state_with(probe_b, media.tidy_plan(probe_b, plan_b)), w: 672.0 }
+    burned.s.range.start = 10.0
+    burned.s.range.end = 50.0
+    burned.s.start.set("00:00:10")
+    burned.s.end.set("00:00:50")
+    nt_page_redraw(burned, mut scene)
+    assert nt_unchanged(scene, ids.view_of(), p0.view_of())
+
+    // A run: Running turns everything off and puts the tube over the picture; nothing shifts.
+    let running = NTBoard { s: nt_cut_state("00:00:10", "00:00:50", false), w: 672.0 }
+    running.s.keyframe = KeyframeState { id: 7u64, at: 10.0, starts: .Some(8.0) }
+    running.s.films[0].stage = .Running
+    running.s.busy = .Running
+    running.s.run = [7u64]
+    running.s.films[0].percent = 41.0
+    nt_page_redraw(running, mut scene)
+    assert nt_unchanged(scene, ids.view_of(), p0.view_of())
+    assert scene.rect_of(ui.key("root").child("film_page").child("content").child("top").child("picture").child("tube_place").child("run_tube")).is_some()
+    // Off controls send nothing and Tab finds no control, in a fresh window.
+    let rscene = ui.Scene.open<Msg>(4096, 720.0, 600.0)
+    rscene.prefer(.Instant)
+    nt_page_redraw(running, mut rscene)
+    for _ in 0..30u64 { rscene.input_with(mut running, .Key { key: .Tab }, nt_page_draw, nt_hear) }
+    let rf = rscene.focused()
+    assert rf.is_none()
+    let (sx, sy) = nt_center(rscene, ui.key("root").child("film_page").child("content").child("cut_strip").child("time_row").child("cut-start"))
+    running.msgs.clear()
+    rscene.input_with(mut running, .Down { x: sx, y: sy }, nt_page_draw, nt_hear)
+    rscene.input_with(mut running, .Up { x: sx, y: sy }, nt_page_draw, nt_hear)
+    let pick = ui.key("root").child("film_page").child("content").child("tracks_scroll").child("tracks_two").child("sound_col")
+        .child("sound_card").child("row-0").child("content").child("sound-0")
+    let (px, py) = nt_center(rscene, pick)
+    rscene.input_with(mut running, .Down { x: px, y: py }, nt_page_draw, nt_hear)
+    rscene.input_with(mut running, .Up { x: px, y: py }, nt_page_draw, nt_hear)
+    let actions = for m in running.msgs {
+        if !nt_tag(m).starts_with("tip:") { break true }
+    } else { false }
+    assert !actions
+
+    // Failed after the run puts its reason and Show the log in the reserved line.
+    let failed = NTBoard { s: nt_cut_state("00:00:10", "00:00:50", false), w: 672.0 }
+    failed.s.keyframe = KeyframeState { id: 7u64, at: 10.0, starts: .Some(8.0) }
+    failed.s.films[0].stage = .Failed
+    failed.s.films[0].why = "ffmpeg exited with code 1"
+    nt_page_redraw(failed, mut scene)
+    assert nt_unchanged(scene, ids.view_of(), p0.view_of())
+    let page = ui.key("root").child("film_page")
+    let log = page.child("content").child("top").child("info").child("failed_slot").child("failed_row").child("show-log")
+    assert scene.rect_of(log).is_some()
+    let (lx, ly) = nt_center(scene, log)
+    failed.msgs.clear()
+    scene.input_with(mut failed, .Down { x: lx, y: ly }, nt_page_draw, nt_hear)
+    scene.input_with(mut failed, .Up { x: lx, y: ly }, nt_page_draw, nt_hear)
+    assert nt_last(failed) == "open-log"
+}

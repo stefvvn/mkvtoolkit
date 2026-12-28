@@ -211,6 +211,27 @@ pub fn sub_word(what: SubDo) -> str {
     }
 }
 
+/// The same choices in few words, for the key a track's menu opens from. The menu itself says
+/// them in full.
+pub fn audio_word_short(s: Stream, what: AudioDo) -> str {
+    match what {
+        .Keep => "Keep",
+        .Convert => eac3_label(s),
+        .Both => "Keep + E-AC-3",
+        .Remove => "Remove",
+    }
+}
+
+pub fn sub_word_short(what: SubDo) -> str {
+    match what {
+        .Keep => "Keep",
+        .ToSrt => "SRT",
+        .Burn => "Burn in",
+        .File => "Keep + file",
+        .Remove => "Remove",
+    }
+}
+
 pub fn audio_word_new(s: Stream, what: AudioDo) -> str {
     match what {
         .Keep => "Same",

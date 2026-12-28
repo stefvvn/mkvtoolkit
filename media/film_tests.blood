@@ -1018,6 +1018,11 @@ test "film words names tracks codecs and picker words" {
     std.test.assert_eq_str("sub burn", sub_word(.Burn), "Burn into the picture")
     std.test.assert_eq_str("sub file", sub_word(.File), "Keep and save as a file")
     std.test.assert_eq_str("sub remove", sub_word(.Remove), "Remove")
+    std.test.assert_eq_str("short convert", audio_word_short(a, .Convert), "E-AC-3 5.1")
+    std.test.assert_eq_str("short both", audio_word_short(a, .Both), "Keep + E-AC-3")
+    std.test.assert_eq_str("short srt", sub_word_short(.ToSrt), "SRT")
+    std.test.assert_eq_str("short burn", sub_word_short(.Burn), "Burn in")
+    std.test.assert_eq_str("short file", sub_word_short(.File), "Keep + file")
     std.test.assert_eq_str("sub new burn", sub_word_new(.Burn), "Burnt in")
     std.test.assert_eq_str("sub new file", sub_word_new(.File), "Same + file")
 }

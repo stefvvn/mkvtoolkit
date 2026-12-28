@@ -229,7 +229,10 @@ struct WbShot {
 priv fn wb_shot(
     page: u64, w: f32, h: f32, scale: ui.BackingScale, path: str,
 ) -> bool needs { ui.WindowHost } {
-    let st = WbShot { s: wb_page_state(page), w, h }
+    let s = wb_page_state(page)
+    let shown = app.open_place(s) ?? 0u64
+    if shown < s.films.len() { fpg_apply_fields(mut s, shown) }
+    let st = WbShot { s, w, h }
     let r = ui.app.Runner.open_headless<ui.app.Main, app.Msg>(scale)
     r.set_idle_wait_ms(10u64)
     let n: u32 = 0u32

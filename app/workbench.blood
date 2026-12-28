@@ -599,8 +599,9 @@ priv fn wb_detail(s: State, place: u64, film: Film, width: f32, mut v: ui.View<M
     }
 
     if film.probe is .Some(_) {
-        v.col("plan_parts", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+        v.col("plan_parts", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
             tracks_table(s, place, mut v, width)
+            fp_section_label(mut v, "length_label", "Length", width)
             cut_strip(s, place, mut v, width)
         }
     }

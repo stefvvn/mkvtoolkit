@@ -1,0 +1,556 @@
+/// Headless checks of the Shelf's film page: order and measures, long words, the states without
+/// a probe, a failed or running film, pictures, no length and the scrolling track lists.
+namespace app
+
+priv fn ft_probe() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(media.Stream {
+        index: 0u64, kind: "video", codec: .Some("hevc"), width: .Some(3840), height: .Some(2160),
+        pix_fmt: "yuv420p10le", color_transfer: "smpte2084", color_primaries: "bt2020", color_space: "bt2020nc"
+    })
+    streams.push(media.Stream {
+        index: 1u64, kind: "audio", codec: .Some("dts"), channels: .Some(6), language: "eng",
+        profile: "DTS-HD MA", is_default: true
+    })
+    streams.push(media.Stream {
+        index: 2u64, kind: "audio", codec: .Some("ac3"), channels: .Some(2), language: "jpn"
+    })
+    streams.push(media.Stream {
+        index: 3u64, kind: "subtitle", codec: .Some("hdmv_pgs_subtitle"), language: "eng", is_default: true
+    })
+    streams.push(media.Stream {
+        index: 4u64, kind: "subtitle", codec: .Some("ass"), language: "jpn"
+    })
+    media.Probe { streams, size: .Some("19756849562"), duration: .Some("6372") }
+}
+
+priv fn ft_long_probe() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(media.Stream {
+        index: 0u64, kind: "video", codec: .Some("hevc"), width: .Some(3840), height: .Some(2160),
+        pix_fmt: "yuv420p10le", color_transfer: "smpte2084", color_primaries: "bt2020", color_space: "bt2020nc"
+    })
+    streams.push(media.Stream {
+        index: 1u64, kind: "audio", codec: .Some("dts"), channels: .Some(6), language: "jpn",
+        title: "日本語のとても長い音声トラックのタイトル 第1話 完全版 追加の説明がここに続きます",
+        profile: "DTS-HD MA", is_default: true
+    })
+    streams.push(media.Stream {
+        index: 2u64, kind: "subtitle", codec: .Some("ass"), language: "jpn",
+        title: "日本語の字幕 とても長いタイトル 第1話 完全版 追加の説明がここに続きます"
+    })
+    media.Probe { streams, size: .Some("19756849562"), duration: .Some("6372") }
+}
+
+priv fn ft_many_probe() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(media.Stream {
+        index: 0u64, kind: "video", codec: .Some("hevc"), width: .Some(3840), height: .Some(2160),
+        pix_fmt: "yuv420p10le", color_transfer: "smpte2084", color_primaries: "bt2020", color_space: "bt2020nc"
+    })
+    let acodecs = ["dts", "truehd", "flac", "opus", "ac3", "aac", "eac3", "dts"]
+    let achans: [u64; 8] = [6u64, 6u64, 8u64, 2u64, 6u64, 2u64, 6u64, 6u64]
+    let alangs = ["eng", "jpn", "fre", "ger", "spa", "ita", "por", "kor"]
+    let aprofs = ["DTS-HD MA", "Atmos", "", "", "", "", "", "DTS-HD MA"]
+    for i in 0..8u64 {
+        streams.push(media.Stream {
+            index: i + 1u64, kind: "audio", codec: .Some(acodecs[i].clone()), channels: .Some(achans[i]),
+            language: alangs[i].clone(), profile: aprofs[i].clone(),
+            title: if i == 1u64 { "日本語のとても長い音声トラックのタイトル 第1話 完全版" } else { "" },
+            is_default: i == 0u64
+        })
+    }
+    let scodecs = ["hdmv_pgs_subtitle", "ass", "subrip", "subrip"]
+    let slang = ["eng", "jpn", "eng", "fre", "ger", "spa"]
+    for i in 0..30u64 {
+        streams.push(media.Stream {
+            index: 9u64 + i, kind: "subtitle", codec: .Some(scodecs[i % 4u64].clone()),
+            language: slang[i % 6u64].clone(),
+            title: if i == 1u64 { "日本語の字幕 とても長いタイトル 第1話 完全版 追加の説明がここに続きます" } else { "" },
+            is_default: i == 0u64
+        })
+    }
+    media.Probe { streams, size: .Some("19756849562"), duration: .Some("6372") }
+}
+
+priv fn ft_state() -> State {
+    let probe = ft_probe()
+    let plan = media.tv_plan(probe, media.TvFormats {})
+    ft_state_with(probe, plan)
+}
+
+priv fn ft_state_with(probe: media.Probe, plan: media.FilmPlan) -> State {
+    let s = State {
+        config: Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" },
+        config_path: "C:\\Temp\\config.json",
+    }
+    let words = media.film_words(probe, plan, s.tv, media.Check {}, false)
+    let film = Film {
+        id: 1u64, path: "C:\\Films\\Sintel.mkv", stage: .Ready,
+        probe: .Some(probe.clone()), plan: plan.clone(), words,
+        picture: FilmPicture { image: ui.ImageId { raw: 7u32 }, at: 0.0 }
+    }
+    s.films = [film]
+    s.open = .Some(1u64)
+    s.shown = 1u64
+    s.next_id = 2u64
+    s.tv = media.TvFormats {}
+    let total = media.seconds_of(probe) ?? 0.0
+    s.range = Range { total, start: 0.0, end: total }
+    s.start.set("00:00:00")
+    s.end.set(if total > 0.0 { media.hms(total) } else { "" })
+    s.cq.set(plan.cq.clone())
+    s.fields_of = 1u64
+    s
+}
+
+priv fn ft_cut_state(start: str, end: str, exact: bool) -> State {
+    let probe = ft_probe()
+    let plan = media.tv_plan(probe, media.TvFormats {})
+    plan.cut = .Some(media.Cut { start: start.clone(), end: end.clone(), exact })
+    let s = ft_state_with(probe, plan)
+    let a = media.parse_time(start) ?? 0.0
+    let b = media.parse_time(end) ?? 0.0
+    s.start.set(start)
+    s.end.set(end)
+    s.range.start = a
+    s.range.end = b
+    s
+}
+
+struct FTBoard {
+    s: State,
+    msgs: Vec<Msg> = []
+}
+
+priv fn ft_hear(mut b: FTBoard, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    b.msgs.push(m)
+    c
+}
+
+priv fn ft_draw(b: FTBoard, mut v: ui.View<Msg>) {
+    app.draw(b.s, mut v)
+}
+
+priv fn ft_redraw(b: FTBoard, mut scene: ui.Scene<Msg>) {
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, ft_draw)
+}
+
+priv fn ft_tag(m: Msg) -> str {
+    match m {
+        .OpenLog => "open-log"
+        .TakeOff { id } => "take-off:${id}"
+        .Tell { tip } => match tip {
+            .Some(t) => "tip:${t.said}"
+            .None => "tip:none"
+        }
+        _ => "other"
+    }
+}
+
+priv fn ft_has(b: FTBoard, tag: str) -> bool {
+    for m in b.msgs { if ft_tag(m) == tag { return true } }
+    false
+}
+
+priv fn ft_last(b: FTBoard) -> str {
+    if b.msgs.len() == 0u64 { return "" }
+    ft_tag(b.msgs[b.msgs.len() - 1u64].clone())
+}
+
+priv fn ft_center(scene: ui.Scene<Msg>, id: ui.Id) -> (f32, f32) {
+    let .Some(r) = scene.rect_of(id) else { return (0.0, 0.0) }
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+priv fn ft_press(mut b: FTBoard, mut scene: ui.Scene<Msg>, x: f32, y: f32) {
+    scene.input_with(mut b, .Move { x, y }, ft_draw, ft_hear)
+    scene.input_with(mut b, .Down { x, y }, ft_draw, ft_hear)
+    scene.input_with(mut b, .Up { x, y }, ft_draw, ft_hear)
+}
+
+priv fn ft_tab_to(mut b: FTBoard, mut scene: ui.Scene<Msg>, target: ui.Id) -> bool {
+    for _ in 0..90u64 {
+        if scene.focused() == target { return true }
+        scene.input_with(mut b, .Key { key: .Tab }, ft_draw, ft_hear)
+    }
+    scene.focused() == target
+}
+
+priv fn ft_page() -> ui.Id { ui.key("root").child("frame").child("body").child("film_page") }
+
+priv fn ft_inside(r: ui.Rect, x: f32, y: f32, w: f32, h: f32) -> bool {
+    r.x >= x - 0.5 && r.y >= y - 0.5 && r.x + r.w <= x + w + 0.5 && r.y + r.h <= y + h + 0.5
+}
+
+test "film page keeps the order and measures at 700x650, 820x780 and 1600x900" {
+    for size in [(700.0f32, 650.0f32), (820.0, 780.0), (1600.0, 900.0)] {
+        let (win_w, win_h) = size
+        let b = FTBoard { s: ft_state() }
+        let scene = ui.Scene.open<Msg>(4096, win_w, win_h)
+        scene.prefer(.Instant)
+        ft_redraw(b, mut scene)
+        let body_w = win_w - 28.0
+        let body_h = win_h - 48.0 - 56.0
+        let page_w = std.num.min(body_w, 1100.0)
+        let page = ft_page()
+        let content = page.child("content")
+        let top = content.child("top")
+        let .Some(page_r) = scene.rect_of(page) else { assert false; return }
+        let .Some(content_r) = scene.rect_of(content) else { assert false; return }
+        assert std.f32.abs(page_r.x - 14.0) < 0.7 && std.f32.abs(page_r.y - 48.0) < 0.7
+        assert std.f32.abs(page_r.w - body_w) < 0.7 && std.f32.abs(content_r.w - page_w) < 0.7
+        let .Some(pic) = scene.rect_of(top.child("picture")) else { assert false; return }
+        let want_pic_w = std.num.min(std.num.max(page_w / 3.0, 252.0), std.num.min(420.0, page_w))
+        assert std.f32.abs(pic.w - want_pic_w) < 0.7
+        assert std.f32.abs(pic.h - want_pic_w * 9.0 / 16.0) < 0.7
+        let .Some(title) = scene.rect_of(top.child("info").child("title")) else { assert false; return }
+        assert title.x >= pic.x + pic.w + 13.0
+        let .Some(cut_strip) = scene.rect_of(content.child("cut_strip")) else { assert false; return }
+        let .Some(cut) = scene.rect_of(content.child("cut_strip").child("cut")) else { assert false; return }
+        assert cut_strip.y >= pic.y + pic.h - 0.5
+        assert std.f32.abs(cut.h - 38.0) < 0.7 && std.f32.abs(cut.w - page_w) < 0.7
+        let .Some(scroll) = scene.rect_of(content.child("tracks_scroll")) else { assert false; return }
+        assert scroll.y >= cut_strip.y + cut_strip.h - 0.5
+        assert scroll.y + scroll.h <= 48.0 + body_h + 0.5
+        assert scroll.h >= 40.0
+        let two = content.child("tracks_scroll").child("tracks_two")
+        let sound = two.child("sound_col").child("sound_card")
+        let subs = two.child("sub_col").child("sub_card")
+        let .Some(sr) = scene.rect_of(sound) else { assert false; return }
+        let .Some(ur) = scene.rect_of(subs) else { assert false; return }
+        assert std.f32.abs(ur.x - (sr.x + sr.w) - 12.0) < 0.7
+        // Everything drawn lies inside the body at the smallest size.
+        let inner = ft_inside(page_r, 14.0, 48.0 - 0.5, body_w, body_h)
+        assert inner
+        assert !scene.wants_frame_now() && scene.next_deadline_ns().is_none()
+        for id in [
+            content.child("cut_strip"), content.child("cut_strip").child("cut"),
+            content.child("cut_strip").child("time_row").child("cut-start"),
+            content.child("cut_strip").child("time_row").child("cut-end"),
+            sound.child("row-0").child("content").child("sound-0"),
+            sound.child("row-0").child("content").child("sound-star-0"),
+            subs.child("row-0").child("content").child("subtitle-0"),
+            subs.child("row-0").child("content").child("subtitle-star-0"),
+        ] {
+            let .Some(r) = scene.rect_of(id) else { assert false; return }
+            assert ft_inside(r, 14.0, 48.0, body_w, body_h)
+        }
+    }
+}
+
+test "long Japanese titles and track names end in an ellipsis with a full tip" {
+    let probe = ft_long_probe()
+    let plan = media.tv_plan(probe, media.TvFormats {})
+    let s = ft_state_with(probe, plan)
+    let long_title = "あなたのテレビではこの映画の音声を再生できません とても長い説明がここに続きます 日本語の長いタイトル"
+    s.films[0].words.title = long_title.clone()
+    let b = FTBoard { s }
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    ft_redraw(b, mut scene)
+    let top = ft_page().child("content").child("top")
+    let .Some(title_r) = scene.rect_of(top.child("info").child("title")) else { assert false; return }
+    let .Some(info_r) = scene.rect_of(top.child("info")) else { assert false; return }
+    assert title_r.x + title_r.w <= info_r.x + info_r.w + 0.5
+    b.msgs.clear()
+    scene.input_with(mut b, .Move { x: title_r.x + 8.0, y: title_r.y + title_r.h / 2.0 }, ft_draw, ft_hear)
+    assert ft_has(b, "tip:${long_title}")
+
+    let two = ft_page().child("content").child("tracks_scroll").child("tracks_two")
+    let sound_row = two.child("sound_col").child("sound_card").child("row-0").child("content")
+    let sub_row = two.child("sub_col").child("sub_card").child("row-0").child("content")
+    let audio = media.of_kind(probe, "audio")
+    let subs = media.of_kind(probe, "subtitle")
+    let full_audio = media.track_name(audio[0], 0u64)
+    let full_sub = media.track_name(subs[0], 0u64)
+    let .Some(an) = scene.rect_of(sound_row.child("words").child("name")) else { assert false; return }
+    let .Some(aw) = scene.rect_of(sound_row.child("words")) else { assert false; return }
+    assert an.x + an.w <= aw.x + aw.w + 0.5
+    b.msgs.clear()
+    scene.input_with(mut b, .Move { x: an.x + 5.0, y: an.y + an.h / 2.0 }, ft_draw, ft_hear)
+    assert ft_has(b, "tip:${full_audio}")
+    let .Some(sn) = scene.rect_of(sub_row.child("words").child("name")) else { assert false; return }
+    b.msgs.clear()
+    scene.input_with(mut b, .Move { x: sn.x + 5.0, y: sn.y + sn.h / 2.0 }, ft_draw, ft_hear)
+    assert ft_has(b, "tip:${full_sub}")
+    // The picker says its choice in few words that always fit, so it needs no tip.
+    let .Some(pick) = scene.rect_of(sound_row.child("sound-0")) else { assert false; return }
+    b.msgs.clear()
+    scene.input_with(mut b, .Move { x: pick.x + pick.w / 2.0, y: pick.y + pick.h / 2.0 }, ft_draw, ft_hear)
+    let word = media.audio_word_short(audio[0], .Convert)
+    assert !ft_has(b, "tip:${word}")
+}
+
+priv fn ft_page_draw(b: FTBoard, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
+        app.film_page(b.s, 0u64, mut v, 672.0, 546.0)
+    }
+}
+
+priv fn ft_page_redraw(b: FTBoard, mut scene: ui.Scene<Msg>) {
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, ft_page_draw)
+}
+
+test "a film without a probe reads calmly, and an unreadable one says why and can be taken off" {
+    // Reading: no spin, no tracks, just the words.
+    let reading = ft_state()
+    reading.films[0].stage = .Reading
+    reading.films[0].probe = .None
+    reading.films[0].picture = FilmPicture {}
+    let rb = FTBoard { s: reading }
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    ft_redraw(rb, mut scene)
+    let page = ft_page()
+    assert scene.rect_of(page.child("reading").child("reading_text")).is_some()
+    assert scene.rect_of(page.child("content")).is_none()
+
+    // Unreadable: its title and body, no tracks, and Take off the list in the body.
+    let s = ft_state()
+    let why = "Cannot inspect file: invalid data found when processing input"
+    s.films[0].stage = .Unreadable
+    s.films[0].probe = .None
+    s.films[0].why = why.clone()
+    s.films[0].words = media.Words {
+        badge: "Left out", line: why.clone(), title: why.clone(), body: "This file could not be read."
+    }
+    let b = FTBoard { s }
+    ft_redraw(b, mut scene)
+    let page = ft_page()
+    assert scene.rect_of(page.child("unreadable").child("title")).is_some()
+    assert scene.rect_of(page.child("unreadable").child("body")).is_some()
+    let take = page.child("unreadable").child("take-off")
+    let .Some(tr) = scene.rect_of(take) else { assert false; return }
+    b.msgs.clear()
+    ft_press(mut b, mut scene, tr.x + tr.w / 2.0, tr.y + tr.h / 2.0)
+    assert ft_last(b) == "take-off:1"
+    ft_redraw(b, mut scene)
+    b.msgs.clear()
+    assert ft_tab_to(mut b, mut scene, take.child("hit"))
+    scene.input_with(mut b, .Key { key: .Enter }, ft_draw, ft_hear)
+    assert ft_last(b) == "take-off:1"
+
+    // No room in a short page: the button is left out, the words stay.
+    let b2 = FTBoard { s: b.s }
+    let scene2 = ui.Scene.open<Msg>(4096, 460.0, 250.0)
+    scene2.prefer(.Instant)
+    ft_redraw(b2, mut scene2)
+    let p2 = ft_page()
+    assert scene2.rect_of(p2.child("unreadable").child("title")).is_some()
+    assert scene2.rect_of(p2.child("unreadable").child("take-off")).is_none()
+}
+
+test "a long unreadable reason ends in an ellipsis with a tip and fits the page" {
+    let s = ft_state()
+    let why = "Cannot inspect file: "
+    for i in 0..8u64 { why.push("日本語の長い理由がここに続きます_") }
+    s.films[0].stage = .Unreadable
+    s.films[0].probe = .None
+    s.films[0].why = why.clone()
+    s.films[0].words = media.Words {
+        badge: "Left out", line: why.clone(), title: why.clone(), body: "This file could not be read."
+    }
+    let b = FTBoard { s }
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    ft_redraw(b, mut scene)
+    let title = ft_page().child("unreadable").child("title")
+    let .Some(tr) = scene.rect_of(title) else { assert false; return }
+    let page = ft_page()
+    let .Some(pr) = scene.rect_of(page) else { assert false; return }
+    assert tr.x >= pr.x && tr.x + tr.w <= 700.0 - 14.0 + 0.5
+    b.msgs.clear()
+    scene.input_with(mut b, .Move { x: tr.x + 10.0, y: tr.y + tr.h / 2.0 }, ft_draw, ft_hear)
+    assert ft_has(b, "tip:${why}")
+}
+
+test "a failed film shows its reason and Show the log, and a running film shows its tube" {
+    let base = FTBoard { s: ft_cut_state("00:00:10", "00:00:50", false) }
+    base.s.keyframe = KeyframeState { id: 1u64, at: 10.0, starts: .Some(8.0) }
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    ft_redraw(base, mut scene)
+    let content = ft_page().child("content")
+    let keys: [ui.Id; 10] = [
+        content.child("cut_strip").child("cut"),
+        content.child("cut_strip").child("time_row").child("cut-start"),
+        content.child("cut_strip").child("time_row").child("cut-end"),
+        content.child("cut_strip").child("extra_row").child("mode_place").child("cut_mode").child("cut-fast"),
+        content.child("cut_strip").child("extra_row").child("mode_place").child("cut_mode").child("cut-exact"),
+        content.child("cut_strip").child("extra_row").child("whole_place").child("cut-whole"),
+        content.child("cut_strip").child("extra_row").child("cut_middle").child("cut-there"),
+        content.child("tracks_scroll").child("tracks_two").child("sound_col").child("sound_card").child("row-0").child("content").child("sound-0"),
+        content.child("tracks_scroll").child("tracks_two").child("sound_col").child("sound_card").child("row-0").child("content").child("sound-star-0"),
+        content.child("tracks_scroll").child("tracks_two").child("sub_col").child("sub_card").child("row-0").child("content").child("subtitle-0"),
+    ]
+    let before: Vec<Option<ui.Rect>> = []
+    for id in keys { before.push(scene.rect_of(id)) }
+
+    // Failed: the same controls stay put; the reason and the key stand in the reserved line.
+    let failed = FTBoard { s: ft_cut_state("00:00:10", "00:00:50", false) }
+    failed.s.keyframe = KeyframeState { id: 1u64, at: 10.0, starts: .Some(8.0) }
+    failed.s.films[0].stage = .Failed
+    failed.s.films[0].why = "ffmpeg exited with code 1: Invalid data found when processing input"
+    ft_redraw(failed, mut scene)
+    for i in 0..keys.len() {
+        if before[i] is .Some(old) {
+            let .Some(now) = scene.rect_of(keys[i]) else { assert false; return }
+            assert std.f32.abs(old.x - now.x) < 0.7 && std.f32.abs(old.y - now.y) < 0.7
+            assert std.f32.abs(old.w - now.w) < 0.7 && std.f32.abs(old.h - now.h) < 0.7
+        }
+    }
+    let info = content.child("top").child("info").child("failed_slot").child("failed_row")
+    assert scene.rect_of(info.child("why_place").child("why")).is_some()
+    let log = info.child("show-log")
+    let .Some(lr) = scene.rect_of(log) else { assert false; return }
+    failed.msgs.clear()
+    ft_press(mut failed, mut scene, lr.x + lr.w / 2.0, lr.y + lr.h / 2.0)
+    assert ft_last(failed) == "open-log"
+    ft_redraw(failed, mut scene)
+    failed.msgs.clear()
+    assert ft_tab_to(mut failed, mut scene, log.child("hit"))
+    scene.input_with(mut failed, .Key { key: .Enter }, ft_draw, ft_hear)
+    assert ft_last(failed) == "open-log"
+
+    // Running: the picture carries the tube with its percentage, and the page is unchanged.
+    let running = FTBoard { s: ft_cut_state("00:00:10", "00:00:50", false) }
+    running.s.keyframe = KeyframeState { id: 1u64, at: 10.0, starts: .Some(8.0) }
+    running.s.films[0].stage = .Running
+    running.s.busy = .Running
+    running.s.run = [1u64]
+    running.s.films[0].percent = 41.0
+    running.s.films[0].left = .Some(720.0)
+    running.s.films[0].speed = .Some(3.4)
+    ft_redraw(running, mut scene)
+    assert scene.rect_of(content.child("top").child("picture").child("tube_place").child("run_tube")).is_some()
+    for i in 0..keys.len() {
+        if before[i] is .Some(old) {
+            let .Some(now) = scene.rect_of(keys[i]) else { assert false; return }
+            assert std.f32.abs(old.x - now.x) < 0.7 && std.f32.abs(old.y - now.y) < 0.7
+            assert std.f32.abs(old.w - now.w) < 0.7 && std.f32.abs(old.h - now.h) < 0.7
+        }
+    }
+}
+
+test "picture states draw dark glass, a film sign, the frame and its time tag" {
+    // No picture can be had: glass with a film sign.
+    let s = ft_state()
+    s.films[0].picture = FilmPicture { never: true }
+    let b = FTBoard { s }
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    ft_redraw(b, mut scene)
+    let picture = ft_page().child("content").child("top").child("picture")
+    assert scene.rect_of(picture.child("empty").child("sign")).is_some()
+    assert scene.rect_of(picture.child("image")).is_none()
+    assert scene.rect_of(picture.child("tag_place")).is_none()
+
+    // No frame yet: dark glass, nothing spinning and no time tag.
+    let s2 = ft_state()
+    s2.films[0].picture = FilmPicture {}
+    let b2 = FTBoard { s: s2 }
+    ft_redraw(b2, mut scene)
+    assert scene.rect_of(picture.child("glass")).is_some()
+    assert scene.rect_of(picture.child("empty")).is_none()
+    assert scene.rect_of(picture.child("tag_place")).is_none()
+
+    // With a frame: the image and the time of the place shown.
+    let s3 = ft_state()
+    let b3 = FTBoard { s: s3 }
+    ft_redraw(b3, mut scene)
+    assert scene.rect_of(picture.child("image")).is_some()
+    assert scene.rect_of(picture.child("tag_place").child("tag")).is_some()
+}
+
+test "a film without a length has no tube, and a film with only a picture has empty cards" {
+    // No length.
+    let probe = ft_probe()
+    let p2 = media.Probe { streams: probe.streams, size: probe.size, duration: .None }
+    let plan = media.tv_plan(p2, media.TvFormats {})
+    let s = ft_state_with(p2, plan)
+    let b = FTBoard { s }
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    ft_redraw(b, mut scene)
+    let strip = ft_page().child("content").child("cut_strip")
+    assert scene.rect_of(strip.child("cut").child("no_length")).is_some()
+    assert scene.rect_of(strip.child("time_row").child("cut-start")).is_some()
+    assert scene.rect_of(strip.child("time_row").child("cut-end")).is_some()
+
+    // Only a picture: both cards say so.
+    let streams = Vec.new<media.Stream>()
+    streams.push(media.Stream {
+        index: 0u64, kind: "video", codec: .Some("hevc"), width: .Some(1920), height: .Some(1080),
+        pix_fmt: "yuv420p10le", color_transfer: "bt709", color_primaries: "bt709", color_space: "bt709"
+    })
+    let p3 = media.Probe { streams, size: .Some("2473901162"), duration: .Some("2140") }
+    let plan3 = media.tv_plan(p3, media.TvFormats {})
+    let s3 = ft_state_with(p3, plan3)
+    let b3 = FTBoard { s: s3 }
+    ft_redraw(b3, mut scene)
+    let two = ft_page().child("content").child("tracks_scroll").child("tracks_two")
+    assert scene.rect_of(two.child("sound_col").child("sound_card").child("sound_empty")).is_some()
+    assert scene.rect_of(two.child("sub_col").child("sub_card").child("sub_empty")).is_some()
+
+    // No picture at all: the sign shows and sound and subtitles still have their cards.
+    let streams4 = Vec.new<media.Stream>()
+    streams4.push(media.Stream {
+        index: 0u64, kind: "audio", codec: .Some("dts"), channels: .Some(6), language: "eng",
+        profile: "DTS-HD MA", is_default: true
+    })
+    streams4.push(media.Stream { index: 1u64, kind: "subtitle", codec: .Some("subrip"), language: "eng", is_default: true })
+    let p4 = media.Probe { streams: streams4, size: .Some("4638564352"), duration: .Some("4210") }
+    let plan4 = media.tv_plan(p4, media.TvFormats {})
+    let s4 = ft_state_with(p4, plan4)
+    s4.films[0].picture = FilmPicture { never: true }
+    let b4 = FTBoard { s: s4 }
+    ft_redraw(b4, mut scene)
+    let pic4 = ft_page().child("content").child("top").child("picture")
+    assert scene.rect_of(pic4.child("empty").child("sign")).is_some()
+    assert scene.rect_of(two.child("sound_col").child("sound_card").child("row-0")).is_some()
+    assert scene.rect_of(two.child("sub_col").child("sub_card").child("row-0")).is_some()
+}
+
+test "many tracks scroll inside the page while the picture and cut strip stay" {
+    let probe = ft_many_probe()
+    let plan = media.tv_plan(probe, media.TvFormats {})
+    let s = ft_state_with(probe, plan)
+    let b = FTBoard { s }
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    ft_redraw(b, mut scene)
+    let content = ft_page().child("content")
+    let scroll_id = content.child("tracks_scroll")
+    let .Some(scroll) = scene.rect_of(scroll_id) else { assert false; return }
+    assert scroll.h >= 40.0 && scroll.y + scroll.h <= 48.0 + 546.0 + 0.5
+    let .Some(pic_r) = scene.rect_of(content.child("top").child("picture")) else { assert false; return }
+    let .Some(cut_r) = scene.rect_of(content.child("cut_strip")) else { assert false; return }
+    let two = scroll_id.child("tracks_two")
+    let .Some(sound_card) = scene.rect_of(two.child("sound_col").child("sound_card")) else { assert false; return }
+    let .Some(sub_card) = scene.rect_of(two.child("sub_col").child("sub_card")) else { assert false; return }
+    assert sound_card.h > scroll.h && sub_card.h > scroll.h
+    // The first rows are in sight; the last subtitle row is far below the scroll window.
+    assert scene.rect_of(two.child("sound_col").child("sound_card").child("row-0")).is_some()
+    let .Some(first_row) = scene.rect_of(two.child("sound_col").child("sound_card").child("row-0")) else { assert false; return }
+    assert first_row.y >= scroll.y - 0.5 && first_row.y + first_row.h <= scroll.y + scroll.h + 0.5
+    assert scene.scroll_of(scroll_id) == 0.0
+    scene.input_with(mut b, .Wheel { x: scroll.x + 50.0, y: scroll.y + 40.0, dy: 120.0 }, ft_draw, ft_hear)
+    assert scene.scroll_of(scroll_id) > 0.0
+    // The rest of the page did not move.
+    let .Some(pic2) = scene.rect_of(content.child("top").child("picture")) else { assert false; return }
+    let .Some(cut2) = scene.rect_of(content.child("cut_strip")) else { assert false; return }
+    assert std.f32.abs(pic2.y - pic_r.y) < 0.7 && std.f32.abs(cut2.y - cut_r.y) < 0.7
+    // The scroll place lives in the view, not in State: a redraw after a change keeps it.
+    let before_scroll = scene.scroll_of(scroll_id)
+    assert before_scroll > 0.0
+    b.s.start.set("00:00:10")
+    b.s.range.start = 10.0
+    b.s.films[0].plan.cut = .Some(media.Cut { start: "00:00:10", end: "01:46:12", exact: false })
+    ft_redraw(b, mut scene)
+    assert scene.scroll_of(scroll_id) > 0.0
+}

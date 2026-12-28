@@ -15,6 +15,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 PARTS = ["main", "question", "tip", "controls", "menu", "menu-long", "states"]
 WINDOWS = ["redesign-empty", "redesign-settings", "redesign-settings-update"]
 SIZES = ["700x650", "820x780", "1600x900"]
+FILMS = [
+    "film-main", "film-fast", "film-exact", "film-burn", "film-many", "film-nolength",
+    "film-nopicture", "film-onlypicture", "film-unreadable", "film-running", "film-failed", "film-table",
+]
 SHOTS = [f"{base}-{scale}.png" for base in PARTS for scale in ("1x", "2x")]
 for _name in WINDOWS:
     for _size in SIZES:
@@ -23,6 +27,9 @@ for _page in ("mockup", "one", "many", "stages", "japanese", "byhand", "unreadab
     for _size in SIZES:
         SHOTS.append(f"workbench-{_page}-{_size}.png")
 SHOTS.append("workbench-mockup-2560x1300.png")
+for _name in FILMS:
+    for _size in SIZES:
+        SHOTS.append(f"{_name}-{_size}.png")
 
 
 def png_size(path: pathlib.Path):
@@ -66,7 +73,7 @@ def main() -> int:
             sizes[name] = png_size(path)
             print(f"{path.resolve()}  {sizes[name][0]}x{sizes[name][1]}")
         # Every window picture has the dimensions its name says.
-        for base in WINDOWS:
+        for base in WINDOWS + FILMS:
             for size in SIZES:
                 want = tuple(int(part) for part in size.split("x"))
                 got = sizes[f"{base}-{size}.png"]
