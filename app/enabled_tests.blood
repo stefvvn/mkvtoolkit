@@ -1,0 +1,153 @@
+namespace app
+
+priv fn en_video(i: u64) -> media.Stream {
+    media.Stream {
+        index: i, kind: "video", codec: .Some("h264"), width: .Some(1920), height: .Some(1080),
+        pix_fmt: "yuv420p", color_transfer: "bt709", color_primaries: "bt709", color_space: "bt709"
+    }
+}
+
+priv fn en_probe(dts: bool, dur: Option<str>, sub: bool) -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(en_video(0))
+    if dts {
+        streams.push(media.Stream { index: 1, kind: "audio", codec: .Some("dts"), channels: .Some(6), language: "eng" })
+    } else {
+        streams.push(media.Stream { index: 1, kind: "audio", codec: .Some("ac3"), channels: .Some(2), language: "eng" })
+    }
+    if sub {
+        streams.push(media.Stream { index: 2, kind: "subtitle", codec: .Some("subrip"), language: "eng" })
+    }
+    media.Probe { streams, size: .Some("1000"), duration: dur.clone() }
+}
+
+priv fn en_state() -> State {
+    State { config: Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" }, config_path: "" }
+}
+
+priv fn en_type(text: str, old_len: u64) -> ui.FieldChange {
+    ui.FieldChange { operation: .Type, selection: ui.FieldSelection { anchor: 0, caret: old_len }, text: text.clone() }
+}
+
+priv fn en_film(id: u64, dts: bool, dur: Option<str>, sub: bool) -> Film {
+    let p = en_probe(dts, dur, sub)
+    let plan = media.tv_plan(p, media.TvFormats {})
+    Film { id, path: "C:\\V\\f${id}.mkv", stage: .Ready, group: .Convert, probe: .Some(p), plan }
+}
+
+test "enabled rules follow the list, the film page, files-only and reading" {
+    provide { std.sys.Host } {
+        let s = en_state()
+        assert go_key(s).label == "Convert" && go_key(s).tip == "Nothing to convert"
+        let files = Vec.new<str>()
+        files.push("C:\\V\\a.mkv")
+        let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        assert s.films[0].stage == .Reading
+        assert go_key(s).tip == "Still reading 1 film" && !can_convert(s)
+        let _ = state_on(mut s, .From { event: .Read { id: 1u64, probe: en_probe(true, .Some("60.0"), false) } })
+        assert s.films[0].stage == .Ready && can_convert(s) && go_key(s).tip == ""
+        assert go_key(s).label == "Convert 1 film"
+        assert can_change(s, 0u64)
+        let _ = state_on(mut s, .Open { id: 1u64 })
+        assert go_key(s).label == "Convert this film"
+        // FilesOnly alone says Save the subtitles.
+        let _ = state_on(mut s, .ForTvAgain { id: 1u64 })
+        // Make the sound play and save only a subtitle.
+        let s2 = en_state()
+        let f2 = en_film(1u64, false, .Some("60.0"), true)
+        s2.films.push(f2)
+        s2.open = .Some(1u64)
+        let _ = state_on(mut s2, .DoSub { id: 1u64, track: 0u64, what: .File })
+        assert s2.films[0].plan.subs[0] == .File
+        assert media.work_of(s2.films[0].probe ?? en_probe(false, .Some("60.0"), true), s2.films[0].plan.clone()) == .FilesOnly
+        assert go_key(s2).label == "Save the subtitles" && can_convert(s2)
+        // During a run the key says the percentage and Cancel is on only while running.
+        let s3 = en_state()
+        s3.films.push(en_film(1u64, true, .Some("60.0"), false))
+        s3.films.push(en_film(2u64, true, .Some("120.0"), false))
+        s3.open = .Some(1u64)
+        let _ = state_on(mut s3, .ConvertAll)
+        assert s3.busy == .Running && can_cancel(s3) && !can_convert(s3) && !can_change(s3, 0u64)
+        assert go_key(s3).label == "0%"
+        let _ = state_on(mut s3, .From { event: .FilmIs { id: 1u64, stage: .Running, why: "" } })
+        let _ = state_on(mut s3, .From { event: .Percent { id: 1u64, percent: 50.0 } })
+        assert go_key(s3).label == "17%"
+        let _ = state_on(mut s3, .From { event: .FilmIs { id: 1u64, stage: .Done, why: "" } })
+        assert go_key(s3).label == "33%"
+        let _ = state_on(mut s3, .Cancel)
+        assert can_cancel(s3) == false
+        let _ = state_on(mut s3, .From { event: .Finished { cancelled: true } })
+        assert !can_change(s3, 0u64) == false
+        let _ = state_on(mut s3, .From { event: .FilmIs { id: 1u64, stage: .Done, why: "" } })
+        // After a run with something done and nothing convertible: Show in folder.
+        let s4 = en_state()
+        let f4 = en_film(1u64, true, .Some("60.0"), false)
+        s4.films.push(f4)
+        s4.films[0].stage = .Done
+        s4.films[0].outs = media.Outs { film: .Some("C:\\V\\f1.tv.mkv") }
+        assert go_key(s4).label == "Show in folder" && !can_convert(s4)
+    }
+}
+
+test "use for all needs a changed plan and another film that can take it" {
+    provide { std.sys.Host } {
+        let s = en_state()
+        s.films.push(en_film(1u64, true, .Some("60.0"), false))
+        s.films.push(en_film(2u64, true, .Some("60.0"), false))
+        assert !can_use_for_all(s)
+        s.open = .Some(1u64)
+        assert !can_use_for_all(s)
+        s.films[0].by_hand = true
+        assert can_use_for_all(s)
+        let _ = state_on(mut s, .ConvertAll)
+        assert s.busy == .Running
+        // Both other films are in the run; only a film outside it can take the plan.
+        assert !can_use_for_all(s)
+        s.films[1].stage = .Done
+        let _ = state_on(mut s, .From { event: .Finished { cancelled: false } })
+        // One already converted is left as it is.
+        assert !can_use_for_all(s)
+        s.films[1].stage = .Failed
+        assert can_use_for_all(s)
+    }
+}
+
+test "run share counts by length and films without a length take the average" {
+    let s = en_state()
+    s.films.push(en_film(1u64, true, .Some("60.0"), false))
+    s.films.push(en_film(2u64, true, .Some("120.0"), false))
+    let r = Vec.new<u64>()
+    r.push(1u64)
+    r.push(2u64)
+    s.run = r.clone()
+    s.busy = .Running
+    assert run_share(s) == 0.0
+    s.films[0].stage = .Running
+    s.films[0].percent = 50.0
+    let need1: f32 = 1.0f32 / 6.0f32
+    assert std.f32.abs(run_share(s) - need1) < 0.00001f32
+    s.films[0].stage = .Done
+    s.films[0].percent = 100.0
+    let need2: f32 = 1.0f32 / 3.0f32
+    assert std.f32.abs(run_share(s) - need2) < 0.00001f32
+    // A third film with no duration counts as the average of the other two (90 s).
+    s.films.push(en_film(3u64, true, .None, false))
+    r.push(3u64)
+    s.run = r
+    s.films[1].stage = .Waiting
+    s.films[1].percent = 0.0
+    let expected: f32 = 60.0f32 / 270.0f32
+    assert std.f32.abs(run_share(s) - expected) < 0.00001f32
+    // All lengths unknown: each counts as one.
+    let s2 = en_state()
+    s2.films.push(en_film(1u64, true, .None, false))
+    s2.films.push(en_film(2u64, true, .None, false))
+    let r2 = Vec.new<u64>()
+    r2.push(1u64)
+    r2.push(2u64)
+    s2.run = r2
+    s2.busy = .Running
+    s2.films[0].stage = .Done
+    s2.films[1].stage = .Waiting
+    assert std.f32.abs(run_share(s2) - 0.5f32) < 0.00001f32
+}

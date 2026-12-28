@@ -1,0 +1,55 @@
+namespace app
+
+priv fn perf_film(i: u64) -> Film {
+    let p = st29_probe(true, .Some("60.0"), false)
+    let path = "C:\\V\\p${i}.mkv"
+    let plan = media.tv_plan(p, media.TvFormats {})
+    Film {
+        id: i, path, stage: .Ready, group: .Convert, probe: .Some(p), plan,
+        outs: media.Outs { film: .Some("C:\\V\\p${i}.tv.mkv") },
+        words: media.Words { badge: "Changed", line: "", title: "", body: "" },
+    }
+}
+
+test "2000 films: a changed track and dropping all stay fast" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        for i in 1u64..=2000u64 { s.films.push(perf_film(i)) }
+        s.next_id = 2001u64
+        s.seen = Seen { first: 0u64, end: 12u64, most: 100000.0 }
+        let _ = state_on(mut s, .DoAudio { id: 2u64, track: 0u64, what: .Both })
+        let worst = 0u64
+        let total = 0u64
+        let rounds = 200u64
+        for k in 0..rounds {
+            let what = if k % 2u64 == 0u64 { media.AudioDo.Convert } else { media.AudioDo.Both }
+            let t0 = std.perf.now_ns()
+            let _ = state_on(mut s, .DoAudio { id: 1u64, track: 0u64, what })
+            let ns = std.perf.now_ns() - t0
+            total += ns
+            if ns > worst { worst = ns }
+        }
+        let avg_ns = total / rounds
+        std.test.assert_eq("averaged changed track ns", avg_ns <= 20_000_000u64, true)
+        std.test.assert_eq("worst changed track ns", worst <= 20_000_000u64, true)
+        let t3 = std.perf.now_ns()
+        let _ = state_on(mut s, .ChosenFolder { path: "D:\\Out" })
+        let folder_ns = std.perf.now_ns() - t3
+        assert s.films[1999].outs.film is .Some("D:\\Out\\p2000.tv.mkv")
+        let _ = state_on(mut s, .ConvertOne { id: 1u64 })
+        let t1 = std.perf.now_ns()
+        let _ = state_on(mut s, .TakeAllOff)
+        let drop_ns = std.perf.now_ns() - t1
+        assert s.films.len() == 1u64
+        std.test.assert_eq("drop all ns", drop_ns <= 50_000_000u64, true)
+        let s2 = st29_state()
+        let files = Vec.new<str>()
+        for i in 1u64..=2000u64 { files.push("C:\\V\\q${i}.mkv") }
+        let t2 = std.perf.now_ns()
+        let _ = state_on(mut s2, .From { event: .Gathered { files, why: "" } })
+        let add_ns = std.perf.now_ns() - t2
+        assert s2.films.len() == 2000u64
+        std.test.assert_eq("add 2000 ns", add_ns <= 50_000_000u64, true)
+        std.sys.Stdio.eprintln("T29 perf ns: avg=${avg_ns} worst=${worst} folder=${folder_ns} drop=${drop_ns} add=${add_ns}")
+    }
+}

@@ -84,7 +84,7 @@ things; where this text says otherwise, the text counts. The film pictures in th
 ### R4. Films on the list
 
 1. Dropping and "Add films" always add (F9: folders, order, doubles, own outputs, at most 2000). Finished films leave the list then. `.edit` joins the names F9 knows as the app's own.
-2. **Two workers.** The first converts, gathers and updates. The second reads films, takes pictures, finds keyframes and makes the burn preview. So all of that works during a run. The state
+2. **Two workers.** The first converts and updates. The second gathers and reads films, takes pictures, finds keyframes and makes the burn preview. So all of that works during a run. The state
    keeps at most one `Read`, `Picture` or `Keyframe` with the second worker and picks the next when the answer comes, in this order: the keyframe or picture of the open film; reading films in
    sight; reading the others; pictures of films in sight. A closed preview or a newer wish ends what is under way
    (`KillLook`); what was ended answers `LookEnded`, and is asked again if it is still wanted.
@@ -94,7 +94,7 @@ things; where this text says otherwise, the text counts. The film pictures in th
    - "Left out": unreadable, something the TV does not play and the app cannot repair, or a `why` such as an output that is there.
    - "Reading": not read yet.
 4. New TV formats in Settings give every film a new plan, but those changed by hand.
-5. The open film, the scroll place and the menu survive a change of the list when their film is still there.
+5. The open film, the scroll place and the menu survive a change of the list when their film is still there. A film that could not be read says so on its card; no panel opens for it.
 
 ### R5. What the window says of a film (`media.film_words`)
 
@@ -126,14 +126,14 @@ things; where this text says otherwise, the text counts. The film pictures in th
 2. **Right**: name, "HEVC, 4K, HDR10, 18.4 GB, 1:46:12", and at the right "For my TV | My own": it shows whether the plan was changed; "For my TV" undoes the changes, "My own" cannot be pressed and lights up by itself.
    Below, the title and body of R5 in one line of at most two. Then a table "In the film → In the new file": star, language and title, codec, arrow (gold when something changes), what is made. Then the cut strip. All of it scrolls together if it has to.
 3. The picker's words differ from the Shelf's, since they stand under "In the new file": Same, E-AC-3 5.1, Both, Left out; SRT, Burnt in, Same + file.
-4. One film on the list, or none open: the first is shown.
+4. One film on the list, or none open: the first is shown, and stays the one that is shown when it changes its group.
 
 ### R8. The cut strip, in both layouts
 
 1. A tube as long as the film with two grips, filled between them; the parts cut away are dark. `app/timeline.blood`'s rules stay (1 s apart, arrows, typing moves the grips and the other way round); its ticks and labels go.
 2. Below it one row that is always there, so nothing moves: the start's field, in the middle "Whole film" or "Keeps 0:12:00", the end's field. With a cut also "Fast | Exact" and a key "Whole film".
 3. Fast says in a second line that is always reserved: "Really starts at 0:11:58, 2 s earlier" with the key "Start there" (F1.2). Exact and burn show the quality field in its place, with the tip of 0.1.0.
-4. 150 ms after a grip or a field came to rest, the film's picture shows that place.
+4. 150 ms after a grip or a field came to rest, the film's picture shows that place: the end's when the end was moved last.
 5. A film without a length has no tube: the row says "This film does not say how long it is", and the fields still work.
 
 ### R9. Menus
@@ -149,10 +149,10 @@ One menu at a time, in a sheet beside what was pressed, inside the window. Arrow
 ### R10. Bar and footer
 
 1. **Bar**: icon; Shelf's film page: back key and name; otherwise what the list says; update offer; "Add films" (not on a film's page of the Shelf); ⋯; ⚙; the window's keys. What the list says: "MKV Toolkit" without films ·
-   "Reading 12 films …" · "3 of 5 films need new sound for your TV" (only sound), "3 of 5 films need converting" · "All 5 films play on your TV" · in a run "Converting 2 of 3 · 12 min left · 3.4×" · afterwards "3 converted, 1 failed". `said` takes its place for 6 s. It gives way before the keys do.
+   "Reading 12 films …" · "3 of 5 films need new sound for your TV" (only sound), "3 of 5 films need converting" · "All 5 films play on your TV" · "3 of 5 films play on your TV" with some left out · with one film "This film needs new sound for your TV", "This film plays on your TV" · in a run "Converting 2 of 3 · 12 min left · 3.4×" · afterwards "3 converted", "3 converted, 1 failed". `said` takes its place for 6 s. It gives way before the keys do.
 2. **Footer**: where-key ("Beside each film", or the folder's name); with a film open the name of its new file; "Use for all films" (R3; on when the plan was changed and there are others; `said`: "Used for 4 films; 1 has no track like it"); Cancel during a run; the **go key**.
 3. **The go key**: "Convert 3 films", on the Shelf's film page "Convert this film", with FilesOnly alone "Save the subtitles". It fills with the texture and says "47%" during a run, for the whole run, by the films' lengths. Nothing to convert but something done: "Show in folder".
-   Off while films are being read, with the tip "Still reading 12 films", and with nothing to convert.
+   Off while films are being read, with the tip "Still reading 12 films", and with nothing to convert ("Convert"). On a film's page only that film counts.
 4. A press converts at once. There is no review: every card already says what will happen, and nothing is ever overwritten.
 
 ### R11. Running
@@ -243,7 +243,9 @@ film_of(s, id) -> Option<u64>          order_of(s) -> Vec<u64>           // plac
 shown_film(s) -> Option<u64>           list_says(s) -> str               // a place too. `f` is always a place in `films`, `id` always Film.id
 // app/enabled.blood: what can be pressed and what keys say
 can_change(s, f) can_convert(s) can_cancel(s) can_use_for_all(s) -> bool
-go_label(s) -> str    go_tip(s) -> str    run_share(s) -> f32
+go_key(s) -> Go { label, tip, msg: Option<Msg> }       run_share(s) -> f32     // the go key is off without a msg
+open_place(s) -> Option<u64>                           // the film drawn with its tracks: Shelf's open page, Workbench's right side
+keyframe_effective(s) -> Option<(f64, f64)>            // R8.3: asked for, really starts; none when there is nothing to say
 // app/parts.blood, skin.blood: controls, for any Msg
 fill(mut v, key, w, h, radius, image)                  vessel(mut v, key, w, h, share: f32, label, image)
 vessel_button(mut v, key, w, label, share, on, image, msg)       // share 1 for a full key

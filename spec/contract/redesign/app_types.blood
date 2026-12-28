@@ -9,7 +9,7 @@ pub struct Config { pub ffmpeg: str, pub ffprobe: str }
 pub struct Order { pub id: u64, pub path: str, pub probe: media.Probe, pub plan: media.FilmPlan, pub outs: media.Outs }
 
 /// Films are named by `Film.id`, never by their place in the list, which can change meanwhile. Two workers
-/// share these: one converts, gathers and updates, the other reads, looks and previews (R4).
+/// share these: one converts and updates, the other gathers, reads, looks and previews (R4).
 /// Each brings the config of its moment, since Settings can change the programs at any time.
 pub enum Ask {
     Gather { paths: Vec<str>, mine: Vec<str> }
@@ -67,8 +67,10 @@ pub enum Event {
 
 pub struct FilmPicture {
     pub image: ui.ImageId = ui.ImageId.none()
-    pub at: f64 = 0.0
-    pub asked: bool = false
+    /// The place `image` shows, or where none could be had; below zero before the first.
+    pub at: f64 = -1.0
+    /// Its file was made and is on the way into the window.
+    pub loading: bool = false
     /// None can be had, so none is asked for again.
     pub never: bool = false
 }
@@ -98,7 +100,7 @@ pub struct Film {
 
 @derive(Copy, Eq) pub enum Layout { Shelf, Workbench }
 @derive(Copy, Eq) pub enum Busy { Idle, Running, Cancelling }
-@derive(Copy, Eq) pub enum Flash { Off, Copied, Keyframe, Picture, Said }
+@derive(Copy, Eq) pub enum Flash { Off, Copied, Keyframe, Said }
 @derive(Copy, Eq) pub enum Tone { Plain, Good, Warn, Bad }
 pub enum Modal { Closed, Settings, Alert { title: str, text: str }, Preview, Commands, Log }
 
@@ -113,10 +115,25 @@ pub enum Menu {
 
 pub struct KeyframeState { pub id: u64 = 0, pub at: f64 = 0.0, pub starts: Option<f64> = .None }
 
+/// What the second worker was asked for and has not answered yet.
+@derive(Copy, Eq) pub enum Asked {
+    Nothing
+    Read { id: u64 }
+    Picture { id: u64, at: f64 }
+    Keyframe { id: u64, at: f64 }
+    Preview
+    /// `KillLook` was sent; the answer is awaited, and nothing is done with it.
+    Ended { id: u64 }
+}
+
 pub struct PreviewState {
+    pub id: u64 = 0
     pub path: str = ""
     pub track: u64 = 0
     pub pending: bool = false
+    /// The second worker still has to answer; `pending` lasts until the picture is loaded.
+    pub asking: bool = false
+    pub seek: Seek = .Here
     pub have: bool = false
     pub at: f64 = 0.0
     pub mapped: bool = false
@@ -197,8 +214,16 @@ pub struct State {
     pub preview: PreviewState = PreviewState {}
     pub list_scroll: f32 = 0.0
     pub seen: Seen = Seen {}
-    /// `Read`, `Picture` or `Keyframe` is with the second worker; there is never more than one (R4).
-    pub looking: bool = false
+    /// The film the Workbench shows while none was picked, so that it does not change under one's hands.
+    pub shown: u64 = 0
+    /// The film whose cut and quality are in the fields and grips; 0 when they are empty.
+    pub fields_of: u64 = 0
+    /// The open film's picture follows the end's grip, the last one moved, and not the start's.
+    pub picture_end: bool = false
+    /// A grip or time field moved less than 150 ms ago.
+    pub resting: bool = false
+    /// With the second worker; there is never more than one (R4).
+    pub looking: Asked = .Nothing
     pub gathering: bool = false
     pub busy: Busy = .Idle
     /// The films of the run, in its order.

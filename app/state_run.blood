@@ -1,0 +1,323 @@
+/// A run: its orders, stages, answers for one film, taskbar and notification, and the end.
+namespace app
+
+/// Says a line in the bar for six seconds. `app.main` keeps one timer of each kind, so an older one cannot
+/// clear a newer line.
+pub fn say(mut s: State, text: str, mut out: Vec<Effect>) {
+    s.said = text.clone()
+    out.push(.Later { ms: 6000u64, flash: .Said })
+}
+
+pub fn handle_flash_over(mut s: State, flash: Flash) {
+    match flash {
+        .Keyframe => s.resting = false,
+        .Said => s.said = "",
+        .Copied => s.flash = .Off,
+        .Off => {}
+    }
+}
+
+pub fn can_start_film(f: Film) -> bool {
+    if f.probe is .None { return false }
+    if f.stage != .Ready && f.stage != .Failed { return false }
+    if f.group != .Convert { return false }
+    if f.check.why.len() > 0u64 { return false }
+    let .Some(probe) = f.probe else { return false }
+    media.work_of(probe, f.plan) != .Nothing
+}
+
+priv fn convert_targets_all(s: State) -> Vec<u64> {
+    let positions = Vec.new<u64>()
+    let order = order_of(s)
+    for pos in order {
+        if pos < s.films.len() && can_start_film(s.films[pos]) {
+            positions.push(pos)
+        }
+    }
+    positions
+}
+
+pub fn taskbar_progress(s: State) -> TaskProgress {
+    let share = run_share(s)
+    let done = std.f64.round(share.to_f64() * 100.0)
+    let total = 100u64
+    let capped = if done < 0.0 { 0u64 } else if done > 100.0 { 100u64 } else { done.to_u64() }
+    TaskProgress.Value { done: capped, total }
+}
+
+pub fn start_run_positions(mut s: State, positions: Vec<u64>, mut out: Vec<Effect>) {
+    if positions.len() == 0u64 { return }
+    let orders = Vec.new<Order>()
+    let ids = Vec.new<u64>()
+    for pos in positions {
+        if pos >= s.films.len() { continue }
+        let f = s.films[pos].clone()
+        let .Some(probe) = f.probe else { continue }
+        let id = f.id
+        let order = Order {
+            id,
+            path: f.path.clone(),
+            probe: probe.clone(),
+            plan: media.tidy_plan(probe, f.plan),
+            outs: f.outs.clone(),
+        }
+        orders.push(order)
+        ids.push(id)
+        s.films[pos].stage = .Waiting
+        s.films[pos].why = ""
+        s.films[pos].percent = 0.0
+        s.films[pos].left = .None
+        s.films[pos].speed = .None
+        s.films[pos].wrote = .None
+    }
+    if orders.len() == 0u64 { return }
+    // The update download is ended by starting a run, as the old window did.
+    for e in settings_convert_started(mut s) { out.push(e.clone()) }
+    s.run = ids
+    s.busy = .Running
+    s.taskbar_on = true
+    s.taskbar_error = false
+    s.log = Vec.new<str>()
+    s.log_at = ConsoleState {}
+    if !(s.menu is .Closed) { s.menu = .Closed }
+    out.push(.Taskbar { progress: .Value { done: 0u64, total: 100u64 } })
+    out.push(.Tell { ask: .Convert {
+        films: orders, saving: s.saving.clone(), config: s.config.clone(),
+    } })
+}
+
+pub fn handle_convert_all(mut s: State, mut out: Vec<Effect>) {
+    // Even with nothing ready to convert, pressing Convert ends a download (old behaviour).
+    for e in settings_convert_started(mut s) { out.push(e.clone()) }
+    if s.busy != .Idle || !(s.modal is .Closed) { return }
+    if !can_convert(s) { return }
+    let targets = convert_targets_all(s)
+    if targets.len() == 0u64 { return }
+    start_run_positions(mut s, targets, mut out)
+}
+
+pub fn handle_convert_one(mut s: State, id: u64, mut out: Vec<Effect>) {
+    if s.busy != .Idle || !(s.modal is .Closed) { return }
+    let .Some(pos) = film_of(s, id) else { return }
+    if !can_start_film(s.films[pos]) { return }
+    let targets = Vec.new<u64>()
+    targets.push(pos)
+    start_run_positions(mut s, targets, mut out)
+}
+
+pub fn handle_cancel(mut s: State, mut out: Vec<Effect>) {
+    if can_cancel(s) {
+        s.busy = .Cancelling
+        out.push(.Kill)
+    }
+}
+
+pub fn handle_film_is(
+    mut s: State, id: u64, stage: Stage, why: str, mut out: Vec<Effect>,
+) {
+    if !in_run(s) || !s.run.contains(id) { return }
+    let .Some(idx) = film_of(s, id) else { return }
+    let cur = s.films[idx].stage
+    if stage == .Running {
+        if cur == .Waiting {
+            s.films[idx].stage = .Running
+            s.films[idx].why = ""
+            s.films[idx].percent = 0.0
+            s.films[idx].left = .None
+            s.films[idx].speed = .None
+            if s.taskbar_on { out.push(.Taskbar { progress: taskbar_progress(s) }) }
+        }
+    } else if stage == .Done {
+        if cur == .Waiting || cur == .Running {
+            s.films[idx].stage = .Done
+            s.films[idx].why = ""
+            s.films[idx].percent = 100.0
+            s.films[idx].left = .None
+            s.films[idx].speed = .None
+            if s.taskbar_on { out.push(.Taskbar { progress: taskbar_progress(s) }) }
+        }
+    } else if stage == .Failed {
+        if cur == .Waiting || cur == .Running {
+            s.films[idx].stage = .Failed
+            s.films[idx].why = why.clone()
+            s.films[idx].left = .None
+            s.films[idx].speed = .None
+            if s.taskbar_on { out.push(.Taskbar { progress: taskbar_progress(s) }) }
+        }
+    }
+}
+
+/// The worker found the names taken and chose others; films outside the run may have to give way.
+pub fn handle_writes_to(mut s: State, id: u64, outs: media.Outs) needs { std.sys.Fs } {
+    if !in_active_run(s, id) { return }
+    let .Some(f) = film_of(s, id) else { return }
+    if s.films[f].stage != .Waiting && s.films[f].stage != .Running { return }
+    let changed = Set.new<str>()
+    add_changed(s, mut changed, outs_names(s.films[f].outs.clone()).view_of(), outs_names(outs.clone()).view_of())
+    s.films[f].outs = outs.clone()
+    refresh_films(mut s, f + 1u64, |_| false, mut changed)
+}
+
+pub fn handle_percent(mut s: State, id: u64, percent: f64, mut out: Vec<Effect>) {
+    if !in_run(s) || !s.run.contains(id) { return }
+    let .Some(idx) = film_of(s, id) else { return }
+    if s.films[idx].stage != .Running { return }
+    let p = std.num.clamp(percent, 0.0, 100.0)
+    s.films[idx].percent = p
+    if s.taskbar_on { out.push(.Taskbar { progress: taskbar_progress(s) }) }
+}
+
+pub fn handle_pace(
+    mut s: State, id: u64, left: Option<f64>, speed: Option<f64>, mut out: Vec<Effect>,
+) {
+    if !in_run(s) || !s.run.contains(id) { return }
+    let .Some(idx) = film_of(s, id) else { return }
+    if s.films[idx].stage != .Running { return }
+    s.films[idx].left = left
+    s.films[idx].speed = speed
+}
+
+pub fn handle_wrote(mut s: State, id: u64, bytes: u64, mut out: Vec<Effect>) {
+    if !in_run(s) || !s.run.contains(id) { return }
+    let .Some(idx) = film_of(s, id) else { return }
+    let st = s.films[idx].stage
+    if st != .Running && st != .Done { return }
+    if s.films[idx].wrote is .None { s.films[idx].wrote = .Some(bytes) }
+}
+
+pub fn handle_finished(mut s: State, cancelled: bool, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    if s.busy == .Idle { return }
+    s.busy = .Idle
+    let done = 0u64
+    let failed = 0u64
+    let run_copy = s.run.clone()
+    for id in run_copy {
+        let .Some(idx) = film_of(s, id) else { continue }
+        let st = s.films[idx].stage
+        if cancelled {
+            if st == .Waiting || st == .Running {
+                s.films[idx].stage = .Ready
+                s.films[idx].why = "Cancelled"
+                s.films[idx].percent = 0.0
+                s.films[idx].left = .None
+                s.films[idx].speed = .None
+                refresh_film_and_later(mut s, idx)
+            } else if st == .Done {
+                done += 1u64
+            } else if st == .Failed {
+                failed += 1u64
+            }
+        } else {
+            if st == .Waiting || st == .Running {
+                s.films[idx].stage = .Failed
+                s.films[idx].why = "The conversion did not finish"
+                s.films[idx].left = .None
+                s.films[idx].speed = .None
+                failed += 1u64
+            } else if st == .Done {
+                done += 1u64
+            } else if st == .Failed {
+                failed += 1u64
+            }
+        }
+    }
+    if s.taskbar_on {
+        if failed > 0u64 && !cancelled {
+            out.push(.Taskbar { progress: .Error })
+            s.taskbar_error = true
+        } else {
+            out.push(.Taskbar { progress: .Off })
+        }
+        s.taskbar_on = false
+    }
+    if !cancelled && (done > 0u64 || failed > 0u64) {
+        out.push(.RunEnded { completed: done, failed })
+    }
+    if cancelled && done == 0u64 && failed == 0u64 {
+        s.run = Vec.new<u64>()
+    }
+}
+
+// ---- Show in folder, commands and log --------------------------------------------------------
+
+pub fn handle_show_in_folder(mut s: State, id: Option<u64>, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    let path_opt: Option<str> = match id {
+        .Some(want) => match film_of(s, want) {
+            .Some(idx) => output_path_of(s.films[idx].clone()),
+            .None => .None,
+        },
+        .None => choose_done_output(s),
+    }
+    match path_opt {
+        .Some(path) => if state_path_exists(path) { out.push(.OpenFolder { path }) },
+        .None => {}
+    }
+}
+
+priv fn output_path_of(f: Film) -> Option<str> {
+    if f.outs.film is .Some(p) { return .Some(p.clone()) }
+    if f.outs.files.len() > 0u64 { return .Some(f.outs.files[0].path.clone()) }
+    .None
+}
+
+priv fn choose_done_output(s: State) -> Option<str> {
+    if s.open is .Some(id) {
+        if film_of(s, id) is .Some(idx) {
+            if s.films[idx].stage == .Done {
+                if output_path_of(s.films[idx]) is .Some(p) { return .Some(p.clone()) }
+            }
+        }
+    }
+    for id in s.run {
+        if film_of(s, id) is .Some(idx) && s.films[idx].stage == .Done {
+            if output_path_of(s.films[idx]) is .Some(p) { return .Some(p.clone()) }
+        }
+    }
+    for f in s.films {
+        if f.stage == .Done {
+            if output_path_of(f) is .Some(p) { return .Some(p.clone()) }
+        }
+    }
+    .None
+}
+
+pub fn commands_text(s: State) -> str {
+    let text = ""
+    let order = order_of(s)
+    for pos in order {
+        if pos >= s.films.len() { continue }
+        let f = s.films[pos]
+        let .Some(probe) = f.probe else { continue }
+        if f.stage == .Reading || f.stage == .Unreadable { continue }
+        if f.check.why.len() > 0u64 { continue }
+        if media.work_of(probe, f.plan) == .Nothing { continue }
+        let args = media.film_command(
+            s.config.ffmpeg, f.path, probe, f.plan, f.outs)
+        if args.len() == 0u64 { continue }
+        if text.len() > 0u64 { text.push("\n") }
+        text.push(media.as_copied(args.view_of()))
+    }
+    text
+}
+
+pub fn handle_copy_commands(mut s: State, mut out: Vec<Effect>) {
+    let text = commands_text(s)
+    out.push(.Copy { text })
+    s.flash = .Copied
+    out.push(.Later { ms: 1500u64, flash: .Copied })
+}
+
+pub fn handle_copy_log(mut s: State, mut out: Vec<Effect>) {
+    let text = std.text.join(s.log, "\n")
+    out.push(.Copy { text })
+    s.flash = .Copied
+    out.push(.Later { ms: 1500u64, flash: .Copied })
+}
+
+pub fn show_commands(mut s: State) {
+    if s.modal is .Closed { s.modal = .Commands }
+}
+
+pub fn show_log(mut s: State) {
+    if s.modal is .Closed { s.modal = .Log }
+}

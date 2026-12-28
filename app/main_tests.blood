@@ -302,22 +302,22 @@ test "Tell goes to the desk for its Ask and Kill ends only its work" {
         d.tell(.Convert { films: Vec.new<Order>(), saving: media.Saving {}, config: cfg.clone() })
         d.tell(.CheckUpdate { asked: false })
         d.tell(.Update { to: Release { version: "1", file: "f", size: 1u64, sha256: "s" } })
-        assert d.work.state.with({ i => i.asks.len() }) == 4u64
-        assert d.look.state.with({ i => i.asks.len() }) == 0u64
+        assert d.work.state.with({ i => i.asks.len() }) == 3u64
+        assert d.look.state.with({ i => i.asks.len() }) == 1u64
         d.tell(.Read { id: 1u64, path: "C:\\V\\a.mkv", config: cfg.clone() })
         d.tell(.Picture { id: 1u64, path: "C:\\V\\a.mkv", at: 1.0, probe: probe.clone(), config: cfg.clone() })
         d.tell(.Keyframe { id: 1u64, path: "C:\\V\\a.mkv", at: 1.0, config: cfg.clone() })
         d.tell(.Preview {
             path: "C:\\V\\a.mkv", probe: probe.clone(), track: 0u64, from: .None, seek: .Here, config: cfg.clone()
         })
-        assert d.look.state.with({ i => i.asks.len() }) == 4u64
-        assert d.work.state.with({ i => i.asks.len() }) == 4u64
+        assert d.look.state.with({ i => i.asks.len() }) == 5u64
+        assert d.work.state.with({ i => i.asks.len() }) == 3u64
         assert d.at_work()
         d.kill_run()
-        assert d.work.state.with({ i => i.kill_upto }) == 4u64
+        assert d.work.state.with({ i => i.kill_upto }) == 3u64
         assert d.look.state.with({ i => i.kill_upto }) == 0u64
         d.kill_look()
-        assert d.look.state.with({ i => i.kill_upto }) == 4u64
+        assert d.look.state.with({ i => i.kill_upto }) == 5u64
         d.quit_all()
         assert d.work.state.with({ i => i.quit }) && d.look.state.with({ i => i.quit })
         d.close()
@@ -349,7 +349,7 @@ test "events from both desks reach the state" {
     } }
 }
 
-test "F1 keyframe timer replaces an older wait while other timers stay" {
+test "a timer replaces an older one of its kind while the others stay" {
     let timers = Vec.new<LaterTimer>()
     push_timer(mut timers, 100u64, .Keyframe)
     push_timer(mut timers, 200u64, .Keyframe)
@@ -359,6 +359,8 @@ test "F1 keyframe timer replaces an older wait while other timers stay" {
     assert timers.len() == 2u64
     assert timers[0].flash == .Said && timers[0].due_ns == 300u64
     assert timers[1].flash == .Keyframe && timers[1].due_ns == 250u64
+    push_timer(mut timers, 900u64, .Said)
+    assert timers.len() == 2u64 && timers[1].flash == .Said && timers[1].due_ns == 900u64
 }
 
 test "F3 preview files are deleted whether decoding works or fails" {
@@ -443,13 +445,13 @@ test "film pictures load, stay under 100, free far ones and 300 come and go" {
         }
         assert a.film_pictures.len() == 100u64
         let img2099 = a.film_pictures[99u64].image
-        a.s.films[99u64].picture = FilmPicture { image: img2099, at: 1.0, asked: true, never: true }
+        a.s.films[99u64].picture = FilmPicture { image: img2099, at: 1.0, loading: false, never: true }
         assert mt_write_png(p)
         a.load_film_picture(2100u64, 1.0, p)
         assert a.film_pictures.len() == 100u64
         assert !mt_has_film_picture(a, 2099u64) && mt_has_film_picture(a, 2000u64)
         assert a.s.films[99u64].picture.image.is_none()
-        assert !a.s.films[99u64].picture.asked && !a.s.films[99u64].picture.never
+        assert !a.s.films[99u64].picture.loading && !a.s.films[99u64].picture.never
 
         // A film that leaves the list loses its picture.
         let kept = Vec.new<Film>()

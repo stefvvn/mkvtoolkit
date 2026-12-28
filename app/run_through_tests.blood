@@ -1,0 +1,106 @@
+namespace app
+
+// The state with both real workers on small films, everything but the window: what `app.main` does in a turn
+// is `App.look`, so the messages, effects, timers and answers take their real ways.
+
+/// Turns until `done` says yes, for at most 30 s.
+priv fn rt_until(mut a: App, d: Desks, done: |State| -> bool) -> bool
+    needs { win.Os, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    let end = std.sys.Clock.now() + 30_000_000_000u64
+    while std.sys.Clock.now() < end {
+        a.look(d)
+        a.look_at_clock(std.sys.Clock.now())
+        if done(a.s) { return true }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    false
+}
+
+priv fn rt_quiet(s: State) -> bool {
+    if s.looking != .Nothing || s.resting || s.gathering { return false }
+    for f in s.films { if f.stage == .Reading { return false } }
+    true
+}
+
+/// How many sound tracks the file has.
+priv fn rt_tracks(path: str) -> u64 needs { std.sys.Process } {
+    let got = try { wr_probe_file(path)? } catch {
+        ProbeError { .. } => return 0u64,
+        media.BadProbe { .. } => return 0u64,
+    }
+    media.of_kind(got, "audio").len()
+}
+
+/// The number of the first step that went wrong, or 0.
+priv fn rt_story(d: Desks, dir: str) -> u64
+    needs { win.Os, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Process, ui.WindowHost } {
+    let one = wr_join(dir, "One.mkv")
+    let two = wr_join(dir, "Two.mkv")
+    let plays = wr_join(dir, "Plays.mkv")
+    let short = wr_join(dir, "short.mkv")
+    let long = wr_join(dir, "Long.mkv")
+    if !(wr_make_clip(one, "4", "flac") && wr_make_clip(two, "2", "flac") && wr_make_clip(plays, "1", "ac3")) { return 99 }
+    let a = new_app(wr_cfg(), wr_join(dir, ".mkvtoolkit_config.json"), false)
+    a.hear(.Dropped { paths: [one.clone(), two.clone(), plays.clone()] })
+    if !(rt_until(mut a, d, |s| s.films.len() == 3u64 && rt_quiet(s))) { return 1 }
+    if !(list_says(a.s) == "2 of 3 films need new sound for your TV") { return 2 }
+    if !(go_key(a.s).label == "Convert 2 films" && a.s.films[2].group == .Plays) { return 3 }
+
+    // A cut is looked up once it has come to rest.
+    a.hear(.Open { id: 1u64 })
+    a.hear(.DragTime { end: false, seconds: 1.0 })
+    a.hear(.DragTime { end: false, seconds: 2.0 })
+    if !(a.s.resting && a.s.keyframe.id == 0u64) { return 4 }
+    if !(rt_until(mut a, d, |s| rt_quiet(s) && s.keyframe.starts is .Some(_))) { return 5 }
+    if !(a.s.keyframe.at == 2.0 && a.s.films[0].plan.cut is .Some(_)) { return 6 }
+    a.hear(.WholeFilm)
+    a.hear(.DoAudio { id: 1u64, track: 0u64, what: .Both })
+    a.hear(.Back)
+
+    a.hear(.ConvertAll)
+    if !(a.s.busy == .Running && a.s.run.len() == 2u64) { return 7 }
+    if !(rt_until(mut a, d, |s| s.busy == .Idle && rt_quiet(s))) { return 8 }
+    if !(list_says(a.s) == "2 converted" && go_key(a.s).label == "Show in folder") { return 9 }
+    if !(a.s.films[0].stage == .Done && a.s.films[0].wrote is .Some(_)) { return 10 }
+    if !(wr_exists(wr_join(dir, "One.edit.mkv")) && wr_exists(wr_join(dir, "Two.tv.mkv"))) { return 11 }
+    if rt_tracks(wr_join(dir, "One.edit.mkv")) != 2u64 { return 12 }
+
+    // The finished ones leave; another film is read while the long one is converted, then all is cancelled.
+    if !(wr_make_long_clip(long, short, "5400")) { return 13 }
+    a.hear(.Dropped { paths: [long.clone()] })
+    if !(rt_until(mut a, d, |s| s.films.len() == 2u64 && rt_quiet(s))) { return 14 }
+    if !(a.s.films[0].path == plays && a.s.films[1].path == long) { return 15 }
+    a.hear(.ConvertAll)
+    if !(rt_until(mut a, d, |s| s.films[1].stage == .Running)) { return 16 }
+    a.hear(.Dropped { paths: [two.clone()] })
+    if !(rt_until(mut a, d, |s| s.films.len() == 3u64 && s.films[2].stage != .Reading)) { return 17 }
+    if !(a.s.busy == .Running) { return 18 }
+    a.hear(.Cancel)
+    if !(rt_until(mut a, d, |s| s.busy == .Idle)) { return 19 }
+    if !(a.s.films[1].stage == .Ready && a.s.films[1].why == "Cancelled") { return 20 }
+    if !(!wr_exists(wr_join(dir, "Long.tv.mkv"))) { return 21 }
+    // Its new film was made before, so it is left out and says so.
+    if !(a.s.films[2].group == .LeftOut && a.s.films[2].check.why.contains("Two.tv.mkv")) { return 22 }
+    0
+}
+
+test "films are added, read, changed, converted and cancelled through the state and both workers" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, win.MonitorProc, win.WindowProc, win.NotifyProc, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+        let t = std.r#test.TempDir.with_prefix("rtrun")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let d = Desks.new()
+        let wrong = 98u64
+        scope(max_concurrency = 6) {
+            let work_worker = fork { work(d.work) }
+            let look_worker = fork { work(d.look) }
+            wrong = rt_story(d, t.path().clone())
+            d.kill_run()
+            d.kill_look()
+            d.quit_all()
+            work_worker.join_ok()
+            look_worker.join_ok()
+        }
+        d.close()
+        std.test.assert_eq("the step that went wrong", wrong, 0u64)
+    } }
+}

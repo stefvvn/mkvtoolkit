@@ -1,43 +1,171 @@
-/// The window's state and the one place that changes it. T24 keeps Settings, updates and the
-/// preview state working on the new contract; T29 fills the films, groups, menus and run stages.
+/// The window's state and the one place that changes it.
 namespace app
 
 /// The place of the film with `id` in `s.films`.
 pub fn film_of(s: State, id: u64) -> Option<u64> {
-    for i in 0..s.films.len() {
+    let i = 0u64
+    while i < s.films.len() {
         if s.films[i].id == id { return .Some(i) }
+        i += 1u64
     }
     .None
 }
 
-/// Places in `s.films` in the order films are shown; T29 orders the groups.
+/// Places in `s.films` in the order the groups are shown (R4.3): Needs converting, Plays, Left out, Reading.
 pub fn order_of(s: State) -> Vec<u64> {
     let out = Vec.new<u64>()
-    for i in 0..s.films.len() { out.push(i) }
-    out
+    let ranks = [Group.Convert, Group.Plays, Group.LeftOut, Group.Reading]
+    for want in ranks {
+        for i in 0..s.films.len() {
+            if s.films[i].group == want { out.push(i) }
+        }
+    }
+    out.clone()
 }
 
-/// The place of the film whose page is open, else of the first one shown.
+/// The place of the film that was opened, else of the one the Workbench shows by itself: the first.
 pub fn shown_film(s: State) -> Option<u64> {
-    if s.open is .Some(id) {
-        if film_of(s, id) is .Some(f) { return .Some(f) }
-    }
-    if s.films.len() > 0u64 { return .Some(0u64) }
+    if s.open is .Some(id) && film_of(s, id) is .Some(f) { return .Some(f) }
+    if film_of(s, s.shown) is .Some(f) { return .Some(f) }
+    let order = order_of(s)
+    if order.len() > 0u64 { return .Some(order[0]) }
     .None
 }
 
-/// What the bar says when nothing was just said. T33 fills the wording.
-pub fn list_says(s: State) -> str {
-    let _ = s
-    "MKV Toolkit"
+priv fn pace_left_word(seconds: f64) -> str {
+    let mins = if std.f64.is_finite(seconds) && seconds > 0.0 { std.f64.round(seconds / 60.0).to_u64() } else { 0u64 }
+    if mins == 0u64 { return "less than a minute left" }
+    if mins < 60u64 { return "${mins} min left" }
+    if mins % 60u64 == 0u64 { return "${mins / 60u64} h left" }
+    "${mins / 60u64} h ${mins % 60u64} min left"
+}
+
+priv fn plan_is_only_sound(f: Film) -> bool {
+    if !f.plan.picture || f.plan.cut is .Some(_) { return false }
+    for what in f.plan.subs { if what != .Keep { return false } }
+    f.plan.audio.contains(media.AudioDo.Convert) || f.plan.audio.contains(media.AudioDo.Both)
+}
+
+/// "Converting 2 of 3 · 12 min left · 3.4×". Between two films it names the one that comes next.
+priv fn run_says(s: State) -> str {
+    let over = 0u64
+    let pace = ""
+    for id in s.run {
+        let .Some(at) = film_of(s, id) else { continue }
+        let f = s.films[at]
+        if f.stage == .Done || f.stage == .Failed { over += 1u64 }
+        if f.stage != .Running { continue }
+        if f.left is .Some(left) {
+            pace = " · ${pace_left_word(left)}"
+            if f.speed is .Some(speed) && std.f64.is_finite(speed) && speed > 0.0 {
+                pace = "${pace} · ${std.text.fmt_f64_fixed(speed, 1)}×"
+            }
+        }
+    }
+    "Converting ${std.num.min(over + 1u64, s.run.len())} of ${s.run.len()}${pace}"
+}
+
+/// "3 converted, 1 failed", until something on the list changes one of them.
+priv fn run_ended_says(s: State) -> Option<str> {
+    let done = 0u64
+    let failed = 0u64
+    for id in s.run {
+        let .Some(at) = film_of(s, id) else { continue }
+        match s.films[at].stage {
+            .Done => done += 1u64,
+            .Failed => failed += 1u64,
+            _ => return .None,
+        }
+    }
+    if done + failed == 0u64 { return .None }
+    if failed == 0u64 { return .Some("${done} converted") }
+    if done == 0u64 { return .Some("${failed} failed") }
+    .Some("${done} converted, ${failed} failed")
+}
+
+/// What the bar says when nothing was just said (R10.1).
+priv fn list_says(s: State) -> str {
+    let all = s.films.len()
+    if all == 0u64 { return "MKV Toolkit" }
+    if in_run(s) { return run_says(s) }
+    let reading = 0u64
+    let need = 0u64
+    let plays = 0u64
+    let only_sound = true
+    for f in s.films {
+        if f.stage == .Reading { reading += 1u64 }
+        if f.group == .Plays { plays += 1u64 }
+        if can_start_film(f) {
+            need += 1u64
+            if !plan_is_only_sound(f) { only_sound = false }
+        }
+    }
+    if reading > 0u64 { return "Reading ${films_word(reading)} …" }
+    if run_ended_says(s) is .Some(text) { return text }
+    if need > 0u64 {
+        let what = if only_sound { "new sound for your TV" } else { "converting" }
+        if all == 1u64 { return "This film needs ${what}" }
+        return "${need} of ${all} films ${if need == 1u64 { "needs" } else { "need" }} ${what}"
+    }
+    if all == 1u64 { return if plays == 1u64 { "This film plays on your TV" } else { "1 film" } }
+    if plays == all { return "All ${all} films play on your TV" }
+    if plays == 0u64 { return "${all} films" }
+    "${plays} of ${all} films ${if plays == 1u64 { "plays" } else { "play" }} on your TV"
 }
 
 fn append_log(mut s: State, text: str) {
-    if text.len() == 0 { return }
+    if text.len() == 0u64 { return }
     let pieces = text.split("\n")
     let ends_nl = text.ends_with("\n")
-    let limit = if ends_nl { pieces.len() - 1 } else { pieces.len() }
+    let limit = if ends_nl { pieces.len() - 1u64 } else { pieces.len() }
     for i in 0..limit { s.log.push(pieces[i].clone()) }
+}
+
+priv fn tv_same(a: media.TvFormats, b: media.TvFormats) -> bool {
+    if a.video.len() != b.video.len() || a.audio.len() != b.audio.len() || a.subs.len() != b.subs.len() {
+        return false
+    }
+    for i in 0..a.video.len() { if a.video[i] != b.video[i] { return false } }
+    for i in 0..a.audio.len() { if a.audio[i] != b.audio[i] { return false } }
+    for i in 0..a.subs.len() { if a.subs[i] != b.subs[i] { return false } }
+    true
+}
+
+priv fn saving_same(a: media.Saving, b: media.Saving) -> bool {
+    a.folder == b.folder && a.numbered == b.numbered
+}
+
+/// Settings can change the TV formats (every film not changed by hand gets a new plan) or where
+/// files go (every name may move).
+priv fn settings_changed(
+    mut s: State, old_tv: media.TvFormats, old_saving: media.Saving,
+) needs { std.sys.Fs } {
+    let tv_changed = !tv_same(old_tv, s.tv)
+    let saving_changed = !saving_same(old_saving, s.saving)
+    if !tv_changed && !saving_changed { return }
+    if tv_changed {
+        let idx = 0u64
+        while idx < s.films.len() {
+            let id = s.films[idx].id
+            let skip_run = in_run(s) && s.run.contains(id)
+            if film_is_read(s.films[idx]) && !s.films[idx].by_hand && !skip_run {
+                let probe_opt = s.films[idx].probe.clone()
+                match probe_opt {
+                    .Some(probe) => {
+                        let before = s.films[idx].plan.clone()
+                        let fresh = media.tv_plan(probe, s.tv)
+                        if !media.same_plan(before, fresh) {
+                            s.films[idx].plan = fresh
+                            ready_after_edit(mut s, idx)
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            idx += 1u64
+        }
+    }
+    refresh_all_films(mut s)
 }
 
 /// The one way a message changes the window. The answer is what `app.main` has to do for it.
@@ -48,10 +176,120 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
     let quiet = msg is .Tell { .. } || msg is .From { .. } || msg is .FlashOver { .. }
         || msg is .RememberWindow { .. } || msg is .FocusBrowseNow
         || msg is .WindowLook { .. } || msg is .HeaderIcon { .. }
-        || msg is .Saw { .. }
-    if !quiet { s.hint = hush(s.hint.clone()) }
+        || msg is .Saw { .. } || msg is .FillPicture { .. } || msg is .FilmPictureIs { .. }
+        || msg is .FilmPictureGone { .. } || msg is .PreviewPicture { .. } || msg is .PreviewBad { .. }
+        || msg is .QuietCheck
+    if !quiet {
+        s.hint = hush(s.hint.clone())
+        if s.taskbar_error && s.busy == .Idle {
+            s.taskbar_error = false
+            out.push(.Taskbar { progress: .Off })
+        }
+        // "Back" closes the menu itself, and then nothing else.
+        let keep_menu = msg is .OpenMenu { .. } || msg is .CloseMenu || msg is .MenuRow { .. } || msg is .Back
+        if !keep_menu && !(s.menu is .Closed) { s.menu = .Closed }
+    }
 
     match move msg {
+        .Add => out.push(.PickFiles),
+        .Chosen { paths } => {
+            if paths.len() > 0u64 {
+                s.gathering = true
+                out.push(.Tell { ask: .Gather { paths, mine: gather_mine(s) } })
+            }
+        }
+        .Dropped { paths } => {
+            if paths.len() > 0u64 {
+                s.gathering = true
+                out.push(.Tell { ask: .Gather { paths, mine: gather_mine(s) } })
+            }
+        }
+        .Open { id } => handle_open(mut s, id),
+        .Back => handle_back(mut s),
+        .TakeOff { id } => handle_take_off(mut s, id, mut out),
+        .TakeAllOff => handle_take_all_off(mut s, mut out),
+        .ScrollList { dy } => {
+            s.list_scroll = std.num.max(s.list_scroll + dy, 0.0)
+            if s.seen.most >= 0.0 { s.list_scroll = std.num.min(s.list_scroll, s.seen.most) }
+        }
+        .Saw { seen } => s.seen = seen,
+        .DoAudio { id, track, what } => handle_do_audio(mut s, id, track, what, mut out),
+        .DoSub { id, track, what } => handle_do_sub(mut s, id, track, what, mut out),
+        .StarAudio { id, track } => handle_star_audio(mut s, id, track, mut out),
+        .StarSub { id, track } => handle_star_sub(mut s, id, track, mut out),
+        .TogglePicture { id } => handle_toggle_picture(mut s, id, mut out),
+        .ForTvAgain { id } => handle_for_tv_again(mut s, id, mut out),
+        .UseForAll => handle_use_for_all(mut s, mut out),
+        .EditStart { change } => handle_edit_time(mut s, false, change, mut out),
+        .EditEnd { change } => handle_edit_time(mut s, true, change, mut out),
+        .DragTime { end, seconds } => handle_drag_time(mut s, end, seconds, mut out),
+        .WholeFilm => handle_whole_film(mut s, mut out),
+        .PickCut { exact } => handle_pick_cut(mut s, exact, mut out),
+        .StartAtKeyframe => handle_start_at_keyframe(mut s, mut out),
+        .EditCq { change } => handle_edit_cq(mut s, change, mut out),
+        .ConvertAll => handle_convert_all(mut s, mut out),
+        .ConvertOne { id } => handle_convert_one(mut s, id, mut out),
+        .Cancel => handle_cancel(mut s, mut out),
+        .ShowInFolder { id } => handle_show_in_folder(mut s, id, mut out),
+        .OpenMenu { menu } => {
+            if s.modal is .Closed {
+                let valid = match menu {
+                    .Closed => false,
+                    .Track { id, sub, track, .. } => {
+                        match film_of(s, id) {
+                            .Some(idx) => match s.films[idx].probe {
+                                .Some(probe) => {
+                                    let kind = if sub { "subtitle" } else { "audio" }
+                                    track < media.of_kind(probe, kind).len()
+                                }
+                                .None => false,
+                            }
+                            .None => false,
+                        }
+                    }
+                    .OfFilm { id, .. } => film_of(s, id) is .Some(_),
+                    .Where { .. } => true,
+                    .More { .. } => true,
+                }
+                if valid { s.menu = menu } else { s.menu = .Closed }
+                s.menu_row = std.u64.MAX
+            }
+        }
+        .CloseMenu => s.menu = .Closed,
+        .MenuRow { row } => s.menu_row = row,
+        .CloseModal => {
+            if s.modal is .Preview {
+                preview_close(mut s, mut out)
+            } else {
+                s.modal = s.modal_next.clone()
+                s.modal_next = .Closed
+            }
+        }
+        .OpenCommands => show_commands(mut s),
+        .OpenLog => show_log(mut s),
+        .CopyCommands => handle_copy_commands(mut s, mut out),
+        .CopyLog => handle_copy_log(mut s, mut out),
+        .ScrollLog { dy, most } => s.log_at = console_scrolled(s.log_at, dy, most),
+        .BesideEachFilm => {
+            let before = s.saving.clone()
+            for e in settings_beside_each(mut s) { out.push(e.clone()) }
+            if !saving_same(before, s.saving.clone()) { refresh_all_films(mut s) }
+        }
+        .BrowseFolder => {
+            for e in settings_browse_folder(s) { out.push(e.clone()) }
+        }
+        .ChosenFolder { path } => {
+            let before = s.saving.clone()
+            for e in settings_chosen_folder_now(mut s, path) { out.push(e.clone()) }
+            if !saving_same(before, s.saving.clone()) { refresh_all_films(mut s) }
+        }
+        .OpenPreview { track } => preview_open(mut s, track),
+        .PreviewEarlier => preview_earlier(mut s),
+        .PreviewLater => preview_later(mut s),
+        .PreviewPicture { id, w, h } => {
+            for e in preview_picture(mut s, id, w, h) { out.push(e.clone()) }
+        }
+        .PreviewBad { why } => preview_bad(mut s, why),
         .OpenSettings => {
             if s.modal is .Closed { open_settings(mut s) }
         }
@@ -64,170 +302,99 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
             }
         }
         .PickLayout { layout } => {
-            for e in move settings_pick_layout(mut s, layout) { out.push(e) }
+            for e in settings_pick_layout(mut s, layout) { out.push(e.clone()) }
         }
         .EditFfmpeg { change } => settings_edit_ffmpeg(mut s, change),
         .EditFfprobe { change } => settings_edit_ffprobe(mut s, change),
         .PickNumbered { numbered } => settings_pick_numbered(mut s, numbered),
         .ToggleTv { group, codec } => settings_toggle_tv(mut s, group, codec),
         .BrowseExe { probe } => {
-            for e in move settings_browse_exe(s, probe) { out.push(e) }
+            for e in settings_browse_exe(s, probe) { out.push(e.clone()) }
         }
         .ChosenExe { probe, path } => settings_chosen_exe(mut s, probe, path),
-        .SaveSettings => settings_save(mut s),
+        .SaveSettings => {
+            let old_tv = s.tv.clone()
+            let old_saving = s.saving.clone()
+            settings_save(mut s)
+            settings_changed(mut s, old_tv, old_saving)
+        }
         .VerifyPaths => settings_verify(mut s),
-        .ResetSettings => settings_reset(mut s),
+        .ResetSettings => {
+            let old_tv = s.tv.clone()
+            let old_saving = s.saving.clone()
+            settings_reset(mut s)
+            settings_changed(mut s, old_tv, old_saving)
+        }
         .QuietCheck => {
-            for e in move settings_quiet_check(mut s) { out.push(e) }
+            for e in settings_quiet_check(mut s) { out.push(e.clone()) }
         }
         .CheckUpdate => {
-            for e in move settings_check_update(mut s) { out.push(e) }
+            for e in settings_check_update(mut s) { out.push(e.clone()) }
         }
         .DownloadUpdate => {
-            for e in move settings_download_update(mut s) { out.push(e) }
+            for e in settings_download_update(mut s) { out.push(e.clone()) }
         }
         .CancelUpdate => {
-            for e in move settings_cancel_update(mut s) { out.push(e) }
+            for e in settings_cancel_update(mut s) { out.push(e.clone()) }
         }
         .OpenReleases => {
-            for e in move settings_open_releases(s) { out.push(e) }
+            for e in settings_open_releases(s) { out.push(e.clone()) }
         }
-        .BesideEachFilm => {
-            for e in move settings_beside_each(mut s) { out.push(e) }
+        .FocusBrowseNow => {}
+        .RememberWindow { place, maximised } => {
+            s.window_memory.place = .Some(place)
+            s.window_memory.maximised = maximised
         }
-        .BrowseFolder => {
-            for e in move settings_browse_folder(s) { out.push(e) }
-        }
-        .ChosenFolder { path } => {
-            for e in move settings_chosen_folder_now(mut s, path) { out.push(e) }
-        }
-        .OpenPreview { track } => {
-            for e in move preview_open(mut s, track) { out.push(e) }
-        }
-        .PreviewEarlier => {
-            for e in move preview_earlier(mut s) { out.push(e) }
-        }
-        .PreviewLater => {
-            for e in move preview_later(mut s) { out.push(e) }
-        }
-        .PreviewPicture { id, w, h } => {
-            for e in move preview_picture(mut s, id, w, h) { out.push(e) }
-        }
-        .PreviewBad { why } => preview_bad(mut s, why),
-        .CloseModal => {
-            if s.modal is .Preview {
-                for e in move preview_close(mut s) { out.push(e) }
-            } else {
-                s.modal = s.modal_next.clone()
-                s.modal_next = .Closed
-            }
-        }
-        .Add => out.push(.PickFiles),
-        .Chosen { paths } => {
-            if paths.len() > 0u64 {
-                let mine = Vec.new<str>()
-                for f in s.films { mine.push(f.path.clone()) }
-                out.push(.Tell { ask: .Gather { paths, mine } })
-            }
-        }
-        .Dropped { paths } => {
-            if paths.len() > 0u64 {
-                let mine = Vec.new<str>()
-                for f in s.films { mine.push(f.path.clone()) }
-                out.push(.Tell { ask: .Gather { paths, mine } })
-            }
-        }
-        .ConvertAll => {
-            for e in move settings_convert_started(mut s) { out.push(e) }
-        }
-        .Cancel => {
-            if can_cancel(s) {
-                s.busy = .Cancelling
-                out.push(.Kill)
-            }
-        }
-        .OpenMenu { menu } => { s.menu = menu; s.menu_row = std.u64.MAX }
-        .MenuRow { row } => s.menu_row = row,
-        .CloseMenu => s.menu = .Closed,
-        .ScrollLog { dy, most } => s.log_at = console_scrolled(s.log_at, dy, most),
-        .ScrollList { dy } => s.list_scroll = std.num.max(s.list_scroll + dy, 0.0),
-        .Saw { seen } => s.seen = seen,
-        .Tell { tip } => s.hint = retune(s.hint.clone(), tip, u64.MAX),
         .WindowLook { hair, maximised } => {
             s.hair = hair
             s.maximised = maximised
         }
         .HeaderIcon { id } => s.icon = id,
         .FillPicture { id } => s.fill = id,
+        .FilmPictureIs { id, at, image } => {
+            handle_film_picture_is(mut s, id, at, image, mut out)
+        }
         .FilmPictureGone { id, image } => {
-            if film_of(s, id) is .Some(f) && s.films[f].picture.image == image { s.films[f].picture = FilmPicture {} }
+            if film_of(s, id) is .Some(f) && s.films[f].picture.image == image {
+                s.films[f].picture = FilmPicture {}
+            }
         }
-        .RememberWindow { place, maximised } => {
-            s.window_memory.place = .Some(place)
-            s.window_memory.maximised = maximised
-        }
-        .FlashOver { flash } => {
-            if s.flash == flash { s.flash = .Off }
-        }
+        .FlashOver { flash } => handle_flash_over(mut s, flash),
+        .Tell { tip } => s.hint = retune(s.hint.clone(), tip, u64.MAX),
+        .Top { key } => out.push(.Top { key }),
         .From { event } => {
             match move event {
+                .Gathered { files, why } => handle_gathered(mut s, files.view_of(), why, mut out),
+                .Read { id, probe } => handle_read(mut s, id, probe),
+                .NotRead { id, why } => handle_not_read(mut s, id, why),
+                .PictureIs { id, at, image } => handle_picture_is(mut s, id, at, image, mut out),
+                .NoPicture { id, at } => handle_no_picture(mut s, id, at),
+                .LookEnded { id } => handle_look_ended(mut s, id),
+                .FilmIs { id, stage, why } => handle_film_is(mut s, id, stage, why, mut out),
+                .WritesTo { id, outs } => handle_writes_to(mut s, id, outs),
+                .Percent { id, percent } => handle_percent(mut s, id, percent, mut out),
+                .Pace { id, left, speed } => handle_pace(mut s, id, left, speed, mut out),
+                .Wrote { id, bytes } => handle_wrote(mut s, id, bytes, mut out),
+                .KeyframeIs { id, at, starts } => handle_keyframe_is(mut s, id, at, starts),
                 .PreviewIs { image, at, mapped, first, last } => {
-                    for e in move preview_is(mut s, image, at, mapped, first, last) { out.push(e) }
+                    preview_is(mut s, image, at, mapped, first, last, mut out)
                 }
                 .NoPreview { why } => preview_no(mut s, why),
                 .UpdateIs { asked, to, why } => {
-                    for e in move settings_update_is(mut s, asked, to, why) { out.push(e) }
+                    for e in settings_update_is(mut s, asked, to, why) { out.push(e.clone()) }
                 }
                 .UpdatePercent { percent } => settings_update_percent(mut s, percent),
                 .UpdateReady => settings_update_ready(mut s),
                 .UpdateFailed { why } => {
-                    for e in move settings_update_failed(mut s, why) { out.push(e) }
-                }
-                .Gathered { files, why } => {
-                    if why.len() > 0u64 { s.said = why }
-                    for path in files {
-                        let known = for f in s.films {
-                            if f.path == path { break true }
-                        } else { false }
-                        if known { continue }
-                        let id = s.next_id
-                        s.next_id += 1u64
-                        let owned_path = path.clone()
-                        s.films.push(Film { id, path: owned_path.clone() })
-                        out.push(.Tell { ask: .Read { id, path: owned_path, config: s.config.clone() } })
-                    }
-                }
-                .Read { id, probe } => {
-                    if film_of(s, id) is .Some(idx) {
-                        s.films[idx].probe = .Some(probe.clone())
-                        s.films[idx].plan = media.tv_plan(probe, s.tv.clone())
-                        s.films[idx].stage = .Ready
-                        s.films[idx].group = .Convert
-                        if s.open is .None { s.open = .Some(id) }
-                    }
-                }
-                .NotRead { id, why } => {
-                    if film_of(s, id) is .Some(idx) {
-                        s.films[idx].stage = .Unreadable
-                        s.films[idx].group = .LeftOut
-                        s.films[idx].why = why
-                    }
+                    for e in settings_update_failed(mut s, why) { out.push(e.clone()) }
                 }
                 .Log { text } => append_log(mut s, text),
-                .Finished { cancelled } => {
-                    let _ = cancelled
-                    s.busy = .Idle
-                    s.run = Vec.new<u64>()
-                    if s.taskbar_on {
-                        out.push(.Taskbar { progress: .Off })
-                        s.taskbar_on = false
-                    }
-                }
-                _ => {}
+                .Finished { cancelled } => handle_finished(mut s, cancelled, mut out),
             }
         }
-        _ => {}
     }
+    follow_shown_film(mut s)
+    schedule_look(mut s, mut out)
     out
 }
 

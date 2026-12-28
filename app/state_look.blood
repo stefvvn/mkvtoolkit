@@ -1,0 +1,251 @@
+/// What the second worker is asked next (R4.2). At most one `Read`, `Picture`, `Keyframe` or `Preview` is
+/// out; `State.looking` says which until its one answer comes. A look nobody wants any more, or one in
+/// the way of the preview or the open film, is ended first, and its answer is waited for like any other.
+namespace app
+
+/// The film a look is for; the preview answers with 0.
+fn look_id(look: Asked) -> u64 {
+    match look {
+        .Nothing | .Preview => 0u64,
+        .Read { id } => id,
+        .Picture { id, .. } => id,
+        .Keyframe { id, .. } => id,
+        .Ended { id } => id,
+    }
+}
+
+/// Whether this is the answer to what is out, which it then no longer is. The answer to a look that was
+/// ended frees the worker too, but nothing is done with it.
+fn take_answer(mut s: State, got: Asked) -> bool {
+    if s.looking == got && got != .Nothing {
+        s.looking = .Nothing
+        return true
+    }
+    if s.looking is .Ended { id } && id == look_id(got) { s.looking = .Nothing }
+    false
+}
+
+/// The film drawn with its tracks: the open one, or the Workbench's first when none was picked.
+fn open_place(s: State) -> Option<u64> {
+    if s.open is .None && s.layout == .Shelf { return .None }
+    shown_film(s)
+}
+
+priv fn film_is_open(s: State, f: u64) -> bool { open_place(s) == .Some(f) }
+
+/// The open film shows the grip that was moved last, every other film its beginning. The last second is
+/// left out, since a film ends before a frame could be taken there.
+pub fn picture_time_for(s: State, f: u64) -> f64 {
+    if !film_is_open(s, f) { return 0.0 }
+    let at = if s.picture_end { s.range.end } else { s.range.start }
+    if s.range.total > 0.0 { at = std.num.min(at, s.range.total - 1.0) }
+    if std.f64.is_finite(at) && at > 0.0 { at } else { 0.0 }
+}
+
+/// The picture and the keyframe wait until the grips and fields have been still for 150 ms.
+pub fn push_rest(mut s: State, mut out: Vec<Effect>) {
+    s.resting = true
+    out.push(.Later { ms: 150u64, flash: .Keyframe })
+}
+
+// ---- What is wanted --------------------------------------------------------------------------
+
+priv fn is_reading(film: Film) -> bool { film.stage == .Reading && film.probe is .None }
+
+priv fn keyframe_wanted(s: State, f: u64) -> Option<f64> {
+    let film = s.films[f]
+    let .Some(probe) = film.probe else { return .None }
+    if media.of_kind(probe, "video").len() == 0u64 { return .None }
+    let .Some(cut) = film.plan.cut else { return .None }
+    if cut.exact { return .None }
+    let .Some(at) = media.parse_time(cut.start) else { return .None }
+    if s.keyframe.id == film.id && s.keyframe.at == at && s.keyframe.starts is .Some(_) { return .None }
+    .Some(at)
+}
+
+priv fn picture_wanted(s: State, f: u64) -> Option<f64> {
+    let film = s.films[f]
+    if film.probe is .None || film.picture.never || film.picture.loading { return .None }
+    let at = picture_time_for(s, f)
+    if film.picture.at == at { .None } else { .Some(at) }
+}
+
+priv fn open_film_wants(s: State, f: u64) -> Asked {
+    let id = s.films[f].id
+    if is_reading(s.films[f]) { return .Read { id } }
+    if s.resting { return .Nothing }
+    if keyframe_wanted(s, f) is .Some(at) { return .Keyframe { id, at } }
+    if picture_wanted(s, f) is .Some(at) { return .Picture { id, at } }
+    .Nothing
+}
+
+/// The films in sight, as places in `s.films`.
+priv fn in_sight(s: State) -> Vec<u64> {
+    let places = Vec.new<u64>()
+    let order = order_of(s)
+    let end = std.num.min(s.seen.end, order.len())
+    let pos = s.seen.first
+    while pos < end {
+        places.push(order[pos])
+        pos += 1u64
+    }
+    places
+}
+
+priv fn best_wish(s: State) -> Asked {
+    if s.modal is .Preview && s.preview.asking { return .Preview }
+    if open_place(s) is .Some(f) {
+        let wish = open_film_wants(s, f)
+        if wish != .Nothing { return wish }
+    }
+    let sight = in_sight(s)
+    for f in sight {
+        if is_reading(s.films[f]) { return .Read { id: s.films[f].id } }
+    }
+    for film in s.films {
+        if is_reading(film) { return .Read { id: film.id } }
+    }
+    for f in sight {
+        if film_is_open(s, f) { continue }
+        if picture_wanted(s, f) is .Some(at) { return .Picture { id: s.films[f].id, at } }
+    }
+    .Nothing
+}
+
+/// The preview goes before everything, the open film before all other films.
+priv fn urgency(s: State, look: Asked) -> u64 {
+    if look == .Preview { return 2u64 }
+    if look == .Nothing { return 0u64 }
+    if open_place(s) is .Some(f) && s.films[f].id == look_id(look) { 1u64 } else { 0u64 }
+}
+
+priv fn still_wanted(s: State, look: Asked) -> bool {
+    if look == .Preview { return s.modal is .Preview && s.preview.asking }
+    let .Some(f) = film_of(s, look_id(look)) else { return false }
+    match look {
+        .Read { .. } => is_reading(s.films[f]),
+        .Picture { at, .. } => picture_wanted(s, f) == .Some(at) && (film_is_open(s, f) || in_sight(s).contains(f)),
+        .Keyframe { at, .. } => film_is_open(s, f) && keyframe_wanted(s, f) == .Some(at),
+        .Nothing | .Preview | .Ended { .. } => false,
+    }
+}
+
+priv fn ask_for(s: State, look: Asked) -> Option<Ask> {
+    let config = s.config.clone()
+    if look == .Preview {
+        let .Some((path, probe)) = preview_target(s) else { return .None }
+        let from: Option<f64> = if s.preview.seek == .Here { .None } else { .Some(s.preview.at) }
+        return .Some(.Preview { path, probe, track: s.preview.track, from, seek: s.preview.seek, config })
+    }
+    let .Some(f) = film_of(s, look_id(look)) else { return .None }
+    let path = s.films[f].path.clone()
+    match look {
+        .Read { id } => .Some(.Read { id, path, config }),
+        .Keyframe { id, at } => .Some(.Keyframe { id, path, at, config }),
+        .Picture { id, at } => {
+            let .Some(probe) = s.films[f].probe.clone() else { return .None }
+            .Some(.Picture { id, path, at, probe, config })
+        }
+        .Nothing | .Preview | .Ended { .. } => .None,
+    }
+}
+
+/// Runs after every message: asks for the next look, or ends the one that is out.
+pub fn schedule_look(mut s: State, mut out: Vec<Effect>) {
+    if s.looking is .Ended { .. } { return }
+    let wish = best_wish(s)
+    if s.looking == .Nothing {
+        if ask_for(s, wish) is .Some(ask) {
+            s.looking = wish
+            out.push(.Tell { ask })
+        }
+        return
+    }
+    if still_wanted(s, s.looking) && urgency(s, wish) <= urgency(s, s.looking) { return }
+    s.looking = .Ended { id: look_id(s.looking) }
+    out.push(.KillLook)
+}
+
+// ---- Answers ---------------------------------------------------------------------------------
+
+pub fn handle_read(mut s: State, id: u64, probe: media.Probe) needs { std.sys.Fs } {
+    if !take_answer(mut s, .Read { id }) { return }
+    let .Some(f) = film_of(s, id) else { return }
+    s.films[f].plan = media.tv_plan(probe, s.tv)
+    s.films[f].probe = .Some(probe.clone())
+    s.films[f].by_hand = false
+    s.films[f].stage = .Ready
+    s.films[f].why = ""
+    s.films[f].picture = FilmPicture {}
+    refresh_film_and_later(mut s, f)
+}
+
+/// The film's card says why it could not be read, so no panel gets in the way of the others.
+pub fn handle_not_read(mut s: State, id: u64, why: str) needs { std.sys.Fs } {
+    if !take_answer(mut s, .Read { id }) { return }
+    let .Some(f) = film_of(s, id) else { return }
+    s.films[f].stage = .Unreadable
+    s.films[f].why = why.clone()
+    refresh_film_and_later(mut s, f)
+}
+
+/// What was ended is asked for again when it is still wanted; `schedule_look` finds out.
+pub fn handle_look_ended(mut s: State, id: u64) {
+    if s.looking != .Nothing && look_id(s.looking) == id { s.looking = .Nothing }
+}
+
+pub fn handle_keyframe_is(mut s: State, id: u64, at: f64, starts: Option<f64>) {
+    if !take_answer(mut s, .Keyframe { id, at }) { return }
+    // Without an earlier keyframe the film starts where it was asked to, and there is nothing to say.
+    s.keyframe = KeyframeState { id, at, starts: .Some(starts ?? at) }
+}
+
+pub fn handle_picture_is(mut s: State, id: u64, at: f64, image: str, mut out: Vec<Effect>) {
+    let wanted = take_answer(mut s, .Picture { id, at })
+    let place = film_of(s, id)
+    if wanted && place is .Some(f) && picture_wanted(s, f) == .Some(at) {
+        if image.len() == 0u64 {
+            no_picture(mut s, f, at)
+        } else {
+            s.films[f].picture.loading = true
+            out.push(.LoadFilmPicture { id, at, path: image.clone() })
+        }
+        return
+    }
+    if image.len() > 0u64 { out.push(.DropFile { path: image.clone() }) }
+}
+
+/// None can be had at `at`. A film without one at its beginning has no picture to show at all; elsewhere the
+/// one that is there stays.
+priv fn no_picture(mut s: State, f: u64, at: f64) {
+    s.films[f].picture.loading = false
+    s.films[f].picture.at = at
+    if at <= 0.0 { s.films[f].picture.never = true }
+}
+
+pub fn handle_no_picture(mut s: State, id: u64, at: f64) {
+    if !take_answer(mut s, .Picture { id, at }) { return }
+    if film_of(s, id) is .Some(f) { no_picture(mut s, f, at) }
+}
+
+/// The picture is loaded, or could not be. One for a place the grips have left meanwhile is freed again.
+pub fn handle_film_picture_is(mut s: State, id: u64, at: f64, image: ui.ImageId, mut out: Vec<Effect>) {
+    let .Some(f) = film_of(s, id) else {
+        if !image.is_none() { out.push(.ReleaseImage { image }) }
+        return
+    }
+    let waited = s.films[f].picture.loading
+    s.films[f].picture.loading = false
+    if image.is_none() {
+        if waited { no_picture(mut s, f, at) }
+        return
+    }
+    if !waited || at != picture_time_for(s, f) {
+        out.push(.ReleaseImage { image })
+        return
+    }
+    let old = s.films[f].picture.image
+    s.films[f].picture.image = image
+    s.films[f].picture.at = at
+    if !old.is_none() && old != image { out.push(.ReleaseImage { image: old }) }
+}

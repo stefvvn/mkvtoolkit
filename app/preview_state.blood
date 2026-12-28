@@ -2,50 +2,18 @@
 /// and how "Earlier" and "Later" step through subtitles. The panel only draws it.
 namespace app
 
-/// The film whose page is open, or the first one; previews belong to that film.
-pub fn preview_film(s: State) -> Option<Film> {
-    if s.open is .Some(id) {
-        for f in s.films {
-            if f.id == id { return .Some(f.clone()) }
-        }
-        return .None
-    }
-    if s.films.len() > 0u64 { return .Some(s.films[0].clone()) }
-    .None
-}
-
-pub fn preview_film_id(s: State) -> Option<u64> {
-    match preview_film(s) {
-        .Some(f) => .Some(f.id),
-        .None => .None,
-    }
-}
-
+/// The film the open panel shows, by its id: the list can change behind it.
 pub fn preview_target(s: State) -> Option<(str, media.Probe)> {
-    let .Some(film) = preview_film(s) else { return .None }
-    let .Some(probe) = film.probe else { return .None }
-    .Some((film.path.clone(), probe.clone()))
+    let .Some(f) = film_of(s, s.preview.id) else { return .None }
+    let .Some(probe) = s.films[f].probe else { return .None }
+    .Some((s.films[f].path.clone(), probe.clone()))
 }
 
+/// A track of the open film can be previewed, also during a run: the second worker makes the picture.
 pub fn can_preview_track(s: State, track: u64) -> bool {
-    if s.busy != .Idle { return false }
-    let .Some(film) = preview_film(s) else { return false }
-    let .Some(probe) = film.probe else { return false }
+    let .Some(f) = open_place(s) else { return false }
+    let .Some(probe) = s.films[f].probe else { return false }
     track < media.of_kind(probe, "subtitle").len()
-}
-
-pub fn can_preview(s: State) -> bool {
-    if s.busy != .Idle { return false }
-    let .Some(film) = preview_film(s) else { return false }
-    let .Some(probe) = film.probe else { return false }
-    media.of_kind(probe, "subtitle").len() > 0u64
-}
-
-fn preview_answer_expected(s: State) -> bool {
-    if !(s.modal is .Preview) { return false }
-    if !s.preview.pending { return false }
-    let .Some(film) = preview_film(s) else { return false }
-    film.path == s.preview.path && film.probe is .Some(_)
 }
 
 fn remove_file(path: str) needs { std.sys.Fs } {
@@ -57,63 +25,50 @@ fn remove_file(path: str) needs { std.sys.Fs } {
     }
 }
 
-pub fn preview_open(mut s: State, track: u64) -> Vec<Effect> {
-    let out = Vec.new<Effect>()
-    if !(s.modal is .Closed) || !can_preview(s) || !can_preview_track(s, track) { return out }
-    let .Some((path, probe)) = preview_target(s) else { return out }
+pub fn preview_open(mut s: State, track: u64) {
+    if !(s.modal is .Closed) || !can_preview_track(s, track) { return }
+    let .Some(f) = open_place(s) else { return }
     s.modal = .Preview
-    s.preview = PreviewState { path: path.clone(), track, pending: true }
-    out.push(.Tell { ask: .Preview {
-        path, probe, track, from: Option<f64>.None, seek: .Here, config: s.config.clone()
-    } })
-    out
+    s.preview = PreviewState {
+        id: s.films[f].id, path: s.films[f].path.clone(), track, pending: true, asking: true,
+    }
 }
 
-fn preview_continue(mut s: State, earlier: bool) -> Vec<Effect> {
-    let out = Vec.new<Effect>()
-    if !(s.modal is .Preview) || s.preview.pending || !s.preview.have { return out }
-    let .Some((path, probe)) = preview_target(s) else { return out }
-    if path != s.preview.path { return out }
-    let blocked = if earlier { s.preview.first } else { s.preview.last }
-    if blocked { return out }
-    let track = s.preview.track
-    let from = s.preview.at
+/// Only notes the wish; `schedule_look` asks once the second worker is free.
+fn preview_continue(mut s: State, seek: Seek) {
+    if !(s.modal is .Preview) || s.preview.pending || !s.preview.have { return }
+    if if seek == .Earlier { s.preview.first } else { s.preview.last } { return }
+    s.preview.seek = seek
+    s.preview.asking = true
     s.preview.pending = true
     s.preview.why = ""
-    out.push(.Tell { ask: .Preview {
-        path, probe, track, from: .Some(from),
-        seek: if earlier { .Earlier } else { .Later }, config: s.config.clone()
-    } })
-    out
 }
 
-pub fn preview_earlier(mut s: State) -> Vec<Effect> { preview_continue(mut s, true) }
-pub fn preview_later(mut s: State) -> Vec<Effect> { preview_continue(mut s, false) }
+pub fn preview_earlier(mut s: State) { preview_continue(mut s, .Earlier) }
+pub fn preview_later(mut s: State) { preview_continue(mut s, .Later) }
 
 /// A picture answer for the open, waiting preview is loaded; a stale one is deleted here.
 pub fn preview_is(
-    mut s: State, image: str, at: f64, mapped: bool, first: bool, last: bool,
-) -> Vec<Effect> needs { std.sys.Fs } {
-    let out = Vec.new<Effect>()
-    if preview_answer_expected(s) {
+    mut s: State, image: str, at: f64, mapped: bool, first: bool, last: bool, mut out: Vec<Effect>,
+) needs { std.sys.Fs } {
+    if take_answer(mut s, .Preview) && s.modal is .Preview && s.preview.asking {
+        s.preview.asking = false
         s.preview.have = true
         s.preview.at = at
         s.preview.mapped = mapped
         s.preview.first = first
         s.preview.last = last
-        s.preview.why = ""
         out.push(.LoadPreview { path: image.clone() })
     } else if image.len() > 0u64 {
         remove_file(image)
     }
-    out
 }
 
 pub fn preview_no(mut s: State, why: str) {
-    if s.modal is .Preview && s.preview.pending {
-        s.preview.pending = false
-        s.preview.why = why.clone()
-    }
+    if !take_answer(mut s, .Preview) || !(s.modal is .Preview) || !s.preview.asking { return }
+    s.preview.asking = false
+    s.preview.pending = false
+    s.preview.why = why.clone()
 }
 
 pub fn preview_picture(mut s: State, id: ui.ImageId, w: u32, h: u32) -> Vec<Effect> {
@@ -140,17 +95,12 @@ pub fn preview_bad(mut s: State, why: str) {
     }
 }
 
-/// Closing the panel ends a look still under way and releases the picture it held.
-pub fn preview_close(mut s: State) -> Vec<Effect> {
-    let out = Vec.new<Effect>()
-    let was_pending = s.preview.pending
-    let old_image = s.preview.image
+/// Closing the panel releases its picture; `schedule_look` ends the look when one is still out.
+pub fn preview_close(mut s: State, mut out: Vec<Effect>) {
+    if !s.preview.image.is_none() { out.push(.ReleaseImage { image: s.preview.image }) }
     s.preview = PreviewState {}
     s.modal = s.modal_next.clone()
     s.modal_next = .Closed
-    if !old_image.is_none() { out.push(.ReleaseImage { image: old_image }) }
-    if was_pending { out.push(.KillLook) }
-    out
 }
 
 fn pv_two(n: u64) -> str { if n < 10u64 { "0${n}" } else { "${n}" } }

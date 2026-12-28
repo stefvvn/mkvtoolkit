@@ -1,56 +1,138 @@
-/// What can be pressed and what the keys say. T24 keeps the names of section 5 as harmless stubs;
-/// T29 fills R10's rules.
+/// What can be pressed and what the keys say (R10, R11).
 namespace app
 
 /// A run is on, also while it is being cancelled.
 pub fn in_run(s: State) -> bool { s.busy == .Running || s.busy == .Cancelling }
 
-/// The film at place `f` can be changed while no run is on and it is not being converted.
+/// A film in the run cannot be changed or taken off; all others can (R11.1).
 pub fn can_change(s: State, f: u64) -> bool {
-    let _ = f
-    !in_run(s)
+    if f >= s.films.len() { return false }
+    let film = s.films[f]
+    if film.stage == .Reading || film.stage == .Unreadable || film.probe is .None { return false }
+    if in_run(s) && s.run.contains(film.id) { return false }
+    true
 }
 
-/// A plan that writes something and is not blocked by its check can be converted.
+/// A plan that writes something and is not blocked by its check can be converted (R10.3).
 pub fn can_convert(s: State) -> bool {
     if s.busy != .Idle { return false }
+    for f in s.films { if f.stage == .Reading { return false } }
     for f in s.films {
-        if f.group == .Convert && f.check.why.len() == 0 { return true }
+        if can_start_film(f) { return true }
     }
     false
 }
 
 pub fn can_cancel(s: State) -> bool { s.busy == .Running }
 
-/// "Use for all films" is on when the plan was changed and other films are there.
+/// Whether the film in place `f` can take the plan of the one in place `from` (R3).
+fn takes_plan_of(s: State, from: u64, f: u64) -> bool {
+    f != from && can_change(s, f) && s.films[f].stage != .Done
+}
+
+/// "Use for all films" is on when the open film's plan was changed and another film can take it.
 pub fn can_use_for_all(s: State) -> bool {
-    if in_run(s) || s.films.len() < 2u64 { return false }
-    match s.open {
-        .Some(id) => {
-            for f in s.films {
-                if f.id == id { return f.by_hand }
-            }
-            false
-        }
-        .None => false,
+    let .Some(open) = open_place(s) else { return false }
+    if !s.films[open].by_hand || s.films[open].probe is .None { return false }
+    for f in 0..s.films.len() {
+        if takes_plan_of(s, open, f) { return true }
     }
+    false
 }
 
-pub fn go_label(s: State) -> str {
-    let n: u64 = 0
+/// Films by their number: "1 film", "3 films".
+priv fn films_word(n: u64) -> str { if n == 1u64 { "1 film" } else { "${n} films" } }
+
+priv fn saves_files_only(f: Film) -> bool {
+    let .Some(probe) = f.probe else { return false }
+    media.work_of(probe, f.plan) == .FilesOnly
+}
+
+/// The go key (R10.3): what it says, why it is off, and what a press does. It is off without a `msg`.
+priv struct Go { pub label: str, pub tip: str = "", pub msg: Option<Msg> = .None }
+
+priv fn go_key(s: State) -> Go {
+    if in_run(s) {
+        let percent = std.num.clamp(std.f64.round(run_share(s).to_f64() * 100.0), 0.0, 100.0)
+        return Go { label: "${percent.to_u64()}%" }
+    }
+    if s.layout == .Shelf && open_place(s) is .Some(f) { return go_for_film(s.films[f]) }
+    let ready = 0u64
+    let files_only = 0u64
+    let done = false
+    let reading = 0u64
     for f in s.films {
-        if f.group == .Convert && f.check.why.len() == 0 { n += 1 }
+        if can_start_film(f) {
+            ready += 1u64
+            if saves_files_only(f) { files_only += 1u64 }
+        }
+        if f.stage == .Done { done = true }
+        if f.stage == .Reading { reading += 1u64 }
     }
-    if n == 1u64 { "Convert this film" } else { "Convert ${n} films" }
+    if ready == 0u64 && reading == 0u64 {
+        if done { return Go { label: "Show in folder", msg: .Some(.ShowInFolder { id: .None }) } }
+        return Go { label: "Convert", tip: "Nothing to convert" }
+    }
+    let label = if ready == 0u64 {
+        "Convert"
+    } else if files_only == ready {
+        "Save the subtitles"
+    } else {
+        "Convert ${films_word(ready)}"
+    }
+    if reading > 0u64 { return Go { label, tip: "Still reading ${films_word(reading)}" } }
+    Go { label, msg: .Some(.ConvertAll) }
 }
 
-pub fn go_tip(s: State) -> str {
-    if s.busy == .Running || s.busy == .Cancelling { return "" }
-    if !can_convert(s) { return "Nothing to convert" }
-    ""
+/// On a film's own page the key is about that film alone, and others being read do not hold it up.
+priv fn go_for_film(f: Film) -> Go {
+    if f.stage == .Done { return Go { label: "Show in folder", msg: .Some(.ShowInFolder { id: .Some(f.id) }) } }
+    let label = if saves_files_only(f) { "Save the subtitles" } else { "Convert this film" }
+    if can_start_film(f) { return Go { label, msg: .Some(.ConvertOne { id: f.id }) } }
+    Go { label, tip: if f.stage == .Reading { "Still reading this film" } else { "Nothing to convert" } }
+}
+
+fn plan_length(f: Film) -> Option<f64> {
+    let .Some(probe) = f.probe else { return .None }
+    let secs = media.film_seconds(probe, f.plan)
+    match secs {
+        .Some(v) => if std.f64.is_finite(v) && v > 0.0 { .Some(v) } else { .None },
+        .None => .None,
+    }
 }
 
 pub fn run_share(s: State) -> f32 {
-    let _ = s
-    0.0
+    if s.run.len() == 0u64 { return 0.0 }
+    let known_sum = 0.0
+    let known_n = 0u64
+    for id in s.run {
+        if film_of(s, id) is .Some(pos) {
+            match plan_length(s.films[pos]) {
+                .Some(v) => {
+                    known_sum += v
+                    known_n += 1u64
+                }
+                .None => {}
+            }
+        }
+    }
+    let average = if known_n > 0u64 { known_sum / known_n.to_f64() } else { 1.0 }
+    let total = 0.0
+    let done = 0.0
+    for id in s.run {
+        if film_of(s, id) is .None { continue }
+        let .Some(pos) = film_of(s, id) else { continue }
+        let f = s.films[pos]
+        let len = match plan_length(f) { .Some(v) => v, .None => average }
+        total += len
+        if f.stage == .Done || f.stage == .Failed {
+            done += len
+        } else if f.stage == .Running {
+            let pct = std.num.clamp(f.percent, 0.0, 100.0)
+            done += len * pct / 100.0
+        }
+    }
+    if total <= 0.0 { return 0.0 }
+    let share = std.num.clamp(done / total, 0.0, 1.0)
+    share.to_f32()
 }

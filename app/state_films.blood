@@ -1,0 +1,588 @@
+/// The films on the list: their plans, groups, outputs, checks, words, the open film's
+/// fields and the changes a person makes to one film or to all of them.
+namespace app
+
+priv fn state_path_exists(path: str) -> bool needs { std.sys.Fs } {
+    let r: Result<bool, std.sys.IoError> = try { std.sys.Fs.exists(path)? }
+    match r {
+        .Ok(v) => v,
+        .Err(_) => false,
+    }
+}
+
+priv fn same_text(a: str, b: str) -> bool { std.text.lower(a) == std.text.lower(b) }
+
+priv fn outs_names(outs: media.Outs) -> Vec<str> {
+    let names = Vec.new<str>()
+    if outs.film is .Some(p) { names.push(p.clone()) }
+    for f in outs.files { names.push(f.path.clone()) }
+    names
+}
+
+priv fn names_has(names: [str], path: str) -> bool {
+    for n in names {
+        if same_text(n, path) { return true }
+    }
+    false
+}
+
+/// The folder and file name of a path, for comparing numbered variants case-insensitively.
+priv fn split_folder(path: str) -> (str, str) {
+    let n = path.len()
+    let i = n
+    while i > 0 {
+        let b = path.byte(i - 1)
+        if b == '\\' || b == '/' { break }
+        i -= 1
+    }
+    let folder: view str = path[0..i]
+    let name: view str = path[i..n]
+    (folder.to_owned(), name.to_owned())
+}
+
+/// `Film.tv (12).mkv` becomes `Film.tv.mkv`, so a freed or taken number can be noticed.
+priv fn unnumbered_name(name: str) -> str {
+    let n = name.len()
+    let dot = n
+    let i = n
+    while i > 0 {
+        if name.byte(i - 1) == '.' {
+            dot = i - 1
+            break
+        }
+        i -= 1
+    }
+    let stem_end = if dot > 0u64 { dot } else { n }
+    if stem_end < 3u64 || name.byte(stem_end - 1u64) != ')' { return name.clone() }
+    let open = stem_end - 1u64
+    let at = open
+    while at > 0u64 && name.byte(at - 1u64) >= '0' && name.byte(at - 1u64) <= '9' { at -= 1u64 }
+    if at == open || at == 0u64 || name.byte(at - 1u64) != '(' { return name.clone() }
+    let before = at - 1u64
+    if before == 0u64 || name.byte(before - 1u64) != ' ' { return name.clone() }
+    let kept = ""
+    kept.push(name[0..before - 1u64])
+    kept.push(name[stem_end..n])
+    kept
+}
+
+priv fn unnumbered_key(path: str) -> str {
+    let (folder, name) = split_folder(path)
+    let cut = if folder.len() > 0u64 && (folder.ends_with("\\") || folder.ends_with("/")) {
+        folder.len() - 1u64
+    } else { folder.len() }
+    let f: view str = folder[0..cut]
+    "${std.text.lower(f)}\\${std.text.lower(unnumbered_name(name))}"
+}
+
+priv fn film_is_read(f: Film) -> bool {
+    f.probe is .Some(_) && f.stage != .Reading && f.stage != .Unreadable
+}
+
+priv fn in_active_run(s: State, id: u64) -> bool {
+    in_run(s) && s.run.contains(id)
+}
+
+/// Names that clash have the same key. With numbers, `Film.tv.mkv` and `Film.tv (2).mkv` do too: one that
+/// is given up or taken can move the other.
+priv fn clash_key(s: State, path: str) -> str {
+    if s.saving.numbered { unnumbered_key(path) } else { std.text.lower(path) }
+}
+
+/// Adds the keys of the names that are in one of the lists only.
+priv fn add_changed(s: State, mut changed: Set<str>, before: [str], after: [str]) {
+    for n in before { if !names_has(after, n) { let _ = changed.insert(clash_key(s, n)) } }
+    for n in after { if !names_has(before, n) { let _ = changed.insert(clash_key(s, n)) } }
+}
+
+priv fn film_affected_by(s: State, f: u64, changed: Set<str>) -> bool {
+    if changed.is_empty() { return false }
+    for n in outs_names(s.films[f].outs.clone()) {
+        if changed.contains(clash_key(s, n)) { return true }
+    }
+    false
+}
+
+/// A film without work that only needs a warning is Left out (R4.3, R5.1).
+priv fn group_for(s: State, idx: u64, work: media.Work, check: media.Check) -> Group {
+    let f = s.films[idx]
+    if f.stage == .Reading { return .Reading }
+    if f.stage == .Unreadable { return .LeftOut }
+    if f.stage == .Waiting || f.stage == .Running || f.stage == .Done || f.stage == .Failed {
+        return f.group
+    }
+    if f.by_hand { return .Convert }
+    if work != .Nothing {
+        if check.why.len() == 0u64 { return .Convert }
+        return .LeftOut
+    }
+    if check.why.len() == 0u64 && check.warning.len() == 0u64 { return .Plays }
+    .LeftOut
+}
+
+/// Recomputes a film's names, check, words and group from its plan. `claimed` are the names of the films
+/// before it, in small letters: only those count, so a change never makes a film above it move.
+priv fn recompute_film(mut s: State, idx: u64, claimed: Set<str>) needs { std.sys.Fs } {
+    if idx >= s.films.len() { return }
+    let f = s.films[idx].clone()
+    if f.stage == .Unreadable {
+        let why = f.why.clone()
+        let w = media.Words {
+            badge: "Left out", line: why.clone(), title: why.clone(),
+            body: "This file could not be read.",
+        }
+        s.films[idx].outs = media.Outs {}
+        s.films[idx].check = media.Check { why: why.clone(), warning: "" }
+        s.films[idx].words = w
+        s.films[idx].group = .LeftOut
+        return
+    }
+    // A converted film keeps the names it was written to; "Show in folder" goes by them.
+    if f.stage == .Reading || f.stage == .Done { return }
+    let .Some(probe) = f.probe.clone() else { return }
+    let path = f.path.clone()
+    let plan = f.plan.clone()
+    let tv = s.tv.clone()
+    let saving = s.saving.clone()
+    let outs = media.film_outs(path.clone(), probe, plan, tv, saving, |p| {
+        state_path_exists(p) || claimed.contains(std.text.lower(p))
+    })
+    let check = media.film_check(path, probe, plan, tv, outs, |p| {
+        state_path_exists(p)
+    }, |p| {
+        claimed.contains(std.text.lower(p))
+    })
+    let words = media.film_words(probe, plan, tv, check, f.by_hand)
+    let work = media.work_of(probe, plan)
+    let group = group_for(s, idx, work, check)
+    s.films[idx].outs = outs
+    s.films[idx].check = check
+    s.films[idx].words = words
+    s.films[idx].group = group
+}
+
+/// Recomputes, in the list's order, the films from place `from` on that `wanted` says yes to and those the
+/// changed names reach. A run's films are left to the worker, which holds their names.
+fn refresh_films(mut s: State, from: u64, wanted: |u64| -> bool, mut changed: Set<str>) needs { std.sys.Fs } {
+    let claimed = Set.new<str>()
+    for f in 0..s.films.len() {
+        if f >= from && !in_active_run(s, s.films[f].id) && (wanted(f) || film_affected_by(s, f, changed)) {
+            let before = outs_names(s.films[f].outs.clone())
+            recompute_film(mut s, f, claimed)
+            add_changed(s, mut changed, before.view_of(), outs_names(s.films[f].outs.clone()).view_of())
+        }
+        for n in outs_names(s.films[f].outs.clone()) { let _ = claimed.insert(std.text.lower(n)) }
+    }
+}
+
+/// After film `f` got another plan or was read.
+pub fn refresh_film_and_later(mut s: State, f: u64) needs { std.sys.Fs } {
+    let changed = Set.new<str>()
+    refresh_films(mut s, f, |i| i == f, mut changed)
+}
+
+/// After Settings or the folder changed.
+pub fn refresh_all_films(mut s: State) needs { std.sys.Fs } {
+    let changed = Set.new<str>()
+    refresh_films(mut s, 0u64, |_| true, mut changed)
+}
+
+// ---- The open film's fields and range --------------------------------------------------------
+
+pub fn film_total(f: Film) -> f64 {
+    let .Some(p) = f.probe else { return 0.0 }
+    let t = media.seconds_of(p) ?? 0.0
+    if std.f64.is_finite(t) && t > 0.0 { t } else { 0.0 }
+}
+
+/// A place in the film that is open; without a length only the lower end is known.
+priv fn in_film(s: State, seconds: f64) -> f64 {
+    let at = if std.f64.is_finite(seconds) && seconds > 0.0 { seconds } else { 0.0 }
+    if s.range.total > 0.0 { std.num.min(at, s.range.total) } else { at }
+}
+
+/// The end's field holds whole seconds, so the film's last whole second is its end.
+priv fn cut_is_whole(start_text: str, end_text: str, total: f64) -> bool {
+    let .Some(a) = media.parse_time(start_text) else { return false }
+    let .Some(b) = media.parse_time(end_text) else { return false }
+    if a > 0.000001 { return false }
+    if total <= 0.0 { return b <= 0.000001 }
+    let last = std.num.min(total, media.parse_time(media.hms(total)) ?? total)
+    b >= last - 0.000001
+}
+
+/// Puts the film's cut and quality into the fields and grips; `None` empties them.
+priv fn load_fields(mut s: State, place: Option<u64>) {
+    s.keyframe = KeyframeState {}
+    s.picture_end = false
+    s.resting = false
+    s.range = Range {}
+    let .Some(f) = place else {
+        s.start.set("")
+        s.end.set("")
+        s.cq.set("15")
+        return
+    }
+    let total = film_total(s.films[f])
+    let plan = s.films[f].plan.clone()
+    s.range.total = total
+    s.range.end = total
+    s.cq.set(plan.cq)
+    if plan.cut is .Some(cut) {
+        s.start.set(cut.start)
+        s.end.set(cut.end)
+        s.range.start = in_film(s, media.parse_time(cut.start) ?? 0.0)
+        s.range.end = in_film(s, media.parse_time(cut.end) ?? total)
+    } else {
+        s.start.set("00:00:00")
+        s.end.set(if total > 0.0 { media.hms(total) } else { "" })
+    }
+}
+
+/// Runs after every message: the fields belong to the film that is shown, whichever way it came to be.
+pub fn follow_shown_film(mut s: State) {
+    let place = shown_film(s)
+    // While films are still read the first in the groups' order is shown; then it stays where it is.
+    let reading = false
+    for film in s.films { if film.stage == .Reading { reading = true } }
+    if place is .Some(f) && (!reading || s.open is .Some(_)) { s.shown = s.films[f].id }
+    let read: Option<u64> = match place {
+        .Some(f) => if s.films[f].probe is .Some(_) { .Some(f) } else { .None },
+        .None => .None,
+    }
+    let id = match read { .Some(f) => s.films[f].id, .None => 0u64 }
+    if s.fields_of == id { return }
+    s.fields_of = id
+    load_fields(mut s, read)
+}
+
+// ---- The list --------------------------------------------------------------------------------
+
+pub fn gather_mine(s: State) -> Vec<str> {
+    let mine = Vec.new<str>()
+    for f in s.films { mine.push(f.path.clone()) }
+    mine
+}
+
+/// Keeps the films `stays` says yes to, and lets go of all that pointed at one of the others.
+priv fn keep_films(mut s: State, stays: |Film| -> bool, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    let kept = Vec.new<Film>()
+    let freed = Set.new<str>()
+    for f in s.films {
+        if stays(f) {
+            kept.push(f.clone())
+        } else {
+            for name in outs_names(f.outs) { let _ = freed.insert(clash_key(s, name)) }
+        }
+    }
+    if kept.len() == s.films.len() { return }
+    s.films = kept
+    if s.open is .Some(id) && film_of(s, id) is .None { s.open = .None }
+    let menu_of: Option<u64> = match s.menu {
+        .Track { id, .. } => .Some(id),
+        .OfFilm { id, .. } => .Some(id),
+        _ => .None,
+    }
+    if menu_of is .Some(id) && film_of(s, id) is .None { s.menu = .Closed }
+    if s.modal is .Preview && film_of(s, s.preview.id) is .None { preview_close(mut s, mut out) }
+    if s.busy == .Idle {
+        let run = Vec.new<u64>()
+        for id in s.run { if film_of(s, id) is .Some(_) { run.push(id) } }
+        s.run = run
+    }
+    if s.films.is_empty() {
+        s.said = ""
+        s.list_scroll = 0.0
+    }
+    refresh_films(mut s, 0u64, |_| false, mut freed)
+}
+
+pub fn handle_gathered(mut s: State, files: [str], why: str, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    s.gathering = false
+    if files.len() > 0u64 {
+        // Finished films leave when new ones come (R4.1).
+        let run = if in_run(s) { s.run.clone() } else { Vec.new<u64>() }
+        keep_films(mut s, |f| f.stage != .Done || run.contains(f.id), mut out)
+        if s.busy == .Idle { s.run = Vec.new<u64>() }
+        let already = Set.new<str>()
+        for f in s.films { let _ = already.insert(std.text.lower(f.path)) }
+        for path in files {
+            if !already.insert(std.text.lower(path)) { continue }
+            s.films.push(Film { id: s.next_id, path: path.clone() })
+            s.next_id += 1u64
+        }
+    }
+    if why.len() > 0u64 { say(mut s, why, mut out) }
+}
+
+pub fn handle_take_off(mut s: State, id: u64, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    if in_active_run(s, id) {
+        say(mut s, NOT_NOW, mut out)
+        return
+    }
+    keep_films(mut s, |f| f.id != id, mut out)
+}
+
+/// The films of a run stay.
+pub fn handle_take_all_off(mut s: State, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    let run = if in_run(s) { s.run.clone() } else { Vec.new<u64>() }
+    keep_films(mut s, |f| run.contains(f.id), mut out)
+}
+
+pub fn handle_open(mut s: State, id: u64) {
+    if film_of(s, id) is .Some(_) { s.open = .Some(id) }
+}
+
+/// Closes the menu, or else the Shelf's film page. The Workbench has no way back.
+pub fn handle_back(mut s: State) {
+    if !(s.menu is .Closed) {
+        s.menu = .Closed
+    } else if s.layout == .Shelf {
+        s.open = .None
+    }
+}
+
+// ---- Plan edits ------------------------------------------------------------------------------
+
+const NOT_NOW: str = "Not while it is being converted"
+
+/// The place when that film can be changed now; says why when a run has it.
+priv fn changeable(mut s: State, place: Option<u64>, mut out: Vec<Effect>) -> Option<u64> {
+    let .Some(f) = place else { return .None }
+    if can_change(s, f) { return .Some(f) }
+    if in_active_run(s, s.films[f].id) { say(mut s, NOT_NOW, mut out) }
+    .None
+}
+
+/// A finished or failed film can go again once something was changed on it (R11.3).
+priv fn ready_after_edit(mut s: State, f: u64) {
+    let stage = s.films[f].stage
+    if stage == .Done || stage == .Failed || stage == .Ready {
+        s.films[f].stage = .Ready
+        s.films[f].why = ""
+    }
+}
+
+/// Gives the film a plan made by hand. One that changes nothing, such as the same choice again, leaves it.
+priv fn change_plan(mut s: State, f: u64, plan: media.FilmPlan) needs { std.sys.Fs } {
+    let .Some(probe) = s.films[f].probe.clone() else { return }
+    let tidy = media.tidy_plan(probe, plan)
+    if media.same_plan(s.films[f].plan.clone(), tidy) { return }
+    s.films[f].plan = tidy
+    s.films[f].by_hand = true
+    // It may move to another group now, but stays the one that is shown.
+    if shown_film(s) == .Some(f) { s.shown = s.films[f].id }
+    ready_after_edit(mut s, f)
+    refresh_film_and_later(mut s, f)
+}
+
+/// The film's plan with an answer for every track it has.
+priv fn full_plan(f: Film) -> media.FilmPlan {
+    let .Some(probe) = f.probe else { return f.plan.clone() }
+    media.tidy_plan(probe, f.plan)
+}
+
+priv fn tracks_of(f: Film, kind: str) -> Vec<media.Stream> {
+    let .Some(probe) = f.probe else { return Vec.new<media.Stream>() }
+    media.of_kind(probe, kind)
+}
+
+pub fn handle_do_audio(mut s: State, id: u64, track: u64, what: media.AudioDo, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    let .Some(f) = changeable(mut s, film_of(s, id), mut out) else { return }
+    let tracks = tracks_of(s.films[f], "audio")
+    if track >= tracks.len() || !media.audio_choices(tracks[track]).contains(what) { return }
+    let plan = full_plan(s.films[f])
+    plan.audio[track] = what
+    change_plan(mut s, f, plan)
+}
+
+pub fn handle_do_sub(mut s: State, id: u64, track: u64, what: media.SubDo, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    let .Some(f) = changeable(mut s, film_of(s, id), mut out) else { return }
+    let tracks = tracks_of(s.films[f], "subtitle")
+    if track >= tracks.len() || !media.sub_choices(tracks[track]).contains(what) { return }
+    let plan = full_plan(s.films[f])
+    // Only one can be burnt in.
+    if what == .Burn {
+        for i in 0..plan.subs.len() { if plan.subs[i] == .Burn { plan.subs[i] = .Keep } }
+    }
+    plan.subs[track] = what
+    change_plan(mut s, f, plan)
+}
+
+pub fn handle_star_audio(mut s: State, id: u64, track: u64, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    let .Some(f) = changeable(mut s, film_of(s, id), mut out) else { return }
+    let plan = full_plan(s.films[f])
+    if track >= plan.audio.len() || plan.audio[track] == .Remove { return }
+    plan.first_audio = .Some(track)
+    change_plan(mut s, f, plan)
+}
+
+pub fn handle_star_sub(mut s: State, id: u64, track: u64, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    let .Some(f) = changeable(mut s, film_of(s, id), mut out) else { return }
+    let plan = full_plan(s.films[f])
+    if track >= plan.subs.len() || plan.subs[track] == .Remove || plan.subs[track] == .Burn { return }
+    plan.first_sub = if plan.first_sub == .Some(track) { .None } else { .Some(track) }
+    change_plan(mut s, f, plan)
+}
+
+pub fn handle_toggle_picture(mut s: State, id: u64, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    let .Some(f) = changeable(mut s, film_of(s, id), mut out) else { return }
+    let plan = full_plan(s.films[f])
+    plan.picture = !plan.picture
+    change_plan(mut s, f, plan)
+}
+
+pub fn handle_for_tv_again(mut s: State, id: u64, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    let .Some(f) = changeable(mut s, film_of(s, id), mut out) else { return }
+    if !s.films[f].by_hand { return }
+    let .Some(probe) = s.films[f].probe.clone() else { return }
+    s.films[f].plan = media.tv_plan(probe, s.tv)
+    s.films[f].by_hand = false
+    if shown_film(s) == .Some(f) { s.shown = id }
+    if s.fields_of == id { s.fields_of = 0u64 }
+    ready_after_edit(mut s, f)
+    refresh_film_and_later(mut s, f)
+}
+
+/// Whether tracks of that kind exist in `from`, but none like them in `here`.
+priv fn has_none_like(from: Film, here: Film, kind: str) -> bool {
+    let theirs = tracks_of(from, kind)
+    let ours = tracks_of(here, kind)
+    for i in 0..theirs.len() {
+        if media.find_track(theirs, ours, .Some(i)) is .Some(_) { return false }
+    }
+    theirs.len() > 0u64
+}
+
+/// R3: every other film gets the open one's plan, but those in a run and those already converted.
+pub fn handle_use_for_all(mut s: State, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    if !can_use_for_all(s) { return }
+    let .Some(open) = open_place(s) else { return }
+    let from = s.films[open].clone()
+    let .Some(from_probe) = from.probe.clone() else { return }
+    let marked = Vec.new<bool>()
+    let changed = Set.new<str>()
+    let used = 0u64
+    let none_like = 0u64
+    for f in 0..s.films.len() {
+        let takes = takes_plan_of(s, open, f)
+        marked.push(takes)
+        if !takes { continue }
+        let .Some(probe) = s.films[f].probe.clone() else { continue }
+        s.films[f].plan = media.plan_like(from_probe, from.plan, probe, s.tv)
+        s.films[f].by_hand = true
+        ready_after_edit(mut s, f)
+        used += 1u64
+        if has_none_like(from, s.films[f], "audio") || has_none_like(from, s.films[f], "subtitle") { none_like += 1u64 }
+    }
+    refresh_films(mut s, 0u64, |f| marked[f], mut changed)
+    let text = if used == 1u64 { "Used for 1 film" } else { "Used for ${used} films" }
+    if none_like > 0u64 {
+        text = "${text}; ${none_like} ${if none_like == 1u64 { "has" } else { "have" }} no track like it"
+    }
+    say(mut s, text, mut out)
+}
+
+// ---- Fields, grips and cut -------------------------------------------------------------------
+
+/// The fields as the film's cut, or none when they hold the whole film.
+priv fn cut_from_fields(mut s: State, f: u64) needs { std.sys.Fs } {
+    let plan = full_plan(s.films[f])
+    let exact = match plan.cut { .Some(c) => c.exact, .None => false }
+    let start = s.start.value.clone()
+    let end = s.end.value.clone()
+    plan.cut = if cut_is_whole(start, end, s.range.total) { .None } else { .Some(media.Cut { start, end, exact }) }
+    change_plan(mut s, f, plan)
+}
+
+pub fn handle_edit_time(mut s: State, end: bool, change: ui.FieldChange, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    let .Some(f) = changeable(mut s, open_place(s), mut out) else { return }
+    let before = if end { s.end.value.clone() } else { s.start.value.clone() }
+    if end { let _ = s.end.apply_change(change) } else { let _ = s.start.apply_change(change) }
+    let text = if end { s.end.value.clone() } else { s.start.value.clone() }
+    // The caret moved and nothing else.
+    if text == before { return }
+    if media.parse_time(text) is .Some(at) {
+        if end { s.range.end = in_film(s, at) } else { s.range.start = in_film(s, at) }
+        s.picture_end = end
+        push_rest(mut s, mut out)
+    }
+    cut_from_fields(mut s, f)
+}
+
+pub fn handle_drag_time(mut s: State, end: bool, seconds: f64, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    let .Some(f) = changeable(mut s, open_place(s), mut out) else { return }
+    if s.range.total <= 0.0 { return }
+    let handle = if end { Handle.End } else { Handle.Start }
+    s.range = with_handle(s.range, handle, apply_seconds(s.range, handle, seconds))
+    if end { s.end.set(media.hms(s.range.end)) } else { s.start.set(media.hms(s.range.start)) }
+    s.picture_end = end
+    push_rest(mut s, mut out)
+    cut_from_fields(mut s, f)
+}
+
+pub fn handle_whole_film(mut s: State, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    let .Some(f) = changeable(mut s, open_place(s), mut out) else { return }
+    let plan = full_plan(s.films[f])
+    plan.cut = .None
+    change_plan(mut s, f, plan)
+    load_fields(mut s, .Some(f))
+}
+
+pub fn handle_pick_cut(mut s: State, exact: bool, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    let .Some(f) = changeable(mut s, open_place(s), mut out) else { return }
+    if exact && tracks_of(s.films[f], "video").len() == 0u64 { return }
+    let plan = full_plan(s.films[f])
+    let .Some(cut) = plan.cut else { return }
+    // A film with subtitles burnt in is encoded anyway, so it is cut exactly.
+    plan.cut = .Some(media.Cut { start: cut.start, end: cut.end, exact: exact || plan.subs.contains(media.SubDo.Burn) })
+    change_plan(mut s, f, plan)
+}
+
+/// To the millisecond and never before the keyframe, so that the cut starts on it and not on the one before.
+pub fn keyframe_text(seconds: f64) -> str {
+    let safe = if std.f64.is_finite(seconds) && seconds > 0.0 { seconds } else { 0.0 }
+    let micros = std.f64.round(safe * 1_000_000.0).to_u64()
+    let ms = if micros > u64.MAX - 999u64 { u64.MAX } else { (micros + 999u64) / 1000u64 }
+    let total_s = ms / 1000u64
+    let frac = ms % 1000u64
+    let h = total_s / 3600u64
+    let m = (total_s % 3600u64) / 60u64
+    let sec = total_s % 60u64
+    let f3 = if frac < 10u64 { "00${frac}" } else if frac < 100u64 { "0${frac}" } else { "${frac}" }
+    "${state_two(h)}:${state_two(m)}:${state_two(sec)}.${f3}"
+}
+
+priv fn state_two(n: u64) -> str { if n < 10u64 { "0${n}" } else { "${n}" } }
+
+/// Where the open film's fast cut was asked to start and where it really does, when that is earlier.
+pub fn keyframe_effective(s: State) -> Option<(f64, f64)> {
+    let .Some(f) = open_place(s) else { return .None }
+    let .Some(cut) = s.films[f].plan.cut else { return .None }
+    if cut.exact { return .None }
+    let .Some(at) = media.parse_time(cut.start) else { return .None }
+    if s.keyframe.id != s.films[f].id || s.keyframe.at != at { return .None }
+    let .Some(starts) = s.keyframe.starts else { return .None }
+    if at - starts > 0.05 + 1.0e-9 { .Some((at, starts)) } else { .None }
+}
+
+pub fn handle_start_at_keyframe(mut s: State, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    let .Some(f) = changeable(mut s, open_place(s), mut out) else { return }
+    let .Some((_, starts)) = keyframe_effective(s) else { return }
+    let text = keyframe_text(starts)
+    let at = media.parse_time(text) ?? starts
+    s.start.set(text)
+    s.range.start = in_film(s, at)
+    s.picture_end = false
+    cut_from_fields(mut s, f)
+    // Known already, so it is not looked up again.
+    s.keyframe = KeyframeState { id: s.films[f].id, at, starts: .Some(starts) }
+}
+
+pub fn handle_edit_cq(mut s: State, change: ui.FieldChange, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    let .Some(f) = changeable(mut s, open_place(s), mut out) else { return }
+    let _ = s.cq.apply_change(change)
+    let plan = full_plan(s.films[f])
+    plan.cq = s.cq.value.clone()
+    change_plan(mut s, f, plan)
+}

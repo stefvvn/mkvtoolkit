@@ -6,7 +6,7 @@ namespace app
 @derive(Copy, Eq)
 pub struct LaterTimer { pub due_ns: u64, pub flash: Flash }
 
-/// R4.2: one worker converts, gathers and updates; the other reads, looks and previews.
+/// R4.2: one worker converts and updates; the other gathers, reads, looks and previews, also during a run.
 pub struct Desks { pub work: Desk, pub look: Desk }
 
 pub fn Desks.new() -> Desks needs { std.sys.Env } {
@@ -14,7 +14,7 @@ pub fn Desks.new() -> Desks needs { std.sys.Env } {
 }
 
 priv fn ask_is_look(ask: Ask) -> bool {
-    ask is .Read { .. } | .Picture { .. } | .Keyframe { .. } | .Preview { .. }
+    ask is .Gather { .. } | .Read { .. } | .Picture { .. } | .Keyframe { .. } | .Preview { .. }
 }
 
 /// `Tell` goes to the worker that answers this kind of `Ask`.
@@ -180,15 +180,14 @@ priv fn later_due(now_ns: u64, ms: u64) -> u64 {
     now_ns + ms * 1_000_000u64
 }
 
-/// Adds a due timer; a new keyframe wait replaces the older one so typing and dragging ask once.
+/// Adds a due timer in the place of an older one of its kind: typing and dragging ask once, and a new
+/// line in the bar gets its full time.
 priv fn push_timer(mut timers: Vec<LaterTimer>, due_ns: u64, flash: Flash) {
-    if flash == .Keyframe {
-        let kept = Vec.new<LaterTimer>()
-        for t in std.mem.take(mut timers) {
-            if t.flash != .Keyframe { kept.push(t) }
-        }
-        timers = kept
+    let kept = Vec.new<LaterTimer>()
+    for t in std.mem.take(mut timers) {
+        if t.flash != flash { kept.push(t) }
     }
+    timers = kept
     timers.push(LaterTimer { due_ns, flash })
 }
 

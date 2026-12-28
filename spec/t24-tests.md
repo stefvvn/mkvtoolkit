@@ -50,36 +50,36 @@ tests is marked exactly once below: moved + gone + for later = 160.
 
 | # | Test | Mark and what it protects |
 | ---: | --- | --- |
-| 1 | browse chosen files and probe events follow the window | for T29 — R4 adding files, reading a film, and ignoring stale probe answers |
-| 2 | dropped files and folders are gathered and ignored while processing | for T29 — R4 drops and adds; gathering itself stays tested in `gather_tests.blood` |
+| 1 | browse chosen files and probe events follow the window | for T29 — R4 adding files, reading a film, and ignoring stale probe answers; held by `state adds films, reads one, holds one look and drops stale answers` |
+| 2 | dropped files and folders are gathered and ignored while processing | for T29 — R4 drops and adds; gathering itself stays tested in `gather_tests.blood`; held by `state adds films, reads one, holds one look and drops stale answers` |
 | 3 | process alerts without a file and asks Prepare with a copy of the moment | gone, because the old Process/Prepare/Review flow is removed; R10 disables the go key with nothing to convert |
 | 4 | cancelling a check that was just done frees the window | gone, because the old busy Preparing check and review are removed; T28/T29 cover Cancel in R11 |
 | 5 | a run gets the options its jobs were checked with | gone, because one global Options snapshot is replaced by each film's own plan and Order |
 | 6 | new files or another tab close a review whose jobs are gone | gone, because tabs and the Review panel are removed |
-| 7 | a file that cannot be read leaves no timeline of the one before | for T29 — a film that cannot be read is Left out and its old cut/preview state is cleared |
+| 7 | a file that cannot be read leaves no timeline of the one before | for T29 — a film that cannot be read is Left out and its old cut/preview state is cleared; held by `an unreadable film clears old open state and queues its alert behind Settings` and `a film open on unreadable keeps nothing of its old cut or preview` |
 | 8 | prepared jobs open review or the no ready alert, and review dismissal keeps reasons | gone, because Review and "No ready files" leave the reasons on the list as Left out (R4.3) |
-| 9 | events during a run update progress, jobs, logs, command and end states without doubles | for T29 — R11 stages and event handling, with T28's worker events |
+| 9 | events during a run update progress, jobs, logs, command and end states without doubles | for T29 — R11 stages and event handling, with T28's worker events; held by `a run changes stages, ignores late answers, cancels and re-runs` |
 | 10 | dry run success sets Done for two seconds, opens console and enables Copy | gone, because Dry Run, the console page and Copy Command as the old window had them are removed |
-| 11 | cancel with two jobs waiting marks cancelled and not run, and late terminal events settle | for T29 — R11.3 Cancel returns the film at work and the waiting ones to Ready |
+| 11 | cancel with two jobs waiting marks cancelled and not run, and late terminal events settle | for T29 — R11.3 Cancel returns the film at work and the waiting ones to Ready; held by `a look ended while reading is asked again, and two waiting films cancel` |
 | 12 | changing page after a run clears jobs and marks crop files after the first | gone, because tabs, the crop-only first file and the queue are removed; any film can be cut (R1.5) |
 | 13 | track pickers start empty, reset on load and action picks, and ignore late track clicks | gone, because the old action pickers are replaced by each track's plan menu (R1, R9.1) |
-| 14 | CQ text edits reach the options and leave the run copy alone | for T29 — the CQ field of a film's plan is carried in its Order without changing a run |
-| 15 | typed times move handles but stay as typed; dragged handles write HH:MM:SS | for T29 — R8 cut fields and grips update each other; T30 draws the cut strip |
+| 14 | CQ text edits reach the options and leave the run copy alone | for T29 — the CQ field of a film's plan is carried in its Order without changing a run; held by `CQ is carried in the order and a run's films cannot be edited` |
+| 15 | typed times move handles but stay as typed; dragged handles write HH:MM:SS | for T29 — R8 cut fields and grips update each other; T30 draws the cut strip; held by `fields, grips, keyframes and the open film's picture wait for a rest` |
 | 16 | crop streams, dry run, scrolling and summary timing | gone, because crop stream checkboxes, Dry Run and RESULT are removed; leaving tracks out is part of the plan (R1) |
 | 17 | copy command and log, flash timers and modal toggles | for T33 — "Show the commands" and "Show the log" with Copy log and the bar's `said`; T27 keeps the timers (test: "later timers wait together and due ones go") |
 | 18 | settings follow the original buttons, save and verify, and save affects the next ask | moved to `settings_tests.blood` ("settings follow the original buttons, save and verify, and save reaches the config") |
-| 19 | tips wait 450 ms, hush on a press, and reset on another control | for T29 — State's tip hushing with the new Msg; the pure 450 ms rules stay in `tips_tests.blood` |
-| 20 | every namespace event in every busy state leaves a known state and nothing sticks | for T29 — every Event in every Busy and Modal leaves a known state |
+| 19 | tips wait 450 ms, hush on a press, and reset on another control | for T29 — State's tip hushing with the new Msg; the pure 450 ms rules stay in `tips_tests.blood`; held by `tips hush on a press and reset on another control` |
+| 20 | every namespace event in every busy state leaves a known state and nothing sticks | for T29 — every Event in every Busy and Modal leaves a known state; held by `all Events in every Busy and Modal leave a known state` |
 | 21 | golden transcript events give the original final status, log and jobs | for T28 — R11.6 keeps the old log lines; the old transcript event bridge is gone — held by `work_convert_tests.blood` "convert run of three with the second failing finishes all in order with one Finished"; the old golden transcript event bridge is gone with the old tabs and `run_one`/`run_crop` (its data is left for T34). |
-| 22 | a job that writes to another name than prepared shows it | for T29 — the new `WritesTo` event updates a film's outs; T28 decides names taken meanwhile |
+| 22 | a job that writes to another name than prepared shows it | for T29 — the new `WritesTo` event updates a film's outs; T28 decides names taken meanwhile; held by `a run changes stages, ignores late answers, cancels and re-runs` |
 | 23 | convert starts with both groups on ForTv and sends the Combined tab options | for T25 — the starting plan is `tv_plan`; old tabs/actions are gone; held by `media/film_tests.blood` "film tv_plan starts every film as ForTv with both sound and subtitles" |
 | 24 | every audio action of the convert page sends the original tab's options | gone, because the old audio actions and tabs are removed; their effects are `AudioDo` and `tv_plan` in T25 |
 | 25 | every subtitle action of the convert page sends the original tab's options | gone, because the old subtitle actions and tabs are removed; their effects are `SubDo` and `tv_plan` in T25 |
 | 26 | both groups changed and Extract send the Combined and Subtitle tabs | gone, because the old pages, tabs and actions are removed |
 | 27 | choosing neither group turns Process off and says what to do | gone, because the old Process button and actions are removed; the go key's off state is R10.3 in T29/T33 |
 | 28 | TV format check boxes edit the settings form, save with the config, and reset | moved to `settings_tests.blood` (same name, adapted to the new `State.tv` and settings form) |
-| 29 | gathered files replace or extend the list, and why goes to the status | for T29 — R4 always adds films and puts the reason in `said`; gathering stays tested in `gather_tests.blood` |
-| 30 | removing files keeps the selection and probes the new first, clearing resets the start state | for T29 — R4 taking films off and taking all off, keeping the open film and scroll where possible |
+| 29 | gathered files replace or extend the list, and why goes to the status | for T29 — R4 always adds films and puts the reason in `said`; gathering stays tested in `gather_tests.blood`; held by `a finished film leaves the list on adding, and a failed film can go again` and `state adds films, reads one, holds one look and drops stale answers` |
+| 30 | removing files keeps the selection and probes the new first, clearing resets the start state | for T29 — R4 taking films off and taking all off, keeping the open film and scroll where possible; held by `empty list returns to the start state, keeping layout settings and log` and `state adds films, reads one, holds one look and drops stale answers` |
 | 31 | retry checks only failed rows from the whole list and maps the subset run back to its rows | gone, because Retry and the review/queue rows are removed; a failed film can simply be converted again (R11.3) |
 | 32 | pace reads as minutes, hours and less than a minute, and resets per job and at the end | for T28 — R10.2 pace reading from ffmpeg's speed/time; T27 and T33 show it (T27 delivery test: "events from both desks reach the state") — worker `Pace` events held by `work_convert_tests.blood` "convert pace is smoothed and sent at most twice a second" and `work_real_tests.blood` "real ffmpeg sends a pace reading while it runs"; the words are T33. |
 | 33 | output folder settings edit, save, warn about a missing folder, and reset | moved to `settings_tests.blood` ("layout, folder and numbering are remembered and saved with the settings") |
@@ -93,8 +93,8 @@ tests is marked exactly once below: moved + gone + for later = 160.
 | 2 | chosen files arrive although something before them was cancelled | for T28 — Kill ends a look but a Gather still answers with the chosen files — held by `work_convert_tests.blood` "a killed Gather still answers with the chosen files". |
 | 3 | an answer for Add adds and one for Browse replaces, in any order | gone, because the old Gather `add` flag is removed; R4.1 always adds |
 | 4 | Retry reads the first film again when it could not be read | gone, because Retry is removed; reading films again is R4 in T29/T28 |
-| 5 | Settings stay open when a film cannot be read, and the alert follows them | for T29 — a reading failure queues its alert after Settings/preview (`modal_next`) |
-| 6 | a film whose reading was cancelled with something else is read again | for T29 — R4.2 a look that ended (LookEnded) is asked again if still wanted |
+| 5 | Settings stay open when a film cannot be read, and the alert follows them | for T29 — a reading failure queues its alert after Settings/preview (`modal_next`); held by `an unreadable film clears old open state and queues its alert behind Settings` |
+| 6 | a film whose reading was cancelled with something else is read again | for T29 — R4.2 a look that ended (LookEnded) is asked again if still wanted; held by `a look ended while reading is asked again, and two waiting films cancel` |
 | 7 | an underscore in a number stands between digits | gone, because the old window memory's CQ values went with the old window; `media.cq_of` and `human_size` stay covered by media golden tests |
 | 8 | RESULT promises no file for a film that would be skipped | gone, because RESULT is removed; R5's words and a film's Check replace it (T25/T29) |
 | 9 | RESULT keeps its own words for an output that exists and a track not chosen | gone, because RESULT is removed; check reasons live in `Check.why` (T25) |
@@ -106,7 +106,7 @@ tests is marked exactly once below: moved + gone + for later = 160.
 | # | Test | Mark and what it protects |
 | ---: | --- | --- |
 | 1 | view sends the message of every control across pages and pickers | gone, because the old pages, actions and pickers are removed; each new view task tests its own controls (T26, T30–T33) |
-| 2 | off controls send nothing when idle without files or command | for T29 — R10.3 enabled rules (go key, Cancel, Use for all); T26's parts tests cover off controls themselves |
+| 2 | off controls send nothing when idle without files or command | for T29 — R10.3 enabled rules (go key, Cancel, Use for all); T26's parts tests cover off controls themselves; held by `enabled rules follow the list, the film page, files-only and reading` and `use for all needs a changed plan and another film that can take it` |
 | 3 | settings, review and alert panels send their messages and keep focus inside | moved to `panels_tests.blood` ("Settings, preview and alert panels send their messages and stay in the window"; Review is gone) |
 | 4 | window layout at 700x650, 820x780 and 1600x1000 keeps chrome and page in view | for T31 — the new window at the three sizes; T30/T32/T33 check their own pieces at those sizes |
 | 5 | window layout with many tracks and 300-character title stays inside and scrolls details | for T30 — a film page with many tracks and a long title stays inside and scrolls |
@@ -134,9 +134,9 @@ tests is marked exactly once below: moved + gone + for later = 160.
 
 | # | Test | Mark and what it protects |
 | ---: | --- | --- |
-| 1 | F1 keyframe lookup waits for the start, is dropped when stale, and Start there does not loop | for T29 — R8 debounced keyframe lookup, stale answer drop and Start there without another ask |
-| 2 | F1 exact cut is unavailable without a video stream and nothing is looked up then or during a run | for T29 — R8 exact cut off without a picture and while a run is on |
-| 3 | F3 preview opens, steps earlier and later, and drops answers for another file or track | moved to `preview_state_tests.blood` ("preview opens, steps earlier and later, and drops answers for another film") |
+| 1 | F1 keyframe lookup waits for the start, is dropped when stale, and Start there does not loop | for T29 — R8 debounced keyframe lookup, stale answer drop and Start there without another ask; held by `fields, grips, keyframes and the open film's picture wait for a rest` and `wrong and late answers for every kind of look never leave looking stuck` |
+| 2 | F1 exact cut is unavailable without a video stream and nothing is looked up then or during a run | for T29 — R8 exact cut off without a picture and while a run is on; held by `without a picture the exact cut is refused and keyframes are not looked up` and `CQ is carried in the order and a run's films cannot be edited` |
+| 3 | F3 preview opens, steps earlier and later, and drops answers for another file or track | moved to `preview_state_tests.blood` ("preview opens, steps earlier and later, and drops the answer for a film that is gone") |
 | 4 | F3 NoPreview shows in the panel, closing cancels a look, and stale pictures are deleted | moved to `preview_state_tests.blood` ("NoPreview shows in the panel, closing ends a look, and stale pictures are deleted") |
 | 5 | F1 exact crop runs the NVENC command, keeps mastering data after success, and checks without keyframe lead | for T28 — running an exact cut, keeping mastering data and checking without keyframe lead; builders stay in `media/exact_tests.blood` — held by `work_convert_tests.blood` "convert fast cut checks with the keyframe lead and exact cut without it" (checks without keyframe lead and calls keep) and `work_real_tests.blood` "real exact cut on an HDR sample keeps mastering and light data". |
 | 6 | F1 keyframe timer replaces an older wait while other timers stay | for T27 — Later timers replace an older keyframe wait and keep the others (test: "F1 keyframe timer replaces an older wait while other timers stay") |
@@ -148,8 +148,8 @@ tests is marked exactly once below: moved + gone + for later = 160.
 
 | # | Test | Mark and what it protects |
 | ---: | --- | --- |
-| 1 | buttons are on as in the original | for T29 — the new enabled rules (can_change, can_convert, can_cancel, can_use_for_all, go_tip) replace the old Browse/Process/Cancel switches |
-| 2 | button and progress texts follow the settled page, run and flash | for T29 — go_label, run_share and flash words; the bar's full running text is T33 |
+| 1 | buttons are on as in the original | for T29 — the new enabled rules (can_change, can_convert, can_cancel, can_use_for_all, go_tip) replace the old Browse/Process/Cancel switches; held by `enabled rules follow the list, the film page, files-only and reading` and `use for all needs a changed plan and another film that can take it` |
+| 2 | button and progress texts follow the settled page, run and flash | for T29 — go_label, run_share and flash words; the bar's full running text is T33; held by `enabled rules follow the list, the film page, files-only and reading` and `run share counts by length and films without a length take the average` |
 
 ## app/config_tests.blood (11)
 

@@ -1,0 +1,1066 @@
+namespace app
+
+priv fn st29_video(i: u64) -> media.Stream {
+    media.Stream {
+        index: i, kind: "video", codec: .Some("h264"), width: .Some(1920), height: .Some(1080),
+        pix_fmt: "yuv420p", color_transfer: "bt709", color_primaries: "bt709", color_space: "bt709"
+    }
+}
+
+priv fn st29_audio(i: u64, codec: str, ch: u64, lang: str) -> media.Stream {
+    media.Stream { index: i, kind: "audio", codec: .Some(codec.clone()), channels: .Some(ch), language: lang.clone() }
+}
+
+priv fn st29_sub(i: u64, codec: str, lang: str) -> media.Stream {
+    media.Stream { index: i, kind: "subtitle", codec: .Some(codec.clone()), language: lang.clone() }
+}
+
+priv fn st29_probe(dts: bool, duration: Option<str>, extra_sub: bool) -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(st29_video(0))
+    if dts {
+        streams.push(st29_audio(1, "dts", 6, "eng"))
+    } else {
+        streams.push(st29_audio(1, "ac3", 2, "eng"))
+    }
+    if extra_sub { streams.push(st29_sub(2, "subrip", "eng")) }
+    media.Probe { streams, size: .Some("1000000"), duration: duration.clone() }
+}
+
+priv fn st29_state() -> State {
+    State { config: Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" }, config_path: "" }
+}
+
+priv fn st29_probe_for(path: str) -> media.Probe {
+    let low = std.text.lower(path)
+    if low.contains("play") || low.contains("ac3") {
+        st29_probe(false, .Some("60.0"), false)
+    } else if low.contains("nosound") {
+        let streams = Vec.new<media.Stream>()
+        streams.push(st29_video(0))
+        media.Probe { streams, size: .Some("1000"), duration: .Some("30.0") }
+    } else if low.contains("jpn") {
+        let streams = Vec.new<media.Stream>()
+        streams.push(st29_video(0))
+        streams.push(st29_audio(1, "ac3", 2, "jpn"))
+        media.Probe { streams, size: .Some("1000"), duration: .Some("50.0") }
+    } else if low.contains("long") {
+        st29_probe(true, .Some("120.0"), true)
+    } else {
+        st29_probe(true, .Some("60.0"), true)
+    }
+}
+
+priv fn st29_tell(e: [Effect], tag: str) -> bool {
+    for x in e {
+        let got = match x {
+            .PickFiles => "pick-files"
+            .PickExe { .. } => "pick-exe"
+            .PickFolder => "pick-folder"
+            .Tell { ask } => match ask {
+                .Gather { .. } => "tell-gather"
+                .Read { .. } => "tell-read"
+                .Picture { .. } => "tell-picture"
+                .Convert { .. } => "tell-convert"
+                .Keyframe { .. } => "tell-keyframe"
+                .Preview { .. } => "tell-preview"
+                .CheckUpdate { .. } => "tell-check-update"
+                .Update { .. } => "tell-update"
+                .Quit => "tell-quit"
+            }
+            .Kill => "kill"
+            .KillLook => "kill-look"
+            .Top { .. } => "top"
+            .Copy { .. } => "copy"
+            .OpenFolder { .. } => "open-folder"
+            .Taskbar { .. } => "taskbar"
+            .RunEnded { .. } => "run-ended"
+            .Later { .. } => "later"
+            .LoadFilmPicture { .. } => "load-film-picture"
+            .ReleaseImage { .. } => "release-image"
+            .LoadPreview { .. } => "load-preview"
+            .DropFile { .. } => "drop-file"
+            .OpenUrl { .. } => "open-url"
+            .FocusBrowse => "focus-browse"
+            .ScrollSettings => "scroll-settings"
+            .SaveWindow => "save-window"
+        }
+        if got == tag { return true }
+    }
+    false
+}
+
+priv fn st29_find_tell(e: [Effect], want: str) -> Option<Ask> {
+    for x in e {
+        if x is .Tell { ask } {
+            let tag = match ask {
+                .Gather { .. } => "tell-gather"
+                .Read { .. } => "tell-read"
+                .Picture { .. } => "tell-picture"
+                .Convert { .. } => "tell-convert"
+                .Keyframe { .. } => "tell-keyframe"
+                .Preview { .. } => "tell-preview"
+                .CheckUpdate { .. } => "tell-check-update"
+                .Update { .. } => "tell-update"
+                .Quit => "tell-quit"
+            }
+            if tag == want { return .Some(ask.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn st29_type(text: str, old_len: u64) -> ui.FieldChange {
+    ui.FieldChange {
+        operation: .Type,
+        selection: ui.FieldSelection { anchor: 0, caret: old_len },
+        text: text.clone(),
+    }
+}
+
+priv fn st29_read(mut s: State, id: u64, probe: media.Probe) needs { std.sys.Fs } {
+    let _ = state_on(mut s, .From { event: .Read { id, probe: probe.clone() } })
+}
+
+priv fn st29_gather(mut s: State, paths: Vec<str>) needs { std.sys.Fs } {
+    let _ = state_on(mut s, .From { event: .Gathered { files: paths.clone(), why: "" } })
+}
+
+test "state adds films, reads one, holds one look and drops stale answers" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        let paths = Vec.new<str>()
+        paths.push("C:\\V\\a.mkv")
+        let ch = state_on(mut s, .Chosen { paths })
+        assert st29_tell(ch.view_of(), "tell-gather") && s.gathering
+        let files = Vec.new<str>()
+        files.push("C:\\V\\a.mkv")
+        files.push("C:\\V\\b.mkv")
+        let g = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        assert s.films.len() == 2u64 && s.films[0].id == 1u64 && s.films[1].id == 2u64
+        assert s.films[0].stage == .Reading && s.films[0].group == .Reading && !s.gathering
+        assert st29_tell(g.view_of(), "tell-read") && s.looking != .Nothing
+        // A stale answer before the read is ignored and does not end the look.
+        let _ = state_on(mut s, .From { event: .Read { id: 99u64, probe: st29_probe(true, .Some("60.0"), false) } })
+        assert s.films[0].stage == .Reading && s.looking != .Nothing
+        let r1 = state_on(mut s, .From { event: .Read { id: 1u64, probe: st29_probe(true, .Some("60.0"), false) } })
+        assert s.films[0].stage == .Ready && s.films[0].group == .Convert
+        assert s.films[0].probe is .Some(_) && !s.films[0].by_hand
+        assert s.films[0].outs.film is .Some("C:\\V\\a.tv.mkv")
+        assert st29_tell(r1.view_of(), "tell-read") && s.looking != .Nothing
+        // The second is read next; an unreadable one is left out and says why.
+        let r2 = state_on(mut s, .From { event: .NotRead { id: 2u64, why: "bad file" } })
+        assert s.films[1].stage == .Unreadable && s.films[1].group == .LeftOut && s.films[1].why == "bad file"
+        assert s.modal is .Closed && s.films[1].words.title == "bad file"
+        assert s.looking == .Nothing && !st29_tell(r2.view_of(), "tell-read")
+        assert list_says(s) == "1 of 2 films needs new sound for your TV"
+        let _ = state_on(mut s, .CloseModal)
+        assert s.modal is .Closed
+        // Taking off the open film keeps the other and its place.
+        let _ = state_on(mut s, .Open { id: 1u64 })
+        assert s.open == .Some(1u64)
+        let off = state_on(mut s, .TakeOff { id: 1u64 })
+        assert st29_tell(off.view_of(), "kill-look") && s.films.len() == 1u64 && s.films[0].id == 2u64 && s.open is .None
+        let _ = state_on(mut s, .TakeAllOff)
+        assert s.films.len() == 0u64 && list_says(s) == "MKV Toolkit"
+        let dropped = Vec.new<str>()
+        dropped.push("C:\\V\\c.mkv")
+        let de = state_on(mut s, .Dropped { paths: dropped })
+        assert st29_tell(de.view_of(), "tell-gather") && s.gathering
+    }
+}
+
+test "plans become names and a change in one film can free another" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        s.saving.folder = "C:\\Out"
+        let files = Vec.new<str>()
+        files.push("C:\\A\\Film.mkv")
+        files.push("C:\\B\\Film.mkv")
+        let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        let p1 = st29_probe(true, .Some("60.0"), false)
+        let p2 = st29_probe(true, .Some("60.0"), false)
+        st29_read(mut s, 1u64, p1)
+        let _ = state_on(mut s, .From { event: .Read { id: 2u64, probe: p2 } })
+        assert s.films[0].group == .Convert && s.films[0].check.why.len() == 0u64
+        assert s.films[1].group == .LeftOut
+        assert s.films[1].check.why == "Another film on the list makes Film.tv.mkv"
+        assert s.films[0].outs.film is .Some("C:\\Out\\Film.tv.mkv")
+        // In "Add a number" mode both are kept, numbered in list order.
+        let _ = state_on(mut s, .ForTvAgain { id: 1u64 })
+        let _ = state_on(mut s, .DoAudio { id: 1u64, track: 0u64, what: .Both })
+        assert s.films[0].outs.film is .Some("C:\\Out\\Film.edit.mkv")
+        assert s.films[1].group == .Convert && s.films[1].check.why.len() == 0u64
+        assert s.films[1].outs.film is .Some("C:\\Out\\Film.tv.mkv")
+        // Numbering fixes the clash instead of leaving the second out.
+        let _ = state_on(mut s, .OpenSettings)
+        let _ = state_on(mut s, .PickNumbered { numbered: true })
+        let _ = state_on(mut s, .SaveSettings)
+        let _ = state_on(mut s, .CloseModal)
+        let _ = state_on(mut s, .ForTvAgain { id: 1u64 })
+        let _ = state_on(mut s, .DoAudio { id: 1u64, track: 0u64, what: .Convert })
+        assert s.films[0].check.why.len() == 0u64 && s.films[1].check.why.len() == 0u64
+        assert s.films[0].outs.film is .Some("C:\\Out\\Film.tv.mkv")
+        assert s.films[1].outs.film is .Some("C:\\Out\\Film.tv (2).mkv")
+        // Beside each film moves both names; they no longer clash in different folders.
+        let _ = state_on(mut s, .BesideEachFilm)
+        assert s.films[0].outs.film is .Some("C:\\A\\Film.tv.mkv")
+        assert s.films[1].outs.film is .Some("C:\\B\\Film.tv.mkv")
+    }
+}
+
+test "use for all films copies the plan, notes missing tracks, and skips a run" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        let files = Vec.new<str>()
+        files.push("C:\\V\\one.mkv")
+        files.push("C:\\V\\two.mkv")
+        files.push("C:\\V\\jpn.mkv")
+        let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        st29_read(mut s, 1u64, st29_probe(true, .Some("60.0"), false))
+        let _ = state_on(mut s, .From { event: .Read { id: 2u64, probe: st29_probe(true, .Some("60.0"), false) } })
+        let jp = st29_probe_for("C:\\V\\jpn.mkv")
+        let _ = state_on(mut s, .From { event: .Read { id: 3u64, probe: jp } })
+        let _ = state_on(mut s, .Open { id: 1u64 })
+        let _ = state_on(mut s, .DoAudio { id: 1u64, track: 0u64, what: .Both })
+        assert s.films[0].by_hand && can_use_for_all(s)
+        let eff = state_on(mut s, .UseForAll)
+        assert st29_tell(eff.view_of(), "later")
+        assert s.said == "Used for 2 films; 1 has no track like it"
+        assert s.films[1].plan.audio[0] == .Both && s.films[1].by_hand
+        assert s.films[2].plan.audio[0] == .Keep && s.films[2].by_hand
+        assert s.films[0].plan.audio[0] == .Both
+        // The hand-changed film stays in Needs converting even when nothing is left to do.
+        let _ = state_on(mut s, .DoAudio { id: 1u64, track: 0u64, what: .Keep })
+        assert s.films[0].group == .Convert && !can_start_film(s.films[0].clone())
+        // A film in a run is not touched.
+        let _ = state_on(mut s, .DoAudio { id: 1u64, track: 0u64, what: .Convert })
+        let _ = state_on(mut s, .ConvertAll)
+        assert s.busy == .Running && s.run.len() == 2u64
+        let in_run_before = s.films[1].plan.clone()
+        let skip = state_on(mut s, .UseForAll)
+        assert st29_tell(skip.view_of(), "later")
+        assert media.same_plan(s.films[1].plan.clone(), in_run_before)
+        assert s.said == "Used for 1 film; 1 has no track like it"
+    }
+}
+
+test "a run changes stages, ignores late answers, cancels and re-runs" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        let files = Vec.new<str>()
+        files.push("C:\\V\\a.mkv")
+        files.push("C:\\V\\b.mkv")
+        files.push("C:\\V\\play.mkv")
+        let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        st29_read(mut s, 1u64, st29_probe(true, .Some("60.0"), false))
+        let _ = state_on(mut s, .From { event: .Read { id: 2u64, probe: st29_probe(true, .Some("120.0"), false) } })
+        let _ = state_on(mut s, .From { event: .Read { id: 3u64, probe: st29_probe_for("C:\\V\\play.mkv") } })
+        assert s.films[2].group == .Plays
+        let conv = state_on(mut s, .ConvertAll)
+        assert s.busy == .Running && s.run.len() == 2u64 && s.taskbar_on
+        assert s.films[0].stage == .Waiting && s.films[1].stage == .Waiting
+        assert st29_tell(conv.view_of(), "tell-convert") && st29_tell(conv.view_of(), "taskbar")
+        // A film in the run cannot be changed or taken off, one not in it can.
+        let locked = state_on(mut s, .DoAudio { id: 1u64, track: 0u64, what: .Keep })
+        assert locked.len() == 1u64 && st29_tell(locked.view_of(), "later") && s.said == "Not while it is being converted"
+        let _ = state_on(mut s, .TakeOff { id: 1u64 })
+        assert s.films.len() == 3u64 && s.said == "Not while it is being converted"
+        let _ = state_on(mut s, .DoAudio { id: 3u64, track: 0u64, what: .Convert })
+        assert s.films[2].by_hand
+        // Percent, pace and wrote find their films; late or doubled events change nothing.
+        let _ = state_on(mut s, .From { event: .FilmIs { id: 1u64, stage: .Running, why: "" } })
+        assert s.films[0].stage == .Running
+        let _ = state_on(mut s, .From { event: .Percent { id: 1u64, percent: 50.0 } })
+        let _ = state_on(mut s, .From { event: .Pace { id: 1u64, left: .Some(120.0), speed: .Some(3.4) } })
+        assert s.films[0].percent == 50.0 && s.films[0].left is .Some(l) && s.films[0].speed is .Some(sp)
+        let _ = state_on(mut s, .From { event: .WritesTo { id: 1u64, outs: media.Outs { film: .Some("C:\\V\\a.tv (2).mkv") } } })
+        assert s.films[0].outs.film is .Some("C:\\V\\a.tv (2).mkv")
+        let _ = state_on(mut s, .From { event: .Wrote { id: 1u64, bytes: 1234u64 } })
+        let _ = state_on(mut s, .From { event: .FilmIs { id: 1u64, stage: .Done, why: "" } })
+        assert s.films[0].stage == .Done && s.films[0].percent == 100.0 && s.films[0].wrote is .Some(1234u64)
+        let _ = state_on(mut s, .From { event: .FilmIs { id: 1u64, stage: .Failed, why: "late" } })
+        assert s.films[0].stage == .Done && s.films[0].why.len() == 0u64
+        let _ = state_on(mut s, .From { event: .FilmIs { id: 2u64, stage: .Running, why: "" } })
+        let _ = state_on(mut s, .From { event: .Percent { id: 2u64, percent: 100.0 } })
+        let _ = state_on(mut s, .From { event: .FilmIs { id: 2u64, stage: .Failed, why: "boom" } })
+        let fin = state_on(mut s, .From { event: .Finished { cancelled: false } })
+        assert s.busy == .Idle && !s.taskbar_on && s.taskbar_error
+        assert st29_tell(fin.view_of(), "run-ended") && st29_tell(fin.view_of(), "taskbar")
+        assert s.films[1].stage == .Failed && s.films[1].why == "boom"
+        assert list_says(s) == "1 converted, 1 failed"
+        // Changing a Done film makes it Ready again; a Failed film can simply go again.
+        let _ = state_on(mut s, .DoAudio { id: 1u64, track: 0u64, what: .Both })
+        assert s.films[0].stage == .Ready
+        // Cancelling returns the film at work and waiting ones to Ready with Cancelled.
+        let _ = state_on(mut s, .ConvertOne { id: 2u64 })
+        assert s.busy == .Running && s.run.len() == 1u64
+        let _ = state_on(mut s, .From { event: .FilmIs { id: 2u64, stage: .Running, why: "" } })
+        let canc = state_on(mut s, .Cancel)
+        assert s.busy == .Cancelling && st29_tell(canc.view_of(), "kill")
+        let _ = state_on(mut s, .From { event: .Finished { cancelled: true } })
+        assert s.busy == .Idle && s.films[1].stage == .Ready && s.films[1].why == "Cancelled"
+        assert can_convert(s)
+        let again = state_on(mut s, .ConvertAll)
+        assert s.busy == .Running && st29_tell(again.view_of(), "tell-convert")
+    }
+}
+
+test "fields, grips, keyframes and the open film's picture wait for a rest" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        let files = Vec.new<str>()
+        files.push("C:\\V\\a.mkv")
+        let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        st29_read(mut s, 1u64, st29_probe(true, .Some("60.0"), false))
+        assert s.open is .None
+        let _ = state_on(mut s, .Open { id: 1u64 })
+        assert s.open == .Some(1u64) && s.start.value == "00:00:00" && s.end.value == "00:01:00"
+        assert s.range.total == 60.0 && s.range.start == 0.0 && s.range.end == 60.0
+        // The open film's picture is asked at its first frame at once.
+        assert s.looking is .Picture { id: 1u64, .. }
+        let _ = state_on(mut s, .From { event: .NoPicture { id: 1u64, at: 0.0 } })
+        assert s.films[0].picture.never && s.looking == .Nothing
+        // Typing a start keeps the text as typed and moves the grip; picture and keyframe wait 150 ms.
+        let e = state_on(mut s, .EditStart { change: st29_type("00:00:10", 8u64) })
+        assert s.start.value == "00:00:10"
+        assert match s.films[0].plan.cut.clone() { .Some(c) => c.start == "00:00:10" && c.end == "00:01:00", .None => false }
+        assert s.range.start == 10.0 && s.films[0].by_hand
+        assert st29_tell(e.view_of(), "later") && !st29_tell(e.view_of(), "tell-keyframe")
+        // The timer's flash is Keyframe; before it no keyframe or picture is asked.
+        assert s.looking == .Nothing
+        let due = state_on(mut s, .FlashOver { flash: .Keyframe })
+        assert st29_tell(due.view_of(), "tell-keyframe") && s.looking != .Nothing
+        // A stale keyframe answer (another start) is dropped and looking stays true.
+        let _ = state_on(mut s, .From { event: .KeyframeIs { id: 1u64, at: 5.0, starts: .Some(3.0) } })
+        assert s.looking != .Nothing && s.keyframe.starts is .None
+        let _ = state_on(mut s, .From { event: .KeyframeIs { id: 1u64, at: 10.0, starts: .Some(8.0) } })
+        assert s.looking == .Nothing && s.keyframe.id == 1u64 && (match s.keyframe.starts { .Some(v) => std.f64.abs(v - 8.0) < 1.0e-9, .None => false })
+        assert keyframe_effective(s) is .Some(_)
+        // Start there moves the start, remembers the answer and asks nothing new.
+        let go = state_on(mut s, .StartAtKeyframe)
+        assert s.start.value == "00:00:08.000" && s.range.start == 8.0
+        assert !st29_tell(go.view_of(), "tell-keyframe")
+        assert match s.films[0].plan.cut.clone() { .Some(c) => c.start == "00:00:08.000", .None => false }
+        let _ = state_on(mut s, .FlashOver { flash: .Keyframe })
+        let after = state_on(mut s, .From { event: .Log { text: "x\n" } })
+        assert !st29_tell(after.view_of(), "tell-keyframe")
+        // Dragging writes HH:MM:SS and whole film removes the cut.
+        let _ = state_on(mut s, .DragTime { end: false, seconds: 20.0 })
+        assert s.start.value == "00:00:20" && s.range.start == 20.0
+        assert match s.films[0].plan.cut.clone() { .Some(c) => c.start == "00:00:20", .None => false }
+        let _ = state_on(mut s, .WholeFilm)
+        assert s.films[0].plan.cut is .None && s.start.value == "00:00:00" && s.end.value == "00:01:00"
+        // A cut with the same start and end as the film is no cut either.
+        let _ = state_on(mut s, .FlashOver { flash: .Keyframe })
+        let _ = state_on(mut s, .EditStart { change: st29_type("00:00:10", 8u64) })
+        let _ = state_on(mut s, .EditEnd { change: st29_type("00:01:00", 8u64) })
+        assert s.films[0].plan.cut is .Some(_)
+        let exact = state_on(mut s, .PickCut { exact: true })
+        assert !st29_tell(exact.view_of(), "tell-keyframe")
+        assert match s.films[0].plan.cut.clone() { .Some(c) => c.exact, .None => false }
+    }
+}
+
+test "without a picture the exact cut is refused and keyframes are not looked up" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        let files = Vec.new<str>()
+        files.push("C:\\V\\nopic.mkv")
+        let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        let streams = Vec.new<media.Stream>()
+        streams.push(st29_audio(0, "dts", 6, "eng"))
+        let probe = media.Probe { streams, size: .Some("1000"), duration: .Some("60.0") }
+        st29_read(mut s, 1u64, probe)
+        let _ = state_on(mut s, .Open { id: 1u64 })
+        let _ = state_on(mut s, .EditStart { change: st29_type("00:00:10", 8u64) })
+        let _ = state_on(mut s, .DragTime { end: true, seconds: 50.0 })
+        let _ = state_on(mut s, .FlashOver { flash: .Keyframe })
+        assert match s.films[0].plan.cut.clone() { .Some(c) => !c.exact, .None => false }
+        let pick = state_on(mut s, .PickCut { exact: true })
+        assert match s.films[0].plan.cut { .Some(c) => !c.exact, .None => false }
+        assert !st29_tell(pick.view_of(), "tell-keyframe")
+    }
+}
+
+priv fn st29_max_id(s: State) -> u64 {
+    let m = 0u64
+    for f in s.films { if f.id > m { m = f.id } }
+    m
+}
+
+/// The rules the random walk checks after every step (R4, R8, R11).
+priv fn st29_invariants(s: State) -> bool {
+    // Next id is always greater than every film's id, and ids are unique.
+    let max_id = st29_max_id(s)
+    if s.films.len() > 0u64 && s.next_id <= max_id { return false }
+    for i in 0..s.films.len() {
+        if i > 0u64 {
+            for j in 0..i {
+                if s.films[j].id == s.films[i].id { return false }
+            }
+        }
+    }
+    // The open film, whenever named, is in the list.
+    if s.open is .Some(id) {
+        if film_of(s, id) is .None { return false }
+    }
+    // Every film is in exactly one group in order_of.
+    let order = order_of(s)
+    if order.len() != s.films.len() { return false }
+    for place in order { if place >= s.films.len() { return false } }
+    for i in 0..s.films.len() {
+        let seen = 0u64
+        for place in order { if place == i { seen += 1u64 } }
+        if seen != 1u64 { return false }
+    }
+    // No film is Running or Waiting while idle.
+    if s.busy == .Idle {
+        for f in s.films {
+            if f.stage == .Waiting || f.stage == .Running { return false }
+        }
+    }
+    // The fields belong to the film that is shown.
+    if s.fields_of != 0u64 && match shown_film(s) { .Some(f) => s.films[f].id != s.fields_of, .None => true } { return false }
+    // No two convertible films claim one name.
+    if s.saving.numbered {
+        for i in 0..s.films.len() {
+            for j in i + 1u64..s.films.len() {
+                for a in outs_names(s.films[i].outs) {
+                    for b in outs_names(s.films[j].outs) {
+                        if same_text(a, b) { return false }
+                    }
+                }
+            }
+        }
+    } else {
+        for i in 0..s.films.len() {
+            if s.films[i].check.why.len() == 0u64 && film_is_read(s.films[i]) {
+                for j in i + 1u64..s.films.len() {
+                    if s.films[j].check.why.len() == 0u64 && film_is_read(s.films[j]) {
+                        for a in outs_names(s.films[i].outs) {
+                            for b in outs_names(s.films[j].outs) {
+                                if same_text(a, b) { return false }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // A film in a run is never changed to a stage outside the run's stages.
+    if in_run(s) {
+        for id in s.run {
+            match film_of(s, id) {
+                .Some(idx) => {
+                    let st = s.films[idx].stage
+                    if st != .Waiting && st != .Running && st != .Done && st != .Failed { return false }
+                }
+                .None => return false,
+            }
+        }
+    }
+    true
+}
+
+test "preview takes its turn ahead of readings and never sticks" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        let files = Vec.new<str>()
+        files.push("C:\\V\\a.mkv")
+        let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        st29_read(mut s, 1u64, st29_probe(true, .Some("60.0"), true))
+        let _ = state_on(mut s, .Open { id: 1u64 })
+        assert s.looking is .Picture { id: 1u64, .. }
+        // A preview opened while a picture is out ends that look, then goes.
+        let e = state_on(mut s, .OpenPreview { track: 0u64 })
+        assert s.modal is .Preview && s.preview.pending && s.looking != .Nothing
+        assert st29_tell(e.view_of(), "kill-look") && !st29_tell(e.view_of(), "tell-preview")
+        let ended = state_on(mut s, .From { event: .LookEnded { id: 1u64 } })
+        assert st29_tell(ended.view_of(), "tell-preview") && s.looking is .Preview
+        let ans = state_on(mut s, .From { event: .PreviewIs { image: "C:\\Temp\\p.png", at: 12.5, mapped: true, first: false, last: false } })
+        assert st29_tell(ans.view_of(), "load-preview") && s.preview.have && s.preview.pending
+        let id = ui.ImageId { raw: 4u32 }
+        let _ = state_on(mut s, .PreviewPicture { id, w: 320u32, h: 180u32 })
+        assert !s.preview.pending && s.preview.image == id
+        // The picture the preview put off is asked again; answer it.
+        if s.looking is .Picture {
+            let _ = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 0.0, image: "C:\\Temp\\f.png" } })
+            let _ = state_on(mut s, .FilmPictureIs { id: 1u64, at: 0.0, image: ui.ImageId { raw: 5u32 } })
+        }
+        assert s.looking == .Nothing
+        // Earlier while another look is out keeps its direction and preempts.
+        let _ = state_on(mut s, .OpenPreview { track: 0u64 })
+        // That closed the old preview state and reopened; answer its ask to have a picture.
+        if s.looking is .Preview {
+            let _ = state_on(mut s, .From { event: .PreviewIs { image: "C:\\Temp\\p2.png", at: 12.5, mapped: false, first: false, last: false } })
+            let _ = state_on(mut s, .PreviewPicture { id, w: 320u32, h: 180u32 })
+        }
+        // Make a picture look out again by moving the start and letting its timer run.
+        if s.looking != .Nothing {
+            // End whatever look is out with LookEnded, so the test can control the next one.
+            let out = s.looking
+            match out {
+                .Picture { id: oid, .. } => { let _ = state_on(mut s, .From { event: .LookEnded { id: oid } }) }
+                .Keyframe { id: oid, .. } => { let _ = state_on(mut s, .From { event: .LookEnded { id: oid } }) }
+                .Read { id: oid, .. } => { let _ = state_on(mut s, .From { event: .LookEnded { id: oid } }) }
+                .Preview => { let _ = state_on(mut s, .From { event: .LookEnded { id: 0u64 } }) }
+                .Ended { id: oid } => { let _ = state_on(mut s, .From { event: .LookEnded { id: oid } }) }
+                .Nothing => {}
+            }
+        }
+        let _ = state_on(mut s, .EditStart { change: st29_type("00:00:10", 8u64) })
+        let _ = state_on(mut s, .FlashOver { flash: .Keyframe })
+        // Answer keyframe then picture is asked; leave picture asked.
+        if s.looking is .Keyframe {
+            let _ = state_on(mut s, .From { event: .KeyframeIs { id: 1u64, at: 10.0, starts: .Some(8.0) } })
+        }
+        assert s.looking is .Picture { id: 1u64, .. }
+        let earlier = state_on(mut s, .PreviewEarlier)
+        assert st29_tell(earlier.view_of(), "kill-look") && !st29_tell(earlier.view_of(), "tell-preview")
+        let after = state_on(mut s, .From { event: .LookEnded { id: 1u64 } })
+        let found = st29_find_tell(after.view_of(), "tell-preview")
+        assert found is .Some(.Preview { track, seek, from, .. }) && track == 0u64 && seek == .Earlier &&
+            (match from { .Some(v) => std.f64.abs(v - 12.5) < 1.0e-9, .None => false })
+        let _ = state_on(mut s, .From { event: .PreviewIs { image: "C:\\Temp\\p3.png", at: 10.0, mapped: false, first: true, last: false } })
+        let _ = state_on(mut s, .PreviewPicture { id, w: 320u32, h: 180u32 })
+        // Closing the panel while a look is out kills only the preview that is out.
+        if s.looking != .Nothing {
+            match s.looking {
+                .Picture { id: oid, .. } => { let _ = state_on(mut s, .From { event: .PictureIs { id: oid, at: 10.0, image: "C:\\Temp\\f2.png" } }) }
+                .Keyframe { id: oid, .. } => { let _ = state_on(mut s, .From { event: .KeyframeIs { id: oid, at: 10.0, starts: .Some(8.0) } }) }
+                .Read { id: oid, .. } => { let _ = state_on(mut s, .From { event: .LookEnded { id: oid } }) }
+                .Preview => { let _ = state_on(mut s, .From { event: .LookEnded { id: 0u64 } }) }
+                .Ended { id: oid } => { let _ = state_on(mut s, .From { event: .LookEnded { id: oid } }) }
+                .Nothing => {}
+            }
+        }
+        let _ = state_on(mut s, .CloseModal)
+        assert s.modal is .Closed && !s.preview.pending
+        // Reopen with nothing else wanting the worker: the preview is asked at once.
+        let _ = state_on(mut s, .From { event: .Log { text: "x\n" } })
+        let open2 = state_on(mut s, .OpenPreview { track: 0u64 })
+        assert st29_tell(open2.view_of(), "tell-preview") && s.looking != .Nothing
+        let close = state_on(mut s, .CloseModal)
+        assert st29_tell(close.view_of(), "kill-look") && s.looking != .Nothing
+        let zero = state_on(mut s, .From { event: .LookEnded { id: 0u64 } })
+        assert s.looking == .Nothing
+        // A late duplicate answer changes nothing.
+        let _ = state_on(mut s, .From { event: .LookEnded { id: 0u64 } })
+        let _ = zero
+        assert s.looking == .Nothing
+    }
+}
+
+test "menus carry their rectangle, close on a choice and close when their film goes" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        let files = Vec.new<str>()
+        files.push("C:\\V\\a.mkv")
+        let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        st29_read(mut s, 1u64, st29_probe(true, .Some("60.0"), true))
+        let rect: [f32; 4] = [10.0, 20.0, 30.0, 40.0]
+        let _ = state_on(mut s, .OpenMenu { menu: .OfFilm { id: 1u64, at: rect } })
+        assert match s.menu.clone() { .OfFilm { id, at } => id == 1u64 && at[0] == 10.0 && at[3] == 40.0, _ => false }
+        // A choice closes it.
+        let _ = state_on(mut s, .DoAudio { id: 1u64, track: 0u64, what: .Both })
+        assert s.menu is .Closed
+        // A track menu opens for a real track only.
+        let _ = state_on(mut s, .OpenMenu { menu: .Track { id: 1u64, sub: false, track: 0u64, at: rect } })
+        assert match s.menu.clone() { .Track { track, .. } => track == 0u64, _ => false }
+        let _ = state_on(mut s, .OpenMenu { menu: .Track { id: 1u64, sub: false, track: 9u64, at: rect } })
+        assert s.menu is .Closed
+        let _ = state_on(mut s, .OpenMenu { menu: .Where { at: rect } })
+        assert s.menu is .Where { .. }
+        let _ = state_on(mut s, .BesideEachFilm)
+        assert s.menu is .Closed
+        // When the film goes, its menu goes.
+        let _ = state_on(mut s, .OpenMenu { menu: .OfFilm { id: 1u64, at: rect } })
+        let _ = state_on(mut s, .TakeOff { id: 1u64 })
+        assert s.menu is .Closed && s.films.len() == 0u64
+        // A menu cannot open over a panel.
+        let _ = state_on(mut s, .OpenSettings)
+        let _ = state_on(mut s, .OpenMenu { menu: .More { at: rect } })
+        assert s.menu is .Closed
+    }
+}
+
+test "the open film's picture follows its start and stale pictures are dropped" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        let files = Vec.new<str>()
+        files.push("C:\\V\\a.mkv")
+        let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        st29_read(mut s, 1u64, st29_probe(true, .Some("60.0"), false))
+        let o = state_on(mut s, .Open { id: 1u64 })
+        assert match st29_find_tell(o.view_of(), "tell-picture") {
+            .Some(.Picture { id, at, .. }) => id == 1u64 && at == 0.0,
+            _ => false,
+        }
+        let p1 = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 0.0, image: "C:\\Temp\\f0.png" } })
+        assert st29_tell(p1.view_of(), "load-film-picture") && s.looking == .Nothing
+        let img0 = ui.ImageId { raw: 20u32 }
+        let got = state_on(mut s, .FilmPictureIs { id: 1u64, at: 0.0, image: img0 })
+        assert s.films[0].picture.image == img0 && s.films[0].picture.at == 0.0
+        assert !st29_tell(got.view_of(), "release-image")
+        // Typing a start waits for the rest, then asks the keyframe and the picture at the new place.
+        let _ = state_on(mut s, .EditStart { change: st29_type("00:00:10", 8u64) })
+        let due = state_on(mut s, .FlashOver { flash: .Keyframe })
+        assert st29_tell(due.view_of(), "tell-keyframe") && s.looking != .Nothing
+        let k = state_on(mut s, .From { event: .KeyframeIs { id: 1u64, at: 10.0, starts: .Some(5.0) } })
+        assert st29_tell(k.view_of(), "tell-picture") && s.looking != .Nothing
+        // A stale picture answer for the old place is dropped.
+        let stale = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 5.0, image: "C:\\Temp\\old.png" } })
+        assert st29_tell(stale.view_of(), "drop-file") && s.looking != .Nothing
+        let p2 = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 10.0, image: "C:\\Temp\\f10.png" } })
+        assert st29_tell(p2.view_of(), "load-film-picture") && s.looking == .Nothing
+        let img1 = ui.ImageId { raw: 21u32 }
+        let swap = state_on(mut s, .FilmPictureIs { id: 1u64, at: 10.0, image: img1 })
+        assert s.films[0].picture.image == img1 && s.films[0].picture.at == 10.0
+        assert st29_tell(swap.view_of(), "release-image")
+        // Freed by main, it is asked for again at the open film's place.
+        let gone = state_on(mut s, .FilmPictureGone { id: 1u64, image: img1 })
+        assert s.films[0].picture.image.is_none() && s.looking == Asked.Picture { id: 1u64, at: 10.0 }
+        assert st29_tell(gone.view_of(), "tell-picture") && s.looking != .Nothing
+        let _ = state_on(mut s, .From { event: .NoPicture { id: 1u64, at: 10.0 } })
+        assert !s.films[0].picture.never && s.looking == .Nothing
+        // An image of none at its beginning means never.
+        let s2 = st29_state()
+        let f2 = Vec.new<str>()
+        f2.push("C:\\V\\b.mkv")
+        let _ = state_on(mut s2, .From { event: .Gathered { files: f2, why: "" } })
+        st29_read(mut s2, 1u64, st29_probe(true, .Some("60.0"), false))
+        let _ = state_on(mut s2, .Open { id: 1u64 })
+        let _ = state_on(mut s2, .From { event: .PictureIs { id: 1u64, at: 0.0, image: "C:\\Temp\\f.png" } })
+        let none = state_on(mut s2, .FilmPictureIs { id: 1u64, at: 0.0, image: ui.ImageId.none() })
+        assert s2.films[0].picture.never && !st29_tell(none.view_of(), "release-image")
+    }
+}
+
+test "empty list returns to the start state, keeping layout settings and log" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        s.layout = .Workbench
+        s.saving = media.Saving { folder: "D:\\Out", numbered: true }
+        s.log.push("kept line")
+        let files = Vec.new<str>()
+        files.push("C:\\V\\a.mkv")
+        let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        st29_read(mut s, 1u64, st29_probe(true, .Some("60.0"), false))
+        let _ = state_on(mut s, .Open { id: 1u64 })
+        let _ = state_on(mut s, .TakeAllOff)
+        assert s.films.len() == 0u64 && s.open is .None && s.start.value == "" && s.end.value == ""
+        assert s.range.total == 0.0 && s.keyframe.id == 0u64 && s.menu is .Closed
+        assert s.layout == .Workbench && s.saving.folder == "D:\\Out" && s.saving.numbered
+        assert s.log.len() == 1u64 && s.log[0] == "kept line"
+    }
+}
+
+test "a finished film leaves the list on adding, and a failed film can go again" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        let files = Vec.new<str>()
+        files.push("C:\\V\\a.mkv")
+        let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        st29_read(mut s, 1u64, st29_probe(true, .Some("60.0"), false))
+        let _ = state_on(mut s, .ConvertAll)
+        let _ = state_on(mut s, .From { event: .FilmIs { id: 1u64, stage: .Done, why: "" } })
+        let _ = state_on(mut s, .From { event: .Finished { cancelled: false } })
+        assert s.films[0].stage == .Done
+        let more = Vec.new<str>()
+        more.push("C:\\V\\b.mkv")
+        let g = state_on(mut s, .From { event: .Gathered { files: more, why: "Added 1 file." } })
+        assert s.films.len() == 1u64 && s.films[0].path == "C:\\V\\b.mkv" && s.films[0].id == 2u64
+        assert s.said == "Added 1 file." && st29_tell(g.view_of(), "tell-read")
+    }
+}
+
+test "all Events in every Busy and Modal leave a known state" {
+    provide { std.sys.Host } {
+        let buses = [Busy.Idle, Busy.Running, Busy.Cancelling]
+        let modals = [
+            Modal.Closed,
+            Modal.Settings,
+            Modal.Alert { title: "T", text: "X" },
+            Modal.Preview,
+            Modal.Commands,
+            Modal.Log,
+        ]
+        for b in buses {
+            for m in modals {
+                let s = st29_state()
+                s.busy = b
+                s.modal = m.clone()
+                let p = st29_probe(true, .Some("60.0"), true)
+                let plan = media.tv_plan(p, s.tv)
+                s.films.push(Film {
+                    id: 1u64, path: "C:\\V\\a.mkv", stage: .Ready, group: .Convert,
+                    probe: .Some(p.clone()), plan: plan.clone(), outs: media.Outs {},
+                })
+                s.next_id = 2u64
+                s.open = .Some(1u64)
+                s.range.total = 60.0
+                s.range.end = 60.0
+                s.preview = PreviewState { path: "C:\\V\\a.mkv", track: 0u64, pending: s.modal is .Preview }
+                if b != .Idle {
+                    let rr = Vec.new<u64>()
+                    rr.push(1u64)
+                    s.run = rr
+                    s.films[0].stage = if b == .Running { .Running } else { .Waiting }
+                }
+                let events = Vec.new<Event>()
+                let files = Vec.new<str>()
+                files.push("C:\\V\\b.mkv")
+                events.push(.Gathered { files, why: "" })
+                events.push(.Read { id: 1u64, probe: p.clone() })
+                events.push(.NotRead { id: 1u64, why: "bad" })
+                events.push(.PictureIs { id: 1u64, at: 0.0, image: "" })
+                events.push(.NoPicture { id: 1u64, at: 0.0 })
+                events.push(.LookEnded { id: 1u64 })
+                events.push(.FilmIs { id: 1u64, stage: .Done, why: "" })
+                events.push(.WritesTo { id: 1u64, outs: media.Outs { film: .Some("C:\\V\\a.tv.mkv") } })
+                events.push(.Percent { id: 1u64, percent: 50.0 })
+                events.push(.Pace { id: 1u64, left: .Some(10.0), speed: .Some(2.0) })
+                events.push(.Wrote { id: 1u64, bytes: 99u64 })
+                events.push(.KeyframeIs { id: 1u64, at: 0.0, starts: .None })
+                events.push(.PreviewIs { image: "", at: 1.0, mapped: false, first: false, last: true })
+                events.push(.NoPreview { why: "none" })
+                events.push(.UpdateIs { asked: false, to: .None, why: "" })
+                events.push(.UpdatePercent { percent: 10.0 })
+                events.push(.UpdateReady)
+                events.push(.UpdateFailed { why: "" })
+                events.push(.Log { text: "line\n" })
+                events.push(.Finished { cancelled: false })
+                for ev in events {
+                    let _ = state_on(mut s, .From { event: ev.clone() })
+                    assert st29_invariants(s)
+                    // Leave a look or run able to end for the next event.
+                    if s.looking != .Nothing {
+                        let out = s.looking
+                        match out {
+                            .Preview => { let _ = state_on(mut s, .From { event: .LookEnded { id: 0u64 } }) }
+                            .Read { id, .. } => { let _ = state_on(mut s, .From { event: .LookEnded { id } }) }
+                            .Picture { id, .. } => { let _ = state_on(mut s, .From { event: .LookEnded { id } }) }
+                            .Keyframe { id, .. } => { let _ = state_on(mut s, .From { event: .LookEnded { id } }) }
+                            .Nothing | .Ended { .. } => {}
+                        }
+                    }
+                    if s.busy != .Idle && s.run.len() == 0u64 {
+                        let _ = state_on(mut s, .From { event: .Finished { cancelled: false } })
+                    }
+                }
+            }
+        }
+    }
+}
+test "saw asks for pictures in sight and a layout choice is saved at once" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        let files = Vec.new<str>()
+        files.push("C:\\V\\a.mkv")
+        files.push("C:\\V\\b.mkv")
+        let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        st29_read(mut s, 1u64, st29_probe(true, .Some("60.0"), false))
+        let _ = state_on(mut s, .From { event: .Read { id: 2u64, probe: st29_probe(true, .Some("60.0"), false) } })
+        // In list view the first frame of a film in sight is asked.
+        let e = state_on(mut s, .Saw { seen: Seen { free: .None, first: 0u64, end: 1u64, most: 0.0 } })
+        assert match st29_find_tell(e.view_of(), "tell-picture") {
+            .Some(.Picture { id, at, .. }) => id == 1u64 && at == 0.0,
+            _ => false,
+        }
+        let _ = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 0.0, image: "C:\\Temp\\a.png" } })
+        let _ = state_on(mut s, .FilmPictureIs { id: 1u64, at: 0.0, image: ui.ImageId { raw: 1u32 } })
+        // Scrolling film two into sight asks its picture, not film one's again.
+        let e2 = state_on(mut s, .Saw { seen: Seen { free: .None, first: 1u64, end: 2u64, most: 100.0 } })
+        assert match st29_find_tell(e2.view_of(), "tell-picture") {
+            .Some(.Picture { id, .. }) => id == 2u64,
+            _ => false,
+        }
+        // Free film one's picture, then opening it makes its wish higher than film two's list picture.
+        let _ = state_on(mut s, .FilmPictureGone { id: 1u64, image: ui.ImageId { raw: 1u32 } })
+        let open = state_on(mut s, .Open { id: 1u64 })
+        assert st29_tell(open.view_of(), "kill-look")
+        // Layout changes and is remembered at once.
+        let laid = state_on(mut s, .PickLayout { layout: .Workbench })
+        assert s.layout == .Workbench && s.window_memory.layout == .Workbench
+        assert st29_tell(laid.view_of(), "save-window")
+    }
+}
+
+test "wrong and late answers for every kind of look never leave looking stuck" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        let files = Vec.new<str>()
+        files.push("C:\\V\\a.mkv")
+        let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        assert s.looking is .Read { id: 1u64, .. }
+        // A read answers only to its own Read event.
+        let _ = state_on(mut s, .From { event: .LookEnded { id: 99u64 } })
+        let _ = state_on(mut s, .From { event: .KeyframeIs { id: 1u64, at: 0.0, starts: .None } })
+        let _ = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 0.0, image: "" } })
+        assert s.looking != .Nothing && s.films[0].stage == .Reading
+        let _ = state_on(mut s, .From { event: .Read { id: 1u64, probe: st29_probe(true, .Some("60.0"), true) } })
+        assert s.looking == .Nothing && s.films[0].stage == .Ready
+        // A picture again for the stale / wrong events, then the right one.
+        let _ = state_on(mut s, .Saw { seen: Seen { free: .None, first: 0u64, end: 1u64, most: 0.0 } })
+        assert s.looking is .Picture { id: 1u64, .. }
+        let _ = state_on(mut s, .From { event: .NoPicture { id: 99u64, at: 0.0 } })
+        let _ = state_on(mut s, .From { event: .PictureIs { id: 99u64, at: 0.0, image: "" } })
+        let _ = state_on(mut s, .From { event: .KeyframeIs { id: 1u64, at: 0.0, starts: .None } })
+        assert s.looking != .Nothing
+        let _ = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 0.0, image: "C:\\Temp\\f.png" } })
+        let _ = state_on(mut s, .FilmPictureIs { id: 1u64, at: 0.0, image: ui.ImageId { raw: 2u32 } })
+        assert s.looking == .Nothing
+        // Keyframe at a cut.
+        let _ = state_on(mut s, .Open { id: 1u64 })
+        let _ = state_on(mut s, .EditStart { change: st29_type("00:00:10", 8u64) })
+        let _ = state_on(mut s, .FlashOver { flash: .Keyframe })
+        assert s.looking is .Keyframe { id: 1u64, .. }
+        let _ = state_on(mut s, .From { event: .KeyframeIs { id: 99u64, at: 10.0, starts: .None } })
+        let _ = state_on(mut s, .From { event: .KeyframeIs { id: 1u64, at: 4.0, starts: .None } })
+        let _ = state_on(mut s, .From { event: .LookEnded { id: 99u64 } })
+        assert s.looking != .Nothing
+        let _ = state_on(mut s, .From { event: .LookEnded { id: 1u64 } })
+        // The cancelled keyframe is still wanted, so it is asked again.
+        assert match s.looking {
+            .Keyframe { id, at, .. } => id == 1u64 && std.f64.abs(at - 10.0) < 1.0e-9,
+            _ => false,
+        }
+        let _ = state_on(mut s, .From { event: .KeyframeIs { id: 1u64, at: 10.0, starts: .Some(5.0) } })
+        assert s.looking is .Picture { id: 1u64, .. }
+        let _ = state_on(mut s, .From { event: .LookEnded { id: 1u64 } })
+        assert s.looking is .Picture { id: 1u64, .. }
+        let _ = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 10.0, image: "" } })
+        assert s.looking == .Nothing
+        // Preview: wrong LookEnded does nothing; NoPreview ends it.
+        let e_pv = state_on(mut s, .OpenPreview { track: 0u64 })
+        assert st29_tell(e_pv.view_of(), "tell-preview") && s.looking is .Preview
+        let _ = state_on(mut s, .From { event: .LookEnded { id: 1u64 } })
+        assert s.looking != .Nothing
+        let _ = state_on(mut s, .From { event: .NoPreview { why: "none" } })
+        assert s.looking == .Nothing && s.preview.why == "none"
+        let _ = state_on(mut s, .From { event: .NoPreview { why: "late" } })
+        assert s.looking == .Nothing && s.preview.why == "none"
+    }
+}
+
+test "an unreadable film is left out with its reason, without a panel" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        let files = Vec.new<str>()
+        files.push("C:\\V\\a.mkv")
+        let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        let _ = state_on(mut s, .Open { id: 1u64 })
+        let _ = state_on(mut s, .From { event: .NotRead { id: 1u64, why: "bad" } })
+        assert s.films[0].stage == .Unreadable && s.films[0].group == .LeftOut && s.films[0].words.title == "bad"
+        assert s.modal is .Closed && s.open == .Some(1u64)
+        assert s.start.value == "" && s.end.value == "" && s.range.total == 0.0
+        assert !can_change(s, 0u64) && go_key(s).msg is .None
+    }
+}
+
+test "a look ended while reading is asked again, and two waiting films cancel" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        let files = Vec.new<str>()
+        files.push("C:\\V\\a.mkv")
+        let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        assert s.looking is .Read { id: 1u64, .. }
+        let again = state_on(mut s, .From { event: .LookEnded { id: 1u64 } })
+        assert st29_tell(again.view_of(), "tell-read") && s.looking != .Nothing && s.films[0].stage == .Reading
+        let _ = state_on(mut s, .From { event: .Read { id: 1u64, probe: st29_probe(true, .Some("60.0"), false) } })
+        let more = Vec.new<str>()
+        more.push("C:\\V\\b.mkv")
+        let _ = state_on(mut s, .From { event: .Gathered { files: more, why: "" } })
+        let _ = state_on(mut s, .From { event: .Read { id: 2u64, probe: st29_probe(true, .Some("60.0"), false) } })
+        let _ = state_on(mut s, .ConvertAll)
+        assert s.run.len() == 2u64 && s.films[0].stage == .Waiting && s.films[1].stage == .Waiting
+        let _ = state_on(mut s, .Cancel)
+        let _ = state_on(mut s, .From { event: .Finished { cancelled: true } })
+        assert s.films[0].stage == .Ready && s.films[1].stage == .Ready
+        assert s.films[0].why == "Cancelled" && s.films[1].why == "Cancelled"
+        assert can_convert(s)
+    }
+}
+
+test "CQ is carried in the order and a run's films cannot be edited" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        let files = Vec.new<str>()
+        files.push("C:\\V\\a.mkv")
+        let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        st29_read(mut s, 1u64, st29_probe(true, .Some("60.0"), true))
+        let _ = state_on(mut s, .Open { id: 1u64 })
+        let _ = state_on(mut s, .EditCq { change: st29_type("22", s.cq.value.len()) })
+        assert s.films[0].plan.cq == "22" && s.films[0].by_hand
+        let _ = state_on(mut s, .EditStart { change: st29_type("00:00:10", 8u64) })
+        let run = state_on(mut s, .ConvertAll)
+        match st29_find_tell(run.view_of(), "tell-convert") {
+            .Some(.Convert { films, .. }) => {
+                assert films.len() == 1u64 && films[0].plan.cq == "22"
+                assert films[0].outs.film is .Some(_)
+            }
+            _ => assert false
+        }
+        let before = s.films[0].plan.clone()
+        let _ = state_on(mut s, .EditStart { change: st29_type("00:00:10", 8u64) })
+        let _ = state_on(mut s, .DoSub { id: 1u64, track: 0u64, what: .Remove })
+        let _ = state_on(mut s, .PickCut { exact: true })
+        assert media.same_plan(before, s.films[0].plan.clone())
+        assert s.said == "Not while it is being converted"
+    }
+}
+
+test "tips hush on a press and reset on another control" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        let tip = Tip { said: "Add films", at: [1.0, 2.0, 3.0, 4.0] }
+        let _ = state_on(mut s, .Tell { tip: .Some(tip.clone()) })
+        assert s.hint.tip is .Some(_) && !s.hint.hushed
+        let _ = state_on(mut s, .From { event: .Log { text: "x\n" } })
+        assert !s.hint.hushed
+        let _ = state_on(mut s, .Add)
+        assert s.hint.hushed && !s.hint.shown
+        let _ = state_on(mut s, .Tell { tip: .Some(tip) })
+        assert s.hint.hushed
+        let other = Tip { said: "Settings", at: [5.0, 6.0, 7.0, 8.0] }
+        let _ = state_on(mut s, .Tell { tip: .Some(other) })
+        assert !s.hint.hushed && s.hint.tip is .Some(_)
+    }
+}
+
+priv fn st29_two(mut s: State) needs { std.sys.Fs } {
+    let files = Vec.new<str>()
+    files.push("C:\\V\\a.mkv")
+    files.push("C:\\V\\b.mkv")
+    let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+    st29_read(mut s, 1u64, st29_probe(true, .Some("60.0"), true))
+    st29_read(mut s, 2u64, st29_probe(true, .Some("60.0"), true))
+}
+
+test "a finished film that leaves while its picture is taken does not hold the second worker" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        st29_two(mut s)
+        let _ = state_on(mut s, .ConvertOne { id: 1u64 })
+        let _ = state_on(mut s, .From { event: .FilmIs { id: 1u64, stage: .Done, why: "" } })
+        let _ = state_on(mut s, .From { event: .Finished { cancelled: false } })
+        let _ = state_on(mut s, .Saw { seen: Seen { first: 0u64, end: 1u64 } })
+        assert s.looking == Asked.Picture { id: 1u64, at: 0.0 }
+        let files = Vec.new<str>()
+        files.push("C:\\V\\c.mkv")
+        let gone = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        assert film_of(s, 1u64) is .None && st29_tell(gone.view_of(), "kill-look")
+        // Nothing else is asked before the answer, and its picture is deleted.
+        assert !st29_tell(gone.view_of(), "tell-read")
+        let answer = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 0.0, image: "C:\\Temp\\f.png" } })
+        assert st29_tell(answer.view_of(), "drop-file") && s.looking == Asked.Read { id: 3u64 }
+    }
+}
+
+test "pictures arriving leave the menu and the tip alone, and Back closes only the menu" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        st29_two(mut s)
+        let _ = state_on(mut s, .Open { id: 1u64 })
+        let _ = state_on(mut s, .OpenMenu { menu: .More { at: [0.0, 0.0, 1.0, 1.0] } })
+        let _ = state_on(mut s, .MenuRow { row: 2u64 })
+        let _ = state_on(mut s, .Tell { tip: .Some(Tip { said: "More", at: [0.0, 0.0, 1.0, 1.0] }) })
+        let _ = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 0.0, image: "C:\\Temp\\f.png" } })
+        let _ = state_on(mut s, .FilmPictureIs { id: 1u64, at: 0.0, image: ui.ImageId { raw: 3u32 } })
+        assert s.menu is .More { .. } && s.menu_row == 2u64 && !s.hint.hushed
+        let _ = state_on(mut s, .Back)
+        assert s.menu is .Closed && s.open == .Some(1u64)
+        let _ = state_on(mut s, .OpenMenu { menu: .More { at: [0.0, 0.0, 1.0, 1.0] } })
+        assert s.menu_row == u64.MAX
+        let _ = state_on(mut s, .CloseMenu)
+        let _ = state_on(mut s, .Back)
+        assert s.open is .None
+    }
+}
+
+test "the picture follows the grip that was moved last" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        st29_two(mut s)
+        let _ = state_on(mut s, .Open { id: 1u64 })
+        let _ = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 0.0, image: "C:\\Temp\\f.png" } })
+        let _ = state_on(mut s, .FilmPictureIs { id: 1u64, at: 0.0, image: ui.ImageId { raw: 3u32 } })
+        let _ = state_on(mut s, .DragTime { end: true, seconds: 40.0 })
+        assert s.end.value == "00:00:40" && s.start.value == "00:00:00" && s.looking == .Nothing
+        let _ = state_on(mut s, .FlashOver { flash: .Keyframe })
+        let _ = state_on(mut s, .From { event: .KeyframeIs { id: 1u64, at: 0.0, starts: .Some(0.0) } })
+        assert s.looking == Asked.Picture { id: 1u64, at: 40.0 }
+        // None can be had there, which says nothing about its beginning.
+        let _ = state_on(mut s, .From { event: .NoPicture { id: 1u64, at: 40.0 } })
+        assert !s.films[0].picture.never && s.films[0].picture.image == ui.ImageId { raw: 3u32 } && s.looking == .Nothing
+        // The film's very end has no frame, so the last second is shown.
+        let _ = state_on(mut s, .EditEnd { change: st29_type("00:01:00", 8u64) })
+        assert s.films[0].plan.cut is .None && picture_time_for(s, 0u64) == 59.0
+        let _ = state_on(mut s, .WholeFilm)
+        assert picture_time_for(s, 0u64) == 0.0
+    }
+}
+
+test "a caret that moves, and the same choice again, change nothing" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        st29_two(mut s)
+        let _ = state_on(mut s, .Open { id: 1u64 })
+        let caret = ui.FieldChange { operation: .Type, selection: ui.FieldSelection { anchor: 0, caret: 0 }, text: "" }
+        let e = state_on(mut s, .EditStart { change: caret })
+        assert !st29_tell(e.view_of(), "later")
+        let same = s.films[0].plan.audio[0]
+        let _ = state_on(mut s, .DoAudio { id: 1u64, track: 0u64, what: same })
+        assert !s.films[0].by_hand
+    }
+}
+
+test "the Workbench keeps showing the film one works on when it changes its group" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        s.layout = .Workbench
+        let files = Vec.new<str>()
+        files.push("C:\\V\\plays.mkv")
+        files.push("C:\\V\\other.mkv")
+        let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        st29_read(mut s, 1u64, st29_probe_for("C:\\V\\play.mkv"))
+        // The film on the right gets its picture before the others are read.
+        let _ = state_on(mut s, .From { event: .NoPicture { id: 1u64, at: 0.0 } })
+        assert shown_film(s) == .Some(0u64)
+        st29_read(mut s, 2u64, st29_probe(true, .Some("90.0"), true))
+        assert s.open is .None && shown_film(s) == .Some(1u64) && s.range.total == 90.0
+        // Off the first place, but still the one that is shown.
+        let _ = state_on(mut s, .TogglePicture { id: 1u64 })
+        assert order_of(s)[0] == 0u64 && shown_film(s) == .Some(1u64) && s.fields_of == 2u64
+        let _ = state_on(mut s, .Back)
+        assert shown_film(s) == .Some(1u64)
+        // Its fields come along when it goes.
+        let _ = state_on(mut s, .TakeOff { id: 2u64 })
+        assert shown_film(s) == .Some(0u64) && s.fields_of == 1u64
+    }
+}
+
+test "a converted film keeps its names, and a newer line in the bar gets its full time" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        st29_two(mut s)
+        let _ = state_on(mut s, .ConvertOne { id: 1u64 })
+        let _ = state_on(mut s, .From { event: .FilmIs { id: 1u64, stage: .Done, why: "" } })
+        let _ = state_on(mut s, .From { event: .Finished { cancelled: false } })
+        assert list_says(s) == "1 converted"
+        let _ = state_on(mut s, .ChosenFolder { path: "D:\\Out" })
+        assert s.films[0].outs.film is .Some("C:\\V\\a.tv.mkv") && s.films[1].outs.film is .Some("D:\\Out\\b.tv.mkv")
+        // It is not given another film's plan either, which would convert it again.
+        let _ = state_on(mut s, .Open { id: 2u64 })
+        let _ = state_on(mut s, .DoAudio { id: 2u64, track: 0u64, what: .Both })
+        assert !can_use_for_all(s)
+        let out = Vec.new<Effect>()
+        say(mut s, "one", mut out)
+        s.flash = .Copied
+        say(mut s, "two", mut out)
+        assert s.said == "two" && s.flash == .Copied
+        handle_flash_over(mut s, .Said)
+        assert s.said == "" && s.flash == .Copied
+    }
+}
