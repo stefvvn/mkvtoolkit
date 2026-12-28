@@ -3,7 +3,9 @@
 Port `reference/mkvtoolkit.py` (3637 lines: a Tkinter window, a command line, a wrapper around ffmpeg) to a native
 [Blood](https://blood-lang.org) program, and keep every feature.
 
-The work is cut into tasks T1 to T21 that can each be given to a subagent. Section 8 has their order.
+The work is cut into tasks T1 to T23 that can each be given to a subagent. Section 8 has their order.
+
+**The window is being designed anew.** `spec/redesign.md` has the requirements and tasks T24 to T35; where it differs from this file, it wins.
 
 **How to read this**
 
@@ -168,7 +170,7 @@ The owner confirmed **D1** and **D2** on 2026-12-27. The others are defaults tha
 | Id | Original | Port | Why |
 | --- | --- | --- | --- |
 | **D1** | Burning fails for several common files (see 4) | Ported word for word, then repaired by T10 | Otherwise the feature stays broken |
-| **D2** | Light Tk palette | Phial's glass components in the Astral look, one theme, no textures or mist | Reuse was offered; the components are made for dark glass |
+| **D2** | Light Tk palette | Phial's glass components in the Astral look, one theme, no textures or mist. The redesign adds the texture of what is filled | Reuse was offered; the components are made for dark glass |
 | **D3** | "📊 Size: …" never appears: it is given paths, not sizes | Real sizes, in the places the original meant it (`py:3131`, `3205`, `3224`, `3268`) | Bug |
 | **D4** | ffprobe's output is read as cp1252, so accented and Asian titles are garbled, also in the output file | UTF-8 | Bug |
 | **D5** | The copied command has no quotes, so it breaks at the space in `E:\DoVi Scripts\…` | Arguments with spaces are quoted when copied. The log line stays as it was | Bug |

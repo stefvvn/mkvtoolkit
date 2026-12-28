@@ -1,0 +1,335 @@
+/// Takes the place of `app/types.blood`.
+namespace app
+
+pub struct Config { pub ffmpeg: str, pub ffprobe: str }
+
+// ---- Between the window and the worker ----
+
+/// A film as it goes to the worker. The plan was made for this probe.
+pub struct Order { pub id: u64, pub path: str, pub probe: media.Probe, pub plan: media.FilmPlan, pub outs: media.Outs }
+
+/// Films are named by `Film.id`, never by their place in the list, which can change meanwhile. Two workers
+/// share these: one converts, gathers and updates, the other reads, looks and previews (R4).
+/// Each brings the config of its moment, since Settings can change the programs at any time.
+pub enum Ask {
+    Gather { paths: Vec<str>, mine: Vec<str> }
+    Read { id: u64, path: str, config: Config }
+    /// One frame near `at` seconds, 480 x 270, for the list and the film's page.
+    Picture { id: u64, path: str, at: f64, probe: media.Probe, config: Config }
+    Convert { films: Vec<Order>, saving: media.Saving, config: Config }
+    /// F1: where a fast cut at `at` seconds really starts.
+    Keyframe { id: u64, path: str, at: f64, config: Config }
+    /// F3: the film with the subtitle on it.
+    Preview { path: str, probe: media.Probe, track: u64, from: Option<f64>, seek: Seek, config: Config }
+    CheckUpdate { asked: bool }
+    Update { to: Release }
+    Quit
+}
+
+@derive(Copy, Eq) pub enum Seek { Here, Earlier, Later }
+pub struct Release { pub version: str, pub file: str, pub size: u64, pub sha256: str }
+
+pub enum Event {
+    Gathered { files: Vec<str>, why: str }
+    Read { id: u64, probe: media.Probe }
+    NotRead { id: u64, why: str }
+    /// `image` is a temporary PNG that the window deletes.
+    PictureIs { id: u64, at: f64, image: str }
+    NoPicture { id: u64, at: f64 }
+    /// `KillLook` ended a `Read`, `Picture` or `Keyframe` before it had an answer.
+    LookEnded { id: u64 }
+    FilmIs { id: u64, stage: Stage, why: str }
+    /// The names were taken meanwhile, so these are used.
+    WritesTo { id: u64, outs: media.Outs }
+    Percent { id: u64, percent: f64 }
+    Pace { id: u64, left: Option<f64>, speed: Option<f64> }
+    /// The bytes that were written, once a film is done.
+    Wrote { id: u64, bytes: u64 }
+    KeyframeIs { id: u64, at: f64, starts: Option<f64> }
+    PreviewIs { image: str, at: f64, mapped: bool, first: bool, last: bool }
+    NoPreview { why: str }
+    UpdateIs { asked: bool, to: Option<Release>, why: str }
+    UpdatePercent { percent: f64 }
+    UpdateReady
+    UpdateFailed { why: str }
+    Log { text: str }
+    /// The run is over, also after a cancel.
+    Finished { cancelled: bool }
+}
+
+// ---- Films ----
+
+/// A cancelled film, or one a cancel kept from starting, is `Ready` again with the reason in `why`.
+@derive(Copy, Eq) pub enum Stage { Reading, Unreadable, Ready, Waiting, Running, Done, Failed }
+
+/// Where a film stands in the list. A run never moves a film to another group.
+@derive(Copy, Eq) pub enum Group { Convert, Plays, LeftOut, Reading }
+
+pub struct FilmPicture {
+    pub image: ui.ImageId = ui.ImageId.none()
+    pub at: f64 = 0.0
+    pub asked: bool = false
+    /// None can be had, so none is asked for again.
+    pub never: bool = false
+}
+
+pub struct Film {
+    pub id: u64
+    pub path: str
+    pub stage: Stage = .Reading
+    pub group: Group = .Reading
+    /// Why it could not be read or converted.
+    pub why: str = ""
+    pub probe: Option<media.Probe> = .None
+    pub plan: media.FilmPlan = media.FilmPlan {}
+    /// The plan was changed here, so new TV formats leave it alone.
+    pub by_hand: bool = false
+    pub outs: media.Outs = media.Outs {}
+    pub check: media.Check = media.Check {}
+    pub words: media.Words = media.Words {}
+    pub picture: FilmPicture = FilmPicture {}
+    pub percent: f64 = 0.0
+    pub left: Option<f64> = .None
+    pub speed: Option<f64> = .None
+    pub wrote: Option<u64> = .None
+}
+
+// ---- The window ----
+
+@derive(Copy, Eq) pub enum Layout { Shelf, Workbench }
+@derive(Copy, Eq) pub enum Busy { Idle, Running, Cancelling }
+@derive(Copy, Eq) pub enum Flash { Off, Copied, Keyframe, Picture, Said }
+@derive(Copy, Eq) pub enum Tone { Plain, Good, Warn, Bad }
+pub enum Modal { Closed, Settings, Alert { title: str, text: str }, Preview, Commands, Log }
+
+/// Beside `at`, the place of what was pressed: left, top, width, height.
+pub enum Menu {
+    Closed
+    Track { id: u64, sub: bool, track: u64, at: [f32; 4] }
+    OfFilm { id: u64, at: [f32; 4] }
+    Where { at: [f32; 4] }
+    More { at: [f32; 4] }
+}
+
+pub struct KeyframeState { pub id: u64 = 0, pub at: f64 = 0.0, pub starts: Option<f64> = .None }
+
+pub struct PreviewState {
+    pub path: str = ""
+    pub track: u64 = 0
+    pub pending: bool = false
+    pub have: bool = false
+    pub at: f64 = 0.0
+    pub mapped: bool = false
+    pub first: bool = false
+    pub last: bool = false
+    pub why: str = ""
+    pub image: ui.ImageId = ui.ImageId.none()
+    pub image_w: u32 = 0
+    pub image_h: u32 = 0
+}
+
+@derive(Copy, Eq) pub enum TaskProgress { Off, Value { done: u64, total: u64 }, Error }
+
+/// The two grips of the open film, in seconds.
+@derive(Copy) pub struct Range { pub total: f64 = 0.0, pub start: f64 = 0.0, pub end: f64 = 0.0 }
+
+/// What the config's `window` key holds; each value falls back on its own.
+pub struct WindowMemory {
+    pub layout: Layout = .Shelf
+    pub place: Option<win.Rect> = .None
+    pub maximised: bool = false
+    pub last_update_check: Option<i64> = .None
+}
+
+pub struct UpdateState {
+    pub installed: bool = false
+    pub version: str = ""
+    pub checking: bool = false
+    pub asked: bool = false
+    pub found: Option<Release> = .None
+    pub downloading: bool = false
+    pub stopping: bool = false
+    pub cancel_by_convert: bool = false
+    pub percent: f64 = 0.0
+    pub newest: bool = false
+    pub message: str = ""
+    pub ready: bool = false
+    pub package: str = ""
+}
+
+pub struct SettingsForm {
+    pub ffmpeg: ui.TextField, pub ffprobe: ui.TextField, pub tv: media.TvFormats = media.TvFormats {}
+    pub numbered: bool = false, pub note: str = "", pub tone: Tone = .Plain
+}
+
+@derive(Copy, Eq) pub enum TvGroup { Video, Audio, Subs }
+
+@derive(Eq) pub struct Tip { pub said: str, pub at: [f32; 4] }
+pub struct Hint { pub tip: Option<Tip> = .None, pub since_ns: u64 = 0, pub hushed: bool = false, pub shown: bool = false }
+
+/// What a whole `draw` found out. `app.main` hands it to the state when it changed.
+pub struct Seen {
+    /// Where the bar can be dragged: from, to, from, to.
+    pub free: Option<[f32; 4]> = .None
+    /// Films in sight, first and one past the last, in the order they are shown.
+    pub first: u64 = 0
+    pub end: u64 = 0
+    /// How far the list can scroll.
+    pub most: f32 = 0.0
+}
+
+pub struct State {
+    pub config: Config
+    pub config_path: str
+    pub tv: media.TvFormats = media.TvFormats {}
+    pub saving: media.Saving = media.Saving {}
+    pub layout: Layout = .Shelf
+    pub films: Vec<Film> = []
+    pub next_id: u64 = 1
+    /// Shelf: the film whose page is open. Workbench: the film on the right; `None` shows the first one.
+    pub open: Option<u64> = .None
+    /// The time fields and grips of the film in `open`.
+    pub start: ui.TextField = ui.TextField {}
+    pub end: ui.TextField = ui.TextField {}
+    pub cq: ui.TextField = ui.TextField { value: "15" }
+    pub range: Range = Range {}
+    pub keyframe: KeyframeState = KeyframeState {}
+    pub preview: PreviewState = PreviewState {}
+    pub list_scroll: f32 = 0.0
+    pub seen: Seen = Seen {}
+    /// `Read`, `Picture` or `Keyframe` is with the second worker; there is never more than one (R4).
+    pub looking: bool = false
+    pub gathering: bool = false
+    pub busy: Busy = .Idle
+    /// The films of the run, in its order.
+    pub run: Vec<u64> = []
+    pub taskbar_on: bool = false
+    pub taskbar_error: bool = false
+    /// One line in the bar for what just happened; empty shows what the list says.
+    pub said: str = ""
+    pub log: Vec<str> = []
+    pub log_at: ConsoleState = ConsoleState {}
+    pub flash: Flash = .Off
+    pub modal: Modal = .Closed
+    pub modal_next: Modal = .Closed
+    pub menu: Menu = .Closed
+    pub hint: Hint = Hint {}
+    pub icon: ui.ImageId = ui.ImageId.none()
+    /// The texture of what is filled; none draws the plain gradient.
+    pub fill: ui.ImageId = ui.ImageId.none()
+    pub hair: f32 = 1.0
+    pub maximised: bool = false
+    pub form: SettingsForm = SettingsForm { ffmpeg: ui.TextField {}, ffprobe: ui.TextField {} }
+    pub program_path: str = ""
+    pub window_memory: WindowMemory = WindowMemory {}
+    pub update: UpdateState = UpdateState {}
+    pub config_programs_unsaved: bool = false
+    pub now_secs: i64 = 0
+}
+
+pub enum Msg {
+    // The list
+    Add
+    Chosen { paths: Vec<str> }
+    Dropped { paths: Vec<str> }
+    Open { id: u64 }
+    Back
+    TakeOff { id: u64 }
+    TakeAllOff
+    ScrollList { dy: f32 }
+    Saw { seen: Seen }
+    // The open film
+    DoAudio { id: u64, track: u64, what: media.AudioDo }
+    DoSub { id: u64, track: u64, what: media.SubDo }
+    StarAudio { id: u64, track: u64 }
+    /// Pressed again, the star goes.
+    StarSub { id: u64, track: u64 }
+    TogglePicture { id: u64 }
+    ForTvAgain { id: u64 }
+    UseForAll
+    EditStart { change: ui.FieldChange }
+    EditEnd { change: ui.FieldChange }
+    DragTime { end: bool, seconds: f64 }
+    WholeFilm
+    PickCut { exact: bool }
+    StartAtKeyframe
+    EditCq { change: ui.FieldChange }
+    // A run
+    ConvertAll
+    ConvertOne { id: u64 }
+    Cancel
+    ShowInFolder { id: Option<u64> }
+    // Menus and panels
+    OpenMenu { menu: Menu }
+    CloseMenu
+    CloseModal
+    OpenCommands
+    OpenLog
+    CopyCommands
+    CopyLog
+    ScrollLog { dy: f32, most: f32 }
+    BesideEachFilm
+    BrowseFolder
+    ChosenFolder { path: str }
+    OpenPreview { track: u64 }
+    PreviewEarlier
+    PreviewLater
+    PreviewPicture { id: ui.ImageId, w: u32, h: u32 }
+    PreviewBad { why: str }
+    // Settings and updates
+    OpenSettings
+    OpenUpdates
+    PickLayout { layout: Layout }
+    EditFfmpeg { change: ui.FieldChange }
+    EditFfprobe { change: ui.FieldChange }
+    PickNumbered { numbered: bool }
+    ToggleTv { group: TvGroup, codec: str }
+    BrowseExe { probe: bool }
+    ChosenExe { probe: bool, path: str }
+    SaveSettings
+    VerifyPaths
+    ResetSettings
+    QuietCheck
+    CheckUpdate
+    DownloadUpdate
+    CancelUpdate
+    OpenReleases
+    // From `app.main`
+    FocusBrowseNow
+    RememberWindow { place: win.Rect, maximised: bool }
+    WindowLook { hair: f32, maximised: bool }
+    HeaderIcon { id: ui.ImageId }
+    FillPicture { id: ui.ImageId }
+    FilmPictureIs { id: u64, at: f64, image: ui.ImageId }
+    FlashOver { flash: Flash }
+    Tell { tip: Option<Tip> }
+    Top { key: win.TopKey }
+    From { event: Event }
+}
+
+pub enum Effect {
+    PickFiles
+    PickExe { probe: bool }
+    PickFolder
+    Tell { ask: Ask }
+    /// Ends the run, or the download.
+    Kill
+    /// Ends what the second worker does (R4).
+    KillLook
+    Top { key: win.TopKey }
+    Copy { text: str }
+    OpenFolder { path: str }
+    Taskbar { progress: TaskProgress }
+    RunEnded { completed: u64, failed: u64 }
+    Later { ms: u64, flash: Flash }
+    /// Reads, decodes and uploads a film's picture, deletes the file, then sends `FilmPictureIs`.
+    LoadFilmPicture { id: u64, at: f64, path: str }
+    ReleaseImage { image: ui.ImageId }
+    LoadPreview { path: str }
+    DropFile { path: str }
+    OpenUrl { url: str }
+    FocusBrowse
+    ScrollSettings
+    /// Written at once: the layout and the folder do not wait for Save.
+    SaveWindow
+}

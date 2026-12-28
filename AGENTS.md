@@ -4,6 +4,8 @@
 authority for every text, order and edge case. This file explains the layout,
 the golden test data made by T1, and the few Blood traps that cost time.
 
+The new window (tasks T24 to T35) is specified in `spec/redesign.md`, which wins over `SPEC.md`.
+
 ## Layout
 
 ```

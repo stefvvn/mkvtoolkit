@@ -1,0 +1,42 @@
+/// The plan of one film: what happens to each of its tracks, and what is cut away. Goes to `media/film.blood`.
+/// Lists named after a kind of track run beside `media.of_kind(probe, kind)`.
+namespace media
+
+/// `Both` keeps the track and puts a converted one behind it.
+@derive(Copy, Eq) pub enum AudioDo { Keep, Convert, Both, Remove }
+
+/// `File` saves the track beside the film; it stays in the film as well. At most one track is `Burn`.
+@derive(Copy, Eq) pub enum SubDo { Keep, ToSrt, Burn, File, Remove }
+
+/// Times as they were typed. `exact` encodes the picture again; without it the cut starts at a keyframe.
+@derive(Eq) pub struct Cut { pub start: str, pub end: str, pub exact: bool = false }
+
+pub struct FilmPlan {
+    pub audio: Vec<AudioDo> = []
+    pub subs: Vec<SubDo> = []
+    /// The track a player starts with, counted in the source. With `Both` it is the converted one that gets the mark.
+    pub first_audio: Option<u64> = .None
+    /// `None`: subtitles are off until someone turns them on.
+    pub first_sub: Option<u64> = .None
+    /// Off leaves the picture out, as Crop always could.
+    pub picture: bool = true
+    pub cut: Option<Cut> = .None
+    /// The quality of an encode, as typed; `cq_of` makes the number of it.
+    pub cq: str = "15"
+}
+
+/// Where new files go, and whether a taken name gets a number. The same for every film.
+pub struct Saving { pub folder: str = "", pub numbered: bool = false }
+
+pub struct SubFile { pub track: u64, pub path: str }
+/// What a plan writes. No film when only subtitles are saved.
+pub struct Outs { pub film: Option<str> = .None, pub files: Vec<SubFile> = [] }
+
+/// What a plan amounts to for the film as it is.
+@derive(Copy, Eq) pub enum Work { Nothing, FilesOnly, Film }
+
+/// `why` is empty when the film can be converted. A warning does not stop it.
+pub struct Check { pub why: str = "", pub warning: str = "" }
+
+/// What the window says of a film. `badge` lies on its picture, `line` stands under its name, `title` and `body` on its page.
+pub struct Words { pub badge: str = "", pub line: str = "", pub title: str = "", pub body: str = "" }
