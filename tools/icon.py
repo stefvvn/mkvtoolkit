@@ -2,22 +2,35 @@
 
     python tools/icon.py [--preview DIR]
 
-The tile is the app's blue gradient (#4c7dff to #163894) with a white play mark, in the palette
-of app/skin.blood.  It stays readable at 16 pixels.  --preview also writes the PNGs at 16, 32,
-48 and 256 pixels, plus a zoomed contact sheet for looking at them.
+A play mark cut like a gem, in the app's blue, on the dark glass and with the gold rim of its buttons;
+the colours are those of app/skin.blood.  At 24 pixels and below the inner cut and the glow are left out
+and the rim lies on whole pixels, so that it stays sharp.  --preview also writes PNGs at 16, 32, 48 and
+256 pixels, and a sheet with all of them enlarged.
 """
 import argparse
+import math
 import pathlib
 import struct
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent
 OUT = ROOT / "mkvtoolkit.ico"
-
-TEXT = (0xee, 0xf3, 0xfc)
-ACCENT = (0x4c, 0x7d, 0xff)
-ACCENT_DEEP = (0x16, 0x38, 0x94)
 SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
+
+
+def rgb(value):
+    return ((value >> 16) / 255, (value >> 8 & 255) / 255, (value & 255) / 255)
+
+
+WHITE = (1.0, 1.0, 1.0)
+GLASS_TOP, GLASS_LOW = rgb(0x1b2950), rgb(0x060912)
+ACCENT, GLOW = rgb(0x4c7dff), rgb(0x2f5fe0)
+GOLD_LIT, GOLD, GOLD_DARK = rgb(0xffe9b8), rgb(0xe0b768), rgb(0x6e5228)
+# The three faces round the gem's table, each from one end to the other, and the table itself.
+UPPER = (rgb(0xcfe0ff), rgb(0x7fa8ff))
+LEFT = (rgb(0x6f9bff), rgb(0x3f6ff2))
+LOWER = (rgb(0x2a55cf), rgb(0x173a9c))
+TABLE = (rgb(0x86adff), rgb(0x2f60e6))
 
 
 def clamp(v):
@@ -25,98 +38,110 @@ def clamp(v):
 
 
 def mix(a, b, t):
-    return a + (b - a) * t
+    return tuple(p + (q - p) * t for p, q in zip(a, b))
 
 
-def inside_round_rect(x, y, left, top, right, bottom, radius):
-    cx = min(max(x, left + radius), right - radius)
-    cy = min(max(y, top + radius), bottom - radius)
-    if left + radius <= x <= right - radius or top + radius <= y <= bottom - radius:
-        # Within the straight spans, the box test is enough except at the corners.
-        if left <= x <= right and top <= y <= bottom:
-            if (left + radius <= x <= right - radius) or (top + radius <= y <= bottom - radius):
-                return True
-    dx = x - cx
-    dy = y - cy
-    return dx * dx + dy * dy <= radius * radius
+def ease(a, b, x):
+    t = clamp((x - a) / (b - a))
+    return t * t * (3.0 - 2.0 * t)
 
 
-def inside_triangle(x, y, ax, ay, bx, by, cx, cy):
-    d1 = (x - bx) * (ay - by) - (ax - bx) * (y - by)
-    d2 = (x - cx) * (by - cy) - (bx - cx) * (y - cy)
-    d3 = (x - ax) * (cy - ay) - (cx - ax) * (y - ay)
-    has_neg = d1 < 0 or d2 < 0 or d3 < 0
-    has_pos = d1 > 0 or d2 > 0 or d3 > 0
-    return not (has_neg and has_pos)
+def lighten(colour, light, amount):
+    return tuple(clamp(c + l * amount) for c, l in zip(colour, light))
 
 
-def near_line(x, y, ax, ay, bx, by):
-    """How far a point is from the line between two others."""
-    t = clamp(((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2))
-    return ((x - mix(ax, bx, t)) ** 2 + (y - mix(ay, by, t)) ** 2) ** 0.5
+def round_box(x, y, margin, radius):
+    """How far a point is outside a rounded square; negative inside."""
+    half = 0.5 - margin - radius
+    qx, qy = abs(x - 0.5) - half, abs(y - 0.5) - half
+    return math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - radius
 
 
-def sample(x, y):
-    """RGBA in 0..255 at a point in the unit square, or None outside the tile."""
-    margin = 0.035
-    if not inside_round_rect(x, y, margin, margin, 1.0 - margin, 1.0 - margin, 0.215):
-        return None
-    # The blue tile gets a little deeper toward the bottom, as the filled buttons do.
-    t = clamp((y - margin) / (1.0 - 2.0 * margin))
-    t = t * t * (3.0 - 2.0 * t)
-    r = mix(ACCENT[0], ACCENT_DEEP[0], t)
-    g = mix(ACCENT[1], ACCENT_DEEP[1], t)
-    b = mix(ACCENT[2], ACCENT_DEEP[2], t)
-    # A soft highlight along the top edge.
-    if y < 0.5:
-        shine = (1.0 - y / 0.5) * 0.05
-        r = mix(r, 255.0, shine)
-        g = mix(g, 255.0, shine)
-        b = mix(b, 255.0, shine)
-    # White play mark: a triangle, and everything as near to it as its corners are round.
-    corners = ((0.40, 0.315), (0.40, 0.685), (0.70, 0.5))
-    play = inside_triangle(x, y, *corners[0], *corners[1], *corners[2]) or any(
-        near_line(x, y, *corners[i], *corners[i - 1]) <= 0.035 for i in range(3))
-    if play:
-        r, g, b = TEXT
-    return (r, g, b, 255.0)
+def triangle(x, y, corners):
+    """How far a point is outside a triangle; negative inside."""
+    nearest, inside = 9.0, True
+    for i in range(3):
+        (ax, ay), (bx, by) = corners[i - 1], corners[i]
+        ex, ey, wx, wy = bx - ax, by - ay, x - ax, y - ay
+        t = clamp((wx * ex + wy * ey) / (ex * ex + ey * ey))
+        nearest = min(nearest, math.hypot(wx - ex * t, wy - ey * t))
+        inside = inside and ex * wy - ey * wx >= 0.0
+    return -nearest if inside else nearest
+
+
+def cover(distance, pixel):
+    return clamp(0.5 - distance / pixel)
+
+
+def gem(colour, x, y, pixel, small):
+    # Upper left, tip, lower left: clockwise, as `triangle` needs them.
+    corners = ((0.32, 0.23), (0.83, 0.51), (0.32, 0.79)) if small else ((0.335, 0.25), (0.81, 0.51), (0.335, 0.77))
+    distance = triangle(x, y, corners) - 0.035
+    shown = cover(distance, pixel)
+    if not small:
+        colour = lighten(colour, ACCENT, 0.5 * math.exp(-max(distance, 0.0) / 0.05) * (1.0 - shown))
+    if shown <= 0.0:
+        return colour
+    cx = sum(c[0] for c in corners) / 3.0
+    cy = sum(c[1] for c in corners) / 3.0
+
+    # A face reaches from the middle to one side, so its borders run into the corners.
+    def left_of(corner):
+        return (corner[0] - cx) * (y - cy) - (corner[1] - cy) * (x - cx) >= 0.0
+    past_upper, past_tip, past_lower = (left_of(c) for c in corners)
+    upper = past_upper and not past_tip
+    if upper:
+        face = mix(*UPPER, ease(0.3, 0.8, x))
+    elif past_tip and not past_lower:
+        face = mix(*LOWER, ease(0.3, 0.8, x))
+    else:
+        face = mix(*LEFT, ease(0.25, 0.8, y))
+    if not small:
+        inner = tuple((cx + (px - cx) * 0.48, cy + (py - cy) * 0.48) for px, py in corners)
+        table = triangle(x, y, inner)
+        face = mix(face, mix(*TABLE, ease(cy - 0.14, cy + 0.15, y)), cover(table, pixel))
+        face = lighten(face, WHITE, 0.3 * clamp(1.0 - abs(table) / max(pixel, 0.006)))
+    edge = clamp(1.0 - abs(distance + pixel * 0.8) / (pixel * 1.1))
+    face = lighten(face, WHITE, edge * (0.35 if upper else 0.1))
+    return mix(colour, face, shown)
+
+
+def sample(x, y, size):
+    """The colour at a point of the unit square, and how much of the tile is there."""
+    pixel = 1.0 / size
+    small = size <= 24
+    margin = 0.0 if small else 0.03
+    distance = round_box(x, y, margin, 0.22)
+    shown = cover(distance, pixel)
+    if shown <= 0.0:
+        return (0.0, 0.0, 0.0), 0.0
+    colour = mix(GLASS_TOP, GLASS_LOW, ease(0.0, 0.95, y))
+    colour = lighten(colour, GLOW, 0.34 * math.exp(-((x - 0.5) ** 2 + (y - 0.52) ** 2) / 0.055))
+    colour = lighten(colour, WHITE, 0.06 * (1.0 - ease(0.03, 0.4, y)))
+    # The rim is lit from the upper left.
+    width = max(0.022, pixel)
+    lit = clamp(1.0 - (y * 0.75 + x * 0.35))
+    gold = mix(GOLD, GOLD_LIT, ease(0.45, 1.0, lit)) if lit > 0.45 else mix(GOLD_DARK, GOLD, ease(0.0, 0.45, lit))
+    colour = mix(colour, gold, cover(abs(distance + width / 2.0) - width / 2.0, pixel) * (0.85 if small else 0.9))
+    return gem(colour, x, y, pixel, small), shown
 
 
 def render(size):
-    """RGBA bytes for one size, supersampled 4x4 per pixel."""
-    if size <= 24:
-        ss = 8
-    elif size <= 64:
-        ss = 6
-    else:
-        ss = 4
+    """RGBA bytes for one size, from several points of each pixel."""
+    points = 4 if size <= 64 else 2
     pixels = bytearray()
-    inv = 1.0 / (size * ss)
     for py in range(size):
         for px in range(size):
-            ar = ag = ab = aa = 0.0
-            for sy in range(ss):
-                y = (py * ss + sy + 0.5) * inv
-                for sx in range(ss):
-                    x = (px * ss + sx + 0.5) * inv
-                    c = sample(x, y)
-                    if c is not None:
-                        ar += c[0]
-                        ag += c[1]
-                        ab += c[2]
-                        aa += 255.0
-            n = float(ss * ss)
-            if aa <= 0.0:
+            red = green = blue = alpha = 0.0
+            for j in range(points):
+                for i in range(points):
+                    (r, g, b), shown = sample((px + (i + 0.5) / points) / size, (py + (j + 0.5) / points) / size, size)
+                    red, green, blue, alpha = red + r * shown, green + g * shown, blue + b * shown, alpha + shown
+            if alpha <= 0.0:
                 pixels.extend((0, 0, 0, 0))
             else:
-                # Un-premultiply the colour over the covered samples.
-                cover = aa / 255.0
-                pixels.extend((
-                    int(round(clamp(ar / cover / 255.0) * 255.0)),
-                    int(round(clamp(ag / cover / 255.0) * 255.0)),
-                    int(round(clamp(ab / cover / 255.0) * 255.0)),
-                    int(round(clamp(aa / n) * 255.0)),
-                ))
+                pixels.extend(round(clamp(c / alpha) * 255) for c in (red, green, blue))
+                pixels.append(round(alpha / points / points * 255))
     return bytes(pixels)
 
 
@@ -200,10 +225,10 @@ def main():
                 dst = ((yoff + yy) * width + xoff) * 4
                 sheet[dst:dst + side * 4] = tile[src:src + side * 4]
             xoff += side + 10
-        # Fill the sheet with the dark page colour so transparent corners show.
+        # On a mid grey, so that both the dark tile and its rim can be judged.
         for i in range(0, len(sheet), 4):
-            if sheet[i + 3] == 0:
-                sheet[i:i + 4] = bytes((0x06, 0x09, 0x12, 0xff))
+            shown = sheet[i + 3] / 255
+            sheet[i:i + 4] = bytes((*(round(c * shown + 0x40 * (1.0 - shown)) for c in sheet[i:i + 3]), 0xff))
         sheet_path = out / "mkvtoolkit-sheet.png"
         # png_bytes takes a square size; write the wide sheet directly.
         raw = bytearray()
