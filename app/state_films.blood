@@ -464,6 +464,7 @@ pub fn handle_use_for_all(mut s: State, mut out: Vec<Effect>) needs { std.sys.Fs
     let .Some(from_probe) = from.probe.clone() else { return }
     let marked = Vec.new<bool>()
     let changed = Set.new<str>()
+    let others = 0u64
     let used = 0u64
     let none_like = 0u64
     for f in 0..s.films.len() {
@@ -471,15 +472,25 @@ pub fn handle_use_for_all(mut s: State, mut out: Vec<Effect>) needs { std.sys.Fs
         marked.push(takes)
         if !takes { continue }
         let .Some(probe) = s.films[f].probe.clone() else { continue }
-        s.films[f].plan = media.plan_like(from_probe, from.plan, probe, s.tv)
-        s.films[f].by_hand = true
+        let plan = media.plan_like(from_probe, from.plan, probe, s.tv)
+        // A cut fits one film only, so each keeps its own.
+        plan.cut = s.films[f].plan.cut.clone()
+        let as_tv = media.tv_plan(probe, s.tv)
+        as_tv.cq = plan.cq.clone()
+        // A film that ends up as the TV needs it anyway was not changed, and stays in its group.
+        let own = !media.same_plan(plan.clone(), as_tv)
+        s.films[f].plan = plan
+        s.films[f].by_hand = own
         ready_after_edit(mut s, f)
-        used += 1u64
+        others += 1u64
+        if own { used += 1u64 }
         if has_none_like(from, s.films[f], "audio") || has_none_like(from, s.films[f], "subtitle") { none_like += 1u64 }
     }
     refresh_films(mut s, 0u64, |f| marked[f], mut changed)
-    let text = if used == 1u64 { "Used for 1 film" } else { "Used for ${used} films" }
-    if none_like > 0u64 {
+    let text = if used == 0u64 && none_like == others { "No other film has a track like it" }
+        else if used == 0u64 { "The other films need no change" }
+        else if used == 1u64 { "Used for 1 film" } else { "Used for ${used} films" }
+    if none_like > 0u64 && used > 0u64 {
         text = "${text}; ${none_like} ${if none_like == 1u64 { "has" } else { "have" }} no track like it"
     }
     say(mut s, text, mut out)

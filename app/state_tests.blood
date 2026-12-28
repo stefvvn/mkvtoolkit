@@ -226,9 +226,10 @@ test "use for all films copies the plan, notes missing tracks, and skips a run" 
         assert s.films[0].by_hand && can_use_for_all(s)
         let eff = state_on(mut s, .UseForAll)
         assert st29_tell(eff.view_of(), "later")
-        assert s.said == "Used for 2 films; 1 has no track like it"
+        assert s.said == "Used for 1 film; 1 has no track like it"
         assert s.films[1].plan.audio[0] == .Both && s.films[1].by_hand
-        assert s.films[2].plan.audio[0] == .Keep && s.films[2].by_hand
+        // Nothing changed for this one, so it still counts as one that plays.
+        assert s.films[2].plan.audio[0] == .Keep && !s.films[2].by_hand && s.films[2].group == .Plays
         assert s.films[0].plan.audio[0] == .Both
         // The hand-changed film stays in Needs converting even when nothing is left to do.
         let _ = state_on(mut s, .DoAudio { id: 1u64, track: 0u64, what: .Keep })
@@ -241,7 +242,29 @@ test "use for all films copies the plan, notes missing tracks, and skips a run" 
         let skip = state_on(mut s, .UseForAll)
         assert st29_tell(skip.view_of(), "later")
         assert media.same_plan(s.films[1].plan.clone(), in_run_before)
-        assert s.said == "Used for 1 film; 1 has no track like it"
+        assert s.said == "No other film has a track like it"
+    }
+}
+
+test "use for all films leaves every film its own cut and says when there is nothing to change" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        st29_two(mut s)
+        let _ = state_on(mut s, .Open { id: 2u64 })
+        let _ = state_on(mut s, .EditStart { change: st29_type("00:00:10", 8u64) })
+        let _ = state_on(mut s, .Back)
+        let _ = state_on(mut s, .Open { id: 1u64 })
+        let _ = state_on(mut s, .EditEnd { change: st29_type("00:00:40", 8u64) })
+        let _ = state_on(mut s, .DoAudio { id: 1u64, track: 0u64, what: .Both })
+        let _ = state_on(mut s, .UseForAll)
+        assert s.films[1].plan.audio[0] == .Both && s.films[1].by_hand
+        assert match s.films[1].plan.cut { .Some(c) => c.start == "00:00:10" && c.end == "00:01:00", .None => false }
+        // Only the first film's cut is its own now, and that is not carried over.
+        let _ = state_on(mut s, .ForTvAgain { id: 1u64 })
+        let _ = state_on(mut s, .ForTvAgain { id: 2u64 })
+        let _ = state_on(mut s, .EditEnd { change: st29_type("00:00:30", 8u64) })
+        let _ = state_on(mut s, .UseForAll)
+        assert s.said == "The other films need no change" && !s.films[1].by_hand
     }
 }
 

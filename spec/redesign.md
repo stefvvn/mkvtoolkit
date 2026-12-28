@@ -79,7 +79,8 @@ things; where this text says otherwise, the text counts. The film pictures in th
 1. Each track of the other film gets what its counterpart in the first film has (`find_track(here, from, i)`), if it can be done with its codec; otherwise what `tv_plan` gives it.
 2. A track without a counterpart gets what `tv_plan` gives it; but Remove, when tracks of that kind were removed from the first film and at most one was kept. So "only English" means only English there too,
    and a first film without subtitles takes none from the others. If that would leave a film silent, the track most like the star stays, or else all of them, as `tv_plan` has them.
-3. The star goes to the track whose counterpart has it. Quality and "no picture" are carried over. A cut is not.
+3. The star goes to the track whose counterpart has it. Quality and "no picture" are carried over. A cut is not; the other film keeps its own.
+4. A film whose plan is `tv_plan`'s after this was not changed: it stays in its group and is not counted. `said`: "Used for 4 films; 1 has no track like it" · "No other film has a track like it" · "The other films need no change".
 
 ### R4. Films on the list
 
