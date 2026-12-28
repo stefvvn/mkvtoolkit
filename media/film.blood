@@ -1,0 +1,177 @@
+/// The plan of one film: what happens to each of its tracks, and what is cut away. T24 declares the
+/// contract types and harmless stubs; T25 fills the rules of R1, R2 and R3.
+/// Lists named after a kind of track run beside `media.of_kind(probe, kind)`.
+namespace media
+
+/// `Both` keeps the track and puts a converted one behind it.
+@derive(Copy, Eq) pub enum AudioDo { Keep, Convert, Both, Remove }
+
+/// `File` saves the track beside the film; it stays in the film as well. At most one track is `Burn`.
+@derive(Copy, Eq) pub enum SubDo { Keep, ToSrt, Burn, File, Remove }
+
+/// Times as they were typed. `exact` encodes the picture again; without it the cut starts at a keyframe.
+@derive(Eq) pub struct Cut { pub start: str, pub end: str, pub exact: bool = false }
+
+pub struct FilmPlan {
+    pub audio: Vec<AudioDo> = []
+    pub subs: Vec<SubDo> = []
+    /// The track a player starts with, counted in the source. With `Both` it is the converted one that gets the mark.
+    pub first_audio: Option<u64> = .None
+    /// `None`: subtitles are off until someone turns them on.
+    pub first_sub: Option<u64> = .None
+    /// Off leaves the picture out, as Crop always could.
+    pub picture: bool = true
+    pub cut: Option<Cut> = .None
+    /// The quality of an encode, as typed; `cq_of` makes the number of it.
+    pub cq: str = "15"
+}
+
+/// Where new files go, and whether a taken name gets a number. The same for every film.
+pub struct Saving { pub folder: str = "", pub numbered: bool = false }
+
+pub struct SubFile { pub track: u64, pub path: str }
+/// What a plan writes. No film when only subtitles are saved.
+pub struct Outs { pub film: Option<str> = .None, pub files: Vec<SubFile> = [] }
+
+/// What a plan amounts to for the film as it is.
+@derive(Copy, Eq) pub enum Work { Nothing, FilesOnly, Film }
+
+/// `why` is empty when the film can be converted. A warning does not stop it.
+pub struct Check { pub why: str = "", pub warning: str = "" }
+
+/// What the window says of a film. `badge` lies on its picture, `line` stands under its name, `title` and `body` on its page.
+pub struct Words { pub badge: str = "", pub line: str = "", pub title: str = "", pub body: str = "" }
+
+/// T24's harmless starting plan: every track stays as it is and nothing is cut.
+pub fn tv_plan(probe: Probe, tv: TvFormats) -> FilmPlan {
+    let _ = probe
+    let _ = tv
+    FilmPlan {}
+}
+
+/// T24 passes a plan through; T25 enforces R1's rules and the file's track counts.
+pub fn tidy_plan(probe: Probe, plan: FilmPlan) -> FilmPlan {
+    let _ = probe
+    plan.clone()
+}
+
+pub fn same_plan(a: FilmPlan, b: FilmPlan) -> bool {
+    if a.audio.len() != b.audio.len() || a.subs.len() != b.subs.len() { return false }
+    for i in 0..a.audio.len() {
+        if a.audio[i] != b.audio[i] { return false }
+    }
+    for i in 0..a.subs.len() {
+        if a.subs[i] != b.subs[i] { return false }
+    }
+    if a.first_audio != b.first_audio || a.first_sub != b.first_sub { return false }
+    if a.picture != b.picture || a.cq != b.cq { return false }
+    match (a.cut, b.cut) {
+        (.Some(x), .Some(y)) => x == y,
+        (.None, .None) => true,
+        _ => false,
+    }
+}
+
+/// T24 carries nothing over yet; T25 applies F8's rule for matching tracks.
+pub fn plan_like(from: Probe, plan: FilmPlan, here: Probe, tv: TvFormats) -> FilmPlan {
+    let _ = from
+    let _ = here
+    let _ = tv
+    plan.clone()
+}
+
+/// The choices a sound track can offer; T25 leaves out Convert and Both for E-AC-3 already.
+pub fn audio_choices(s: Stream) -> Vec<AudioDo> {
+    let _ = s
+    let out = Vec.new<AudioDo>()
+    out.push(.Keep)
+    out.push(.Convert)
+    out.push(.Both)
+    out.push(.Remove)
+    out
+}
+
+/// The choices a subtitle track can offer; T25 leaves out File for codecs that cannot be saved.
+pub fn sub_choices(s: Stream) -> Vec<SubDo> {
+    let _ = s
+    let out = Vec.new<SubDo>()
+    out.push(.Keep)
+    out.push(.ToSrt)
+    out.push(.Burn)
+    out.push(.File)
+    out.push(.Remove)
+    out
+}
+
+/// T24's stub has no track plans yet.
+pub fn film_audio(probe: Probe, plan: FilmPlan) -> Vec<AudioPlan> {
+    let _ = probe
+    let _ = plan
+    Vec.new<AudioPlan>()
+}
+
+/// T24's stub has no subtitle plans yet.
+pub fn film_subs(probe: Probe, plan: FilmPlan) -> Vec<SubPlan> {
+    let _ = probe
+    let _ = plan
+    Vec.new<SubPlan>()
+}
+
+/// T24 keeps the answer harmless until T25 knows what a plan writes.
+pub fn work_of(probe: Probe, plan: FilmPlan) -> Work {
+    let _ = probe
+    let _ = plan
+    .Nothing
+}
+
+/// T24 names no outputs yet.
+pub fn film_outs(
+    path: str, probe: Probe, plan: FilmPlan, tv: TvFormats, saving: Saving, taken: str -> bool,
+) -> Outs {
+    let _ = path
+    let _ = probe
+    let _ = plan
+    let _ = tv
+    let _ = saving
+    Outs {}
+}
+
+/// T24 cannot check a plan yet.
+pub fn film_check(
+    path: str, probe: Probe, plan: FilmPlan, tv: TvFormats, outs: Outs,
+    exists: str -> bool, claimed: str -> bool,
+) -> Check {
+    let _ = path
+    let _ = probe
+    let _ = plan
+    let _ = tv
+    let _ = outs
+    Check {}
+}
+
+/// T24's stub makes no command yet.
+pub fn film_command(ffmpeg: str, path: str, probe: Probe, plan: FilmPlan, outs: Outs) -> Vec<str> {
+    let _ = ffmpeg
+    let _ = path
+    let _ = probe
+    let _ = plan
+    let _ = outs
+    Vec.new<str>()
+}
+
+/// T24's estimate is the whole film's length; T25 subtracts what the cut removes.
+pub fn film_seconds(probe: Probe, plan: FilmPlan) -> Option<f64> {
+    let _ = plan
+    seconds_of(probe)
+}
+
+/// T24's harmless shape for a film output.
+pub fn expected_film(probe: Probe, plan: FilmPlan, longer_by: f64) -> Expected {
+    let _ = plan
+    Expected { video: 1, audio: 0, subtitle: 0, duration: seconds_of(probe), longer_by }
+}
+
+/// T24's harmless shape for one saved subtitle file.
+pub fn expected_file() -> Expected {
+    Expected { video: 0, audio: 0, subtitle: 1, duration: .None, longer_by: 0.0 }
+}

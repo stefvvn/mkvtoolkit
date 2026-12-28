@@ -157,7 +157,7 @@ test "the drawn window keys lie exactly where part_at says" {
 test "window keys work over Settings and Review while a press beside the panel closes it" {
     for review in [false, true] {
         let s = tb_state()
-        s.modal = if review { .Review } else { .Settings }
+        s.modal = if review { .Alert { title: "Review", text: "" } } else { .Settings }
         let b = TB { s }
         let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
         scene.prefer(.Instant)

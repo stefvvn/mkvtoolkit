@@ -1,0 +1,18 @@
+/// The Shelf layout (R6): films as cards in groups. T31 fills it; T24 keeps the names so the
+/// empty body is harmless.
+namespace app
+
+/// Draws the film cards and returns what came into sight.
+pub fn shelf(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
+    let _ = s
+    let _ = w
+    let _ = h
+    Seen {}
+}
+
+/// The empty Shelf: "Drop your films here". T31 fills it.
+pub fn nothing_yet(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let _ = s
+    let _ = w
+    let _ = h
+}

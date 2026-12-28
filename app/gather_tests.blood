@@ -6,7 +6,7 @@ priv struct GatherTest {
 }
 
 priv fn gather_test_result(paths: [str], mine: [str]) -> GatherTest needs { std.sys.Fs } {
-    let ev = gather(paths, mine, false)
+    let ev = gather(paths, mine)
     match ev {
         .Gathered { files, why } => GatherTest { files, why }
         _ => GatherTest { files: Vec.new<str>(), why: "not Gathered" },

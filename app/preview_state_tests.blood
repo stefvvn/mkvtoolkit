@@ -1,0 +1,165 @@
+namespace app
+
+priv fn pv_probe() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(media.Stream {
+        index: 0u64, kind: "video", codec: .Some("hevc"), width: .Some(1280), height: .Some(720),
+        pix_fmt: "yuv420p10le", color_transfer: "smpte2084", color_primaries: "bt2020", color_space: "bt2020nc"
+    })
+    streams.push(media.Stream { index: 1u64, kind: "audio", codec: .Some("ac3"), channels: .Some(2), language: "eng" })
+    streams.push(media.Stream { index: 2u64, kind: "subtitle", codec: .Some("subrip"), language: "eng" })
+    streams.push(media.Stream { index: 3u64, kind: "subtitle", codec: .Some("hdmv_pgs_subtitle"), language: "eng" })
+    media.Probe { streams, size: .Some("1048576"), duration: .Some("60.0") }
+}
+
+priv fn pv_film() -> Film {
+    Film { id: 1u64, path: "C:\\V\\Film.mkv", probe: .Some(pv_probe()) }
+}
+
+priv fn pv_state() -> State {
+    State {
+        config: Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" },
+        config_path: "",
+        films: [pv_film()],
+        open: .Some(1u64),
+    }
+}
+
+priv fn pv_has(e: [Effect], tag: str) -> bool {
+    for x in e {
+        let got = match x {
+            .PickFiles => "pick-files"
+            .PickExe { .. } => "pick-exe"
+            .PickFolder => "pick-folder"
+            .Tell { .. } => "tell"
+            .Kill => "kill"
+            .KillLook => "kill-look"
+            .Top { .. } => "top"
+            .Copy { .. } => "copy"
+            .OpenFolder { .. } => "open-folder"
+            .Taskbar { .. } => "taskbar"
+            .RunEnded { .. } => "run-ended"
+            .Later { .. } => "later"
+            .LoadFilmPicture { .. } => "load-film-picture"
+            .ReleaseImage { .. } => "release-image"
+            .LoadPreview { .. } => "load-preview"
+            .DropFile { .. } => "drop-file"
+            .OpenUrl { .. } => "open-url"
+            .FocusBrowse => "focus-browse"
+            .ScrollSettings => "scroll-settings"
+            .SaveWindow => "save-window"
+        }
+        if got == tag { return true }
+    }
+    false
+}
+
+priv fn pv_exists(path: str) -> bool needs { std.sys.Fs } {
+    let r: Result<bool, std.sys.IoError> = try { std.sys.Fs.exists(path)? }
+    match r {
+        .Ok(v) => v,
+        .Err(_) => false,
+    }
+}
+
+test "preview opens, steps earlier and later, and drops answers for another film" {
+    provide { std.sys.Host } {
+        let s = pv_state()
+        assert can_preview(s) && can_preview_track(s, 1u64)
+        let e = state_on(mut s, .OpenPreview { track: 1u64 })
+        assert s.modal is .Preview && s.preview.pending && s.preview.path == "C:\\V\\Film.mkv" && s.preview.track == 1u64
+        assert e.len() == 1
+        assert match e[0] {
+            .Tell { ask: .Preview { path, track, from, seek, .. } } =>
+                path == "C:\\V\\Film.mkv" && track == 1u64 && from is .None && seek == .Here,
+            _ => false,
+        }
+        let img1 = "C:\\Temp\\preview1.png"
+        let got = state_on(mut s, .From { event: .PreviewIs { image: img1, at: 12.5, mapped: true, first: false, last: false } })
+        assert pv_has(got.view_of(), "load-preview") && s.preview.pending && s.preview.have
+        assert s.preview.at == 12.5 && s.preview.mapped && !s.preview.first && !s.preview.last
+        let id = ui.ImageId { raw: 7u32 }
+        let shown = state_on(mut s, .PreviewPicture { id, w: 640u32, h: 360u32 })
+        assert shown.len() == 0 && !s.preview.pending && s.preview.image == id
+        assert s.preview.image_w == 640u32 && s.preview.image_h == 360u32
+
+        let later = state_on(mut s, .PreviewLater)
+        assert later.len() == 1 && s.preview.pending
+        assert match later[0] {
+            .Tell { ask: .Preview { path, track, from, seek, .. } } =>
+                path == "C:\\V\\Film.mkv" && track == 1u64 && seek == .Later &&
+                (match from { .Some(v) => std.f64.abs(v - 12.5) < 1.0e-9, .None => false }),
+            _ => false,
+        }
+        let img2 = "C:\\Temp\\preview2.png"
+        let _ = state_on(mut s, .From { event: .PreviewIs { image: img2, at: 20.0, mapped: false, first: false, last: true } })
+        let _ = state_on(mut s, .PreviewPicture { id, w: 640u32, h: 360u32 })
+        let blocked = state_on(mut s, .PreviewLater)
+        assert blocked.len() == 0
+        let earlier = state_on(mut s, .PreviewEarlier)
+        assert earlier.len() == 1
+        assert match earlier[0] {
+            .Tell { ask: .Preview { from, seek, .. } } =>
+                seek == .Earlier && (match from { .Some(v) => std.f64.abs(v - 20.0) < 1.0e-9, .None => false }),
+            _ => false,
+        }
+
+        // A late answer for another film is deleted instead of loaded.
+        let t = std.r#test.TempDir.with_prefix("t24pv")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let stale = t.join("wrong_film.png")?
+        let _ = std.sys.Fs.write(stale.clone(), std.bytes.of_str("x"))?
+        s.films[0].path = "C:\\V\\Other.mkv"
+        let wrong_file = state_on(mut s, .From { event: .PreviewIs { image: stale.clone(), at: 4.0, mapped: false, first: false, last: false } })
+        assert wrong_file.len() == 0 && !pv_exists(stale)
+    }
+}
+
+test "NoPreview shows in the panel, closing ends a look, and stale pictures are deleted" {
+    provide { std.sys.Host } {
+        let s = pv_state()
+        let _ = state_on(mut s, .OpenPreview { track: 1u64 })
+        let none = state_on(mut s, .From { event: .NoPreview { why: "No subtitles in this track." } })
+        assert none.len() == 0 && s.modal is .Preview && !s.preview.pending
+        assert s.preview.why == "No subtitles in this track."
+        assert !(s.modal is .Alert { .. })
+
+        let s2 = pv_state()
+        let _ = state_on(mut s2, .OpenPreview { track: 1u64 })
+        let _ = state_on(mut s2, .From { event: .PreviewIs { image: "C:\\Temp\\p.png", at: 5.0, mapped: false, first: false, last: false } })
+        let closed = state_on(mut s2, .CloseModal)
+        assert s2.modal is .Closed && pv_has(closed.view_of(), "kill-look")
+        assert s2.preview.path.len() == 0 && !s2.preview.pending
+        let t = std.r#test.TempDir.with_prefix("t24pvl")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let late = t.join("late.png")?
+        let _ = std.sys.Fs.write(late.clone(), std.bytes.of_str("x"))?
+        let late_effects = state_on(mut s2, .From { event: .PreviewIs { image: late.clone(), at: 5.0, mapped: false, first: false, last: false } })
+        assert late_effects.len() == 0 && !pv_exists(late)
+
+        let s3 = pv_state()
+        let _ = state_on(mut s3, .OpenPreview { track: 1u64 })
+        let _ = state_on(mut s3, .From { event: .PreviewIs { image: "C:\\Temp\\shown.png", at: 5.0, mapped: false, first: false, last: false } })
+        let id = ui.ImageId { raw: 9u32 }
+        let _ = state_on(mut s3, .PreviewPicture { id, w: 320u32, h: 180u32 })
+        let closed3 = state_on(mut s3, .CloseModal)
+        assert !pv_has(closed3.view_of(), "kill-look") && pv_has(closed3.view_of(), "release-image")
+        assert s3.preview.image.is_none()
+
+        let s4 = pv_state()
+        let _ = state_on(mut s4, .OpenPreview { track: 1u64 })
+        let _ = state_on(mut s4, .From { event: .PreviewIs { image: "C:\\Temp\\bad.png", at: 5.0, mapped: false, first: false, last: false } })
+        let bad = state_on(mut s4, .PreviewBad { why: "Could not read the preview picture." })
+        assert bad.len() == 0 && !s4.preview.pending && s4.preview.why == "Could not read the preview picture."
+        assert s4.preview.image.is_none()
+
+        // Preview is off while busy or for a track the film does not have.
+        let s5 = pv_state()
+        assert !can_preview_track(s5, 9u64)
+        assert state_on(mut s5, .OpenPreview { track: 9u64 }).len() == 0 && s5.modal is .Closed
+        let s6 = pv_state()
+        s6.busy = .Running
+        assert !can_preview(s6) && state_on(mut s6, .OpenPreview { track: 1u64 }).len() == 0
+        assert tenths_text(62.5) == "00:01:02.5"
+    }
+}

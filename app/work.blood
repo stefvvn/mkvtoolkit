@@ -162,15 +162,12 @@ priv fn desk_is_quit(d: Desk) -> bool {
 }
 
 /// The worker task. Runs until `Ask.Quit`, `Desk.quit` or `Desk.add(.Quit)`.
-pub fn work(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs } { work_impl(d, { folder => win.free_space(folder) }) }
+pub fn work(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs } { work_impl_with(d, false) }
 
-priv fn work_impl(d: Desk, free_space: str -> Option<u64>) needs { win.Api, std.sys.Process, std.sys.Fs } {
-    work_impl_with(d, free_space, false)
-}
 
 /// A stand-in check that waits for the kill, used by the interruption test without a network.
 priv fn work_with_waiting_check(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs } {
-    work_impl_with(d, { folder => win.free_space(folder) }, true)
+    work_impl_with(d, true)
 }
 
 priv fn waiting_check(asked: bool, is_killed: () -> bool) -> Event {
@@ -184,7 +181,6 @@ priv fn waiting_check(asked: bool, is_killed: () -> bool) -> Event {
 
 priv fn work_impl_with(
     d: Desk,
-    free_space: str -> Option<u64>,
     check_waits: bool,
 ) needs { win.Api, std.sys.Process, std.sys.Fs } {
     let pending = Vec<Queued>.new()
@@ -205,23 +201,19 @@ priv fn work_impl_with(
         if desk_is_quit(d) { return }
         let got: Option<Queued> = try { .Some(pending.pop()?) } catch { std.NotFound { .. } => Option<Queued>.None }
         let .Some(q) = got else { continue }
-        let id = q.id
+        let ask_id = q.id
         let ask = q.ask
-        if desk_killed(d.state, id) {
+        if desk_killed(d.state, ask_id) {
             match ask {
                 .Quit => return,
-                .Probe { .. } | .Prepare { .. } => send(d.outbox, .Cancelled),
+                .Gather { paths, mine } => send(d.outbox, gather(paths, mine)),
+                .Read { id, .. } => send(d.outbox, .LookEnded { id }),
+                .Picture { id, .. } => send(d.outbox, .LookEnded { id }),
+                .Keyframe { id, .. } => send(d.outbox, .LookEnded { id }),
+                .Preview { .. } => send(d.outbox, .LookEnded { id: 0u64 }),
+                .Convert { .. } => send(d.outbox, .Finished { cancelled: true }),
                 .CheckUpdate { .. } => send(d.outbox, .UpdateFailed { why: "" }),
                 .Update { .. } => send(d.outbox, .UpdateFailed { why: "The update was cancelled." }),
-                // The window waits for none of these.
-                .Keyframe { .. } | .Preview { .. } => (),
-                // Someone chose these files; what was cancelled is something else.
-                .Gather { paths, mine, add } => send(d.outbox, gather(paths, mine, add)),
-                .Run { jobs, options, config } => {
-                    send(d.outbox, .Status { text: "Cancelling …" })
-                    let c = make_run_ctx(jobs, options, config)
-                    c.finish(true, Option<str>.None, d.outbox)
-                }
             }
             desk_finished(d)
             if desk_is_quit(d) { return }
@@ -229,66 +221,52 @@ priv fn work_impl_with(
         }
         match ask {
             .Quit => return,
-            .Probe { path, config } => perform_probe(
+            .Gather { paths, mine } => send(d.outbox, gather(paths, mine)),
+            .Read { id, path, config } => perform_read(
+                id,
                 path,
                 config,
-                { => desk_killed(d.state, id) },
+                { => desk_killed(d.state, ask_id) },
                 d.outbox,
                 { ffprobe, p, cancelled => live_probe(ffprobe, p, cancelled) }),
-            .Prepare { files, first, options, config } => perform_prepare(
-                files,
-                first,
-                options,
-                config,
-                { => desk_killed(d.state, id) },
-                d.outbox,
-                { ffprobe, p, cancelled => live_probe(ffprobe, p, cancelled) },
-                { path => live_exists(path) },
-                { folder => live_folder_problem(folder) }),
-            .Run { jobs, options, config } => perform_run(
-                jobs,
-                options,
-                config,
-                { => desk_killed(d.state, id) },
-                d.outbox,
-                { ffprobe, p, cancelled => live_probe(ffprobe, p, cancelled) },
-                { args, total, job, on_line, on_pct, cancelled =>
-                    live_run(args, total, job, on_line, on_pct, cancelled) },
-                { path => live_exists(path) },
-                { path => live_size(path) },
-                { path => live_remove(path) },
-                { folder => live_folder_problem(folder) },
-                { folder => free_space(folder) },
-                { p, at, cfg, killed => look_keyframe(p, at, cfg, killed) },
-                true,
-                { => live_clock_ms() },
-                { path, out, video, image => keep_mastering(config, d.program_files, path, out, video, image) }),
-            .Gather { paths, mine, add } => send(d.outbox, gather(paths, mine, add)),
-            .Keyframe { path, at, config } => send(d.outbox, .KeyframeIs {
-                path: path.clone(), at, starts: look_keyframe(path, at, config, { => desk_killed(d.state, id) })
-            }),
+            .Picture { id, path, at, probe, config } => perform_picture(
+                id, path, at, probe, config,
+                { => desk_killed(d.state, ask_id) }, d.outbox),
+            .Convert { .. } => send(d.outbox, .Finished { cancelled: false }),
+            .Keyframe { id, path, at, config } => {
+                let starts = look_keyframe(path, at, config, { => desk_killed(d.state, ask_id) })
+                if desk_killed(d.state, ask_id) {
+                    send(d.outbox, .LookEnded { id })
+                } else {
+                    send(d.outbox, .KeyframeIs { id, at, starts })
+                }
+            }
             .Preview { path, probe, track, from, seek, config } => {
-                let seen = look_preview(path, probe, track, from, seek, config, { => desk_killed(d.state, id) })
-                if preview_wanted(seen, desk_killed(d.state, id), { image => live_remove(image) }) is .Some(e) { send(d.outbox, e) }
+                let seen = look_preview(path, probe, track, from, seek, config, { => desk_killed(d.state, ask_id) })
+                if desk_killed(d.state, ask_id) {
+                    if seen is .PreviewIs { image, .. } { live_remove(image) }
+                    send(d.outbox, .LookEnded { id: 0u64 })
+                } else {
+                    send(d.outbox, seen)
+                }
             }
             .CheckUpdate { asked } => {
-                desk_net_start(d, id, pending.len() > 0u64)
+                desk_net_start(d, ask_id, pending.len() > 0u64)
                 let ev = if check_waits {
-                    waiting_check(asked, { => desk_net_killed(d.state, id) })
+                    waiting_check(asked, { => desk_net_killed(d.state, ask_id) })
                 } else {
-                    look_for_update(asked, { => desk_net_killed(d.state, id) })
+                    look_for_update(asked, { => desk_net_killed(d.state, ask_id) })
                 }
-                desk_net_end(d, id)
+                desk_net_end(d, ask_id)
                 send(d.outbox, ev)
             }
             .Update { to } => {
-                desk_net_start(d, id, pending.len() > 0u64)
-                let ev = fetch_update(to, { e => send(d.outbox, e.clone()) }, { => desk_net_killed(d.state, id) })
-                desk_net_end(d, id)
+                desk_net_start(d, ask_id, pending.len() > 0u64)
+                let ev = fetch_update(to, { e => send(d.outbox, e.clone()) }, { => desk_net_killed(d.state, ask_id) })
+                desk_net_end(d, ask_id)
                 send(d.outbox, ev)
             }
         }
-        // After the answer is in the outbox, so that `at_work` has no gap.
         desk_finished(d)
         if desk_is_quit(d) { return }
     }
@@ -439,7 +417,7 @@ priv fn cancel_seen(
     if !is_killed() { return false }
     if !announced.load(.Relaxed) {
         announced.store(true, .AcqRel)
-        send(outbox, .Status { text: "Cancelling …" })
+        send(outbox, .Log { text: "Cancelling …" })
     }
     true
 }
@@ -450,7 +428,7 @@ priv fn emit_line(outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>, line: str
 
 priv fn emit_pct(outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>, job: u64, pct: f64) {
     let p = if pct < 0.0 { 0.0 } else if pct > 100.0 { 100.0 } else { pct }
-    send(outbox, .Percent { job, percent: p })
+    send(outbox, .Percent { id: job, percent: p })
 }
 
 priv fn probe_path(
@@ -598,23 +576,24 @@ priv fn make_run_ctx(jobs: Vec<media.Job>, options: media.Options, config: Confi
 
 // ---- Probe and Prepare ----
 
-priv fn perform_probe(
+priv fn perform_read(
+    id: u64,
     path: str,
     config: Config,
     is_killed: () -> bool,
     outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
     probe: (str, str, () -> bool) -> ProbeResult,
 ) {
-    let got = probe_path(config.ffprobe.clone(), path.clone(), { => killed_now(is_killed) }, probe)
+    let got = probe_path(config.ffprobe.clone(), path, { => killed_now(is_killed) }, probe)
     if killed_now(is_killed) {
-        send(outbox, .Cancelled)
+        send(outbox, .LookEnded { id })
         return
     }
     match got {
-        .Cancelled => send(outbox, .Cancelled),
-        .Ok { probe: p } => send(outbox, .Probed { path: path.clone(), probe: p }),
-        .Exited { why } => send(outbox, .NotProbed { path: path.clone(), why }),
-        .Failed { why } => send(outbox, .NotProbed { path: path.clone(), why }),
+        .Cancelled => send(outbox, .LookEnded { id }),
+        .Ok { probe: p } => send(outbox, .Read { id, probe: p }),
+        .Exited { why } => send(outbox, .NotRead { id, why }),
+        .Failed { why } => send(outbox, .NotRead { id, why }),
     }
 }
 
@@ -642,79 +621,45 @@ priv fn work_prepare_one(
     job
 }
 
-priv fn perform_prepare(
-    files: Vec<str>,
-    first: media.Probe,
-    options: media.Options,
+
+priv fn perform_picture(
+    id: u64,
+    path: str,
+    at: f64,
+    probe: media.Probe,
     config: Config,
     is_killed: () -> bool,
     outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
-    probe: (str, str, () -> bool) -> ProbeResult,
-    exists: str -> bool,
-    folder_problem: str -> str,
-) {
-    let jobs = Vec.new<media.Job>()
-    let claimed = Vec.new<str>()
-    if killed_now(is_killed) {
-        send(outbox, .Cancelled)
+) needs { win.Api, std.sys.Process, std.sys.Fs } {
+    let videos = media.of_kind(probe, "video")
+    if videos.len() == 0u64 {
+        send(outbox, .NoPicture { id, at })
         return
     }
-    if options.tab == .Crop {
-        if files.len() > 0 {
-            jobs.push(work_prepare_one(files[0], first, first, options, exists, folder_problem, mut claimed))
-            let k: u64 = 1
-            while k < files.len() {
-                jobs.push(media.Job {
-                    path: files[k].clone(),
-                    state: .NotInCrop,
-                    reason: "Not in crop",
-                    warning: "",
-                    tracks: "",
-                    output: "",
-                })
-                k += 1
-            }
-        }
-        if killed_now(is_killed) {
-            send(outbox, .Cancelled)
-            return
-        }
-        send(outbox, .Prepared { jobs })
+    let .Some(temp) = win.temp_dir() else {
+        send(outbox, .NoPicture { id, at })
         return
     }
-    let ffprobe = config.ffprobe.clone()
-    let k: u64 = 0
-    while k < files.len() {
-        if killed_now(is_killed) {
-            send(outbox, .Cancelled)
-            return
-        }
-        let path = files[k].clone()
-        if k == 0 {
-            jobs.push(work_prepare_one(path, first, first, options, exists, folder_problem, mut claimed))
-        } else {
-            let got = probe_path(ffprobe, path.clone(), { => killed_now(is_killed) }, probe)
-            if killed_now(is_killed) {
-                send(outbox, .Cancelled)
-                return
-            }
-            match got {
-                .Cancelled => {
-                    send(outbox, .Cancelled)
-                    return
-                }
-                .Ok { probe: p } => jobs.push(work_prepare_one(path, p, first, options, exists, folder_problem, mut claimed)),
-                .Exited { why } => jobs.push(media.failed_probe(path, why)),
-                .Failed { why } => jobs.push(media.failed_probe(path, why)),
-            }
-        }
-        k += 1
+    let pid = std.sys.Process.pid()
+    let stamp = std.perf.now_ns()
+    let image = look_join(temp, "mkvtoolkit_picture_${pid}_${stamp}.png")
+    let cmd = media.picture_command(config.ffmpeg.clone(), path, image.clone(), videos[0], at, false)
+    let killed_now = false
+    match look_capture(cmd.view_of(), is_killed) {
+        .Done { .. } => {},
+        .Cancelled => killed_now = true,
+        .NotStarted { .. } => killed_now = is_killed(),
     }
-    if killed_now(is_killed) {
-        send(outbox, .Cancelled)
+    if killed_now || is_killed() {
+        if live_exists(image.clone()) { live_remove(image) }
+        send(outbox, .LookEnded { id })
         return
     }
-    send(outbox, .Prepared { jobs })
+    if !live_exists(image.clone()) {
+        send(outbox, .NoPicture { id, at })
+        return
+    }
+    send(outbox, .PictureIs { id, at, image })
 }
 
 // ---- Running ----
@@ -737,8 +682,15 @@ priv fn RunCtx.mark(
 ) {
     c.jobs[index].state = state
     if !reason.is_empty() { c.jobs[index].reason = reason.clone() }
-    if state == .Running { send(outbox, .Percent { job: index, percent: 0.0 }) }
-    send(outbox, .JobIs { job: index, state, reason: reason.clone() })
+    if state == .Running { send(outbox, .Percent { id: index, percent: 0.0 }) }
+    let stage: Stage = match state {
+        .Completed | .Previewed => .Done,
+        .Failed => .Failed,
+        .Running => .Running,
+        .Ready => .Ready,
+        _ => .Ready,
+    }
+    send(outbox, .FilmIs { id: index, stage, why: reason.clone() })
 }
 
 /// What the original `_finish` does to jobs, status and log, plus the terminal event.
@@ -763,9 +715,9 @@ priv fn RunCtx.finish(
             if st == .Completed || st == .Previewed { done += 1 }
         }
         let total = c.jobs.len()
-        send(outbox, .Status { text: "Cancelled · ${done} completed, ${total - done} not completed" })
+        let _ = total
         send(outbox, .Log { text: "\n⚠ Operation cancelled by user.\n" })
-        send(outbox, .Cancelled)
+        send(outbox, .Finished { cancelled: true })
         return
     }
     let msg_in = stop_why.clone() ?? ""
@@ -793,14 +745,13 @@ priv fn RunCtx.finish(
     let success = failed == 0 && done > 0
     let word = if c.dry { "previewed" } else { "completed" }
     let msg = "${c.label}: ${done} ${word}, ${skipped} skipped, ${failed} failed."
+    let _ = stop_why
     if success {
-        send(outbox, .Status { text: msg.clone() })
         send(outbox, .Log { text: "\n✅ ${msg}\n" })
     } else {
-        send(outbox, .Status { text: "Error: ${msg}" })
         send(outbox, .Log { text: "\n❌ Error: ${msg}\n" })
     }
-    send(outbox, .Finished { why: stop_why.clone() })
+    send(outbox, .Finished { cancelled: false })
 }
 
 priv fn emit_line_paced(
@@ -815,7 +766,7 @@ priv fn emit_line_paced(
     emit_line(h_line, line.clone())
     let reading = h_pace.with_mutex { mut p => media.Pace.feed(mut p, line, total, now_ms) }
     if reading is .Some(r) {
-        h_out.with_mutex { mut events => events.push(Event.Pace { job, left: r.left, speed: r.speed }) }
+        h_out.with_mutex { mut events => events.push(Event.Pace { id: job, left: r.left, speed: r.speed }) }
     }
 }
 
@@ -832,11 +783,10 @@ priv fn execute_command(
     clock_ms: () -> f64,
 ) -> Outcome {
     let view = args.view_of()
-    send(outbox, .Command { text: media.as_copied(view) })
     send(outbox, .Log { text: "▶ Command:\n  ${media.as_logged(view)}\n" })
     if dry {
         send(outbox, .Log { text: "🧪 DRY RUN — command NOT executed\n" })
-        if progress { send(outbox, .Percent { job, percent: 100.0 }) }
+        if progress { send(outbox, .Percent { id: job, percent: 100.0 }) }
         return .Done
     }
     let h_line = outbox.share()
@@ -844,7 +794,7 @@ priv fn execute_command(
     let h_cancel = outbox.share()
     defer h_cancel.release_mutex()
     if progress {
-        send(outbox, .Pace { job, left: Option<f64>.None, speed: Option<f64>.None })
+        send(outbox, .Pace { id: job, left: Option<f64>.None, speed: Option<f64>.None })
         let pace = std.sync.Shared.new_mutex(media.Pace.new(clock_ms()))
         defer pace.release_mutex()
         let h_pace_line = outbox.share()
@@ -958,7 +908,8 @@ priv fn RunCtx.take_outs(
     let outs = media.free_outputs(media.outputs(path, c.options, subs).view_of(), c.options.numbered, exists)
     if had.len() > 0 {
         c.jobs[idx].outs = outs.clone()
-        send(outbox, .WritesTo { job: idx, outs: outs.clone() })
+        let film_out: Option<str> = if outs.len() > 0 { .Some(outs[0].clone()) } else { .None }
+        send(outbox, .WritesTo { id: idx, outs: media.Outs { film: film_out, files: [] } })
     }
     outs
 }
@@ -983,613 +934,4 @@ priv fn RunCtx.start_single(
         return Option<str>.None
     }
     .Some(out)
-}
-
-priv fn perform_run(
-    jobs: Vec<media.Job>,
-    options: media.Options,
-    config: Config,
-    is_killed: () -> bool,
-    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
-    probe: (str, str, () -> bool) -> ProbeResult,
-    run: ([str], Option<f64>, u64, str -> (), (u64, f64) -> (), () -> bool) -> Outcome,
-    exists: str -> bool,
-    size: str -> Option<u64>,
-    remove: str -> (),
-    folder_problem: str -> str,
-    free_space: str -> Option<u64>,
-    keyframe: (str, f64, Config, () -> bool) -> Option<f64>,
-    check_outputs: bool,
-    clock_ms: () -> f64,
-    keep: (str, str, media.Stream, bool) -> Option<str>,
-) {
-    let c = make_run_ctx(jobs, options, config)
-    let announced = std.sync.Atomic.new(false)
-    if c.options.tab == .Crop {
-        run_crop(mut c, announced, is_killed, outbox, probe, run, exists, remove, folder_problem, free_space, keyframe, check_outputs, clock_ms, keep)
-        return
-    }
-    let idx: u64 = 0
-    while idx < c.total_files {
-        if cancel_seen(is_killed, announced, outbox) {
-            c.finish(true, Option<str>.None, outbox)
-            return
-        }
-        if c.jobs[idx].state == .Skipped {
-            idx += 1
-            continue
-        }
-        c.mark(idx, .Running, "", outbox)
-        let step = run_one(mut c, idx, is_killed, announced, outbox, probe, run, exists, size, remove, folder_problem, free_space, check_outputs, clock_ms, keep)
-        match step {
-            .Next => idx += 1,
-            .Cancel => {
-                c.finish(true, Option<str>.None, outbox)
-                return
-            }
-            .Stop { why } => {
-                c.finish(false, Option<str>.Some(why), outbox)
-                return
-            }
-        }
-    }
-    if cancel_seen(is_killed, announced, outbox) {
-        c.finish(true, Option<str>.None, outbox)
-        return
-    }
-    c.finish(false, Option<str>.None, outbox)
-}
-
-priv fn run_one(
-    mut c: RunCtx,
-    idx: u64,
-    is_killed: () -> bool,
-    announced: std.sync.Atomic<bool>,
-    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
-    probe: (str, str, () -> bool) -> ProbeResult,
-    run: ([str], Option<f64>, u64, str -> (), (u64, f64) -> (), () -> bool) -> Outcome,
-    exists: str -> bool,
-    size: str -> Option<u64>,
-    remove: str -> (),
-    folder_problem: str -> str,
-    free_space: str -> Option<u64>,
-    check_outputs: bool,
-    clock_ms: () -> f64,
-    keep: (str, str, media.Stream, bool) -> Option<str>,
-) -> Step {
-    let i = idx + 1
-    let n = c.total_files
-    let dry = c.dry
-    let tab = c.options.tab
-    let opt = c.options.clone()
-    let ffmpeg = c.config.ffmpeg.clone()
-    let ffprobe = c.config.ffprobe.clone()
-    let path = c.jobs[idx].path.clone()
-    let name = media.file_name(path)
-    let hp = outbox.share()
-    defer hp.release_mutex()
-    let got = probe_path(ffprobe, path.clone(), { => cancel_seen(is_killed, announced, hp) }, probe)
-    let cancelled_now = cancel_seen(is_killed, announced, outbox)
-    let info = match got {
-        .Cancelled => return .Cancel,
-        .Exited { .. } => {
-            if cancelled_now { return .Cancel }
-            send(outbox, .Log { text: "[${i}/${n}] FFmpeg exited with an error. Check the log.\n" })
-            c.mark(idx, .Failed, "FFmpeg error", outbox)
-            return .Next
-        }
-        .Failed { why } => {
-            send(outbox, .Log { text: "[${i}/${n}] Error: ${why}\n" })
-            c.mark(idx, .Failed, why, outbox)
-            return .Next
-        }
-        .Ok { probe: p } => p,
-    }
-    let audio = media.of_kind(info, "audio")
-    let subs = media.of_kind(info, "subtitle")
-    let video = media.of_kind(info, "video")
-    let total = media.seconds_of(info)
-
-    if tab == .Audio {
-        let action = opt.audio.action
-        let track = match c.jobs[idx].audio_track {
-            .Some(v) => Option<u64>.Some(v),
-            .None => opt.audio.track,
-        }
-        if action == .KeepOne || action == .ConvertOne {
-            let ok = match track {
-                .Some(t) => t < audio.len(),
-                .None => false,
-            }
-            if !ok { return .Stop { why: "Please select an audio track." } }
-        }
-        let warns = action == .Add || action == .Replace || action == .AddDefault ||
-                    action == .Strip || action == .OnlyConverted
-        if warns && !has_convertible(audio.view_of()) {
-            send(outbox, .Log { text: "[${i}/${n}] ⚠ No DTS, TrueHD, FLAC, or OPUS audio tracks found — nothing to convert.\n" })
-            c.mark(idx, .Skipped, "No supported audio tracks", outbox)
-            return .Next
-        }
-        let plan = media.audio_for(audio.view_of(), media.AudioChoice { action, track }, opt.tv)
-        if plan.len() == 0 && action != .Leave && action != .ForTv {
-            send(outbox, .Log { text: "[${i}/${n}] ⚠ Resulting plan has no audio tracks. Skipping.\n" })
-            c.mark(idx, .Skipped, "No audio tracks in output", outbox)
-            return .Next
-        }
-        let need = work_needed_bytes(info, Option<f64>.None)
-        let out = match c.start_single(idx, path, subs.view_of(), need, exists, folder_problem, free_space, outbox) {
-            .Some(v) => v,
-            .None => return .Next,
-        }
-        send(outbox, .Status { text: "Processing file ${i} of ${n}: ${name}" })
-        send(outbox, .Log { text: "\n=== [${i}/${n}] Processing: ${name} ===\n" })
-        let cmd = media.audio_command(ffmpeg, path, out.clone(), plan.view_of(), subs.len() > 0)
-        if c.write(cmd, total, true, idx, out.clone(), is_killed, announced, outbox, run, remove, clock_ms) is .Some(step) { return step }
-        if !dry && check_outputs {
-            if c.checked(idx, ffprobe.clone(), out.clone(), media.expected_audio(info, plan.view_of(), subs.view_of()), outbox, probe) is .Some(step) { return step }
-        }
-        if !dry { log_size(path, out, outbox, size) }
-        let suffix = if dry { " (dry run)" } else { "" }
-        send(outbox, .Log { text: "[${i}/${n}] Audio processing complete!${suffix}\n" })
-        send(outbox, .Log { text: "Output: ${out}\n" })
-        let st: media.JobState = if dry { .Previewed } else { .Completed }
-        c.mark(idx, st, "", outbox)
-        .Next
-    } else if tab == .Subtitle {
-        let action = opt.sub.action
-        if subs.len() == 0 && action != .RemoveAll {
-            send(outbox, .Log { text: "[${i}/${n}] ⚠ No subtitle streams found — skipping.\n" })
-            c.mark(idx, .Skipped, "No subtitle tracks", outbox)
-            return .Next
-        }
-        send(outbox, .Status { text: "Processing file ${i} of ${n}: ${name}" })
-        send(outbox, .Log { text: "\n=== [${i}/${n}] Processing: ${name} ===\n" })
-        if action == .Extract {
-            let commands = media.extract_commands(ffmpeg, path, subs)
-            // One name for each command, in the same order.
-            let final_outs = c.take_outs(idx, path, subs.view_of(), exists, outbox)
-            if final_outs.len() > 0 {
-                let folder = work_folder_prefix(final_outs[0])
-                let fp = folder_problem(folder)
-                if !fp.is_empty() {
-                    c.mark(idx, .Skipped, fp, outbox)
-                    return .Next
-                }
-            }
-            let k: u64 = 0
-            while k < commands.len() {
-                let ex_args = commands[k].args.clone()
-                let ex_out = final_outs[k].clone()
-                ex_args[ex_args.len() - 1] = ex_out.clone()
-                send(outbox, .Log { text: "  Extracting track ${k} → ${media.file_name(ex_out)}\n" })
-                let existed_before = !dry && exists(ex_out.clone())
-                if existed_before {
-                    c.mark(idx, .Skipped, "Output already exists", outbox)
-                    return .Next
-                }
-                if c.write(ex_args, Option<f64>.None, false, idx, ex_out, is_killed, announced, outbox, run, remove, clock_ms) is .Some(step) { return step }
-                if !dry && check_outputs {
-                    if c.checked(idx, ffprobe, ex_out, media.expected_extract(), outbox, probe) is .Some(step) { return step }
-                }
-                if !dry { log_size(path, ex_out, outbox, size) }
-                k += 1
-            }
-            let suffix = if dry { " (dry run)" } else { " — ${commands.len()} file(s)" }
-            send(outbox, .Log { text: "[${i}/${n}] Extraction complete!${suffix}\n" })
-            let st: media.JobState = if dry { .Previewed } else { .Completed }
-            c.mark(idx, st, "", outbox)
-            .Next
-        } else if action == .RemoveAll {
-            let need = work_needed_bytes(info, Option<f64>.None)
-            let out = match c.start_single(idx, path, subs.view_of(), need, exists, folder_problem, free_space, outbox) {
-                .Some(v) => v,
-                .None => return .Next,
-            }
-            let cmd = media.no_subs_command(ffmpeg, path, out.clone())
-            if c.write(cmd, total, true, idx, out.clone(), is_killed, announced, outbox, run, remove, clock_ms) is .Some(step) { return step }
-            if !dry && check_outputs {
-                let none = Vec.new<media.SubPlan>()
-                if c.checked(idx, ffprobe.clone(), out.clone(), media.expected_subtitles(info, none.view_of(), .RemoveAll), outbox, probe) is .Some(step) { return step }
-            }
-            if !dry { log_size(path, out, outbox, size) }
-            let suffix = if dry { " (dry run)" } else { "" }
-            send(outbox, .Log { text: "[${i}/${n}] Done!${suffix}\n" })
-            if !dry { send(outbox, .Log { text: "Output: ${out}\n" }) }
-            let st: media.JobState = if dry { .Previewed } else { .Completed }
-            c.mark(idx, st, "", outbox)
-            .Next
-        } else if action == .Burn {
-            let chosen_burn = match c.jobs[idx].sub_track {
-                .Some(v) => Option<u64>.Some(v),
-                .None => opt.sub.burn,
-            }
-            let selected = match chosen_burn {
-                .Some(v) if v < subs.len() => v,
-                _ => return .Stop { why: "Please select a subtitle track to burn." },
-            }
-            if video.len() == 0 { return .Stop { why: "No video stream found in this file." } }
-            let cq = media.cq_of(opt.sub.cq)
-            let vs = video[0]
-            if media.has_dovi(vs) {
-                send(outbox, .Log { text: "[${i}/${n}] ⚠ Dolby Vision RPU detected — it will NOT be preserved during re-encode.\n" })
-            }
-            let need = work_needed_bytes(info, Option<f64>.None)
-            let out = match c.start_single(idx, path, subs.view_of(), need, exists, folder_problem, free_space, outbox) {
-                .Some(v) => v,
-                .None => return .Next,
-            }
-            let cmd = media.burn_command(ffmpeg, path, out.clone(), selected, subs[selected], vs, cq)
-            if c.write(cmd, total, true, idx, out.clone(), is_killed, announced, outbox, run, remove, clock_ms) is .Some(step) { return step }
-            if !dry && keep(path, out.clone(), vs, media.is_image_sub(subs[selected])) is .Some(lost) { send(outbox, .Log { text: lost }) }
-            if !dry && check_outputs {
-                let none = Vec.new<media.SubPlan>()
-                if c.checked(idx, ffprobe.clone(), out.clone(), media.expected_subtitles(info, none.view_of(), .Burn), outbox, probe) is .Some(step) { return step }
-            }
-            if !dry { log_size(path, out, outbox, size) }
-            let suffix = if dry { " (dry run)" } else { "" }
-            send(outbox, .Log { text: "[${i}/${n}] Burn complete!${suffix}\n" })
-            if !dry { send(outbox, .Log { text: "Output: ${out}\n" }) }
-            let st: media.JobState = if dry { .Previewed } else { .Completed }
-            c.mark(idx, st, "", outbox)
-            .Next
-        } else {
-            let chosen_sub = match c.jobs[idx].sub_track {
-                .Some(v) => Option<u64>.Some(v),
-                .None => opt.sub.track,
-            }
-            let selected: Option<u64> = if action == .KeepOne {
-                let valid = match chosen_sub {
-                    .Some(v) if v < subs.len() => true,
-                    _ => false,
-                }
-                if !valid { return .Stop { why: "Please select a subtitle track to keep." } }
-                chosen_sub
-            } else {
-                Option<u64>.None
-            }
-            if action == .AssToSrt && !any_stream(subs.view_of(), "ass") {
-                send(outbox, .Log { text: "[${i}/${n}] ⚠ No ASS/SSA tracks found — nothing to convert.\n" })
-                c.mark(idx, .Skipped, "No ASS/SSA subtitles", outbox)
-                return .Next
-            }
-            if action == .TextToSrt && !any_stream(subs.view_of(), "text") {
-                send(outbox, .Log { text: "[${i}/${n}] ⚠ No text-based subtitle tracks found — nothing to convert.\n" })
-                c.mark(idx, .Skipped, "No text subtitles", outbox)
-                return .Next
-            }
-            let plan = media.subs_for(subs.view_of(), action, selected, opt.tv)
-            if plan.len() == 0 {
-                send(outbox, .Log { text: "[${i}/${n}] ⚠ Resulting subtitle plan is empty — skipping.\n" })
-                c.mark(idx, .Skipped, "No subtitles in output", outbox)
-                return .Next
-            }
-            let need = work_needed_bytes(info, Option<f64>.None)
-            let out = match c.start_single(idx, path, subs.view_of(), need, exists, folder_problem, free_space, outbox) {
-                .Some(v) => v,
-                .None => return .Next,
-            }
-            let cmd = media.subs_command(ffmpeg, path, out.clone(), plan.view_of())
-            if c.write(cmd, total, true, idx, out.clone(), is_killed, announced, outbox, run, remove, clock_ms) is .Some(step) { return step }
-            if !dry && check_outputs {
-                if c.checked(idx, ffprobe.clone(), out.clone(), media.expected_subtitles(info, plan.view_of(), action), outbox, probe) is .Some(step) { return step }
-            }
-            let suffix = if dry { " (dry run)" } else { "\nOutput: ${out}" }
-            send(outbox, .Log { text: "[${i}/${n}] Done!${suffix}\n" })
-            let st: media.JobState = if dry { .Previewed } else { .Completed }
-            c.mark(idx, st, "", outbox)
-            .Next
-        }
-    } else {
-        // Combined
-        let audio_choice = opt.both_audio.action
-        let sub_action = opt.both_sub.action
-        let use_audio_track = match c.jobs[idx].audio_track {
-            .Some(v) => Option<u64>.Some(v),
-            .None => opt.both_audio.track,
-        }
-        if audio_choice == .KeepOne || audio_choice == .ConvertOne {
-            let ok = match use_audio_track {
-                .Some(t) => t < audio.len(),
-                .None => false,
-            }
-            if !ok { return .Stop { why: "Please select an audio track." } }
-        }
-        let warns = audio_choice == .Add || audio_choice == .Replace || audio_choice == .AddDefault ||
-                    audio_choice == .Strip || audio_choice == .OnlyConverted
-        if warns && !has_convertible(audio.view_of()) {
-            send(outbox, .Log { text: "[${i}/${n}] ⚠ No DTS, TrueHD, FLAC, or OPUS audio tracks found.\n" })
-        }
-        let audio_plan = media.audio_for(audio.view_of(), media.AudioChoice { action: audio_choice, track: use_audio_track }, opt.tv)
-        if audio_plan.len() == 0 && audio_choice != .Leave && audio_choice != .ForTv {
-            send(outbox, .Log { text: "[${i}/${n}] ⚠ Audio plan is empty — skipping.\n" })
-            c.mark(idx, .Skipped, "No audio tracks in output", outbox)
-            return .Next
-        }
-        let burn_sub = sub_action == .Burn
-        let use_sub_track = match c.jobs[idx].sub_track {
-            .Some(v) => Option<u64>.Some(v),
-            .None => opt.both_sub.track,
-        }
-        let keep_idx: Option<u64> = if sub_action == .KeepOne {
-            let ok = match use_sub_track {
-                .Some(t) => t < subs.len(),
-                .None => false,
-            }
-            if !ok { return .Stop { why: "Please select a subtitle track to keep." } }
-            use_sub_track
-        } else {
-            Option<u64>.None
-        }
-        if burn_sub {
-            let burn_choice = match c.jobs[idx].sub_track {
-                .Some(v) => Option<u64>.Some(v),
-                .None => opt.both_sub.burn,
-            }
-            let s_idx = match burn_choice {
-                .Some(v) if v < subs.len() => v,
-                _ => return .Stop { why: "Please select a subtitle track to burn." },
-            }
-            if video.len() == 0 { return .Stop { why: "No video stream found in this file." } }
-            let cq = media.cq_of(opt.both_sub.cq)
-            let vs = video[0]
-            if media.has_dovi(vs) {
-                send(outbox, .Log { text: "[${i}/${n}] ⚠ Dolby Vision RPU detected — it will NOT be preserved during re-encode.\n" })
-            }
-            let need = work_needed_bytes(info, Option<f64>.None)
-            let burn_out = match c.start_single(idx, path, subs.view_of(), need, exists, folder_problem, free_space, outbox) {
-                .Some(v) => v,
-                .None => return .Next,
-            }
-            send(outbox, .Status { text: "Processing file ${i} of ${n}: ${name}" })
-            send(outbox, .Log { text: "\n=== [${i}/${n}] Processing: ${name} ===\n" })
-            let cmd = media.both_burn_command(ffmpeg, path, burn_out.clone(), audio_plan.view_of(), s_idx, subs[s_idx], vs, cq)
-            if c.write(cmd, total, true, idx, burn_out.clone(), is_killed, announced, outbox, run, remove, clock_ms) is .Some(step) { return step }
-            if !dry && keep(path, burn_out.clone(), vs, media.is_image_sub(subs[s_idx])) is .Some(lost) { send(outbox, .Log { text: lost }) }
-            if !dry && check_outputs {
-                let none = Vec.new<media.SubPlan>()
-                if c.checked(idx, ffprobe.clone(), burn_out.clone(), media.expected_combined(info, audio_plan.view_of(), .Burn, none.view_of()), outbox, probe) is .Some(step) { return step }
-            }
-            let suffix = if dry { " (dry run)" } else { "\nOutput: ${burn_out}" }
-            send(outbox, .Log { text: "[${i}/${n}] Combined processing complete!${suffix}\n" })
-            let st: media.JobState = if dry { .Previewed } else { .Completed }
-            c.mark(idx, st, "", outbox)
-            .Next
-        } else {
-            let need = work_needed_bytes(info, Option<f64>.None)
-            let out = match c.start_single(idx, path, subs.view_of(), need, exists, folder_problem, free_space, outbox) {
-                .Some(v) => v,
-                .None => return .Next,
-            }
-            let expect_plan = if sub_action == .Copy || sub_action == .RemoveAll {
-                Vec.new<media.SubPlan>()
-            } else {
-                media.subs_for(subs.view_of(), sub_action, keep_idx, opt.tv)
-            }
-            let cmd = if sub_action == .Copy {
-                media.both_command(ffmpeg, path, out.clone(), audio_plan.view_of(), Option<[media.SubPlan]>.None)
-            } else if sub_action == .RemoveAll {
-                media.both_command(ffmpeg, path, out.clone(), audio_plan.view_of(), Option<[media.SubPlan]>.Some(expect_plan.view_of()))
-            } else {
-                media.both_command(ffmpeg, path, out.clone(), audio_plan.view_of(), Option<[media.SubPlan]>.Some(expect_plan.view_of()))
-            }
-            send(outbox, .Status { text: "Processing file ${i} of ${n}: ${name}" })
-            send(outbox, .Log { text: "\n=== [${i}/${n}] Processing: ${name} ===\n" })
-            if c.write(cmd, total, true, idx, out.clone(), is_killed, announced, outbox, run, remove, clock_ms) is .Some(step) { return step }
-            if !dry && check_outputs {
-                if c.checked(idx, ffprobe.clone(), out.clone(), media.expected_combined(info, audio_plan.view_of(), sub_action, expect_plan.view_of()), outbox, probe) is .Some(step) { return step }
-            }
-            let suffix = if dry { " (dry run)" } else { "\nOutput: ${out}" }
-            send(outbox, .Log { text: "[${i}/${n}] Combined processing complete!${suffix}\n" })
-            let st: media.JobState = if dry { .Previewed } else { .Completed }
-            c.mark(idx, st, "", outbox)
-            .Next
-        }
-    }
-}
-
-priv fn run_crop(
-    mut c: RunCtx,
-    announced: std.sync.Atomic<bool>,
-    is_killed: () -> bool,
-    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
-    probe: (str, str, () -> bool) -> ProbeResult,
-    run: ([str], Option<f64>, u64, str -> (), (u64, f64) -> (), () -> bool) -> Outcome,
-    exists: str -> bool,
-    remove: str -> (),
-    folder_problem: str -> str,
-    free_space: str -> Option<u64>,
-    keyframe: (str, f64, Config, () -> bool) -> Option<f64>,
-    check_outputs: bool,
-    clock_ms: () -> f64,
-    keep: (str, str, media.Stream, bool) -> Option<str>,
-) {
-    if cancel_seen(is_killed, announced, outbox) {
-        c.finish(true, Option<str>.None, outbox)
-        return
-    }
-    if c.total_files == 0 {
-        c.finish(false, Option<str>.None, outbox)
-        return
-    }
-    c.mark(0, .Running, "", outbox)
-    let path = c.jobs[0].path.clone()
-    let start = c.options.crop_start.clone()
-    let end = c.options.crop_end.clone()
-    if start.is_empty() || end.is_empty() {
-        c.finish(false, Option<str>.Some("Please enter both start and end times."), outbox)
-        return
-    }
-    let s_opt = media.parse_time(start)
-    let e_opt = media.parse_time(end)
-    let s_sec = match s_opt {
-        .Some(v) => v,
-        .None => {
-            c.finish(false, Option<str>.Some("Invalid time format. Use HH:MM:SS, MM:SS, or seconds."), outbox)
-            return
-        }
-    }
-    let e_sec = match e_opt {
-        .Some(v) => v,
-        .None => {
-            c.finish(false, Option<str>.Some("Invalid time format. Use HH:MM:SS, MM:SS, or seconds."), outbox)
-            return
-        }
-    }
-    if e_sec <= s_sec {
-        c.finish(false, Option<str>.Some("End time must be after start time."), outbox)
-        return
-    }
-    let selected = c.options.crop_streams.clone()
-    if selected.len() == 0 {
-        c.finish(false, Option<str>.Some("Select at least one stream to include."), outbox)
-        return
-    }
-    let no_subs: [media.Stream] = []
-    let out = c.take_outs(0, path, no_subs, exists, outbox)[0].clone()
-    let dry = c.dry
-    let segment_sec = e_sec - s_sec
-    let source_probe: Option<media.Probe> = .None
-    let ffprobe = c.config.ffprobe.clone()
-    if !dry {
-        let folder = work_folder_prefix(out)
-        let fp = folder_problem(folder)
-        if !fp.is_empty() {
-            c.mark(0, .Skipped, fp, outbox)
-            c.finish(false, Option<str>.None, outbox)
-            return
-        }
-        if exists(out.clone()) {
-            c.mark(0, .Skipped, "Output already exists", outbox)
-            c.finish(false, Option<str>.None, outbox)
-            return
-        }
-        if free_space(folder) is .Some(free) {
-            let got = probe_path(ffprobe.clone(), path.clone(), { => false }, probe)
-            match got {
-                .Ok { probe: p } => {
-                    source_probe = .Some(p.clone())
-                    let needed = work_needed_bytes(p, Option<f64>.Some(segment_sec))
-                    if needed is .Some(need) && free < need {
-                        let want_text = media.human_size(.Some("${need}"))
-                        let free_text = media.human_size(.Some("${free}"))
-                        let reason = "Not enough free space: ${want_text} needed, ${free_text} free"
-                        c.mark(0, .Skipped, reason, outbox)
-                        c.finish(false, Option<str>.None, outbox)
-                        return
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    if c.options.crop_exact && source_probe is .None {
-        let got = probe_path(ffprobe.clone(), path.clone(), { => false }, probe)
-        match got {
-            .Ok { probe: p } => source_probe = .Some(p),
-            .Cancelled => {
-                c.finish(true, Option<str>.None, outbox)
-                return
-            }
-            .Exited { .. } => {
-                let n = c.total_files
-                send(outbox, .Log { text: "[1/${n}] FFmpeg exited with an error. Check the log.\n" })
-                c.mark(0, .Failed, "FFmpeg error", outbox)
-                c.finish(false, Option<str>.None, outbox)
-                return
-            }
-            .Failed { why } => {
-                let n = c.total_files
-                send(outbox, .Log { text: "[1/${n}] Error: ${why}\n" })
-                c.mark(0, .Failed, why, outbox)
-                c.finish(false, Option<str>.None, outbox)
-                return
-            }
-        }
-    }
-    let exact_video: Option<media.Stream> = .None
-    if c.options.crop_exact && source_probe is .Some(info) {
-        let videos = media.of_kind(info, "video")
-        let vi: u64 = 0
-        while vi < videos.len() && exact_video is .None {
-            let v = videos[vi].clone()
-            let sj: u64 = 0
-            while sj < selected.len() {
-                if selected[sj] == v.index { exact_video = .Some(v.clone()); break }
-                sj += 1
-            }
-            vi += 1
-        }
-    }
-    let exact = exact_video is .Some(_)
-    if exact_video is .Some(vs) && media.has_dovi(vs) {
-        let n = c.total_files
-        send(outbox, .Log { text: "[1/${n}] ⚠ Dolby Vision RPU detected — it will NOT be preserved during re-encode.\n" })
-    }
-    let cmd = match exact_video {
-        .Some(vs) => media.exact_crop_command(
-            c.config.ffmpeg.clone(), path.clone(), out.clone(), start.clone(), end.clone(),
-            selected.view_of(), vs, media.cq_of(c.options.crop_cq)),
-        .None => media.crop_command(c.config.ffmpeg.clone(), path.clone(), out.clone(), start, end, selected.view_of()),
-    }
-    let fresh = !dry
-    let segment = Option<f64>.Some(segment_sec)
-    let outcome = execute_command(cmd, segment, dry, true, 0, outbox, is_killed, announced, run, clock_ms)
-    let cancelled = cancel_seen(is_killed, announced, outbox)
-    if cancelled {
-        if fresh { remove(out.clone()) }
-        c.finish(true, Option<str>.None, outbox)
-        return
-    }
-    match outcome {
-        .Done => {
-            if !dry {
-                if exact_video is .Some(vs) {
-                    if keep(path.clone(), out.clone(), vs, false) is .Some(lost) {
-                        send(outbox, .Log { text: lost })
-                    }
-                }
-                if check_outputs {
-                    if source_probe is .None {
-                        let got = probe_path(ffprobe.clone(), path.clone(), { => false }, probe)
-                        if got is .Ok { probe: p } { source_probe = .Some(p) }
-                    }
-                    if source_probe is .Some(p) {
-                        let longer = if exact {
-                            0.0
-                        } else {
-                            match keyframe(path.clone(), s_sec, c.config.clone(), is_killed) {
-                                .Some(starts) => if starts < s_sec { s_sec - starts } else { 0.0 },
-                                .None => 0.0,
-                            }
-                        }
-                        let duration = match media.seconds_of(p) {
-                            .Some(_) => Option<f64>.Some(segment_sec),
-                            .None => Option<f64>.None,
-                        }
-                        let expected = media.expected_crop(p, selected.view_of(), duration, longer)
-                        if c.checked(0, ffprobe.clone(), out.clone(), expected, outbox, probe) is .Some(_) {
-                            c.finish(false, Option<str>.None, outbox)
-                            return
-                        }
-                    }
-                }
-            }
-            let st: media.JobState = if dry { .Previewed } else { .Completed }
-            c.mark(0, st, "", outbox)
-            c.finish(false, Option<str>.None, outbox)
-        }
-        .Failed { .. } => {
-            if fresh { remove(out.clone()) }
-            c.mark(0, .Failed, "FFmpeg error", outbox)
-            c.finish(false, Option<str>.Some("FFmpeg exited with an error. Check the log."), outbox)
-        }
-        .Cancelled => {
-            if fresh { remove(out.clone()) }
-            c.finish(true, Option<str>.None, outbox)
-        }
-        .NotStarted { why } => {
-            c.mark(0, .Failed, why, outbox)
-            c.finish(false, Option<str>.Some(why.clone()), outbox)
-        }
-    }
 }

@@ -1,0 +1,9 @@
+/// One film's page in the Shelf (R6.3). T30 fills it; T24 keeps the name.
+namespace app
+
+pub fn film_page(s: State, f: u64, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let _ = s
+    let _ = f
+    let _ = w
+    let _ = h
+}

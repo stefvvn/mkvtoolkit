@@ -49,6 +49,12 @@ pub fn tell<M>(mut v: ui.View<M>, said: str, wrap: |move Option<Tip>| -> M) {
     } })
 }
 
+/// Tell the window state what the control just drawn says. `Msg.Tell` carries the tip; this keeps
+/// every old panel and stub sending the same message.
+pub fn tell_tip(mut v: ui.View<Msg>, said: str) {
+    app.tell(mut v, said, { move opt => .Tell { tip: opt } })
+}
+
 /// Where a tip `w` by `h` goes for a control at `at`: above it when there is room, otherwise
 /// below it, always wholly inside the window.
 pub fn place(at: [f32; 4], w: f32, h: f32, win_w: f32, win_h: f32) -> (f32, f32) {

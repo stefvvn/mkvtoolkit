@@ -64,8 +64,8 @@ fn Turn.go_on(mut t: Turn) needs { win.Os, std.sys.Fs, std.sys.Clock, ui.WindowH
     while next is .Draw(slot) {
         if t.r.take_slot(slot) is .Some(one_) {
             let one = move one_
-            let free = app.draw_free(t.a.s, mut one.session.scene.draft)
-            t.a.header_free.set(win.pack_free(free))
+            let got = app.draw_seen(t.a.s, mut one.session.scene.draft)
+            t.a.header_free.set(win.pack_free(got.free))
             t.r.restore_slot(slot, move one)
         }
         next = t.r.after_step_draw()

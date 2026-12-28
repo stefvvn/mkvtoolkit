@@ -242,7 +242,7 @@ test "settings save writes output beside tv and keeps the file readable by the o
         let path = t.join(".mkvtoolkit_config.json")?
         let cfg = Config { ffmpeg: "C:\\Temp\\ffmpeg.exe", ffprobe: "D:\\Tools\\ffprobe.exe" }
         let tv = media.TvFormats { video: ["hevc"], audio: ["ac3"], subs: ["subrip"] }
-        let output = OutputSettings { folder: "D:\\Temp\\café 日本", numbered: true }
+        let output = media.Saving { folder: "D:\\Temp\\café 日本", numbered: true }
         save_settings_all(path, cfg.clone(), tv.clone(), output.clone())
         let text = std.sys.Fs.read_text(path)?
         assert text.contains("\"tv\": {") && text.contains("\"output\": {")
@@ -284,7 +284,7 @@ test "settings save writes tv beside the original keys and both programs read it
             audio: ["ac3", "opus"],
             subs: ["subrip", "ass", "ssa"],
         }
-        save_settings_all(path, cfg, tv, OutputSettings {})
+        save_settings_all(path, cfg, tv, media.Saving {})
         let text = std.sys.Fs.read_text(path)?
         assert text.contains("\"ffmpeg\": \"C:\\\\Temp\\\\ffmpeg.exe\"")
         assert text.contains("\"ffprobe\": \"D:\\\\Tools\\\\ffprobe.exe\"")
@@ -317,6 +317,6 @@ test "settings save writes tv beside the original keys and both programs read it
         assert cfg_tv_eq(load_tv(path), media.TvFormats {})
 
         // A failed write is ignored.
-        save_settings_all(t.join("missing\\sub\\cfg.json")?, cfg, media.TvFormats {}, OutputSettings {})
+        save_settings_all(t.join("missing\\sub\\cfg.json")?, cfg, media.TvFormats {}, media.Saving {})
     }
 }

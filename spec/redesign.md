@@ -235,8 +235,8 @@ audio_word_new(s, what) -> str                         sub_word_new(what) -> str
 picture_command(ffmpeg, path, out, video: Stream, at, keyframes_only: bool) -> Vec<str>
 // app/state.blood
 State.on(mut s, msg) -> Vec<Effect>  needs { std.sys.Fs }
-film_of(s, id) -> Option<u64>          order_of(s) -> Vec<u64>           // places in `films` in the order they are shown
-shown_film(s) -> Option<u64>           list_says(s) -> str
+film_of(s, id) -> Option<u64>          order_of(s) -> Vec<u64>           // places in `films`; order_of: as they are shown
+shown_film(s) -> Option<u64>           list_says(s) -> str               // a place too. `f` is always a place in `films`, `id` always Film.id
 // app/enabled.blood: what can be pressed and what keys say
 can_change(s, f) can_convert(s) can_cancel(s) can_use_for_all(s) -> bool
 go_label(s) -> str    go_tip(s) -> str    run_share(s) -> f32

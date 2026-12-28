@@ -1,0 +1,24 @@
+/// The pieces shared by the film page and the Workbench. T30 fills them; T24 keeps the names so
+/// the later view tasks never share a file.
+namespace app
+
+/// Sound on one side and subtitles on the other, for the film at place `f`.
+pub fn tracks_two(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
+    let _ = s
+    let _ = f
+    let _ = w
+}
+
+/// The "In the film -> In the new file" table for the film at place `f`.
+pub fn tracks_table(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
+    let _ = s
+    let _ = f
+    let _ = w
+}
+
+/// The cut strip for the film at place `f`.
+pub fn cut_strip(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
+    let _ = s
+    let _ = f
+    let _ = w
+}

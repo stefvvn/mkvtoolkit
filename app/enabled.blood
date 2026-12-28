@@ -1,128 +1,56 @@
-/// What can be pressed at the moment, and what the buttons say. The view asks here, and so does
-/// `State.on`, so that a press that comes too late does nothing.
+/// What can be pressed and what the keys say. T24 keeps the names of section 5 as harmless stubs;
+/// T29 fills R10's rules.
 namespace app
 
-/// A run is on, also while it is being cancelled. `py:2938-2956`
-priv fn running(s: State) -> bool { s.busy == .Running || s.busy == .Cancelling }
+/// A run is on, also while it is being cancelled.
+pub fn in_run(s: State) -> bool { s.busy == .Running || s.busy == .Cancelling }
 
-/// Other files may be chosen while one is still being read, but not while the queue is at work.
-priv fn can_browse(s: State) -> bool { s.busy == .Idle || s.busy == .Probing }
-
-/// Also on without a file: the original answers with the alert "No file". Off when the choices
-/// amount to nothing to do.
-priv fn can_process(s: State) -> bool {
-    s.busy == .Idle && media.settled(s.options) is .Some(_)
+/// The film at place `f` can be changed while no run is on and it is not being converted.
+pub fn can_change(s: State, f: u64) -> bool {
+    let _ = f
+    !in_run(s)
 }
 
-priv fn can_cancel(s: State) -> bool { s.busy == .Preparing || s.busy == .Running }
-
-/// From the first command of a run on, also during the run. `py:3053`
-priv fn can_copy(s: State) -> bool { s.command.len() > 0 }
-
-/// Not during the check: what is changed there would not count for the jobs that are being checked.
-priv fn can_settings(s: State) -> bool { s.busy != .Preparing }
-
-priv fn can_copy_log(s: State) -> bool { s.log.len() > 0 }
-
-/// F3: a preview can be asked for only with a subtitle track chosen and while nothing is at work.
-priv fn can_preview(s: State) -> bool {
-    s.busy == .Idle && preview_target(s) is .Some(_)
+/// A plan that writes something and is not blocked by its check can be converted.
+pub fn can_convert(s: State) -> bool {
+    if s.busy != .Idle { return false }
+    for f in s.films {
+        if f.group == .Convert && f.check.why.len() == 0 { return true }
+    }
+    false
 }
 
-/// `py:1702-1706`, `py:2946`, `py:3025`
-priv fn process_label(s: State) -> str {
-    match s.busy {
-        .Preparing => "⏳  Checking…"
-        .Running | .Cancelling => "⏳  Processing…"
-        _ => if s.flash == .Done { "✅  Done!" } else {
-            match media.settled(s.options) {
-                .Some(opts) => match opts.tab {
-                    .Crop => "▶  Crop file"
-                    .Subtitle => if opts.sub.action == .Extract { "▶  Extract subtitles" } else { "▶  Convert" }
-                    .Audio | .Combined => "▶  Convert"
-                }
-                .None => "Choose something to do"
+pub fn can_cancel(s: State) -> bool { s.busy == .Running }
+
+/// "Use for all films" is on when the plan was changed and other films are there.
+pub fn can_use_for_all(s: State) -> bool {
+    if in_run(s) || s.films.len() < 2u64 { return false }
+    match s.open {
+        .Some(id) => {
+            for f in s.films {
+                if f.id == id { return f.by_hand }
             }
+            false
         }
+        .None => false,
     }
 }
 
-/// `py:1652`, `py:3046`
-priv fn copy_label(s: State) -> str { if s.flash == .Copied { "✅  Copied!" } else { "📋  Copy Command" } }
-
-priv fn pace_left_text(left: Option<f64>) -> str {
-    let .Some(seconds) = left else { return "" }
-    if !std.f64.is_finite(seconds) || seconds < 0.0 { return "" }
-    if seconds < 60.0 { return "less than a minute left" }
-    let minutes = std.f64.floor(seconds / 60.0).to_u64()
-    if minutes < 60u64 { return "${minutes} min left" }
-    let hours = minutes / 60u64
-    let rest = minutes % 60u64
-    if rest == 0u64 { "${hours} h left" } else { "${hours} h ${rest} min left" }
+pub fn go_label(s: State) -> str {
+    let n: u64 = 0
+    for f in s.films {
+        if f.group == .Convert && f.check.why.len() == 0 { n += 1 }
+    }
+    if n == 1u64 { "Convert this film" } else { "Convert ${n} films" }
 }
 
-priv fn pace_speed_text(speed: Option<f64>) -> str {
-    let .Some(value) = speed else { return "" }
-    if !std.f64.is_finite(value) || value <= 0.0 { return "" }
-    "${std.text.fmt_f64_fixed_ties_even(value, 1)}×"
+pub fn go_tip(s: State) -> str {
+    if s.busy == .Running || s.busy == .Cancelling { return "" }
+    if !can_convert(s) { return "Nothing to convert" }
+    ""
 }
 
-/// F2.1: `i/n · pct % · 12 min left · 3.4×`; pace parts appear only when known.
-/// Files that Crop leaves alone are no jobs.
-priv fn progress_label(s: State) -> str {
-    let done = std.num.clamp(s.percent, 0.0, 100.0)
-    let count: u64 = 0
-    if s.run_rows.len() > 0u64 {
-        count = s.run_rows.len()
-    } else {
-        for job in s.jobs { if job.state != .NotInCrop { count += 1 } }
-    }
-    let out = "${s.active + 1}/$count · ${std.text.fmt_f64_fixed_ties_even(done, 0)} %"
-    let left = pace_left_text(s.pace_left)
-    if left.len() > 0u64 {
-        out.push(" · ")
-        out.push(left)
-    }
-    let speed = pace_speed_text(s.pace_speed)
-    if speed.len() > 0u64 {
-        out.push(" · ")
-        out.push(speed)
-    }
-    out
+pub fn run_share(s: State) -> f32 {
+    let _ = s
+    0.0
 }
-
-priv fn details_shown(s: State) -> bool { if s.files.len() > 1u64 { s.details_many } else { s.details_open } }
-
-/// F10: the queue may only be changed while no check or run is in progress.
-priv fn can_queue(s: State) -> bool { s.busy == .Idle || s.busy == .Probing }
-
-/// F10: Failed, Cancelled, or waiting jobs left "Not run" by a cancelled or failed run.
-priv fn retry_rows(s: State) -> Vec<u64> {
-    let out = Vec.new<u64>()
-    for i in 0..s.jobs.len() {
-        let st = s.jobs[i].state
-        let retry = st == .Failed || st == .Cancelled ||
-            (st == .Skipped && s.jobs[i].reason == "Not run")
-        if retry { out.push(i) }
-    }
-    out
-}
-
-priv fn retry_count(s: State) -> u64 { retry_rows(s).len() }
-
-/// F10: the output of the selected Completed job, else of the last Completed one.
-priv fn open_folder_path(s: State) -> Option<str> {
-    if s.selected is .Some(sel) && sel < s.jobs.len() {
-        let j = s.jobs[sel]
-        if j.state == .Completed && j.outs.len() > 0u64 { return .Some(j.outs[0].clone()) }
-    }
-    let i = s.jobs.len()
-    while i > 0u64 {
-        i -= 1u64
-        let j = s.jobs[i]
-        if j.state == .Completed && j.outs.len() > 0u64 { return .Some(j.outs[0].clone()) }
-    }
-    .None
-}
-
-priv fn has_completed_output(s: State) -> bool { open_folder_path(s) is .Some(_) }

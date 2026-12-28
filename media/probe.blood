@@ -97,6 +97,7 @@ priv fn parse_stream(sc: std.json.Cursor) -> Stream fails { std.json.Bad } {
     if kind == "video" && attached_pic { kind = "cover" }
 
     let pix_fmt = json_str(sc, "pix_fmt")? ?? ""
+    let profile = json_str(sc, "profile")? ?? ""
     let color_transfer = json_str(sc, "color_transfer")? ?? ""
     let color_primaries = json_str(sc, "color_primaries")? ?? ""
     let color_space = json_str(sc, "color_space")? ?? ""
@@ -125,6 +126,7 @@ priv fn parse_stream(sc: std.json.Cursor) -> Stream fails { std.json.Bad } {
         title,
         is_default,
         pix_fmt,
+        profile,
         color_transfer,
         color_primaries,
         color_space,

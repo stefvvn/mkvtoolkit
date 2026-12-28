@@ -1,513 +1,43 @@
-/// The window's state and the one place that changes it. `State.on` turns every message and
-/// worker event into changes and the effects `app.main` carries out; it does no work itself.
+/// The window's state and the one place that changes it. T24 keeps Settings, updates and the
+/// preview state working on the new contract; T29 fills the films, groups, menus and run stages.
 namespace app
 
-/// A run is on from the moment `Process` starts checking until `Finished` or `Cancelled`.
-priv fn in_run(s: State) -> bool {
-    s.busy == .Preparing || s.busy == .Running || s.busy == .Cancelling
-}
-
-priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
-    let r: Result<bool, std.sys.IoError> = try { std.sys.Fs.exists(path)? }
-    match r {
-        .Ok(v) => v,
-        .Err(_) => false,
+/// The place of the film with `id` in `s.films`.
+pub fn film_of(s: State, id: u64) -> Option<u64> {
+    for i in 0..s.films.len() {
+        if s.films[i].id == id { return .Some(i) }
     }
+    .None
 }
 
-priv fn path_is_file(path: str) -> bool needs { std.sys.Fs } {
-    let r: Result<std.sys.Stat, std.sys.IoError> = try { std.sys.Fs.stat(path)? }
-    match r {
-        .Ok(st) => st.kind is .File,
-        .Err(_) => false,
+/// Places in `s.films` in the order films are shown; T29 orders the groups.
+pub fn order_of(s: State) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for i in 0..s.films.len() { out.push(i) }
+    out
+}
+
+/// The place of the film whose page is open, else of the first one shown.
+pub fn shown_film(s: State) -> Option<u64> {
+    if s.open is .Some(id) {
+        if film_of(s, id) is .Some(f) { return .Some(f) }
     }
+    if s.films.len() > 0u64 { return .Some(0u64) }
+    .None
 }
 
-priv fn path_is_dir(path: str) -> bool needs { std.sys.Fs } {
-    let r: Result<std.sys.Stat, std.sys.IoError> = try { std.sys.Fs.stat(path)? }
-    match r {
-        .Ok(st) => st.kind is .Dir,
-        .Err(_) => false,
-    }
+/// What the bar says when nothing was just said. T33 fills the wording.
+pub fn list_says(s: State) -> str {
+    let _ = s
+    "MKV Toolkit"
 }
 
-priv fn map_job_row(s: State, job: u64) -> Option<u64> {
-    if s.run_rows.len() > 0u64 {
-        if job < s.run_rows.len() { return .Some(s.run_rows[job]) }
-        return .None
-    }
-    if job < s.jobs.len() { .Some(job) } else { .None }
-}
-
-priv fn count_run_rows(s: State) -> u64 {
-    if s.run_rows.len() > 0u64 { return s.run_rows.len() }
-    let n: u64 = 0
-    for j in s.jobs {
-        if j.state != .NotInCrop { n += 1 }
-    }
-    n
-}
-
-// ---- F1: crop keyframe and F3: burn preview -------------------------------------------------
-
-priv const KEYFRAME_DELAY_MS: u64 = 400
-
-priv fn crop_has_video(s: State) -> bool {
-    let .Some(p) = s.probe else { return false }
-    for i in 0..p.streams.len() {
-        let st = p.streams[i]
-        if st.kind == "video" && has_stream(s.options.crop_streams.view_of(), st.index) {
-            return true
-        }
-    }
-    false
-}
-
-priv fn keyframe_ready(s: State) -> bool {
-    if s.options.page != .Crop || s.busy != .Idle || s.options.crop_exact { return false }
-    if s.files.len() == 0 || !crop_has_video(s) { return false }
-    media.parse_time(s.start.value) is .Some(_)
-}
-
-/// Schedules one lookup after the last start change; without a chosen video or in exact mode nothing is asked.
-priv fn keyframe_restart(mut s: State) -> Option<Effect> {
-    if keyframe_ready(s) {
-        if s.keyframe.path.len() > 0 && s.keyframe.path != s.files[0] {
-            s.keyframe = KeyframeState {}
-        }
-        .Some(.Later { ms: KEYFRAME_DELAY_MS, flash: .Keyframe })
-    } else {
-        s.keyframe = KeyframeState {}
-        .None
-    }
-}
-
-/// The asked-for start and the keyframe it really starts at, when that is more than 0.05 s earlier.
-priv fn keyframe_effective(s: State) -> Option<(f64, f64)> {
-    if s.options.page != .Crop || s.options.crop_exact || !crop_has_video(s) { return .None }
-    if s.files.len() == 0 { return .None }
-    if s.keyframe.path != s.files[0] { return .None }
-    let .Some(at) = media.parse_time(s.start.value) else { return .None }
-    if at != s.keyframe.at { return .None }
-    let .Some(starts) = s.keyframe.starts else { return .None }
-    if at - starts > 0.05 + 1.0e-9 { .Some((at, starts)) } else { .None }
-}
-
-priv fn preview_target(s: State) -> Option<(str, u64)> {
-    if s.files.len() == 0 || s.options.both_sub.action != .Burn { return .None }
-    let .Some(p) = s.probe else { return .None }
-    let .Some(track) = s.options.both_sub.burn else { return .None }
-    if track >= media.of_kind(p, "subtitle").len() { return .None }
-    .Some((s.files[0].clone(), track))
-}
-
-priv fn preview_answer_expected(s: State) -> bool {
-    if !(s.modal is .Preview) { return false }
-    if !s.preview.pending { return false }
-    let .Some((path, track)) = preview_target(s) else { return false }
-    path == s.preview.path && track == s.preview.track
-}
-
-priv fn preview_continue(mut s: State, earlier: bool) -> Option<Effect> {
-    if !(s.modal is .Preview) || s.preview.pending || !s.preview.have { return .None }
-    let target = match preview_target(s) {
-        .Some(t) => t,
-        .None => return .None,
-    }
-    if target.0 != s.preview.path || target.1 != s.preview.track { return .None }
-    let probe = match s.probe.clone() {
-        .Some(p) => p,
-        .None => return .None,
-    }
-    let blocked = if earlier { s.preview.first } else { s.preview.last }
-    if blocked { return .None }
-    let path = s.preview.path.clone()
-    let track = s.preview.track
-    let from = s.preview.at
-    s.preview.pending = true
-    s.preview.why = ""
-    .Some(.Tell { ask: .Preview {
-        path, probe, track, from: .Some(from),
-        seek: if earlier { .Earlier } else { .Later }, config: s.config.clone()
-    } })
-}
-
-priv fn state_two(n: u64) -> str { if n < 10u64 { "0${n}" } else { "${n}" } }
-priv fn state_three(n: u64) -> str {
-    if n < 10u64 { "00${n}" } else if n < 100u64 { "0${n}" } else { "${n}" }
-}
-
-/// A start text whose parsed value is never behind the keyframe; ceiling to milliseconds.
-priv fn keyframe_start_text(seconds: f64) -> str {
-    let safe = if std.f64.is_finite(seconds) && seconds > 0.0 { seconds } else { 0.0 }
-    let micros = std.f64.round(safe * 1_000_000.0).to_u64()
-    let ms = if micros > u64.MAX - 999u64 { u64.MAX } else { (micros + 999u64) / 1000u64 }
-    let total_s = ms / 1000u64
-    let frac = ms % 1000u64
-    let h = total_s / 3600u64
-    let m = (total_s % 3600u64) / 60u64
-    let sec = total_s % 60u64
-    "${state_two(h)}:${state_two(m)}:${state_two(sec)}.${state_three(frac)}"
-}
-
-priv fn taskbar_value(s: State) -> TaskProgress {
-    let total_jobs = std.num.max(count_run_rows(s), 1u64)
-    let total = total_jobs * 100u64
-    let pct = std.num.clamp(s.percent, 0.0, 100.0)
-    let done = std.num.min(s.active * 100u64 + pct.to_u64(), total)
-    .Value { done, total }
-}
-
-/// The rows whose final states the run's closing counts speak of.
-priv fn finished_counts(s: State) -> (u64, u64) {
-    let done: u64 = 0
-    let failed: u64 = 0
-    if s.run_rows.len() > 0u64 {
-        for i in 0..s.run_rows.len() {
-            let r = s.run_rows[i]
-            if r < s.jobs.len() {
-                let st = s.jobs[r].state
-                if st == .Completed || st == .Previewed { done += 1 }
-                else if st == .Failed { failed += 1 }
-            }
-        }
-    } else {
-        for j in s.jobs {
-            if j.state == .NotInCrop { continue }
-            if j.state == .Completed || j.state == .Previewed { done += 1 }
-            else if j.state == .Failed { failed += 1 }
-        }
-    }
-    (done, failed)
-}
-
-/// `media.result_lines` asks whether an output exists, which only this layer can answer.
-/// The choices of the Convert page are settled into the original's tab fields before they leave.
-priv fn refresh_summary(mut s: State) needs { std.sys.Fs } {
-    let first: Option<str> = if s.files.len() > 0 { .Some(s.files[0].clone()) } else { .None }
-    let settled = media.settled(s.options)
-    match settled {
-        .Some(opts) => {
-            let lines = media.result_lines(first, s.probe, opts, { path => path_exists(path) })
-            if first is .Some(path) && s.probe is .Some(probe) {
-                let job = media.check_job(path, probe, probe, opts, { p => path_exists(p) })
-                if job.state == .Skipped { lines = media.skipped_lines(lines, job.reason) }
-            }
-            s.summary = lines
-        }
-        .None => {
-            if s.probe is .None || s.files.len() == 0 {
-                s.summary = media.result_lines(first, s.probe, s.options.clone(), { path => path_exists(path) })
-            } else {
-                s.summary = ["Choose something to do"]
-            }
-        }
-    }
-}
-
-/// A choice that leaves nothing to do disables Process and says so in the status line.
-priv fn note_choice_status(mut s: State) {
-    if in_run(s) { return }
-    if media.settled(s.options) is .None {
-        s.status = "Choose something to do"
-    } else if s.status == "Choose something to do" {
-        s.status = "Ready"
-    }
-}
-
-/// Lines for the console: the log is one stream, so a message ending in a newline finishes a
-/// line rather than adding a blank one after it.
-priv fn append_log(mut s: State, text: str) {
+fn append_log(mut s: State, text: str) {
     if text.len() == 0 { return }
     let pieces = text.split("\n")
     let ends_nl = text.ends_with("\n")
     let limit = if ends_nl { pieces.len() - 1 } else { pieces.len() }
-    for i in 0..limit {
-        s.log.push(pieces[i].clone())
-    }
-}
-
-/// A list of files nothing is known of yet. A review of the jobs that were there has lost its subject.
-priv fn jobs_placeholder(mut s: State, crop: bool) {
-    if s.modal is .Review { s.modal = .Closed }
-    let jobs = Vec.new<media.Job>()
-    for i in 0..s.files.len() {
-        let not_crop = crop && i > 0
-        let state = if not_crop { media.JobState.NotInCrop } else { media.JobState.Selected }
-        let reason = if not_crop { "Not in crop" } else { "" }
-        jobs.push(media.Job { path: s.files[i].clone(), state, reason })
-    }
-    s.jobs = jobs
-    s.list_scroll = 0.0
-}
-
-/// New files: the list starts at its top, only the first file is probed, and old details go.
-priv fn choose_files(mut s: State, move paths: Vec<str>) -> bool {
-    if paths.len() == 0 { return false }
-    s.files = paths
-    s.selected = Option<u64>.None
-    s.review_rows = Vec.new<u64>()
-    s.prep_retry_rows = Vec.new<u64>()
-    s.run_rows = Vec.new<u64>()
-    jobs_placeholder(mut s, s.options.page == .Crop)
-    probe_first(mut s)
-    true
-}
-
-/// What is known of the first file no longer holds; the caller sends `probe_ask`.
-/// Opens a panel for something the worker said, after the one someone is using.
-priv fn show_modal(mut s: State, move m: Modal) {
-    if s.modal is .Settings || s.modal is .Preview { s.modal_next = m } else { s.modal = m }
-}
-
-priv fn probe_first(mut s: State) {
-    s.probe = .None
-    s.modal_next = .Closed
-    s.busy = .Probing
-    s.keyframe = KeyframeState {}
-    let first = s.files[0].clone()
-    s.status = "Probing ${media.file_name(first)} …"
-}
-
-/// F9: files gathered by "Add" or a drop on a list join it. Completed files leave the list then.
-/// True when that made another file the first one, which must then be probed.
-priv fn append_gathered(mut s: State, move more: Vec<str>) -> bool {
-    let crop = s.options.page == .Crop
-    let first_was = s.files[0].clone()
-    let files = Vec.new<str>()
-    let jobs = Vec.new<media.Job>()
-    let selected: Option<u64> = .None
-    for i in 0..s.files.len() {
-        let done = i < s.jobs.len() && s.jobs[i].state == .Completed
-        if done { continue }
-        if s.selected is .Some(sel) && sel == i { selected = .Some(files.len()) }
-        files.push(s.files[i].clone())
-        if i < s.jobs.len() {
-            jobs.push(s.jobs[i].clone())
-        } else {
-            let not_crop = crop && i > 0
-            jobs.push(media.Job {
-                path: s.files[i].clone(),
-                state: if not_crop { .NotInCrop } else { .Selected },
-                reason: if not_crop { "Not in crop" } else { "" },
-            })
-        }
-    }
-    let base = files.len()
-    for i in 0..more.len() {
-        let idx = base + i
-        let not_crop = crop && idx > 0
-        files.push(more[i].clone())
-        jobs.push(media.Job {
-            path: more[i].clone(),
-            state: if not_crop { .NotInCrop } else { .Selected },
-            reason: if not_crop { "Not in crop" } else { "" },
-        })
-    }
-    s.files = files
-    s.jobs = jobs
-    s.list_scroll = 0.0
-    if s.modal is .Review { s.modal = .Closed }
-    s.review_rows = Vec.new<u64>()
-    s.selected = selected
-    if s.files[0] == first_was { return false }
-    if crop && s.jobs[0].state == .NotInCrop {
-        s.jobs[0].state = .Selected
-        s.jobs[0].reason = ""
-    }
-    probe_first(mut s)
-    true
-}
-
-priv fn probe_ask(s: State) -> Effect {
-    .Tell { ask: .Probe { path: s.files[0].clone(), config: s.config.clone() } }
-}
-
-/// What a successful load updates. Progress resets; timeline and crop streams are rebuilt; the
-/// pickers of the chosen picker actions are cleared while the others keep their value.
-priv fn apply_loaded(mut s: State, total: Option<f64>) {
-    if s.probe is .Some(p) {
-        let crops = Vec<u64>.new()
-        for i in 0..p.streams.len() {
-            if p.streams[i].kind != "cover" { crops.push(p.streams[i].index) }
-        }
-        s.options.crop_streams = crops
-        if !crop_has_video(s) { s.options.crop_exact = false }
-    }
-    if total is .Some(t) && t > 0.0 {
-        let end_label = media.hms(t)
-        s.range = Range { total: t, start: 0.0, end: t }
-        s.start.set("00:00:00")
-        s.end.set(end_label.clone())
-        s.options.crop_start = "00:00:00"
-        s.options.crop_end = end_label
-    } else {
-        s.range = Range { total: 0.0, start: 0.0, end: 0.0 }
-    }
-    let a = s.options.audio.action
-    if a == .KeepOne || a == .ConvertOne {
-        s.options.audio.track = Option<u64>.None
-    }
-    let sa = s.options.sub.action
-    if sa == .KeepOne {
-        s.options.sub.track = Option<u64>.None
-    } else if sa == .Burn {
-        s.options.sub.burn = Option<u64>.None
-    }
-    let ba = s.options.both_audio.action
-    if ba == .KeepOne || ba == .ConvertOne {
-        s.options.both_audio.track = Option<u64>.None
-    }
-    let bs = s.options.both_sub.action
-    if bs == .KeepOne {
-        s.options.both_sub.track = Option<u64>.None
-    } else if bs == .Burn {
-        s.options.both_sub.burn = Option<u64>.None
-    }
-    s.active = 0
-    s.active_row = 0
-    s.percent = 0.0
-    s.pace_left = Option<f64>.None
-    s.pace_speed = Option<f64>.None
-    s.keyframe = KeyframeState {}
-}
-
-/// F10: emptying the queue returns to the start state with no file.
-priv fn clear_to_empty(mut s: State) needs { std.sys.Fs } {
-    s.files = Vec.new<str>()
-    s.jobs = Vec.new<media.Job>()
-    s.selected = Option<u64>.None
-    s.probe = Option<media.Probe>.None
-    s.busy = .Idle
-    s.range = Range {}
-    s.start.set("")
-    s.end.set("")
-    s.options.crop_start = ""
-    s.options.crop_end = ""
-    s.options.crop_streams = Vec.new<u64>()
-    s.keyframe = KeyframeState {}
-    s.ran = Option<media.Options>.None
-    s.review_rows = Vec.new<u64>()
-    s.prep_retry_rows = Vec.new<u64>()
-    s.run_rows = Vec.new<u64>()
-    s.list_scroll = 0.0
-    s.active = 0u64
-    s.active_row = 0u64
-    s.percent = 0.0
-    s.pace_left = Option<f64>.None
-    s.pace_speed = Option<f64>.None
-    s.status = "Ready"
-    if s.modal is .Review { s.modal = .Closed }
-    refresh_summary(mut s)
-}
-
-/// F10: remove one file; the first file's removal makes the next one the preview file.
-priv fn remove_file(mut s: State, index: u64) -> Vec<Effect> needs { std.sys.Fs } {
-    let out = Vec.new<Effect>()
-    if index >= s.files.len() || s.files.len() == 0u64 { return out }
-    if !can_queue(s) { return out }
-    let files = Vec.new<str>()
-    let jobs = Vec.new<media.Job>()
-    for i in 0..s.files.len() {
-        if i == index { continue }
-        files.push(s.files[i].clone())
-        if i < s.jobs.len() { jobs.push(s.jobs[i].clone()) }
-    }
-    let selected: Option<u64> = .None
-    if s.selected is .Some(sel) {
-        if sel < index { selected = .Some(sel) }
-        else if sel > index { selected = .Some(sel - 1u64) }
-    }
-    s.files = files
-    s.jobs = jobs
-    s.selected = selected
-    if s.files.len() == 0u64 {
-        clear_to_empty(mut s)
-        return out
-    }
-    if s.modal is .Review {
-        s.modal = .Closed
-        s.review_rows = Vec.new<u64>()
-    }
-    if index == 0u64 {
-        if s.options.page == .Crop && s.jobs.len() > 0u64 && s.jobs[0].state == .NotInCrop {
-            s.jobs[0].state = .Selected
-            s.jobs[0].reason = ""
-        }
-        probe_first(mut s)
-        refresh_summary(mut s)
-        out.push(probe_ask(s))
-    }
-    out
-}
-
-priv fn has_stream(crops: [u64], index: u64) -> bool {
-    for i in 0..crops.len() {
-        if crops[i] == index { return true }
-    }
-    false
-}
-
-priv fn download_cancelled(by_convert: bool) -> str {
-    if by_convert { "Download cancelled because files are being converted." } else { "Download cancelled." }
-}
-
-priv fn toggle_stream(mut s: State, index: u64) {
-    let .Some(p) = s.probe.clone() else { return }
-    let found = for i in 0..p.streams.len() {
-        if p.streams[i].index == index { break true }
-    } else { false }
-    if !found { return }
-    let was = has_stream(s.options.crop_streams.view_of(), index)
-    let next = Vec<u64>.new()
-    for i in 0..p.streams.len() {
-        if p.streams[i].kind == "cover" { continue }
-        let idx = p.streams[i].index
-        let on = if idx == index { !was } else { has_stream(s.options.crop_streams.view_of(), idx) }
-        if on { next.push(idx) }
-    }
-    s.options.crop_streams = next
-    if !crop_has_video(s) { s.options.crop_exact = false }
-}
-
-priv fn run_success(s: State, why: Option<str>) -> bool {
-    if why is .Some(_) { return false }
-    let done: u64 = 0
-    let failed: u64 = 0
-    if s.run_rows.len() > 0u64 {
-        for i in 0..s.run_rows.len() {
-            let r = s.run_rows[i]
-            if r < s.jobs.len() {
-                let st = s.jobs[r].state
-                if st == .Completed || st == .Previewed { done += 1 }
-                else if st == .Failed { failed += 1 }
-            }
-        }
-    } else {
-        for i in 0..s.jobs.len() {
-            if s.jobs[i].state == .NotInCrop { continue }
-            let st = s.jobs[i].state
-            if st == .Completed || st == .Previewed {
-                done += 1
-            } else if st == .Failed {
-                failed += 1
-            }
-        }
-    }
-    failed == 0 && done > 0
-}
-
-/// Fills the Settings form from what is saved and opens the panel.
-pub fn open_settings(mut s: State) {
-    s.form.ffmpeg.set(s.config.ffmpeg.clone())
-    s.form.ffprobe.set(s.config.ffprobe.clone())
-    s.form.tv = s.options.tv.clone()
-    s.form.out_use_folder = s.options.folder.len() > 0u64
-    s.form.out_folder.set(s.options.folder.clone())
-    s.form.out_numbered = s.options.numbered
-    s.form.note = ""
-    s.form.tone = .Plain
-    s.modal = .Settings
+    for i in 0..limit { s.log.push(pieces[i].clone()) }
 }
 
 /// The one way a message changes the window. The answer is what `app.main` has to do for it.
@@ -518,916 +48,180 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
     let quiet = msg is .Tell { .. } || msg is .From { .. } || msg is .FlashOver { .. }
         || msg is .RememberWindow { .. } || msg is .FocusBrowseNow
         || msg is .WindowLook { .. } || msg is .HeaderIcon { .. }
-    if !quiet {
-        s.hint = hush(s.hint.clone())
-        if s.taskbar_error && s.busy == .Idle {
-            s.taskbar_error = false
-            out.push(.Taskbar { progress: .Off })
-        }
-    }
+        || msg is .Saw { .. }
+    if !quiet { s.hint = hush(s.hint.clone()) }
 
     match move msg {
-        .Browse => {
-            if can_browse(s) {
-                out.push(.PickFiles { add: false })
-            }
-        }
-        .Add => {
-            if can_browse(s) {
-                out.push(.PickFiles { add: true })
-            }
-        }
-        .Chosen { paths, add } => {
-            if can_browse(s) && paths.len() > 0 {
-                let mine = if add { s.files.clone() } else { Vec.new<str>() }
-                out.push(.Tell { ask: .Gather { paths, mine, add } })
-            }
-        }
-        .Dropped { paths } => {
-            if can_browse(s) && paths.len() > 0 {
-                let add = s.files.len() > 0
-                let mine = if add { s.files.clone() } else { Vec.new<str>() }
-                out.push(.Tell { ask: .Gather { paths, mine, add } })
-            }
-        }
-        .ToggleDetails => {
-            if s.files.len() > 1u64 { s.details_many = !s.details_many } else { s.details_open = !s.details_open }
-        }
-        .PickPage { page } => {
-            if page != s.options.page {
-                s.options.page = page
-                if !in_run(s) {
-                    if s.files.len() > 0 {
-                        jobs_placeholder(mut s, page == .Crop)
-                    }
-                    refresh_summary(mut s)
-                    note_choice_status(mut s)
-                }
-                if keyframe_restart(mut s) is .Some(eff) { out.push(eff) }
-            }
-        }
-        .PickAudio { action } => {
-            // Extract writes separate subtitle files and no film, so the audio group is off.
-            if s.options.both_sub.action != .Extract {
-                s.options.both_audio.action = action
-                if (action == .KeepOne || action == .ConvertOne) && s.probe is .Some(_) {
-                    s.options.both_audio.track = Option<u64>.None
-                }
-                if !in_run(s) {
-                    refresh_summary(mut s)
-                    note_choice_status(mut s)
-                }
-                if action == .KeepOne || action == .ConvertOne { out.push(.ShowCard { key: "audio_track_card" }) }
-            }
-        }
-        .PickAudioTrack { track } => {
-            let shown = (s.options.both_audio.action == .KeepOne || s.options.both_audio.action == .ConvertOne) &&
-                s.options.both_sub.action != .Extract
-            if shown && s.probe is .Some(_) {
-                s.options.both_audio.track = .Some(track)
-                if !in_run(s) { refresh_summary(mut s) }
-            }
-        }
-        .PickSub { action } => {
-            s.options.both_sub.action = action
-            if s.probe is .Some(_) {
-                if action == .KeepOne { s.options.both_sub.track = Option<u64>.None }
-                if action == .Burn { s.options.both_sub.burn = Option<u64>.None }
-            }
-            if !in_run(s) {
-                refresh_summary(mut s)
-                note_choice_status(mut s)
-            }
-            if action == .KeepOne { out.push(.ShowCard { key: "sub_track_card" }) }
-            if action == .Burn { out.push(.ShowCard { key: "sub_burn_card" }) }
-        }
-        .PickSubTrack { track } => {
-            if s.options.both_sub.action == .KeepOne && s.probe is .Some(_) {
-                s.options.both_sub.track = .Some(track)
-                if !in_run(s) { refresh_summary(mut s) }
-            }
-        }
-        .PickBurnTrack { track } => {
-            if s.options.both_sub.action == .Burn && s.probe is .Some(_) {
-                s.options.both_sub.burn = .Some(track)
-                if !in_run(s) { refresh_summary(mut s) }
-            }
-        }
-        .EditCq { change } => {
-            s.cq.apply_change(change)
-            s.options.both_sub.cq = s.cq.value.clone()
-            if !in_run(s) { refresh_summary(mut s) }
-        }
-        .EditCropCq { change } => {
-            s.crop_cq.apply_change(change)
-            s.options.crop_cq = s.crop_cq.value.clone()
-            if !in_run(s) { refresh_summary(mut s) }
-        }
-        .PickCut { exact } => {
-            if !exact || crop_has_video(s) {
-                s.options.crop_exact = exact
-                if !in_run(s) { refresh_summary(mut s) }
-                if keyframe_restart(mut s) is .Some(eff) { out.push(eff) }
-            }
-        }
-        .StartAtKeyframe => {
-            if keyframe_effective(s) is .Some(found) {
-                let starts = found.1
-                let text = keyframe_start_text(starts)
-                let parsed = media.parse_time(text.clone()) ?? starts
-                s.start.set(text.clone())
-                s.options.crop_start = text
-                s.range.start = parsed
-                s.keyframe = KeyframeState { path: s.files[0].clone(), at: parsed, starts: .Some(starts) }
-                if !in_run(s) { refresh_summary(mut s) }
-            }
-        }
-        .EditStart { change } => {
-            s.start.apply_change(change)
-            s.options.crop_start = s.start.value.clone()
-            if s.range.total > 0.0 {
-                if media.parse_time(s.start.value) is .Some(sec) {
-                    s.range.start = std.num.clamp(sec, 0.0, s.range.total)
-                }
-            }
-            if !in_run(s) { refresh_summary(mut s) }
-            if keyframe_restart(mut s) is .Some(eff) { out.push(eff) }
-        }
-        .EditEnd { change } => {
-            s.end.apply_change(change)
-            s.options.crop_end = s.end.value.clone()
-            if s.range.total > 0.0 {
-                if media.parse_time(s.end.value) is .Some(sec) {
-                    s.range.end = std.num.clamp(sec, 0.0, s.range.total)
-                }
-            }
-            if !in_run(s) { refresh_summary(mut s) }
-        }
-        .DragTime { end, seconds } => {
-            if s.range.total > 0.0 {
-                let handle = if end { Handle.End } else { Handle.Start }
-                let sec = apply_seconds(s.range, handle, seconds)
-                s.range = with_handle(s.range, handle, sec)
-                // The original pushes both time strings after a drag; the handles keep their exact
-                // fractional values and are not moved back by the rounded text.
-                let sl = media.hms(s.range.start)
-                let el = media.hms(s.range.end)
-                s.start.set(sl.clone())
-                s.options.crop_start = sl
-                s.end.set(el.clone())
-                s.options.crop_end = el
-                if !in_run(s) { refresh_summary(mut s) }
-                if !end {
-                    if keyframe_restart(mut s) is .Some(eff) { out.push(eff) }
-                }
-            }
-        }
-        .ToggleStream { index } => {
-            toggle_stream(mut s, index)
-            if !in_run(s) { refresh_summary(mut s) }
-            if keyframe_restart(mut s) is .Some(eff) { out.push(eff) }
-        }
-        .ToggleDry => {
-            s.options.dry = !s.options.dry
-            if !in_run(s) { refresh_summary(mut s) }
-        }
-        .SelectJob { job } => {
-            if job < s.jobs.len() {
-                s.selected = .Some(job)
-            }
-        }
-        .RemoveJob { job } => {
-            let effects = remove_file(mut s, job)
-            for e in move effects { out.push(e) }
-        }
-        .ClearQueue => {
-            if can_queue(s) && s.files.len() > 0u64 {
-                clear_to_empty(mut s)
-            }
-        }
-        .RetryFailed => {
-            if can_queue(s) && s.busy != .Probing {
-                let rows = retry_rows(s)
-                if rows.len() > 0u64 {
-                    let settled_now = media.settled(s.options)
-                    if settled_now is .None {
-                        s.status = "Choose something to do"
-                    } else if settled_now is .Some(opts) && s.probe is .Some(first_probe) {
-                        s.busy = .Preparing
-                        s.prep_retry_rows = rows
-                        s.review_rows = Vec.new<u64>()
-                        s.ran = .Some(opts.clone())
-                        if s.modal is .Review { s.modal = .Closed }
-                        out.push(.Tell { ask: .Prepare {
-                            files: s.files.clone(),
-                            first: first_probe.clone(),
-                            options: opts,
-                            config: s.config.clone(),
-                        } })
-                    } else {
-                        // The first film could not be read before; without it nothing can be checked.
-                        probe_first(mut s)
-                        out.push(probe_ask(s))
-                    }
-                }
-            }
-        }
-        .OpenFolder => {
-            if can_queue(s) {
-                if open_folder_path(s) is .Some(path) {
-                    out.push(.OpenFolder { path })
-                }
-            }
-        }
-        .ScrollList { dy, most } => {
-            s.list_scroll = table_scroll(s.list_scroll, dy, most)
-        }
-        .ScrollLog { dy, most } => {
-            s.log_at = console_scrolled(s.log_at, dy, most)
-        }
-        .ToggleConsole => {
-            s.console_open = !s.console_open
-        }
-        .CopyCommand => {
-            if can_copy(s) {
-                out.push(.Copy { text: s.command.clone() })
-                s.flash = .Copied
-                out.push(.Later { ms: 1500, flash: .Copied })
-            }
-        }
-        .CopyLog => {
-            if can_copy_log(s) {
-                out.push(.Copy { text: std.text.join(s.log.clone(), "\n") })
-            }
-        }
-        .Process => {
-            if can_process(s) && s.modal is .Closed {
-                if s.files.len() == 0 {
-                    s.modal = .Alert { title: "No file", text: "Please open an MKV file first." }
-                } else if s.probe is .Some(first_probe) {
-                    let settled_now = media.settled(s.options)
-                    if settled_now is .Some(opts) {
-                        if s.update.downloading && !s.update.stopping {
-                            s.update.cancel_by_convert = true
-                            s.update.stopping = true
-                            out.push(.Kill)
-                        }
-                        s.busy = .Preparing
-                        s.prep_retry_rows = Vec.new<u64>()
-                        s.review_rows = Vec.new<u64>()
-                        // The jobs hold for these checked options only, and more may be clicked before they are ready.
-                        s.ran = .Some(opts.clone())
-                        out.push(.Tell { ask: .Prepare {
-                            files: s.files.clone(),
-                            first: first_probe.clone(),
-                            options: opts,
-                            config: s.config.clone(),
-                        } })
-                    }
-                } else {
-                    s.modal = .Alert { title: "No file", text: "Please open an MKV file first." }
-                }
-            }
-        }
-        .Confirm => {
-            if s.modal is .Review && s.busy == .Idle && s.ran is .Some(checked) {
-                let opts = checked.clone()
-                s.modal = .Closed
-                s.busy = .Running
-                s.log = Vec.new<str>()
-                s.command = ""
-                s.active = 0u64
-                s.active_row = 0u64
-                s.percent = 0.0
-                s.pace_left = Option<f64>.None
-                s.pace_speed = Option<f64>.None
-                s.log_at = ConsoleState {}
-                s.flash = .Off
-                s.status = "Processing …"
-                s.run_dry = opts.dry
-                if opts.dry { s.console_open = true }
-                let jobs = Vec.new<media.Job>()
-                if s.review_rows.len() > 0u64 {
-                    s.run_rows = s.review_rows.clone()
-                    for i in 0..s.review_rows.len() {
-                        let row = s.review_rows[i]
-                        if row < s.jobs.len() { jobs.push(s.jobs[row].clone()) }
-                    }
-                } else {
-                    s.run_rows = Vec.new<u64>()
-                    jobs = s.jobs.clone()
-                }
-                s.active_row = if s.run_rows.len() > 0u64 { s.run_rows[0] } else { 0u64 }
-                s.review_rows = Vec.new<u64>()
-                s.taskbar_on = true
-                s.taskbar_error = false
-                out.push(.Taskbar { progress: taskbar_value(s) })
-                out.push(.Tell { ask: .Run { jobs, options: opts, config: s.config.clone() } })
-            }
-        }
-        .Cancel => {
-            if can_cancel(s) {
-                s.busy = .Cancelling
-                s.status = "Cancelling …"
-                out.push(.Kill)
-            }
-        }
-        .CloseModal => {
-            if s.modal is .Preview {
-                let was_pending = s.preview.pending
-                let has_image = !s.preview.image.is_none()
-                s.preview = PreviewState {}
-                s.modal = s.modal_next.clone()
-                s.modal_next = .Closed
-                if has_image { out.push(.ReleasePreview) }
-                if was_pending { out.push(.Kill) }
-            } else {
-                if s.modal is .Review { s.review_rows = Vec.new<u64>() }
-                s.modal = s.modal_next.clone()
-                s.modal_next = .Closed
-            }
-        }
-        .OpenPreview => {
-            if s.modal is .Closed && can_preview(s) {
-                if preview_target(s) is .Some(target) && s.probe is .Some(probe) {
-                    let path = target.0
-                    let track = target.1
-                    s.modal = .Preview
-                    s.preview = PreviewState { path: path.clone(), track, pending: true }
-                    out.push(.Tell { ask: .Preview {
-                        path, probe: probe.clone(), track, from: Option<f64>.None, seek: .Here, config: s.config.clone()
-                    }})
-                }
-            }
-        }
-        .PreviewEarlier => {
-            if preview_continue(mut s, true) is .Some(eff) { out.push(eff) }
-        }
-        .PreviewLater => {
-            if preview_continue(mut s, false) is .Some(eff) { out.push(eff) }
-        }
-        .PreviewPicture { id, w, h } => {
-            if s.modal is .Preview && s.preview.pending && s.preview.have {
-                s.preview.image = id
-                s.preview.image_w = w
-                s.preview.image_h = h
-                s.preview.pending = false
-                s.preview.why = ""
-            } else {
-                out.push(.ReleasePreview)
-            }
-        }
-        .PreviewBad { why } => {
-            if s.modal is .Preview && s.preview.pending && s.preview.have {
-                s.preview.pending = false
-                s.preview.why = why
-                s.preview.image = ui.ImageId.none()
-                s.preview.image_w = 0u32
-                s.preview.image_h = 0u32
-            }
-        }
         .OpenSettings => {
-            if s.modal is .Closed && can_settings(s) {
-                open_settings(mut s)
-            }
+            if s.modal is .Closed { open_settings(mut s) }
         }
         .OpenUpdates => {
-            if s.modal is .Closed && can_settings(s) {
+            if s.modal is .Closed {
                 open_settings(mut s)
                 out.push(.ScrollSettings)
             } else if s.modal is .Settings {
                 out.push(.ScrollSettings)
             }
         }
+        .PickLayout { layout } => {
+            for e in move settings_pick_layout(mut s, layout) { out.push(e) }
+        }
+        .EditFfmpeg { change } => settings_edit_ffmpeg(mut s, change),
+        .EditFfprobe { change } => settings_edit_ffprobe(mut s, change),
+        .PickNumbered { numbered } => settings_pick_numbered(mut s, numbered),
+        .ToggleTv { group, codec } => settings_toggle_tv(mut s, group, codec),
+        .BrowseExe { probe } => {
+            for e in move settings_browse_exe(s, probe) { out.push(e) }
+        }
+        .ChosenExe { probe, path } => settings_chosen_exe(mut s, probe, path),
+        .SaveSettings => settings_save(mut s),
+        .VerifyPaths => settings_verify(mut s),
+        .ResetSettings => settings_reset(mut s),
         .QuietCheck => {
-            if quiet_check_due(s.update.installed, s.window_memory.last_update_check, s.now_secs)
-                && !s.update.checking && !s.update.downloading {
-                s.update.checking = true
-                s.update.asked = false
-                out.push(.Tell { ask: .CheckUpdate { asked: false } })
-            }
+            for e in move settings_quiet_check(mut s) { out.push(e) }
         }
         .CheckUpdate => {
-            if update_allowed(s) && !s.update.checking && !s.update.downloading && s.update.installed {
-                s.update.checking = true
-                s.update.asked = true
-                s.update.message = ""
-                s.update.newest = false
-                out.push(.Tell { ask: .CheckUpdate { asked: true } })
-            }
+            for e in move settings_check_update(mut s) { out.push(e) }
         }
         .DownloadUpdate => {
-            if update_allowed(s) && !s.update.checking && !s.update.downloading && s.update.installed {
-                if s.update.found is .Some(r) {
-                    s.update.downloading = true
-                    s.update.stopping = false
-                    s.update.cancel_by_convert = false
-                    s.update.percent = 0.0
-                    s.update.message = ""
-                    out.push(.Tell { ask: .Update { to: r.clone() } })
-                }
-            }
+            for e in move settings_download_update(mut s) { out.push(e) }
         }
         .CancelUpdate => {
-            if s.update.downloading && !s.update.stopping {
-                s.update.stopping = true
-                s.update.cancel_by_convert = false
+            for e in move settings_cancel_update(mut s) { out.push(e) }
+        }
+        .OpenReleases => {
+            for e in move settings_open_releases(s) { out.push(e) }
+        }
+        .BesideEachFilm => {
+            for e in move settings_beside_each(mut s) { out.push(e) }
+        }
+        .BrowseFolder => {
+            for e in move settings_browse_folder(s) { out.push(e) }
+        }
+        .ChosenFolder { path } => {
+            for e in move settings_chosen_folder_now(mut s, path) { out.push(e) }
+        }
+        .OpenPreview { track } => {
+            for e in move preview_open(mut s, track) { out.push(e) }
+        }
+        .PreviewEarlier => {
+            for e in move preview_earlier(mut s) { out.push(e) }
+        }
+        .PreviewLater => {
+            for e in move preview_later(mut s) { out.push(e) }
+        }
+        .PreviewPicture { id, w, h } => {
+            for e in move preview_picture(mut s, id, w, h) { out.push(e) }
+        }
+        .PreviewBad { why } => preview_bad(mut s, why),
+        .CloseModal => {
+            if s.modal is .Preview {
+                for e in move preview_close(mut s) { out.push(e) }
+            } else {
+                s.modal = s.modal_next.clone()
+                s.modal_next = .Closed
+            }
+        }
+        .Add => out.push(.PickFiles),
+        .Chosen { paths } => {
+            if paths.len() > 0u64 {
+                let mine = Vec.new<str>()
+                for f in s.films { mine.push(f.path.clone()) }
+                out.push(.Tell { ask: .Gather { paths, mine } })
+            }
+        }
+        .Dropped { paths } => {
+            if paths.len() > 0u64 {
+                let mine = Vec.new<str>()
+                for f in s.films { mine.push(f.path.clone()) }
+                out.push(.Tell { ask: .Gather { paths, mine } })
+            }
+        }
+        .ConvertAll => {
+            for e in move settings_convert_started(mut s) { out.push(e) }
+        }
+        .Cancel => {
+            if can_cancel(s) {
+                s.busy = .Cancelling
                 out.push(.Kill)
             }
         }
-        .OpenReleases => {
-            if update_allowed(s) {
-                out.push(.OpenUrl { url: RELEASES_PAGE.clone() })
-            }
-        }
-        .FocusBrowseNow => {}
-        .RememberWindow { place, maximised } => {
-            s.window_memory.place = .Some(place)
-            s.window_memory.maximised = maximised
-        }
-        .EditFfmpeg { change } => {
-            if s.modal is .Settings {
-                s.form.ffmpeg.apply_change(change)
-            }
-        }
-        .EditFfprobe { change } => {
-            if s.modal is .Settings {
-                s.form.ffprobe.apply_change(change)
-            }
-        }
-        .EditOutFolder { change } => {
-            if s.modal is .Settings {
-                s.form.out_folder.apply_change(change)
-                s.form.out_use_folder = true
-            }
-        }
-        .PickOutputMode { folder } => {
-            if s.modal is .Settings {
-                s.form.out_use_folder = folder
-            }
-        }
-        .PickNumbered { numbered } => {
-            if s.modal is .Settings {
-                s.form.out_numbered = numbered
-            }
-        }
-        .BrowseFolder => {
-            if s.modal is .Settings {
-                out.push(.PickFolder)
-            }
-        }
-        .ChosenFolder { path } => {
-            if s.modal is .Settings && path.len() > 0u64 {
-                s.form.out_folder.set(path)
-                s.form.out_use_folder = true
-            }
-        }
-        .ToggleTv { group, codec } => {
-            if s.modal is .Settings && std.text.lower(codec) != "eac3" {
-                let now = tv_on(s.form.tv.clone(), group, codec)
-                s.form.tv = tv_set(s.form.tv.clone(), group, codec, !now)
-            }
-        }
-        .BrowseExe { probe } => {
-            if s.modal is .Settings {
-                out.push(.PickExe { probe })
-            }
-        }
-        .ChosenExe { probe, path } => {
-            if s.modal is .Settings && path.len() > 0 {
-                if probe {
-                    s.form.ffprobe.set(path)
-                } else {
-                    s.form.ffmpeg.set(path)
-                }
-            }
-        }
-        .SaveSettings => {
-            if s.modal is .Settings {
-                let ff = s.form.ffmpeg.value.trim()
-                let fp = s.form.ffprobe.value.trim()
-                let use_folder = s.form.out_use_folder
-                let folder = if use_folder { s.form.out_folder.value.trim() } else { "" }
-                if ff.len() == 0 || fp.len() == 0 {
-                    s.form.note = "⚠ Paths cannot be empty."
-                    s.form.tone = .Bad
-                } else if use_folder && folder.len() == 0 {
-                    s.form.note = "⚠ Choose an output folder."
-                    s.form.tone = .Bad
-                } else {
-                    s.config = Config { ffmpeg: ff, ffprobe: fp }
-                    s.options.tv = s.form.tv.clone()
-                    s.options.folder = folder.clone()
-                    s.options.numbered = s.form.out_numbered
-                    s.config_programs_unsaved = false
-                    save_settings_with_window(
-                        s.config_path, s.config, s.options.tv.clone(),
-                        OutputSettings { folder: folder.clone(), numbered: s.options.numbered },
-                        window_memory_of(s))
-                    if !in_run(s) { refresh_summary(mut s) }
-                    if folder.len() > 0u64 && !path_is_dir(folder) {
-                        if path_exists(folder) {
-                            s.form.note = "⚠ Saved, but the output path is not a folder: $folder"
-                        } else {
-                            s.form.note = "⚠ Saved, but the output folder does not exist: $folder"
-                        }
-                        s.form.tone = .Warn
-                    } else {
-                        s.form.note = "✅ Settings saved."
-                        s.form.tone = .Good
-                    }
-                }
-            }
-        }
-        .VerifyPaths => {
-            if s.modal is .Settings {
-                let ff = s.form.ffmpeg.value.trim()
-                let fp = s.form.ffprobe.value.trim()
-                let issues = Vec.new<str>()
-                if !path_is_file(ff) {
-                    issues.push("FFmpeg not found: $ff")
-                }
-                if !path_is_file(fp) {
-                    issues.push("FFprobe not found: $fp")
-                }
-                if issues.len() > 0 {
-                    let joined = std.text.join(issues, "; ")
-                    s.form.note = "❌  ${joined}"
-                    s.form.tone = .Bad
-                } else {
-                    s.form.note = "✅ Both paths are valid."
-                    s.form.tone = .Good
-                }
-            }
-        }
-        .ResetSettings => {
-            if s.modal is .Settings {
-                s.form.ffmpeg.set(DEFAULT_FFMPEG)
-                s.form.ffprobe.set(DEFAULT_FFPROBE)
-                s.config = Config { ffmpeg: DEFAULT_FFMPEG, ffprobe: DEFAULT_FFPROBE }
-                s.form.tv = media.TvFormats {}
-                s.options.tv = media.TvFormats {}
-                s.form.out_use_folder = false
-                s.form.out_folder.set("")
-                s.form.out_numbered = false
-                s.options.folder = ""
-                s.options.numbered = false
-                s.config_programs_unsaved = false
-                save_settings_with_window(
-                    s.config_path, s.config, s.options.tv.clone(),
-                    OutputSettings {}, window_memory_of(s))
-                if !in_run(s) { refresh_summary(mut s) }
-                s.form.note = "✅ Reset to defaults and saved."
-                s.form.tone = .Good
-            }
-        }
-        .FlashOver { flash } => {
-            if flash == .Keyframe {
-                if keyframe_ready(s) {
-                    if media.parse_time(s.start.value) is .Some(at) {
-                        out.push(.Tell { ask: .Keyframe { path: s.files[0].clone(), at, config: s.config.clone() } })
-                    }
-                }
-            } else if s.flash == flash {
-                s.flash = .Off
-            }
-        }
-        .Tell { tip } => {
-            s.hint = retune(s.hint.clone(), tip, u64.MAX)
-        }
-        .Top { key } => out.push(.Top { key }),
+        .OpenMenu { menu } => s.menu = menu,
+        .CloseMenu => s.menu = .Closed,
+        .ScrollLog { dy, most } => s.log_at = console_scrolled(s.log_at, dy, most),
+        .ScrollList { dy } => s.list_scroll = std.num.max(s.list_scroll + dy, 0.0),
+        .Saw { seen } => s.seen = seen,
+        .Tell { tip } => s.hint = retune(s.hint.clone(), tip, u64.MAX),
         .WindowLook { hair, maximised } => {
             s.hair = hair
             s.maximised = maximised
         }
-        .HeaderIcon { id } => {
-            s.icon = id
+        .HeaderIcon { id } => s.icon = id,
+        .RememberWindow { place, maximised } => {
+            s.window_memory.place = .Some(place)
+            s.window_memory.maximised = maximised
+        }
+        .FlashOver { flash } => {
+            if s.flash == flash { s.flash = .Off }
         }
         .From { event } => {
             match move event {
-                .Probed { path, probe } => {
-                    if s.busy == .Probing && s.files.len() > 0 && s.files[0] == path {
-                        let total = media.seconds_of(probe)
-                        s.probe = .Some(probe)
-                        s.busy = .Idle
-                        s.status = "File loaded — ready"
-                        apply_loaded(mut s, total)
-                        refresh_summary(mut s)
-                        note_choice_status(mut s)
-                        if keyframe_restart(mut s) is .Some(eff) { out.push(eff) }
+                .PreviewIs { image, at, mapped, first, last } => {
+                    for e in move preview_is(mut s, image, at, mapped, first, last) { out.push(e) }
+                }
+                .NoPreview { why } => preview_no(mut s, why),
+                .UpdateIs { asked, to, why } => {
+                    for e in move settings_update_is(mut s, asked, to, why) { out.push(e) }
+                }
+                .UpdatePercent { percent } => settings_update_percent(mut s, percent),
+                .UpdateReady => settings_update_ready(mut s),
+                .UpdateFailed { why } => {
+                    for e in move settings_update_failed(mut s, why) { out.push(e) }
+                }
+                .Gathered { files, why } => {
+                    if why.len() > 0u64 { s.said = why }
+                    for path in files {
+                        let known = for f in s.films {
+                            if f.path == path { break true }
+                        } else { false }
+                        if known { continue }
+                        let id = s.next_id
+                        s.next_id += 1u64
+                        let owned_path = path.clone()
+                        s.films.push(Film { id, path: owned_path.clone() })
+                        out.push(.Tell { ask: .Read { id, path: owned_path, config: s.config.clone() } })
                     }
                 }
-                .Gathered { files, why, add } => {
-                    if !in_run(s) {
-                        if files.len() > 0 {
-                            if add && s.files.len() > 0 {
-                                let other_first = append_gathered(mut s, move files)
-                                refresh_summary(mut s)
-                                if other_first { out.push(probe_ask(s)) }
-                            } else if choose_files(mut s, move files) {
-                                refresh_summary(mut s)
-                                out.push(probe_ask(s))
-                            }
-                        }
-                        if why.len() > 0 { s.status = why.clone() }
+                .Read { id, probe } => {
+                    if film_of(s, id) is .Some(idx) {
+                        s.films[idx].probe = .Some(probe.clone())
+                        s.films[idx].plan = media.tv_plan(probe, s.tv.clone())
+                        s.films[idx].stage = .Ready
+                        s.films[idx].group = .Convert
+                        if s.open is .None { s.open = .Some(id) }
                     }
                 }
-                .NotProbed { path, why } => {
-                    if s.busy == .Probing && s.files.len() > 0 && s.files[0] == path {
-                        s.probe = .None
-                        s.busy = .Idle
-                        s.status = "Error probing file"
-                        s.range = Range {}
-                        s.options.crop_streams = []
-                        s.keyframe = KeyframeState {}
-                        show_modal(mut s, .Alert { title: "Probe Error", text: "Could not read file:\n${why}" })
-                        refresh_summary(mut s)
+                .NotRead { id, why } => {
+                    if film_of(s, id) is .Some(idx) {
+                        s.films[idx].stage = .Unreadable
+                        s.films[idx].group = .LeftOut
+                        s.films[idx].why = why
                     }
                 }
-                .Prepared { jobs } => {
-                    if s.busy == .Preparing {
-                        let retry = s.prep_retry_rows.len() > 0u64
-                        let rows = s.prep_retry_rows.clone()
-                        if retry {
-                            // Retry checked the whole list so track matching still speaks of the preview;
-                            // only its failed rows replace the old ones in the list.
-                            for i in 0..rows.len() {
-                                let row = rows[i]
-                                if row < s.jobs.len() && row < jobs.len() {
-                                    s.jobs[row] = jobs[row].clone()
-                                }
-                            }
-                            s.review_rows = rows
-                        } else {
-                            s.jobs = jobs
-                            s.review_rows = Vec.new<u64>()
-                        }
-                        s.prep_retry_rows = Vec.new<u64>()
-                        s.busy = .Idle
-                        let ready: u64 = 0
-                        if s.review_rows.len() > 0u64 {
-                            for i in 0..s.review_rows.len() {
-                                let row = s.review_rows[i]
-                                if row < s.jobs.len() && s.jobs[row].state == .Ready { ready += 1 }
-                            }
-                        } else {
-                            for i in 0..s.jobs.len() {
-                                if s.jobs[i].state == .Ready { ready += 1 }
-                            }
-                        }
-                        if ready == 0 {
-                            show_modal(mut s, .Alert { title: "No ready files", text: "No files can run. Review the reasons in the file queue." })
-                            s.review_rows = Vec.new<u64>()
-                        } else {
-                            show_modal(mut s, .Review)
-                        }
-                        refresh_summary(mut s)
-                    } else if s.busy == .Cancelling {
-                        // Cancel came when the check was just done: the worker has nothing left to cancel
-                        // and says no more, so this is the end of it.
-                        s.busy = .Idle
-                        s.status = "Cancelled"
-                        s.prep_retry_rows = Vec.new<u64>()
-                        s.review_rows = Vec.new<u64>()
-                        refresh_summary(mut s)
-                    }
-                }
-                .JobIs { job, state, reason } => {
-                    let mapped = map_job_row(s, job)
-                    if mapped is .Some(row) {
-                        if state == .Running {
-                            s.active = job
-                            s.active_row = row
-                            s.percent = 0.0
-                            s.pace_left = Option<f64>.None
-                            s.pace_speed = Option<f64>.None
-                            out.push(.Taskbar { progress: taskbar_value(s) })
-                        }
-                        s.jobs[row].state = state
-                        if reason.len() > 0 {
-                            s.jobs[row].reason = reason
-                        }
-                    }
-                }
-                .WritesTo { job, outs } => {
-                    if map_job_row(s, job) is .Some(row) {
-                        let names = ""
-                        for i in 0..outs.len() {
-                            if i > 0 { names.push(", ") }
-                            names.push(media.file_name(outs[i]))
-                        }
-                        s.jobs[row].output = names
-                        s.jobs[row].outs = outs
-                    }
-                }
-                .Percent { job, percent } => {
-                    if job != s.active {
-                        s.pace_left = Option<f64>.None
-                        s.pace_speed = Option<f64>.None
-                    }
-                    s.active = job
-                    if map_job_row(s, job) is .Some(row) { s.active_row = row } else { s.active_row = job }
-                    s.percent = std.num.clamp(percent, 0.0, 100.0)
-                    out.push(.Taskbar { progress: taskbar_value(s) })
-                }
-                .Pace { job, left, speed } => {
-                    if map_job_row(s, job) is .Some(row) && row == s.active_row {
-                        s.pace_left = left
-                        s.pace_speed = speed
-                    }
-                }
-                .Log { text } => {
-                    append_log(mut s, text)
-                }
-                .Status { text } => {
-                    // The original's tab of that name is the Convert page now.
-                    s.status = if text.starts_with("Combined") { "Convert${text[8..]}" } else { text }
-                }
-                .Command { text } => {
-                    s.command = text
-                }
-                .Finished { why } => {
-                    let was = s.busy
+                .Log { text } => append_log(mut s, text),
+                .Finished { cancelled } => {
+                    let _ = cancelled
                     s.busy = .Idle
-                    s.pace_left = Option<f64>.None
-                    s.pace_speed = Option<f64>.None
-                    let counts = finished_counts(s)
-                    let done = counts.0
-                    let failed = counts.1
-                    if was == .Running {
-                        if run_success(s, why) {
-                            s.flash = .Done
-                            s.percent = 100.0
-                            out.push(.Later { ms: 2000, flash: .Done })
-                        } else {
-                            s.flash = .Off
-                            s.console_open = true
-                        }
-                        if s.taskbar_on {
-                            if failed > 0u64 {
-                                out.push(.Taskbar { progress: .Error })
-                                s.taskbar_error = true
-                            } else {
-                                out.push(.Taskbar { progress: .Off })
-                            }
-                            s.taskbar_on = false
-                        }
-                        if !s.run_dry && (done > 0u64 || failed > 0u64) {
-                            out.push(.RunEnded { completed: done, failed: failed })
-                        }
-                    } else if was == .Cancelling {
-                        s.flash = .Off
-                        if !run_success(s, why) { s.console_open = true }
-                        if s.taskbar_on {
-                            out.push(.Taskbar { progress: .Off })
-                            s.taskbar_on = false
-                        }
-                    } else if was == .Preparing {
-                        s.flash = .Off
-                    }
-                    if was != .Idle && was != .Probing {
-                        refresh_summary(mut s)
-                    }
-                    if was == .Running || was == .Cancelling {
-                        s.run_rows = Vec.new<u64>()
-                        s.run_dry = false
-                    }
-                }
-                .Cancelled => {
-                    let was = s.busy
-                    s.busy = .Idle
-                    s.pace_left = Option<f64>.None
-                    s.pace_speed = Option<f64>.None
-                    if was == .Running || was == .Cancelling || was == .Preparing {
-                        s.flash = .Off
-                        // A run has said how it ended by now. A check has not, and has nothing in the console.
-                        if s.status == "Cancelling …" {
-                            s.status = "Cancelled"
-                        } else {
-                            s.console_open = true
-                        }
-                        refresh_summary(mut s)
-                    } else if was == .Probing && s.files.len() > 0u64 {
-                        // Nobody cancels the reading of a file: it was behind something else that was cancelled.
-                        probe_first(mut s)
-                        refresh_summary(mut s)
-                        out.push(probe_ask(s))
-                    }
-                    if s.taskbar_on || s.taskbar_error {
+                    s.run = Vec.new<u64>()
+                    if s.taskbar_on {
                         out.push(.Taskbar { progress: .Off })
                         s.taskbar_on = false
-                        s.taskbar_error = false
-                    }
-                    if was == .Running || was == .Cancelling {
-                        s.run_rows = Vec.new<u64>()
-                        s.run_dry = false
-                    }
-                    if was == .Preparing || was == .Cancelling {
-                        s.prep_retry_rows = Vec.new<u64>()
-                        s.review_rows = Vec.new<u64>()
                     }
                 }
-                .KeyframeIs { path, at, starts } => {
-                    if s.options.page == .Crop && !s.options.crop_exact && s.busy == .Idle &&
-                       s.files.len() > 0 && s.files[0] == path && crop_has_video(s) {
-                        if media.parse_time(s.start.value) is .Some(now_at) && now_at == at {
-                            s.keyframe = KeyframeState { path, at, starts }
-                        }
-                    }
-                }
-                .PreviewIs { image, at, mapped, first, last } => {
-                    if preview_answer_expected(s) {
-                        s.preview.have = true
-                        s.preview.at = at
-                        s.preview.mapped = mapped
-                        s.preview.first = first
-                        s.preview.last = last
-                        s.preview.why = ""
-                        out.push(.LoadPreview { path: image })
-                    } else {
-                        out.push(.DropPreviewFile { path: image })
-                    }
-                }
-                .NoPreview { why } => {
-                    if s.modal is .Preview && s.preview.pending {
-                        s.preview.pending = false
-                        s.preview.why = why
-                    }
-                }
-                .UpdateIs { asked, to, why } => {
-                    s.update.checking = false
-                    s.update.asked = false
-                    if to is .Some(r) {
-                        s.update.found = .Some(r)
-                        s.update.newest = false
-                        // The new button makes the card longer than what is in sight.
-                        if asked && s.modal is .Settings { out.push(.ScrollSettings) }
-                        s.update.message = ""
-                        if s.now_secs > 0i64 { s.window_memory.last_update_check = .Some(s.now_secs) }
-                    } else if why == "You have the latest version." {
-                        s.update.found = .None
-                        s.update.newest = true
-                        s.update.message = ""
-                        if s.now_secs > 0i64 { s.window_memory.last_update_check = .Some(s.now_secs) }
-                    } else if why.len() > 0u64 && asked {
-                        s.update.message = update_check_failure(why)
-                        s.update.newest = false
-                    } else if why.len() == 0u64 && !asked {
-                        // Quiet check had an answer: nothing newer.
-                        s.update.newest = false
-                        if s.now_secs > 0i64 { s.window_memory.last_update_check = .Some(s.now_secs) }
-                    }
-                }
-                .UpdatePercent { percent } => {
-                    if s.update.downloading {
-                        s.update.percent = std.num.clamp(percent, 0.0, 100.0)
-                    }
-                }
-                .UpdateReady => {
-                    // The last bytes can arrive just after Cancel or Convert; the window must not close then.
-                    let unwanted = s.update.stopping || in_run(s)
-                    let by_convert = s.update.cancel_by_convert || in_run(s)
-                    s.update.downloading = false
-                    s.update.stopping = false
-                    s.update.cancel_by_convert = false
-                    if unwanted {
-                        s.update.message = download_cancelled(by_convert)
-                    } else {
-                        s.update.ready = true
-                        if s.update.found is .Some(r) {
-                            s.update.package = ready_package(s.program_path.clone(), r.file.clone())
-                        }
-                    }
-                }
-                .UpdateFailed { why } => {
-                    if why.len() == 0u64 {
-                        // A check ended by another ask is made again behind that ask.
-                        if s.update.checking {
-                            out.push(.Tell { ask: .CheckUpdate { asked: s.update.asked } })
-                        }
-                    } else if s.update.downloading || s.update.stopping {
-                        let by_convert = s.update.cancel_by_convert
-                        s.update.downloading = false
-                        s.update.stopping = false
-                        s.update.cancel_by_convert = false
-                        s.update.newest = false
-                        if why == "The update was cancelled." {
-                            s.update.message = download_cancelled(by_convert)
-                        } else {
-                            s.update.message = update_download_failure(why)
-                        }
-                    } else {
-                        let was_asked = s.update.asked
-                        s.update.checking = false
-                        s.update.asked = false
-                        if was_asked {
-                            s.update.message = update_check_failure(why)
-                            s.update.newest = false
-                        }
-                    }
-                }
+                _ => {}
             }
         }
+        _ => {}
     }
     out
 }

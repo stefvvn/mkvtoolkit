@@ -1,12 +1,26 @@
 namespace app
-test "the contract can be made and passed on" {
+
+test "the redesign contract can be made and passed on" {
     let s = State { config: Config { ffmpeg: "a", ffprobe: "b" }, config_path: "c" }
-    assert s.options.page == .Convert
-    assert s.options.both_audio.action == .ForTv && s.options.both_sub.action == .ForTv
-    assert s.cq.value == "15"
-    let e: Event = .Finished { why: .None }
+    assert s.layout == .Shelf && s.saving.folder == "" && !s.saving.numbered
+    let plan = media.FilmPlan { audio: [.Convert], subs: [.File], cut: .Some(media.Cut { start: "0", end: "10" }) }
+    assert plan.audio[0] == .Convert && plan.subs[0] == .File
+    let film = Film { id: 7u64, path: "C:\\V\\Film.mkv", probe: .Some(media.Probe { streams: [] }), plan }
+    let order = Order { id: 7u64, path: film.path.clone(), probe: media.Probe { streams: [] }, plan: film.plan.clone(), outs: media.Outs {} }
+    let ask: Ask = .Convert { films: [order], saving: s.saving.clone(), config: s.config.clone() }
+    assert ask is .Convert { .. }
+    let e: Event = .Finished { cancelled: false }
     let m: Msg = .From { event: e }
     assert m is .From { .. }
-    let f: Effect = .Tell { ask: .Run { jobs: [media.Job { path: "x" }], options: s.options.clone(), config: s.config.clone() } }
+    let f: Effect = .Tell { ask: .Convert { films: [], saving: media.Saving {}, config: s.config.clone() } }
     assert f is .Tell { .. }
+    let k: Event = .LookEnded { id: 7u64 }
+    assert k is .LookEnded { .. }
+}
+
+test "parse_probe keeps ffprobe's profile on a stream" {
+    let p = media.parse_probe("{\"streams\":[{\"index\":0,\"codec_type\":\"audio\",\"codec_name\":\"dts\",\"profile\":\"DTS-HD MA\",\"channels\":6},{\"index\":1,\"codec_type\":\"audio\",\"codec_name\":\"ac3\",\"channels\":2}],\"format\":{}}")?
+    assert p.streams.len() == 2u64
+    assert p.streams[0].profile == "DTS-HD MA"
+    assert p.streams[1].profile == ""
 }

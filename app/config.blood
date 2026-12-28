@@ -18,24 +18,24 @@ pub fn load_tv(path: str) -> media.TvFormats needs { std.sys.Fs } {
 
 /// F4.1: the output folder and numbering stored under the config's `output` key. The two
 /// values fall back on their own when damaged, like `tv`.
-pub fn load_output(path: str) -> OutputSettings needs { std.sys.Fs } {
+pub fn load_output(path: str) -> media.Saving needs { std.sys.Fs } {
     load_output_impl(path)
 }
 
 /// Saves the original's keys, `tv`, and `output` together.
-priv fn save_settings_all(path: str, cfg: Config, tv: media.TvFormats, output: OutputSettings) needs { std.sys.Fs } {
+priv fn save_settings_all(path: str, cfg: Config, tv: media.TvFormats, output: media.Saving) needs { std.sys.Fs } {
     save_settings_opt(path, cfg, tv, output, Option<WindowMemory>.None)
 }
 
 /// F5: the same plus our `window` key; the original ignores it and still reads the two paths.
 pub fn save_settings_with_window(
-    path: str, cfg: Config, tv: media.TvFormats, output: OutputSettings, window: WindowMemory,
+    path: str, cfg: Config, tv: media.TvFormats, output: media.Saving, window: WindowMemory,
 ) needs { std.sys.Fs } {
     save_settings_opt(path, cfg, tv, output, .Some(window.clone()))
 }
 
 priv fn save_settings_opt(
-    path: str, cfg: Config, tv: media.TvFormats, output: OutputSettings, window: Option<WindowMemory>,
+    path: str, cfg: Config, tv: media.TvFormats, output: media.Saving, window: Option<WindowMemory>,
 ) needs { std.sys.Fs } {
     let out = ""
     out.push("{\r\n  \"ffmpeg\": ")
@@ -168,24 +168,24 @@ priv fn read_utf8_document(path: str) -> Option<str> needs { std.sys.Fs } {
     }
 }
 
-priv fn load_output_impl(path: str) -> OutputSettings needs { std.sys.Fs } {
-    let .Some(text) = read_utf8_document(path) else { return OutputSettings {} }
+priv fn load_output_impl(path: str) -> media.Saving needs { std.sys.Fs } {
+    let .Some(text) = read_utf8_document(path) else { return media.Saving {} }
     let source = std.bytes.of_str(text)
-    let parsed: Option<OutputSettings> = try {
+    let parsed: Option<media.Saving> = try {
         parse_output(source)?
     } catch {
-        std.json.Bad { .. } => Option<OutputSettings>.None
+        std.json.Bad { .. } => Option<media.Saving>.None
     }
     match parsed {
         .Some(v) => v,
-        .None => OutputSettings {},
+        .None => media.Saving {},
     }
 }
 
-priv fn parse_output(src: [u8]) -> Option<OutputSettings> fails { std.json.Bad } {
+priv fn parse_output(src: [u8]) -> Option<media.Saving> fails { std.json.Bad } {
     let p = std.json.Pull.new(src)
     p.enter_object()?
-    let output: Option<OutputSettings> = .None
+    let output: Option<media.Saving> = .None
     loop {
         let .Some(key) = p.next_field_key()? else { break }
         if std.json.key_eq(key, "output") {
@@ -202,7 +202,7 @@ priv fn parse_output(src: [u8]) -> Option<OutputSettings> fails { std.json.Bad }
     output
 }
 
-priv fn read_output_object(mut p: std.json.Pull) -> Option<OutputSettings> fails { std.json.Bad } {
+priv fn read_output_object(mut p: std.json.Pull) -> Option<media.Saving> fails { std.json.Bad } {
     let folder: Option<str> = .None
     let numbered: Option<bool> = .None
     p.enter_object()?
@@ -226,7 +226,7 @@ priv fn read_output_object(mut p: std.json.Pull) -> Option<OutputSettings> fails
     }
     let f = match folder { .Some(v) => v, .None => "" }
     let n = match numbered { .Some(v) => v, .None => false }
-    .Some(OutputSettings { folder: f, numbered: n })
+    .Some(media.Saving { folder: f, numbered: n })
 }
 
 priv fn load_tv_impl(path: str) -> media.TvFormats needs { std.sys.Fs } {

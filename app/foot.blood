@@ -1,0 +1,8 @@
+/// The footer above the window's lower edge: where-key, the new file's name, "Use for all films",
+/// Cancel and the go key. T33 fills it; T24 keeps the name.
+namespace app
+
+pub fn foot(s: State, mut v: ui.View<Msg>, w: f32) {
+    let _ = s
+    let _ = w
+}

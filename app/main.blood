@@ -1,4 +1,6 @@
 /// `mkvtoolkit`: the window with its worker, and the command line when arguments are given.
+/// T24 keeps the program building and the command line working on the new contract; T27 replaces
+/// the window loop with the two workers and picture handling of R4.
 namespace app
 
 @derive(Copy, Eq)
@@ -6,24 +8,26 @@ pub struct LaterTimer { pub due_ns: u64, pub flash: Flash }
 
 /// The effect turned into what the program does about it. `Later` already carries its deadline.
 priv enum Action {
-    PickFiles { add: bool }
+    PickFiles
     PickExe { probe: bool }
     PickFolder
     Tell { ask: Ask }
     Kill
+    KillLook
     Top { key: win.TopKey }
     Copy { text: str }
     OpenFolder { path: str }
     Taskbar { progress: TaskProgress }
     RunEnded { completed: u64, failed: u64 }
     Later { due_ns: u64, flash: Flash }
+    LoadFilmPicture { id: u64, at: f64, path: str }
+    ReleaseImage { image: ui.ImageId }
     LoadPreview { path: str }
-    DropPreviewFile { path: str }
-    ReleasePreview
+    DropFile { path: str }
     OpenUrl { url: str }
     FocusBrowse
     ScrollSettings
-    ShowCard { key: str }
+    SaveWindow
 }
 
 struct App {
@@ -46,9 +50,6 @@ struct App {
     reveal_after_place: bool = false
     want_focus_browse: bool = false
     want_scroll_updates: bool = false
-    /// The card a choice opened, until it was drawn and can be scrolled to; and the turns waited for it.
-    want_card: str = ""
-    card_looks: u32 = 0u32
     closing_for_update: bool = false
     taskbar: Option<win.Taskbar> = .None
     notifier: Option<win.Notifier> = .None
@@ -179,24 +180,26 @@ priv fn wait_ms(busy: Busy, timers: [LaterTimer], hint: Hint, now_ns: u64) -> u6
 
 priv fn action_of(move e: Effect, now_ns: u64) -> Action {
     match move e {
-        .PickFiles { add } => .PickFiles { add },
+        .PickFiles => .PickFiles,
         .PickExe { probe } => .PickExe { probe },
         .PickFolder => .PickFolder,
         .Tell { ask } => .Tell { ask },
         .Kill => .Kill,
+        .KillLook => .KillLook,
         .Top { key } => .Top { key },
         .Copy { text } => .Copy { text },
         .OpenFolder { path } => .OpenFolder { path },
         .Taskbar { progress } => .Taskbar { progress },
         .RunEnded { completed, failed } => .RunEnded { completed, failed },
         .Later { ms, flash } => .Later { due_ns: later_due(now_ns, ms), flash },
+        .LoadFilmPicture { id, at, path } => .LoadFilmPicture { id, at, path },
+        .ReleaseImage { image } => .ReleaseImage { image },
         .LoadPreview { path } => .LoadPreview { path },
-        .DropPreviewFile { path } => .DropPreviewFile { path },
-        .ReleasePreview => .ReleasePreview,
+        .DropFile { path } => .DropFile { path },
         .OpenUrl { url } => .OpenUrl { url },
         .FocusBrowse => .FocusBrowse,
         .ScrollSettings => .ScrollSettings,
-        .ShowCard { key } => .ShowCard { key },
+        .SaveWindow => .SaveWindow,
     }
 }
 
@@ -218,12 +221,20 @@ priv fn drop_preview_events(d: Desk) needs { std.sys.Fs } {
     }
 }
 
+fn App.release_image(mut a: App, image: ui.ImageId) needs { ui.WindowHost } {
+    if image.is_none() || a.host == 0u64 { return }
+    if image == a.preview_image { a.preview_image = ui.ImageId.none() }
+    if image == a.top_image { a.top_image = ui.ImageId.none() }
+    let _ = ui.WindowHost.release_image(a.host, image.raw.to_u64())
+}
+
 fn App.release_preview_image(mut a: App) needs { ui.WindowHost } {
     if !a.preview_image.is_none() {
-        if a.host != 0u64 {
-            let _ = ui.WindowHost.release_image(a.host, a.preview_image.raw.to_u64())
-        }
+        let old = a.preview_image
         a.preview_image = ui.ImageId.none()
+        if a.host != 0u64 {
+            let _ = ui.WindowHost.release_image(a.host, old.raw.to_u64())
+        }
     }
 }
 
@@ -334,14 +345,20 @@ fn App.close_services(mut a: App) needs { win.Os, std.Unsafe } {
     }
 }
 
+/// Writes the remembered layout and folder, and the current settings, at once.
+fn App.save_window_now(mut a: App) needs { std.sys.Fs } {
+    save_settings_with_window(
+        a.s.config_path, a.s.config, a.s.tv.clone(), a.s.saving.clone(), window_memory_of(a.s))
+}
+
 /// Does what the messages asked for. A choice in a dialog is heard like a message; an empty one is none.
 fn App.carry_out(mut a: App, d: Desk) needs { win.Os, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     while a.effects.len() > 0u64 {
         for e in std.mem.take(mut a.effects) {
             match action_of(e.clone(), std.sys.Clock.now()) {
-                .PickFiles { add } => {
+                .PickFiles => {
                     let paths = win.pick_files(a.window, files_title(), files_kinds(), true)
-                    if paths.len() > 0u64 { a.hear(.Chosen { paths, add }) }
+                    if paths.len() > 0u64 { a.hear(.Chosen { paths }) }
                 }
                 .PickExe { probe } => {
                     let got = win.pick_files(a.window, exe_title(), exe_kinds(), false)
@@ -353,19 +370,21 @@ fn App.carry_out(mut a: App, d: Desk) needs { win.Os, win.NotifyProc, std.Unsafe
                 }
                 .Tell { ask } => d.add(ask),
                 .Kill => d.kill(),
+                .KillLook => d.kill(),
                 .Top { key } => win.press_top(a.window, key),
                 .Copy { text } => { let _ = win.copy_text(text) }
                 .OpenFolder { path } => { let _ = win.show_in_explorer(path) }
                 .Taskbar { progress } => a.show_taskbar(progress),
                 .RunEnded { completed, failed } => a.flash_and_notify(completed, failed),
                 .Later { due_ns, flash } => push_timer(mut a.timers, due_ns, flash),
+                .LoadFilmPicture { .. } => {}
+                .ReleaseImage { image } => a.release_image(image),
                 .LoadPreview { path } => a.load_preview(path),
-                .DropPreviewFile { path } => preview_delete(path),
-                .ReleasePreview => a.release_preview_image(),
+                .DropFile { path } => preview_delete(path),
                 .OpenUrl { url } => { let _ = win.open_path(url, ""); }
                 .FocusBrowse => { a.want_focus_browse = true }
                 .ScrollSettings => { a.want_scroll_updates = true }
-                .ShowCard { key } => { a.want_card = key; a.card_looks = 0u32 }
+                .SaveWindow => a.save_window_now(),
             }
         }
     }
@@ -373,7 +392,6 @@ fn App.carry_out(mut a: App, d: Desk) needs { win.Os, win.NotifyProc, std.Unsafe
 
 /// One look after the toolkit's turn: drops, messages, the worker's events, flashes and tips.
 priv fn App.look(mut a: App, d: Desk) needs { win.Os, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
-    // What a loop of Windows' left to do.
     a.carry_out(d)
     if a.notifier is .Some(n) {
         if n.take_clicked() {
@@ -462,18 +480,14 @@ priv fn new_app_for(
     let mem = load_window(cfg_path.clone())
     state.window_memory = mem.clone()
     apply_window_memory(mut state, mem.clone())
-    state.options.tv = load_tv(cfg_path.clone())
-    let output = load_output(cfg_path)
-    state.options.folder = output.folder
-    state.options.numbered = output.numbered
+    state.tv = load_tv(cfg_path.clone())
+    state.saving = load_output(cfg_path)
     state.config_programs_unsaved = startup.from_path || startup.open_settings
-    if startup.status.len() > 0u64 { state.status = startup.status.clone() }
     if startup.open_settings { open_settings(mut state) }
     let installed = install_root(program, { p => disk_exists(p) }).is_some()
     let installed_version = if installed { read_installed_version(program) } else { Option<str>.None }
     state.update.installed = installed
     state.update.version = shown_version(installed, installed_version)
-    // The window starts hidden so the bar can be taken off before it is first shown.
     let hide_first = visible
     let app = App {
         s: state,
@@ -511,42 +525,6 @@ pub fn card_scroll(page: ui.Rect, card: ui.Rect) -> f32 {
     std.num.clamp(card.y - page.y, 0.0, below)
 }
 
-/// Scrolls the Convert page to the card a choice opened. The toolkit scrolls only for the wheel, so one is
-/// turned over the page, and the pointer is put back where it is.
-priv fn show_card(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App) needs { win.Os, ui.WindowHost } {
-    let page_id = ui.key("root").child("frame").child("page")
-    let page: Option<ui.Rect> = .None
-    let card: Option<ui.Rect> = .None
-    if r.take_slot(0u64) is .Some(one_) {
-        let one = move one_
-        page = one.session.scene.rect_of(page_id)
-        card = one.session.scene.rect_of(page_id.child(a.want_card))
-        r.restore_slot(0u64, move one)
-    }
-    a.card_looks += 1u32
-    let (.Some(p), .Some(c)) = (page, card) else {
-        // Not drawn yet; it is with the next turn or the one after.
-        if a.card_looks > 3u32 { a.want_card = "" } else { a.dirty = true }
-        return
-    }
-    a.want_card = ""
-    let by = card_scroll(p, c)
-    if by <= 0.0 { return }
-    let at = [0i32, 0]
-    let _ = win.Api.cursor_pos(mut at)
-    let _ = win.Api.to_client(a.window, mut at)
-    let scale = std.num.max(win.Api.window_dpi(a.window), 96).to_f32() / 96.0
-    let steps = [
-        (3u32, ((p.x + p.w / 2.0) * 16.0).to_i32(), ((p.y + p.h / 2.0) * 16.0).to_i32()),
-        (6u32, 0i32, 0 - (by * 16.0).to_i32()),
-        (3u32, (at[0].to_f32() / scale * 16.0).to_i32(), (at[1].to_f32() / scale * 16.0).to_i32()),
-    ]
-    for i in 0..steps.len() {
-        let step = steps[i]
-        let _ = r.with_window(ui.app.MAIN, { mut win => { let _ = win.post_event(step.0, 0u32, step.1, step.2) } })
-    }
-}
-
 /// One turn of the window. False when it was closed.
 priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desk) -> bool needs { win.Os, win.MonitorProc, win.WindowProc, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     a.sync_window()
@@ -555,7 +533,10 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desk) -> boo
     r.set_idle_wait_ms(if a.window == 0u64 { 0u64 } else { wait_ms(busy_now, a.timers.view_of(), a.s.hint, std.sys.Clock.now()) })
     let on = r.next(mut a,
         { a, mut sh => sh.window_with(ui.app.MAIN, TITLE, window_spec(a.visible)) },
-        { _, a, mut v => a.header_free.set(win.pack_free(app.draw_free(a.s, mut v))) },
+        { _, a, mut v => {
+            let got = app.draw_seen(a.s, mut v)
+            a.header_free.set(win.pack_free(got.free))
+        } },
         // At once, not after the turn: the toolkit builds the next key's change on the text as it stands, and
         // throws it away when that is stale. What the message asks for still waits for `look`.
         { mut a, move msg, mut _cmds => a.hear(msg) })
@@ -583,7 +564,6 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desk) -> boo
             let _ = win.post_event(6u32, 0u32, 0, wheel_y)
         } })
     }
-    if a.want_card.len() > 0u64 { show_card(mut r, mut a) }
     if a.want_focus_browse {
         a.want_focus_browse = false
         let _ = r.send(mut a, ui.app.MAIN, .FocusBrowseNow, { mut a, move msg, mut cmds => {

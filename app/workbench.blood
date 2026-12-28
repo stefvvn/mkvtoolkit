@@ -1,0 +1,10 @@
+/// The Workbench layout (R7): films in a rail and the open film's tracks at the right. T32 fills
+/// it; T24 keeps the name and the empty answer.
+namespace app
+
+pub fn workbench(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
+    let _ = s
+    let _ = w
+    let _ = h
+    Seen {}
+}

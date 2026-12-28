@@ -50,39 +50,23 @@ priv fn mt_place_eq(a: Option<win.Rect>, b: Option<win.Rect>) -> bool {
     }
 }
 
-test "window memory round trip keeps every field and the original still reads the paths" {
+test "window memory round trip keeps layout and place, and the original still reads the paths" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("t21mem")?
+        let t = std.r#test.TempDir.with_prefix("t24mem")?
         defer std.r#test.TempDir.close_quiet(move t)
         let path = t.join(".mkvtoolkit_config.json")?
         let cfg = Config { ffmpeg: "C:\\Temp\\ffmpeg.exe", ffprobe: "D:\\Tools\\ffprobe.exe" }
         let tv_ok = media.TvFormats { video: ["hevc"], audio: ["ac3", "opus"], subs: ["subrip", "ass"] }
-        let output = OutputSettings { folder: "D:\\Out", numbered: true }
+        let output = media.Saving { folder: "D:\\Out", numbered: true }
         let mem = WindowMemory {
-            page: .Crop,
-            audio_action: .KeepOne,
-            sub_action: .Burn,
-            burn_cq: "21",
-            crop_exact: true,
-            crop_cq: "17",
-            details_open: false,
-            details_many: true,
-            console_open: true,
+            layout: .Workbench,
             place: .Some(win.Rect { x: -1200, y: 40, w: 900, h: 700 }),
             maximised: true,
             last_update_check: .Some(1_700_000_000i64),
         }
-        save_settings_with_window(path.clone(), cfg.clone(), tv_ok.clone(), output.clone(), mem.clone())
+        save_settings_with_window(path.clone(), cfg.clone(), tv_ok, output, mem.clone())
         let back = load_window(path.clone())
-        assert back.page == .Crop
-        assert back.audio_action == .KeepOne
-        assert back.sub_action == .Burn
-        assert back.burn_cq == "21"
-        assert back.crop_exact
-        assert back.crop_cq == "17"
-        assert !back.details_open
-        assert back.details_many
-        assert back.console_open
+        assert back.layout == .Workbench
         assert mt_place_eq(back.place, mem.place)
         assert back.maximised
         assert back.last_update_check == .Some(1_700_000_000i64)
@@ -92,8 +76,10 @@ test "window memory round trip keeps every field and the original still reads th
         assert load_tv(path.clone()).video.len() == 1 && load_tv(path.clone()).video[0] == "hevc"
         let text = std.sys.Fs.read_text(path.clone())?
         assert text.contains("\"window\": {")
-        assert text.contains("\"crop_exact\": true")
+        assert text.contains("\"layout\": \"workbench\"")
         assert text.contains("\"last_update_check\": 1700000000")
+        assert !text.contains("\"page\":")
+        assert !text.contains("\"crop_exact\"")
 
         // The original still reads the two paths from the file that has our window key.
         let marker = t.join("marker.txt")?
@@ -107,105 +93,71 @@ test "window memory round trip keeps every field and the original still reads th
         assert from_old.ffmpeg == "C:\\Old\\ffmpeg.exe"
         assert from_old.ffprobe == "C:\\Old\\ffprobe.exe"
         let old_mem = load_window(path.clone())
-        assert old_mem.page == .Convert
-        assert old_mem.audio_action == .ForTv
-        assert old_mem.sub_action == .ForTv
-        assert old_mem.burn_cq == "15"
-        assert old_mem.details_open && !old_mem.details_many && !old_mem.console_open
+        assert old_mem.layout == .Shelf
         assert old_mem.place.is_none() && !old_mem.maximised && old_mem.last_update_check.is_none()
-        // The original reading a file with window also still works after our own keys are present.
-        save_settings_with_window(path.clone(), cfg.clone(), tv_ok, output, mem)
-        mt_read_with_original(path, marker.clone())?
-        let seen2 = std.sys.Fs.read_text(marker)?
-        assert seen2 == "${cfg.ffmpeg}\n${cfg.ffprobe}"
     }
 }
 
-test "missing and damaged window values fall back alone" {
+test "missing and damaged window values fall back alone and old keys are read past" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("t21damage")?
+        let t = std.r#test.TempDir.with_prefix("t24damage")?
         defer std.r#test.TempDir.close_quiet(move t)
         let path = t.join("cfg.json")?
         // Missing file: every value is the default.
         let empty = load_window(path.clone())
-        assert empty.page == .Convert && empty.audio_action == .ForTv && empty.sub_action == .ForTv
-        assert empty.details_open && !empty.details_many && !empty.console_open
+        assert empty.layout == .Shelf
         assert empty.place.is_none() && !empty.maximised && empty.last_update_check.is_none()
 
+        // The keys of 0.1.0's window object are read past; the layout falls back on its own.
         std.sys.write_text(path,
-            r#"{"ffmpeg":"C:\\f.exe","ffprobe":"C:\\p.exe","window":{"page":"sideways","audio_action":"replace","subtitle_action":42,"burn_cq":"abc","crop_exact":true,"crop_cq":"33","details_open":"yes","details_many":true,"console_open":1,"x":"a","y":5,"width":-1,"height":700,"maximised":"yes","last_update_check":-5,"extra":[1,2]}}"#)?
-        let one = load_window(path.clone())
-        assert one.page == .Convert
-        assert one.audio_action == .Replace
-        assert one.sub_action == .ForTv
-        assert one.burn_cq == "15"
-        assert one.crop_exact
-        assert one.crop_cq == "33"
-        assert one.details_open
-        assert one.details_many
-        assert !one.console_open
-        assert one.place.is_none()
-        assert !one.maximised
-        assert one.last_update_check.is_none()
+            r#"{"ffmpeg":"C:\\f.exe","ffprobe":"C:\\p.exe","window":{"page":"crop","audio_action":"replace","details_open":false,"crop_exact":true,"console_open":true,"x":"a","y":5,"width":-1,"height":700,"maximised":"yes","last_update_check":-5,"extra":[1,2]}}"#)?
+        let old = load_window(path.clone())
+        assert old.layout == .Shelf
+        assert old.place.is_none() && !old.maximised && old.last_update_check.is_none()
 
-        // One wrong place coordinate drops only the place; a valid rectangle and the rest stay.
         std.sys.write_text(path,
-            r#"{"window":{"page":"crop","audio_action":"convert_one","subtitle_action":"keep_one","burn_cq":" 7 ","crop_exact":false,"crop_cq":"15","details_open":false,"details_many":false,"console_open":true,"x":-100,"y":50,"width":"q","height":700,"maximised":true,"last_update_check":42}}"#)?
+            r#"{"window":{"layout":"sideways","maximised":"yes","last_update_check":-5,"extra":[1,2]}}"#)?
+        let one = load_window(path.clone())
+        assert one.layout == .Shelf && !one.maximised && one.last_update_check.is_none()
+        assert one.place.is_none()
+
+        // One wrong place coordinate drops only the place; the valid rest stays.
+        std.sys.write_text(path,
+            r#"{"window":{"layout":"workbench","x":-100,"y":50,"width":"q","height":700,"maximised":true,"last_update_check":42}}"#)?
         let two = load_window(path.clone())
-        assert two.page == .Crop
-        assert two.audio_action == .ConvertOne
-        assert two.sub_action == .KeepOne
-        assert two.burn_cq == " 7 "
-        assert !two.details_open
-        assert two.console_open
+        assert two.layout == .Workbench
         assert two.place.is_none()
         assert two.maximised
         assert two.last_update_check == .Some(42i64)
 
         // window is not an object, or the file is broken: defaults.
         std.sys.write_text(path, r#"{"window":[1,2],"ffmpeg":"C:\\f.exe"}"#)?
-        assert load_window(path.clone()).page == .Convert
+        assert load_window(path.clone()).layout == .Shelf
         std.sys.write_text(path, "{")?
-        assert load_window(path.clone()).page == .Convert
-        std.sys.write_text(path, r#"{"window":{"page":"crop","details_open":false,"x":1.5,"y":2,"width":800,"height":700}}"#)?
+        assert load_window(path.clone()).layout == .Shelf
+        std.sys.write_text(path, r#"{"window":{"layout":"workbench","x":1.5,"y":2,"width":800,"height":700}}"#)?
         let frac = load_window(path.clone())
+        assert frac.layout == .Workbench
         assert frac.place.is_none()
-        assert frac.page == .Crop && !frac.details_open
     }
 }
 
-test "new window restores choices without tracks, files, times or Dry Run" {
+test "new window restores the layout and place, with no files or run" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("t21apply")?
+        let t = std.r#test.TempDir.with_prefix("t24apply")?
         defer std.r#test.TempDir.close_quiet(move t)
         let path = t.join(".mkvtoolkit_config.json")?
         let cfg = Config { ffmpeg: "C:\\f.exe", ffprobe: "C:\\p.exe" }
         let mem = WindowMemory {
-            page: .Convert,
-            audio_action: .KeepOne,
-            sub_action: .Burn,
-            burn_cq: "18",
-            crop_exact: true,
-            crop_cq: "20",
-            details_open: false,
-            details_many: true,
-            console_open: false,
+            layout: .Workbench,
             place: .Some(win.Rect { x: 130, y: 70, w: 1000, h: 800 }),
             maximised: true,
             last_update_check: .Some(1234i64),
         }
-        save_settings_with_window(path.clone(), cfg.clone(), media.TvFormats {}, OutputSettings {}, mem)
+        save_settings_with_window(path.clone(), cfg.clone(), media.TvFormats {}, media.Saving {}, mem)
         let a = new_app(cfg, path.clone(), true)
-        assert a.s.options.page == .Convert
-        assert a.s.options.both_audio.action == .KeepOne
-        assert a.s.options.both_audio.track is .None
-        assert a.s.options.both_sub.action == .Burn
-        assert a.s.options.both_sub.burn is .None
-        assert a.s.options.both_sub.cq == "18" && a.s.cq.value == "18"
-        assert a.s.options.crop_exact && a.s.options.crop_cq == "20" && a.s.crop_cq.value == "20"
-        assert !a.s.details_open && a.s.details_many && !a.s.console_open
-        assert a.s.files.len() == 0 && a.s.probe is .None && !a.s.options.dry
-        assert a.s.options.crop_start == "" && a.s.options.crop_end == ""
+        assert a.s.layout == .Workbench
+        assert a.s.films.len() == 0 && a.s.open.is_none() && a.s.busy == .Idle
         assert a.s.window_memory.place is .Some(r) && r.x == 130 && r.w == 1000
         assert a.s.window_memory.maximised && a.s.window_memory.last_update_check == .Some(1234i64)
         // A remembered place asks for the hidden first show so it is set before appearing.
@@ -213,9 +165,9 @@ test "new window restores choices without tracks, files, times or Dry Run" {
     }
 }
 
-test "Save writes the window memory and Reset leaves its place alone" {
+test "Save writes the layout and place and Reset leaves the place alone" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("t21save")?
+        let t = std.r#test.TempDir.with_prefix("t24save")?
         defer std.r#test.TempDir.close_quiet(move t)
         let path = t.join("sub\\.mkvtoolkit_config.json")?
         let cfg = Config { ffmpeg: "C:\\f.exe", ffprobe: "C:\\p.exe" }
@@ -223,24 +175,14 @@ test "Save writes the window memory and Reset leaves its place alone" {
         s.window_memory.place = .Some(win.Rect { x: -500, y: 20, w: 900, h: 700 })
         s.window_memory.maximised = true
         s.window_memory.last_update_check = .Some(555i64)
-        s.options.page = .Crop
-        s.options.both_audio.action = .Replace
-        s.options.both_sub.action = .TextToSrt
-        s.options.both_sub.cq = "22"
-        s.options.crop_exact = true
-        s.options.crop_cq = "19"
-        s.details_open = false
-        s.details_many = true
-        s.console_open = true
         let _ = state_on(mut s, .OpenSettings)
+        let _ = state_on(mut s, .PickLayout { layout: .Workbench })
         let _ = state_on(mut s, .SaveSettings)
         assert s.form.tone == .Good
         // The folder is made on the first write.
         assert mt_exists(path.clone())
         let got = load_window(path.clone())
-        assert got.page == .Crop && got.audio_action == .Replace && got.sub_action == .TextToSrt
-        assert got.burn_cq == "22" && got.crop_exact && got.crop_cq == "19"
-        assert !got.details_open && got.details_many && got.console_open
+        assert got.layout == .Workbench
         assert got.place is .Some(r) && r.x == -500 && r.w == 900
         assert got.maximised && got.last_update_check == .Some(555i64)
 
@@ -259,7 +201,7 @@ test "Save writes the window memory and Reset leaves its place alone" {
 
 test "closing writes the memory and found PATH programs stay unsaved until Save" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("t21close")?
+        let t = std.r#test.TempDir.with_prefix("t24close")?
         defer std.r#test.TempDir.close_quiet(move t)
         let path = t.join("new\\.mkvtoolkit_config.json")?
         let s = State {
@@ -267,14 +209,13 @@ test "closing writes the memory and found PATH programs stay unsaved until Save"
             config_path: path.clone(),
             config_programs_unsaved: true,
         }
-        s.details_open = false
-        s.options.both_sub.cq = "9"
+        s.layout = .Workbench
         s.window_memory.place = .Some(win.Rect { x: 5, y: 6, w: 820, h: 780 })
         save_on_close(s)
         assert mt_exists(path.clone())
         assert !config_has_programs(path.clone())
         let only = load_window(path.clone())
-        assert !only.details_open && only.burn_cq == "9"
+        assert only.layout == .Workbench
         assert only.place is .Some(r) && r.x == 5
         // Save & Apply writes the programs once the user asks for it.
         let _ = state_on(mut s, .OpenSettings)
@@ -284,18 +225,16 @@ test "closing writes the memory and found PATH programs stay unsaved until Save"
         // A normal close writes the whole config with its window key.
         let path2 = t.join("second\\.mkvtoolkit_config.json")?
         let s2 = State { config: Config { ffmpeg: "C:\\f.exe", ffprobe: "C:\\p.exe" }, config_path: path2.clone() }
-        s2.console_open = true
         s2.window_memory.place = .Some(win.Rect { x: 1, y: 2, w: 700, h: 650 })
         save_on_close(s2)
         assert config_has_programs(path2.clone())
-        assert load_window(path2.clone()).console_open
         assert load_window(path2.clone()).place is .Some(_)
     }
 }
 
 test "typed but unsaved paths are not written on closing, and a failed write is ignored" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("t21typed")?
+        let t = std.r#test.TempDir.with_prefix("t24typed")?
         defer std.r#test.TempDir.close_quiet(move t)
         let path = t.join("cfg\\.mkvtoolkit_config.json")?
         let saved = Config { ffmpeg: "C:\\Saved\\ffmpeg.exe", ffprobe: "C:\\Saved\\ffprobe.exe" }
@@ -303,11 +242,11 @@ test "typed but unsaved paths are not written on closing, and a failed write is 
         let _ = state_on(mut s, .OpenSettings)
         s.form.ffmpeg.set("C:\\Typed\\unsaved-ffmpeg.exe")
         s.form.ffprobe.set("C:\\Typed\\unsaved-ffprobe.exe")
-        s.details_open = false
+        s.layout = .Workbench
         save_on_close(s)
         let back = load_config(path.clone())
         assert back.ffmpeg == saved.ffmpeg && back.ffprobe == saved.ffprobe
-        assert !load_window(path.clone()).details_open
+        assert load_window(path.clone()).layout == .Workbench
         // Writing where a file blocks the folder fails quietly.
         let blocker = t.join("blocker")?
         std.sys.write_text(blocker.clone(), "")?
@@ -319,7 +258,7 @@ test "typed but unsaved paths are not written on closing, and a failed write is 
 
 test "an installed copy shows its manifest version and a plain copy the source version" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("t21ver")?
+        let t = std.r#test.TempDir.with_prefix("t24ver")?
         defer std.r#test.TempDir.close_quiet(move t)
         let root = t.join("MKVToolkit")?
         let cur = t.join("MKVToolkit\\current")?
@@ -344,7 +283,7 @@ test "an installed copy shows its manifest version and a plain copy the source v
 
 test "startup finds programs on PATH only when no config names them and the defaults are missing" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("t21path")?
+        let t = std.r#test.TempDir.with_prefix("t24path")?
         defer std.r#test.TempDir.close_quiet(move t)
         let bin = t.join("bin")?
         std.sys.Fs.make_dir_all(bin.clone())?
@@ -377,7 +316,7 @@ test "startup finds programs on PATH only when no config names them and the defa
 
 test "a fresh window with missing programs opens Settings at the first Browse" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("t21open")?
+        let t = std.r#test.TempDir.with_prefix("t24open")?
         defer std.r#test.TempDir.close_quiet(move t)
         let cfg_path = t.join("absent.json")?
         let defaults = Config { ffmpeg: DEFAULT_FFMPEG, ffprobe: DEFAULT_FFPROBE }
@@ -388,7 +327,6 @@ test "a fresh window with missing programs opens Settings at the first Browse" {
         }
         let a = new_app_for("C:\\Tools\\mkvtoolkit.exe", cfg_path, false, startup)
         assert a.s.modal is .Settings
-        assert a.s.status == "ffmpeg was not found. Choose it in Settings."
         assert a.want_focus_browse
         assert !a.s.update.installed
         assert a.s.update.version == APP_VERSION

@@ -87,25 +87,23 @@ fn valid_cq(s: str) -> bool {
 
 fn push_bool(mut out: str, v: bool) { out.push(if v { "true" } else { "false" }) }
 
+fn layout_key(l: Layout) -> str {
+    match l {
+        .Shelf => "shelf",
+        .Workbench => "workbench",
+    }
+}
+
+fn layout_from(s: str) -> Option<Layout> {
+    if s == "shelf" { return .Some(.Shelf) }
+    if s == "workbench" { return .Some(.Workbench) }
+    .None
+}
+
 fn push_window_object(mut out: str, w: WindowMemory) {
-    out.push("{\r\n    \"page\": \"")
-    out.push(page_key(w.page))
-    out.push("\",\r\n    \"audio_action\": \"")
-    out.push(audio_action_key(w.audio_action))
-    out.push("\",\r\n    \"subtitle_action\": \"")
-    out.push(sub_action_key(w.sub_action))
-    out.push("\",\r\n    \"burn_cq\": ")
-    push_json_string(mut out, w.burn_cq)
-    out.push(",\r\n    \"crop_exact\": ")
-    push_bool(mut out, w.crop_exact)
-    out.push(",\r\n    \"crop_cq\": ")
-    push_json_string(mut out, w.crop_cq)
-    out.push(",\r\n    \"details_open\": ")
-    push_bool(mut out, w.details_open)
-    out.push(",\r\n    \"details_many\": ")
-    push_bool(mut out, w.details_many)
-    out.push(",\r\n    \"console_open\": ")
-    push_bool(mut out, w.console_open)
+    out.push("{\r\n    \"layout\": \"")
+    out.push(layout_key(w.layout))
+    out.push("\"")
     match w.place {
         .Some(r) => {
             out.push(",\r\n    \"x\": ${r.x},\r\n    \"y\": ${r.y},\r\n    \"width\": ${r.w},\r\n    \"height\": ${r.h}")
@@ -170,16 +168,7 @@ priv fn read_i64_field(mut p: std.json.Pull) -> Option<i64> fails { std.json.Bad
 }
 
 priv fn read_window_object(mut p: std.json.Pull) -> Option<WindowMemory> fails { std.json.Bad } {
-    let d = WindowMemory {}
-    let page: Option<media.Page> = .None
-    let audio: Option<media.AudioAction> = .None
-    let sub: Option<media.SubAction> = .None
-    let burn_cq: Option<str> = .None
-    let crop_exact: Option<bool> = .None
-    let crop_cq: Option<str> = .None
-    let details_open: Option<bool> = .None
-    let details_many: Option<bool> = .None
-    let console_open: Option<bool> = .None
+    let layout: Option<Layout> = .None
     let x: Option<i32> = .None
     let y: Option<i32> = .None
     let w: Option<i32> = .None
@@ -189,29 +178,9 @@ priv fn read_window_object(mut p: std.json.Pull) -> Option<WindowMemory> fails {
     p.enter_object()?
     loop {
         let .Some(key) = p.next_field_key()? else { break }
-        if std.json.key_eq(key, "page") {
+        if std.json.key_eq(key, "layout") {
             let .Some(s) = read_str_field(mut p)? else { continue }
-            page = page_from(s)
-        } else if std.json.key_eq(key, "audio_action") {
-            let .Some(s) = read_str_field(mut p)? else { continue }
-            audio = audio_action_from(s)
-        } else if std.json.key_eq(key, "subtitle_action") {
-            let .Some(s) = read_str_field(mut p)? else { continue }
-            sub = sub_action_from(s)
-        } else if std.json.key_eq(key, "burn_cq") {
-            let .Some(s) = read_str_field(mut p)? else { continue }
-            burn_cq = if valid_cq(s) { .Some(s) } else { .None }
-        } else if std.json.key_eq(key, "crop_exact") {
-            crop_exact = read_bool_field(mut p)?
-        } else if std.json.key_eq(key, "crop_cq") {
-            let .Some(s) = read_str_field(mut p)? else { continue }
-            crop_cq = if valid_cq(s) { .Some(s) } else { .None }
-        } else if std.json.key_eq(key, "details_open") {
-            details_open = read_bool_field(mut p)?
-        } else if std.json.key_eq(key, "details_many") {
-            details_many = read_bool_field(mut p)?
-        } else if std.json.key_eq(key, "console_open") {
-            console_open = read_bool_field(mut p)?
+            layout = layout_from(s)
         } else if std.json.key_eq(key, "x") {
             x = read_i32_field(mut p)?
         } else if std.json.key_eq(key, "y") {
@@ -235,16 +204,9 @@ priv fn read_window_object(mut p: std.json.Pull) -> Option<WindowMemory> fails {
         } else { .None },
         _ => .None,
     }
+    let d = WindowMemory {}
     let v = WindowMemory {
-        page: page ?? d.page,
-        audio_action: audio ?? d.audio_action,
-        sub_action: sub ?? d.sub_action,
-        burn_cq: burn_cq ?? d.burn_cq,
-        crop_exact: crop_exact ?? d.crop_exact,
-        crop_cq: crop_cq ?? d.crop_cq,
-        details_open: details_open ?? d.details_open,
-        details_many: details_many ?? d.details_many,
-        console_open: console_open ?? d.console_open,
+        layout: layout ?? d.layout,
         place,
         maximised: maximised ?? d.maximised,
         last_update_check: last_check,
@@ -362,33 +324,12 @@ pub fn quiet_check_due(installed: bool, last_secs: Option<i64>, now_secs: i64) -
 }
 
 pub fn apply_window_memory(mut s: State, mem: WindowMemory) {
-    s.options.page = mem.page
-    s.options.both_audio.action = mem.audio_action
-    s.options.both_sub.action = mem.sub_action
-    s.options.audio.action = mem.audio_action
-    s.options.sub.action = mem.sub_action
-    s.cq.set(mem.burn_cq.clone())
-    s.options.both_sub.cq = mem.burn_cq.clone()
-    s.options.sub.cq = mem.burn_cq.clone()
-    s.options.crop_exact = mem.crop_exact
-    s.crop_cq.set(mem.crop_cq.clone())
-    s.options.crop_cq = mem.crop_cq.clone()
-    s.details_open = mem.details_open
-    s.details_many = mem.details_many
-    s.console_open = mem.console_open
+    s.layout = mem.layout
 }
 
 pub fn window_memory_of(s: State) -> WindowMemory {
     WindowMemory {
-        page: s.options.page,
-        audio_action: s.options.both_audio.action,
-        sub_action: s.options.both_sub.action,
-        burn_cq: s.options.both_sub.cq.clone(),
-        crop_exact: s.options.crop_exact,
-        crop_cq: s.options.crop_cq.clone(),
-        details_open: s.details_open,
-        details_many: s.details_many,
-        console_open: s.console_open,
+        layout: s.layout,
         place: s.window_memory.place,
         maximised: s.window_memory.maximised,
         last_update_check: s.window_memory.last_update_check,
@@ -402,7 +343,7 @@ pub fn save_on_close(s: State) needs { std.sys.Fs } {
         save_window_only(s.config_path, mem)
     } else {
         save_settings_with_window(
-            s.config_path, s.config, s.options.tv.clone(),
-            OutputSettings { folder: s.options.folder.clone(), numbered: s.options.numbered }, mem)
+            s.config_path, s.config, s.tv.clone(),
+            media.Saving { folder: s.saving.folder.clone(), numbered: s.saving.numbered }, mem)
     }
 }

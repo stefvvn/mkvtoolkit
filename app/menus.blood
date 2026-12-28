@@ -1,0 +1,7 @@
+/// The sheet menus (R9): a track's choices, a film's, where files go, and the bar's More.
+/// T33 fills it; T24 keeps the name.
+namespace app
+
+pub fn menu_layer(s: State, mut v: ui.View<Msg>) {
+    let _ = s
+}

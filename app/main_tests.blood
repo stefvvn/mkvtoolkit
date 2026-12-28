@@ -1,7 +1,5 @@
 namespace app
 
-// ---- Ordinary tests: config path, dialogs, timers and effects --------------------------------
-
 test "config lives beside the program, from its own path" {
     assert config_path_for("C:\\Tools\\mkvtoolkit.exe") == "C:\\Tools\\.mkvtoolkit_config.json"
     assert config_path_for("C:\\Tools\\MKV Toolkit\\mkvtoolkit.exe") == "C:\\Tools\\MKV Toolkit\\.mkvtoolkit_config.json"
@@ -9,7 +7,7 @@ test "config lives beside the program, from its own path" {
     assert config_path_for("C:/Tools/mkvtoolkit.exe") == "C:\\Tools\\.mkvtoolkit_config.json"
     assert config_path_for("mkvtoolkit.exe") == ".mkvtoolkit_config.json"
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("mkvcfg")?
+        let t = std.r#test.TempDir.with_prefix("t24maincfg")?
         defer std.r#test.TempDir.close_quiet(move t)
         let bin = t.join("bin")?
         std.sys.Fs.make_dir_all(bin)?
@@ -23,45 +21,45 @@ test "config lives beside the program, from its own path" {
     }
 }
 
-test "a new window loads the TV formats from the config file" {
+test "a new window loads the TV formats and saving from the config file" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("mkvtv")?
+        let t = std.r#test.TempDir.with_prefix("t24maintv")?
         defer std.r#test.TempDir.close_quiet(move t)
         let path = t.join(".mkvtoolkit_config.json")?
         let cfg = Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }
         let tv = media.TvFormats { video: ["hevc"], audio: ["ac3"], subs: ["subrip"] }
-        save_settings_all(path, cfg.clone(), tv, OutputSettings {})
+        save_settings_all(path, cfg.clone(), tv, media.Saving {})
         let a = new_app(cfg, path, false)
-        assert tv_on(a.s.options.tv.clone(), .Video, "hevc")
-        assert !tv_on(a.s.options.tv.clone(), .Video, "h264")
-        assert tv_on(a.s.options.tv.clone(), .Audio, "ac3")
-        assert tv_on(a.s.options.tv.clone(), .Subs, "subrip")
+        assert tv_on(a.s.tv.clone(), .Video, "hevc")
+        assert !tv_on(a.s.tv.clone(), .Video, "h264")
+        assert tv_on(a.s.tv.clone(), .Audio, "ac3")
+        assert tv_on(a.s.tv.clone(), .Subs, "subrip")
         // The edges stay piece by piece when one list is damaged.
         std.sys.write_text(path, r#"{"ffmpeg":"C:\\X\\ffmpeg.exe","tv":{"video":"bad","audio":["opus"]}}"#)?
         let b = new_app(Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }, path, false)
-        assert tv_on(b.s.options.tv.clone(), .Video, "h264")
-        assert tv_on(b.s.options.tv.clone(), .Audio, "opus")
-        assert !tv_on(b.s.options.tv.clone(), .Audio, "aac")
-        assert tv_on(b.s.options.tv.clone(), .Subs, "subrip")
+        assert tv_on(b.s.tv.clone(), .Video, "h264")
+        assert tv_on(b.s.tv.clone(), .Audio, "opus")
+        assert !tv_on(b.s.tv.clone(), .Audio, "aac")
+        assert tv_on(b.s.tv.clone(), .Subs, "subrip")
     }
 }
 
 test "a new window loads the output folder and numbering from the config file" {
     provide { std.sys.Host } {
-        let t = std.r#test.TempDir.with_prefix("mkvout")?
+        let t = std.r#test.TempDir.with_prefix("t24mainout")?
         defer std.r#test.TempDir.close_quiet(move t)
         let path = t.join(".mkvtoolkit_config.json")?
         let cfg = Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }
-        save_settings_all(path, cfg.clone(), media.TvFormats {}, OutputSettings { folder: "D:\\Out", numbered: true })
+        save_settings_all(path, cfg.clone(), media.TvFormats {}, media.Saving { folder: "D:\\Out", numbered: true })
         let a = new_app(cfg.clone(), path.clone(), false)
-        assert a.s.options.folder == "D:\\Out" && a.s.options.numbered
+        assert a.s.saving.folder == "D:\\Out" && a.s.saving.numbered
         // Each output value falls back alone when damaged.
         std.sys.write_text(path, r#"{"ffmpeg":"C:\\X\\ffmpeg.exe","output":{"folder":"D:\\Out","numbered":"bad"}}"#)?
         let b = new_app(cfg.clone(), path.clone(), false)
-        assert b.s.options.folder == "D:\\Out" && !b.s.options.numbered
+        assert b.s.saving.folder == "D:\\Out" && !b.s.saving.numbered
         std.sys.write_text(path, r#"{"ffmpeg":"C:\\X\\ffmpeg.exe","output":{"folder":7,"numbered":true}}"#)?
         let c = new_app(cfg, path, false)
-        assert c.s.options.folder == "" && c.s.options.numbered
+        assert c.s.saving.folder == "" && c.s.saving.numbered
     }
 }
 
@@ -96,10 +94,10 @@ test "later timers wait together and due ones go" {
 
     let timers = Vec.new<LaterTimer>()
     timers.push(LaterTimer { due_ns: now + 1_500_000_000u64, flash: .Copied })
-    timers.push(LaterTimer { due_ns: now + 500_000_000u64, flash: .Done })
+    timers.push(LaterTimer { due_ns: now + 500_000_000u64, flash: .Said })
     timers.push(LaterTimer { due_ns: now + 2_000_000_000u64, flash: .Copied })
     let first = due_flashes(mut timers, now + 500_000_000u64)
-    assert first.len() == 1u64 && first[0] == .Done
+    assert first.len() == 1u64 && first[0] == .Said
     assert timers.len() == 2u64
     let none = due_flashes(mut timers, now + 600_000_000u64)
     assert none.len() == 0u64 && timers.len() == 2u64
@@ -113,14 +111,12 @@ test "wait time is 33 ms while busy, long while idle, sooner for timers and tips
     let no_timers: [LaterTimer] = []
     let no_hint = Hint {}
     assert wait_ms(.Idle, no_timers, no_hint, now) == 60_000u64
-    assert wait_ms(.Probing, no_timers, no_hint, now) == 33u64
-    assert wait_ms(.Preparing, no_timers, no_hint, now) == 33u64
     assert wait_ms(.Running, no_timers, no_hint, now) == 33u64
     assert wait_ms(.Cancelling, no_timers, no_hint, now) == 33u64
 
     let timers = Vec.new<LaterTimer>()
     timers.push(LaterTimer { due_ns: now + 2_000_000_000u64, flash: .Copied })
-    timers.push(LaterTimer { due_ns: now + 1_500_000_000u64, flash: .Done })
+    timers.push(LaterTimer { due_ns: now + 1_500_000_000u64, flash: .Said })
     assert wait_ms(.Idle, timers.view_of(), no_hint, now) == 1500u64
     assert wait_ms(.Running, timers.view_of(), no_hint, now) == 33u64
     assert wait_ms(.Idle, timers.view_of(), no_hint, now + 1_500_000_000u64) == 0u64
@@ -147,16 +143,13 @@ test "wait time is 33 ms while busy, long while idle, sooner for timers and tips
 
 test "every effect becomes the action main carries out" {
     let now = 5_000_000_000u64
-    let a = action_of(.PickFiles { add: false }, now)
-    assert a is .PickFiles { add: false }
-    let a_add = action_of(.PickFiles { add: true }, now)
-    assert a_add is .PickFiles { add: true }
+    assert action_of(.PickFiles, now) is .PickFiles
     let b = action_of(.PickExe { probe: true }, now)
     if b is .PickExe { probe } { assert probe } else { assert false }
     let c = action_of(.PickExe { probe: false }, now)
     if c is .PickExe { probe } { assert !probe } else { assert false }
-    let d = action_of(.Kill, now)
-    assert d is .Kill
+    assert action_of(.Kill, now) is .Kill
+    assert action_of(.KillLook, now) is .KillLook
     let e = action_of(.Tell { ask: .Quit }, now)
     if e is .Tell { ask } {
         assert ask is .Quit
@@ -168,10 +161,10 @@ test "every effect becomes the action main carries out" {
         assert due_ns == now + 1_500_000_000u64
         assert flash == .Copied
     } else { assert false }
-    let h = action_of(.Later { ms: 2000u64, flash: .Done }, now)
+    let h = action_of(.Later { ms: 2000u64, flash: .Said }, now)
     if h is .Later { due_ns, flash } {
         assert due_ns == now + 2_000_000_000u64
-        assert flash == .Done
+        assert flash == .Said
     } else { assert false }
     let fp = action_of(.PickFolder, now)
     assert fp is .PickFolder
@@ -185,6 +178,15 @@ test "every effect becomes the action main carries out" {
     if re is .RunEnded { completed, failed } {
         assert completed == 3 && failed == 1
     } else { assert false }
+    let lp = action_of(.LoadPreview { path: "C:\\t\\p.png" }, now)
+    if lp is .LoadPreview { path } { assert path == "C:\\t\\p.png" } else { assert false }
+    let ri = action_of(.ReleaseImage { image: ui.ImageId { raw: 3u32 } }, now)
+    if ri is .ReleaseImage { image } { assert image.raw == 3u32 } else { assert false }
+    let df = action_of(.DropFile { path: "C:\\t\\p.png" }, now)
+    if df is .DropFile { path } { assert path == "C:\\t\\p.png" } else { assert false }
+    assert action_of(.FocusBrowse, now) is .FocusBrowse
+    assert action_of(.ScrollSettings, now) is .ScrollSettings
+    assert action_of(.SaveWindow, now) is .SaveWindow
     assert run_notice_text(3, 1) == "3 completed, 1 failed"
     assert run_notice_text(0, 2) == "0 completed, 2 failed"
     assert should_notify(true, 10u64, false)
@@ -197,281 +199,97 @@ test "every effect becomes the action main carries out" {
     assert taskbar_win_progress(.Value { done: 1, total: 4 }) is win.TaskProgress.Value { done: 1, total: 4 }
 }
 
-// ---- Real hidden window: dry run, real audio, cancel, close ---------------------------------
+test "the hidden window starts with no files and the saved layout" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t24mainapp")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join(".mkvtoolkit_config.json")?
+        let cfg = Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }
+        save_settings_with_window(path.clone(), cfg.clone(), media.TvFormats {}, media.Saving { folder: "D:\\Out", numbered: true },
+            WindowMemory { layout: .Workbench, place: .Some(win.Rect { x: 10, y: 20, w: 820, h: 780 }), maximised: false, last_update_check: .None })
+        let a = new_app(cfg, path, false)
+        assert !a.visible && a.s.layout == .Workbench
+        assert a.s.saving.folder == "D:\\Out" && a.s.saving.numbered
+        assert a.s.window_memory.place is .Some(r) && r.x == 10
+    }
+}
 
-priv fn hidden_file_exists(path: str) -> bool needs { std.sys.Fs } {
-    let got: Result<bool, std.sys.IoError> = try { std.sys.Fs.exists(path)? }
-    match got {
+
+// ---- Real hidden window: read a small file and close (no run) --------------------------------
+
+priv fn ht_file_exists(path: str) -> bool needs { std.sys.Fs } {
+    let r: Result<bool, std.sys.IoError> = try { std.sys.Fs.exists(path)? }
+    match r {
         .Ok(v) => v,
         .Err(_) => false,
     }
 }
 
-priv fn hidden_log_has(a: App, needle: str) -> bool {
-    for i in 0..a.s.log.len() {
-        if a.s.log[i].contains(needle) { return true }
-    }
-    false
+priv fn ht_run_ffmpeg(parts: [str], out: str) -> bool needs { std.sys.Process } {
+    let args = Vec.new<str>()
+    args.push(DEFAULT_FFMPEG.clone())
+    for p in parts { args.push(p.clone()) }
+    args.push(out.clone())
+    let outcome = run_command_impl(args.view_of(), Option<f64>.None, 0, { _ => () }, { _j, _p => () }, { => false }, media.ffmpeg_time)
+    outcome is .Done
 }
 
-priv fn hidden_say(text: str) needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln(text)
-}
-
-priv fn hidden_send(mut a: App, d: Desk, move msg: Msg) needs { win.Os, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
-    a.hear(move msg)
-    a.carry_out(d)
-}
-
-/// What Windows' timer does while the window is moved: the worker's news are shown without the toolkit's loop.
-priv fn hidden_ticks(
-    move r: ui.app.Runner<ui.app.Main, Msg>, move a: App, d: Desk,
-) -> (ui.app.Runner<ui.app.Main, Msg>, App, bool) needs { win.Os, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
-    let before = a.s.log.len()
-    let status = a.s.status.clone()
-    // A size the toolkit has not heard of yet, as when an edge is pulled.
-    let t = Turn { r: move r, a: move a, outbox: d.outbox.share(), w: 1.0, h: 1.0 }
-    send(d.outbox, .Log { text: "news while moving\n" })
-    send(d.outbox, .Status { text: "moving" })
-    t.go_on()
-    let good = t.a.s.log.len() > before && t.a.s.status == "moving" && !t.a.dirty && t.w > 1.0 && t.h > 1.0
-    // Nothing new, nothing drawn.
-    t.go_on()
-    let Turn { r: r_, a: a_, outbox, .. } = move t
-    outbox.release_mutex()
-    let back = move a_
-    back.s.status = status
-    (move r_, move back, good)
-}
-
-priv fn hidden_run(d: Desk, cfg: Config, cfg_path: str, sample: str, long: str) -> u8 needs { win.Os, win.MonitorProc, win.WindowProc, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost } {
+priv fn hidden_read_close(d: Desk, cfg: Config, cfg_path: str, sample: str) -> u8
+    needs { win.Os, win.MonitorProc, win.WindowProc, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     let a = new_app(cfg, cfg_path, false)
     let step = 0u64
-    let ticked = false
-    let saw_running = false
-    let saw_running2 = false
-    let saw_running3 = false
-    let saw_running4 = false
-    let mark_ns = 0u64
-    let start_ns = std.sys.Clock.now()
-    let overall = start_ns + 120_000_000_000u64
-    let ok = true
     let alive = true
-    let short_out = media.beside(sample, ".fixed.mkv")
-    let long_out = media.beside(long, ".fixed.mkv")
+    let ok = true
+    let start_ns = std.sys.Clock.now()
+    let overall = start_ns + 30_000_000_000u64
     while alive && ok {
-        let now = std.sys.Clock.now()
-        if now > overall {
-            hidden_say("hidden: timed out at step $step")
-            ok = false
-            break
-        }
+        if std.sys.Clock.now() > overall { ok = false; break }
         if !turn(mut r, mut a, d) { alive = false; break }
-
-        if a.window == 0u64 { hidden_say("hidden: no window of ours"); ok = false; break }
-        if !ticked {
-            ticked = true
-            let (r_, a_, good) = hidden_ticks(move r, move a, d)
-            r = move r_
-            a = move a_
-            if !good { hidden_say("hidden: a tick did not show the news"); ok = false; break }
-        }
+        if a.window == 0u64 { ok = false; break }
         if step == 0u64 {
             let paths = Vec.new<str>()
             paths.push(sample.clone())
-            hidden_send(mut a, d, .Chosen { paths: paths.clone(), add: false })
-            hidden_send(mut a, d, .From { event: .Gathered { files: paths.clone(), why: "", add: false } })
+            a.hear(.Chosen { paths })
+            a.carry_out(d)
             step = 1u64
-        } else if step == 1u64 && a.s.busy == .Idle && a.s.probe is .Some(_) {
-            hidden_send(mut a, d, .PickAudio { action: .Add })
-            hidden_send(mut a, d, .PickSub { action: .Copy })
-            hidden_send(mut a, d, .ToggleDry)
-            hidden_send(mut a, d, .Process)
-            step = 2u64
-        } else if step == 2u64 && a.s.busy == .Idle && a.s.modal is .Review {
-            hidden_send(mut a, d, .Confirm)
-            saw_running = false
-            step = 3u64
-        } else if step == 3u64 {
-            if a.s.busy == .Running { saw_running = true }
-            if saw_running && a.s.busy == .Idle {
-                if a.s.jobs.len() != 1u64 || a.s.jobs[0].state != .Previewed {
-                    hidden_say("hidden: dry run did not finish as previewed")
-                    ok = false
-                } else if hidden_file_exists(short_out) {
-                    hidden_say("hidden: dry run wrote an output")
-                    ok = false
-                } else if !hidden_log_has(a, "DRY RUN") {
-                    hidden_say("hidden: dry run did not log DRY RUN")
-                    ok = false
-                }
-                if ok {
-                    hidden_say("hidden: dry run ok")
-                    hidden_send(mut a, d, .ToggleDry)
-                    hidden_send(mut a, d, .Process)
-                    step = 4u64
-                }
-            }
-        } else if step == 4u64 && a.s.busy == .Idle && a.s.modal is .Review {
-            hidden_send(mut a, d, .Confirm)
-            saw_running2 = false
-            step = 5u64
-        } else if step == 5u64 {
-            if a.s.busy == .Running { saw_running2 = true }
-            if saw_running2 && a.s.busy == .Idle {
-                if a.s.jobs.len() != 1u64 || a.s.jobs[0].state != .Completed {
-                    hidden_say("hidden: real audio run did not complete")
-                    ok = false
-                } else if !hidden_file_exists(short_out) {
-                    hidden_say("hidden: real audio output missing")
-                    ok = false
-                }
-                if ok {
-                    hidden_say("hidden: real audio ok")
-                    let paths = Vec.new<str>()
-                    paths.push(long.clone())
-                    hidden_send(mut a, d, .Chosen { paths: paths.clone(), add: false })
-                    hidden_send(mut a, d, .From { event: .Gathered { files: paths.clone(), why: "", add: false } })
-                    step = 6u64
-                }
-            }
-        } else if step == 6u64 {
-            if a.s.busy == .Idle && a.s.probe is .Some(_) && a.s.files.len() == 1u64 && a.s.files[0] == long {
-                hidden_send(mut a, d, .Process)
-                step = 7u64
-            } else if a.s.busy == .Idle && a.s.probe is .None {
-                hidden_say("hidden: long probe failed at step 6")
-                ok = false
-            }
-        } else if step == 7u64 && a.s.busy == .Idle && a.s.modal is .Review {
-            hidden_send(mut a, d, .Confirm)
-            saw_running3 = false
-            mark_ns = 0u64
-            step = 8u64
-        } else if step == 8u64 {
-            let now2 = std.sys.Clock.now()
-            if a.s.busy == .Running && hidden_log_has(a, "▶ Command:") {
-                saw_running3 = true
-                if mark_ns == 0u64 { mark_ns = now2 + 300_000_000u64 }
-            }
-            if a.s.busy != .Running && saw_running3 {
-                hidden_say("hidden: run ended before cancel at step 8")
-                ok = false
-            } else if saw_running3 && mark_ns != 0u64 && now2 >= mark_ns {
-                hidden_send(mut a, d, .Cancel)
-                step = 9u64
-            }
-        } else if step == 9u64 {
-            if a.s.busy == .Idle && a.s.jobs.len() == 1u64 && a.s.jobs[0].state == .Cancelled {
-                if !a.s.status.starts_with("Cancelled") {
-                    hidden_say("hidden: cancel status was ${a.s.status}")
-                    ok = false
-                } else if hidden_file_exists(long_out) {
-                    hidden_say("hidden: cancelled run left an output")
-                    ok = false
-                }
-                if ok {
-                    hidden_say("hidden: cancel ok")
-                    let paths = Vec.new<str>()
-                    paths.push(long.clone())
-                    hidden_send(mut a, d, .Chosen { paths: paths.clone(), add: false })
-                    hidden_send(mut a, d, .From { event: .Gathered { files: paths.clone(), why: "", add: false } })
-                    step = 10u64
-                }
-            }
-        } else if step == 10u64 {
-            if a.s.busy == .Idle && a.s.probe is .Some(_) && a.s.files.len() == 1u64 && a.s.files[0] == long {
-                hidden_send(mut a, d, .Process)
-                step = 11u64
-            } else if a.s.busy == .Idle && a.s.probe is .None {
-                hidden_say("hidden: second long probe failed")
-                ok = false
-            }
-        } else if step == 11u64 && a.s.busy == .Idle && a.s.modal is .Review {
-            hidden_send(mut a, d, .Confirm)
-            saw_running4 = false
-            mark_ns = 0u64
-            step = 12u64
-        } else if step == 12u64 {
-            let now3 = std.sys.Clock.now()
-            if a.s.busy == .Running && hidden_log_has(a, "▶ Command:") {
-                saw_running4 = true
-                if mark_ns == 0u64 { mark_ns = now3 + 300_000_000u64 }
-            }
-            if a.s.busy != .Running && saw_running4 {
-                hidden_say("hidden: run ended before close at step 12")
-                ok = false
-            } else if mark_ns != 0u64 && now3 >= mark_ns {
+        } else if step == 1u64 {
+            if !d.at_work() && a.s.films.len() == 1u64 && a.s.films[0].probe is .Some(_) {
                 let _ = win.Api.post_message(a.window, 0x10, 0, 0)
-                step = 13u64
+                step = 2u64
             }
         }
     }
     r.close()
     if !ok { return 1u8 }
-    if step != 13u64 {
-        hidden_say("hidden: window closed before the script ended at step $step")
-        return 4u8
-    }
-    hidden_say("hidden: closed during run ok")
+    if step != 2u64 { return 4u8 }
     0u8
 }
 
-priv fn mt_ffmpeg(args: Vec<str>) -> Outcome needs { std.sys.Process } {
-    run_command_impl(args.view_of(), Option<f64>.None, 0, { _ => () }, { _j, _p => () }, { => false }, media.ffmpeg_time)
-}
-
-priv fn mt_run_ffmpeg(parts: [str], out: str) -> bool needs { std.sys.Process } {
-    let args = Vec.new<str>()
-    args.push(DEFAULT_FFMPEG.clone())
-    for p in parts { args.push(p.clone()) }
-    args.push(out.clone())
-    mt_ffmpeg(args) is .Done
-}
-
-test "hidden window runs a dry run, a real audio job, a cancel and a close" {
+test "hidden window starts, reads a small file and closes without a run" {
     provide { std.Unsafe } { provide { win.Api, win.Call, win.MonitorProc, win.WindowProc, win.NotifyProc, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
-        let t = std.r#test.TempDir.with_prefix("mkvhidden")?
+        let t = std.r#test.TempDir.with_prefix("t24hidden")?
         defer std.r#test.TempDir.close_quiet(move t)
-        let short = t.join("short.mkv")?
-        let long = t.join("long.mkv")?
-        let first = mt_run_ffmpeg(
+        let sample = t.join("small.mkv")?
+        let made = ht_run_ffmpeg(
             ["-y", "-hide_banner", "-loglevel", "error",
-             "-f", "lavfi", "-i", "color=c=black:s=320x240:r=24:d=1",
+             "-f", "lavfi", "-i", "color=c=black:s=160x90:r=24:d=1",
              "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
-             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "flac", "-ac", "2"], short)
-        assert first
-        let second = mt_run_ffmpeg(
-            ["-y", "-hide_banner", "-loglevel", "error",
-             "-stream_loop", "1199", "-i", short.clone(), "-c", "copy"], long)
-        assert second
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "flac", "-ac", "2"], sample.clone())
+        assert made
         let cfg = Config { ffmpeg: DEFAULT_FFMPEG.clone(), ffprobe: DEFAULT_FFPROBE.clone() }
         let cfg_path = t.join(".mkvtoolkit_config.json")?
         let d = Desk.new()
         let code = 99u8
         scope(max_concurrency = 4) {
             let worker = fork { work(d) }
-            code = hidden_run(d, cfg, cfg_path, short, long)
+            code = hidden_read_close(d, cfg, cfg_path, sample.clone())
             d.quit()
             worker.join_ok()
         }
         d.close()
         assert code == 0u8
-        let out = media.beside(short, ".fixed.mkv")
-        assert hidden_file_exists(out)
-        assert !hidden_file_exists(media.beside(long, ".fixed.mkv"))
-        // The real audio job made a new E-AC-3 track beside the copied FLAC one.
-        let json = app.probe_file(DEFAULT_FFPROBE.clone(), out, { => false })?
-        let probe = media.parse_probe(json)?
-        let auds = media.of_kind(probe, "audio")
-        assert auds.len() == 2u64
-        let has_eac3 = for i in 0..auds.len() {
-            let c = auds[i].codec
-            if c is .Some(name) {
-                if name == "eac3" { break true }
-            }
-        } else { false }
-        assert has_eac3
+        assert !ht_file_exists(media.beside(sample.clone(), ".fixed.mkv"))
+        assert !ht_file_exists(media.beside(sample, ".tv.mkv"))
     } }
 }

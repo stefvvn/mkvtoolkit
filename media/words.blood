@@ -1,0 +1,76 @@
+/// The words a film shows in the list, on its page and in the Workbench.
+/// T24 declares the shape and answers plainly; T25 fills R5's table.
+namespace media
+
+/// One badge, line, title and body for the film as it stands now.
+pub fn film_words(probe: Probe, plan: FilmPlan, tv: TvFormats, check: Check, by_hand: bool) -> Words {
+    let _ = probe
+    let _ = plan
+    let _ = tv
+    let _ = check
+    let _ = by_hand
+    Words {}
+}
+
+/// "HEVC, 4K, HDR10", "18.4 GB, 1:46:12". T24 returns empty pairs until T25 reads codecs and facts.
+pub fn film_facts(probe: Probe) -> (str, str) {
+    let _ = probe
+    ("", "")
+}
+
+/// "English, signs" for a track; T25 names languages as the window words ask.
+pub fn track_name(s: Stream, i: u64) -> str {
+    let _ = s
+    let _ = i
+    ""
+}
+
+/// "DTS-HD 5.1" and the like, from codec, profile and channels.
+pub fn track_codec(s: Stream) -> str {
+    let _ = s
+    ""
+}
+
+/// The Shelf's word for what a sound track becomes.
+pub fn audio_word(s: Stream, what: AudioDo) -> str {
+    let _ = s
+    match what {
+        .Keep => "Keep",
+        .Convert => "Convert",
+        .Both => "Keep and add",
+        .Remove => "Remove",
+    }
+}
+
+/// The Shelf's word for what a subtitle track becomes.
+pub fn sub_word(what: SubDo) -> str {
+    match what {
+        .Keep => "Keep",
+        .ToSrt => "Convert to SRT",
+        .Burn => "Burn into the picture",
+        .File => "Keep and save as a file",
+        .Remove => "Remove",
+    }
+}
+
+/// The Workbench's word for what a sound track becomes under "In the new file".
+pub fn audio_word_new(s: Stream, what: AudioDo) -> str {
+    let _ = s
+    match what {
+        .Keep => "Same",
+        .Convert => "E-AC-3 5.1",
+        .Both => "Both",
+        .Remove => "Left out",
+    }
+}
+
+/// The Workbench's word for what a subtitle track becomes under "In the new file".
+pub fn sub_word_new(what: SubDo) -> str {
+    match what {
+        .Keep => "Same",
+        .ToSrt => "SRT",
+        .Burn => "Burnt in",
+        .File => "Same + file",
+        .Remove => "Left out",
+    }
+}

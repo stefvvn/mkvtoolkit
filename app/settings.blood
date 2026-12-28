@@ -1,0 +1,315 @@
+/// The Settings form, its saving and checking, the TV formats and the update state.
+/// T24 keeps this part of the old window working; T29 and T33 build the new surfaces on it.
+namespace app
+
+/// Fills the Settings form from what is saved and opens the panel.
+pub fn open_settings(mut s: State) {
+    s.form.ffmpeg.set(s.config.ffmpeg.clone())
+    s.form.ffprobe.set(s.config.ffprobe.clone())
+    s.form.tv = s.tv.clone()
+    s.form.numbered = s.saving.numbered
+    s.form.note = ""
+    s.form.tone = .Plain
+    s.modal = .Settings
+}
+
+pub fn settings_edit_ffmpeg(mut s: State, change: ui.FieldChange) {
+    if s.modal is .Settings { let _ = s.form.ffmpeg.apply_change(change) }
+}
+
+pub fn settings_edit_ffprobe(mut s: State, change: ui.FieldChange) {
+    if s.modal is .Settings { let _ = s.form.ffprobe.apply_change(change) }
+}
+
+pub fn settings_pick_numbered(mut s: State, numbered: bool) {
+    if s.modal is .Settings { s.form.numbered = numbered }
+}
+
+pub fn settings_toggle_tv(mut s: State, group: TvGroup, codec: str) {
+    if s.modal is .Settings && std.text.lower(codec) != "eac3" {
+        let now = tv_on(s.form.tv.clone(), group, codec)
+        s.form.tv = tv_set(s.form.tv.clone(), group, codec, !now)
+    }
+}
+
+pub fn settings_browse_exe(s: State, probe: bool) -> Vec<Effect> {
+    let out = Vec.new<Effect>()
+    if s.modal is .Settings { out.push(.PickExe { probe }) }
+    out
+}
+
+pub fn settings_chosen_exe(mut s: State, probe: bool, path: str) {
+    if s.modal is .Settings && path.len() > 0 {
+        if probe {
+            s.form.ffprobe.set(path)
+        } else {
+            s.form.ffmpeg.set(path)
+        }
+    }
+}
+
+pub fn settings_browse_folder(s: State) -> Vec<Effect> {
+    let _ = s
+    let out = Vec.new<Effect>()
+    out.push(.PickFolder)
+    out
+}
+
+/// The footer's folder menu remembers the folder at once (R9.3, R12.2).
+pub fn settings_beside_each(mut s: State) -> Vec<Effect> {
+    let out = Vec.new<Effect>()
+    s.saving.folder = ""
+    out.push(.SaveWindow)
+    out
+}
+
+pub fn settings_chosen_folder_now(mut s: State, path: str) -> Vec<Effect> {
+    let out = Vec.new<Effect>()
+    if path.len() > 0 {
+        s.saving.folder = path.clone()
+        out.push(.SaveWindow)
+    }
+    out
+}
+
+/// R12.1: the layout changes at once and is remembered at once.
+pub fn settings_pick_layout(mut s: State, layout: Layout) -> Vec<Effect> {
+    let out = Vec.new<Effect>()
+    s.layout = layout
+    s.window_memory.layout = layout
+    out.push(.SaveWindow)
+    out
+}
+
+fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    let r: Result<bool, std.sys.IoError> = try { std.sys.Fs.exists(path)? }
+    match r {
+        .Ok(v) => v,
+        .Err(_) => false,
+    }
+}
+
+fn path_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let r: Result<std.sys.Stat, std.sys.IoError> = try { std.sys.Fs.stat(path)? }
+    match r {
+        .Ok(st) => st.kind is .Dir,
+        .Err(_) => false,
+    }
+}
+
+pub fn settings_save(mut s: State) needs { std.sys.Fs } {
+    if !(s.modal is .Settings) { return }
+    let ff = s.form.ffmpeg.value.trim()
+    let fp = s.form.ffprobe.value.trim()
+    if ff.len() == 0 || fp.len() == 0 {
+        s.form.note = "⚠ Paths cannot be empty."
+        s.form.tone = .Bad
+        return
+    }
+    s.config = Config { ffmpeg: ff, ffprobe: fp }
+    s.tv = s.form.tv.clone()
+    s.saving.numbered = s.form.numbered
+    s.config_programs_unsaved = false
+    save_settings_with_window(
+        s.config_path, s.config, s.tv.clone(), s.saving.clone(), window_memory_of(s))
+    let folder = s.saving.folder.clone()
+    if folder.len() > 0u64 && !path_is_dir(folder) {
+        if path_exists(folder) {
+            s.form.note = "⚠ Saved, but the output path is not a folder: $folder"
+        } else {
+            s.form.note = "⚠ Saved, but the output folder does not exist: $folder"
+        }
+        s.form.tone = .Warn
+    } else {
+        s.form.note = "✅ Settings saved."
+        s.form.tone = .Good
+    }
+}
+
+pub fn settings_verify(mut s: State) needs { std.sys.Fs } {
+    if !(s.modal is .Settings) { return }
+    let ff = s.form.ffmpeg.value.trim()
+    let fp = s.form.ffprobe.value.trim()
+    let issues = Vec.new<str>()
+    if !path_is_file(ff) { issues.push("FFmpeg not found: $ff") }
+    if !path_is_file(fp) { issues.push("FFprobe not found: $fp") }
+    if issues.len() > 0 {
+        let joined = std.text.join(issues, "; ")
+        s.form.note = "❌  ${joined}"
+        s.form.tone = .Bad
+    } else {
+        s.form.note = "✅ Both paths are valid."
+        s.form.tone = .Good
+    }
+}
+
+fn path_is_file(path: str) -> bool needs { std.sys.Fs } {
+    let r: Result<std.sys.Stat, std.sys.IoError> = try { std.sys.Fs.stat(path)? }
+    match r {
+        .Ok(st) => st.kind is .File,
+        .Err(_) => false,
+    }
+}
+
+pub fn settings_reset(mut s: State) needs { std.sys.Fs } {
+    if !(s.modal is .Settings) { return }
+    s.form.ffmpeg.set(DEFAULT_FFMPEG)
+    s.form.ffprobe.set(DEFAULT_FFPROBE)
+    s.config = Config { ffmpeg: DEFAULT_FFMPEG, ffprobe: DEFAULT_FFPROBE }
+    s.form.tv = media.TvFormats {}
+    s.tv = media.TvFormats {}
+    s.form.numbered = false
+    s.saving = media.Saving {}
+    s.config_programs_unsaved = false
+    save_settings_with_window(
+        s.config_path, s.config, s.tv.clone(), s.saving.clone(), window_memory_of(s))
+    s.form.note = "✅ Reset to defaults and saved."
+    s.form.tone = .Good
+}
+
+// ---- Updates ---------------------------------------------------------------------------------
+
+fn download_cancelled(by_convert: bool) -> str {
+    if by_convert { "Download cancelled because files are being converted." } else { "Download cancelled." }
+}
+
+pub fn settings_quiet_check(mut s: State) -> Vec<Effect> {
+    let out = Vec.new<Effect>()
+    if quiet_check_due(s.update.installed, s.window_memory.last_update_check, s.now_secs)
+        && !s.update.checking && !s.update.downloading {
+        s.update.checking = true
+        s.update.asked = false
+        out.push(.Tell { ask: .CheckUpdate { asked: false } })
+    }
+    out
+}
+
+pub fn settings_check_update(mut s: State) -> Vec<Effect> {
+    let out = Vec.new<Effect>()
+    if update_allowed(s) && !s.update.checking && !s.update.downloading && s.update.installed {
+        s.update.checking = true
+        s.update.asked = true
+        s.update.message = ""
+        s.update.newest = false
+        out.push(.Tell { ask: .CheckUpdate { asked: true } })
+    }
+    out
+}
+
+pub fn settings_download_update(mut s: State) -> Vec<Effect> {
+    let out = Vec.new<Effect>()
+    if update_allowed(s) && !s.update.checking && !s.update.downloading && s.update.installed {
+        if s.update.found is .Some(r) {
+            s.update.downloading = true
+            s.update.stopping = false
+            s.update.cancel_by_convert = false
+            s.update.percent = 0.0
+            s.update.message = ""
+            out.push(.Tell { ask: .Update { to: r.clone() } })
+        }
+    }
+    out
+}
+
+pub fn settings_cancel_update(mut s: State) -> Vec<Effect> {
+    let out = Vec.new<Effect>()
+    if s.update.downloading && !s.update.stopping {
+        s.update.stopping = true
+        s.update.cancel_by_convert = false
+        out.push(.Kill)
+    }
+    out
+}
+
+pub fn settings_open_releases(s: State) -> Vec<Effect> {
+    let out = Vec.new<Effect>()
+    if update_allowed(s) { out.push(.OpenUrl { url: RELEASES_PAGE.clone() }) }
+    out
+}
+
+/// A running conversion ends a download just as Cancel does, and says why in the card.
+pub fn settings_convert_started(mut s: State) -> Vec<Effect> {
+    let out = Vec.new<Effect>()
+    if s.update.downloading && !s.update.stopping {
+        s.update.cancel_by_convert = true
+        s.update.stopping = true
+        out.push(.Kill)
+    }
+    out
+}
+
+pub fn settings_update_percent(mut s: State, percent: f64) {
+    if s.update.downloading {
+        s.update.percent = std.num.clamp(percent, 0.0, 100.0)
+    }
+}
+
+pub fn settings_update_is(mut s: State, asked: bool, to: Option<Release>, why: str) -> Vec<Effect> {
+    let out = Vec.new<Effect>()
+    s.update.checking = false
+    s.update.asked = false
+    if to is .Some(r) {
+        s.update.found = .Some(r.clone())
+        s.update.newest = false
+        if asked && s.modal is .Settings { out.push(.ScrollSettings) }
+        s.update.message = ""
+        if s.now_secs > 0i64 { s.window_memory.last_update_check = .Some(s.now_secs) }
+    } else if why == "You have the latest version." {
+        s.update.found = .None
+        s.update.newest = true
+        s.update.message = ""
+        if s.now_secs > 0i64 { s.window_memory.last_update_check = .Some(s.now_secs) }
+    } else if why.len() > 0u64 && asked {
+        s.update.message = update_check_failure(why)
+        s.update.newest = false
+    } else if why.len() == 0u64 && !asked {
+        s.update.newest = false
+        if s.now_secs > 0i64 { s.window_memory.last_update_check = .Some(s.now_secs) }
+    }
+    out
+}
+
+pub fn settings_update_ready(mut s: State) needs { std.sys.Fs } {
+    let unwanted = s.update.stopping || in_run(s)
+    let by_convert = s.update.cancel_by_convert || in_run(s)
+    s.update.downloading = false
+    s.update.stopping = false
+    s.update.cancel_by_convert = false
+    if unwanted {
+        s.update.message = download_cancelled(by_convert)
+    } else {
+        s.update.ready = true
+        if s.update.found is .Some(r) {
+            s.update.package = ready_package(s.program_path.clone(), r.file.clone())
+        }
+    }
+}
+
+pub fn settings_update_failed(mut s: State, why: str) -> Vec<Effect> {
+    let out = Vec.new<Effect>()
+    if why.len() == 0u64 {
+        if s.update.checking {
+            out.push(.Tell { ask: .CheckUpdate { asked: s.update.asked } })
+        }
+    } else if s.update.downloading || s.update.stopping {
+        let by_convert = s.update.cancel_by_convert
+        s.update.downloading = false
+        s.update.stopping = false
+        s.update.cancel_by_convert = false
+        s.update.newest = false
+        if why == "The update was cancelled." {
+            s.update.message = download_cancelled(by_convert)
+        } else {
+            s.update.message = update_download_failure(why)
+        }
+    } else {
+        let was_asked = s.update.asked
+        s.update.checking = false
+        s.update.asked = false
+        if was_asked {
+            s.update.message = update_check_failure(why)
+            s.update.newest = false
+        }
+    }
+    out
+}

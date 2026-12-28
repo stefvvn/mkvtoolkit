@@ -1,0 +1,245 @@
+namespace app
+
+priv fn st_state() -> State {
+    State {
+        config: Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" },
+        config_path: "",
+    }
+}
+
+priv fn st_exists(path: str) -> bool needs { std.sys.Fs } {
+    let r: Result<bool, std.sys.IoError> = try { std.sys.Fs.exists(path)? }
+    match r {
+        .Ok(v) => v,
+        .Err(_) => false,
+    }
+}
+
+priv fn st_type(text: str) -> ui.FieldChange {
+    ui.FieldChange {
+        operation: ui.FieldOperation.Type,
+        selection: ui.FieldSelection { anchor: 0, caret: 0 },
+        text: text.clone(),
+    }
+}
+
+priv fn st_effect_tag(e: Effect) -> str {
+    match e {
+        .PickFiles => "pick-files"
+        .PickExe { probe } => if probe { "pick-exe:probe" } else { "pick-exe:ffmpeg" }
+        .PickFolder => "pick-folder"
+        .Tell { .. } => "tell"
+        .Kill => "kill"
+        .KillLook => "kill-look"
+        .Top { .. } => "top"
+        .Copy { .. } => "copy"
+        .OpenFolder { .. } => "open-folder"
+        .Taskbar { .. } => "taskbar"
+        .RunEnded { .. } => "run-ended"
+        .Later { .. } => "later"
+        .LoadFilmPicture { .. } => "load-film-picture"
+        .ReleaseImage { .. } => "release-image"
+        .LoadPreview { .. } => "load-preview"
+        .DropFile { .. } => "drop-file"
+        .OpenUrl { .. } => "open-url"
+        .FocusBrowse => "focus-browse"
+        .ScrollSettings => "scroll-settings"
+        .SaveWindow => "save-window"
+    }
+}
+
+test "settings follow the original buttons, save and verify, and save reaches the config" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t24cfg")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cfg_path = t.join("config.json")?
+        let good_ff = t.join("ffmpeg.exe")?
+        let good_fp = t.join("ffprobe.exe")?
+        std.sys.write_text(good_ff, "ff")?
+        std.sys.write_text(good_fp, "fp")?
+
+        let s = st_state()
+        s.config_path = cfg_path.clone()
+        s.config = Config { ffmpeg: "old-ff.exe", ffprobe: "old-fp.exe" }
+        // Controls in Settings do nothing while the panel is closed.
+        assert state_on(mut s, .EditFfmpeg { change: st_type("x") }).len() == 0
+        assert s.form.ffmpeg.value == ""
+        assert state_on(mut s, .BrowseExe { probe: false }).len() == 0
+        let _ = state_on(mut s, .ChosenExe { probe: false, path: "x" })
+        assert s.form.ffmpeg.value == ""
+        let _ = state_on(mut s, .SaveSettings)
+        let _ = state_on(mut s, .VerifyPaths)
+        let _ = state_on(mut s, .ResetSettings)
+        assert s.config.ffmpeg == "old-ff.exe"
+
+        let _ = state_on(mut s, .OpenSettings)
+        assert s.modal is .Settings
+        assert s.form.ffmpeg.value == "old-ff.exe" && s.form.ffprobe.value == "old-fp.exe"
+        assert s.form.note == "" && s.form.tone == .Plain
+        let _ = state_on(mut s, .EditFfmpeg { change: st_type("Z") })
+        assert s.form.ffmpeg.value.contains("Z")
+        let _ = state_on(mut s, .EditFfprobe { change: st_type("Y") })
+        assert s.form.ffprobe.value.contains("Y")
+        let be = state_on(mut s, .BrowseExe { probe: true })
+        assert be.len() == 1 && st_effect_tag(be[0]) == "pick-exe:probe"
+        let _ = state_on(mut s, .ChosenExe { probe: false, path: good_ff.clone() })
+        assert s.form.ffmpeg.value == good_ff
+        let _ = state_on(mut s, .ChosenExe { probe: true, path: "" })
+        assert s.form.ffprobe.value.contains("Y")
+
+        // Empty paths refuse to save.
+        let _ = state_on(mut s, .ChosenExe { probe: true, path: "" })
+        let _ = state_on(mut s, .ChosenExe { probe: false, path: "   " })
+        let empty_save = state_on(mut s, .SaveSettings)
+        assert empty_save.len() == 0 && s.form.note == "⚠ Paths cannot be empty." && s.form.tone == .Bad
+        assert s.config.ffmpeg == "old-ff.exe"
+        assert !st_exists(cfg_path)
+
+        // Save trims paths, writes the file, keeps the typed text and updates the config.
+        let _ = state_on(mut s, .ChosenExe { probe: false, path: "  ${good_ff}  " })
+        let _ = state_on(mut s, .ChosenExe { probe: true, path: "${good_fp}  " })
+        let saved = state_on(mut s, .SaveSettings)
+        assert saved.len() == 0 && s.form.note == "✅ Settings saved." && s.form.tone == .Good
+        assert s.config.ffmpeg == good_ff && s.config.ffprobe == good_fp
+        assert s.form.ffmpeg.value == "  ${good_ff}  "
+        assert st_exists(cfg_path)
+        let stored = load_config(cfg_path)
+        assert stored.ffmpeg == good_ff && stored.ffprobe == good_fp
+
+        // Verify paths: both valid, then both missing, then one missing.
+        let _ = state_on(mut s, .VerifyPaths)
+        assert s.form.note == "✅ Both paths are valid." && s.form.tone == .Good
+        let miss1 = t.join("no-ff.exe")?
+        let miss2 = t.join("no-fp.exe")?
+        let _ = state_on(mut s, .ChosenExe { probe: false, path: miss1.clone() })
+        let _ = state_on(mut s, .ChosenExe { probe: true, path: miss2.clone() })
+        let _ = state_on(mut s, .VerifyPaths)
+        assert s.form.note == "❌  FFmpeg not found: ${miss1}; FFprobe not found: ${miss2}"
+        assert s.form.tone == .Bad
+        let _ = state_on(mut s, .ChosenExe { probe: false, path: good_ff.clone() })
+        let _ = state_on(mut s, .VerifyPaths)
+        assert s.form.note == "❌  FFprobe not found: ${miss2}"
+
+        // Opening Settings again reloads the current config; while open it keeps the typed text.
+        let _ = state_on(mut s, .CloseModal)
+        let _ = state_on(mut s, .OpenSettings)
+        assert s.form.ffmpeg.value == good_ff && s.form.ffprobe.value == good_fp
+        let _ = state_on(mut s, .ChosenExe { probe: false, path: "changed.exe" })
+        let _ = state_on(mut s, .OpenSettings)
+        assert s.form.ffmpeg.value == "changed.exe"
+
+        // Reset to defaults saves them and writes the note.
+        let _ = state_on(mut s, .ResetSettings)
+        assert s.config.ffmpeg == DEFAULT_FFMPEG && s.config.ffprobe == DEFAULT_FFPROBE
+        assert s.form.ffmpeg.value == DEFAULT_FFMPEG && s.form.ffprobe.value == DEFAULT_FFPROBE
+        assert s.form.note == "✅ Reset to defaults and saved." && s.form.tone == .Good
+        assert load_config(cfg_path).ffmpeg == DEFAULT_FFMPEG
+
+        // OpenSettings is off while another panel is open.
+        let _ = state_on(mut s, .CloseModal)
+        s.modal = .Alert { title: "No file", text: "Please open an MKV file first." }
+        let _ = state_on(mut s, .OpenSettings)
+        assert s.modal is .Alert { .. }
+    }
+}
+
+test "TV format check boxes edit the settings form, save with the config, and reset" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t24tv")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cfg_path = t.join("config.json")?
+        let s = st_state()
+        s.config_path = cfg_path.clone()
+        // Toggling is off while Settings is closed.
+        let _ = state_on(mut s, .ToggleTv { group: .Video, codec: "mpeg2video" })
+        assert !tv_on(s.form.tv.clone(), .Video, "mpeg2video")
+        assert !tv_on(s.tv.clone(), .Video, "mpeg2video")
+
+        let _ = state_on(mut s, .OpenSettings)
+        assert s.modal is .Settings && tv_on(s.form.tv.clone(), .Video, "h264")
+        let _ = state_on(mut s, .ToggleTv { group: .Video, codec: "mpeg2video" })
+        assert tv_on(s.form.tv.clone(), .Video, "mpeg2video")
+        assert !tv_on(s.tv.clone(), .Video, "mpeg2video") // applied on Save only
+        // E-AC-3 cannot be unticked, and ASS/SSA moves together.
+        let audio_before = s.form.tv.clone()
+        let _ = state_on(mut s, .ToggleTv { group: .Audio, codec: "eac3" })
+        assert tv_on(s.form.tv.clone(), .Audio, "eac3")
+        assert s.form.tv.audio.len() == audio_before.audio.len()
+        let _ = state_on(mut s, .ToggleTv { group: .Subs, codec: "ass" })
+        assert !tv_on(s.form.tv.clone(), .Subs, "ass")
+        let _ = state_on(mut s, .ToggleTv { group: .Subs, codec: "ass" })
+        assert tv_on(s.form.tv.clone(), .Subs, "ass")
+        assert s.form.tv.subs.contains("ssa")
+
+        let _ = state_on(mut s, .SaveSettings)
+        assert s.form.tone == .Good
+        assert tv_on(s.tv.clone(), .Video, "mpeg2video")
+        assert tv_on(s.tv.clone(), .Subs, "ass")
+        let stored = load_tv(cfg_path)
+        assert tv_on(stored, .Video, "mpeg2video") && stored.subs.contains("ssa")
+
+        // Reset restores the starting formats in the form, state and file.
+        let _ = state_on(mut s, .ResetSettings)
+        assert !tv_on(s.form.tv.clone(), .Video, "mpeg2video")
+        assert !tv_on(s.tv.clone(), .Video, "mpeg2video")
+        assert !load_tv(cfg_path).video.contains("mpeg2video")
+        let _ = state_on(mut s, .CloseModal)
+    }
+}
+
+test "layout, folder and numbering are remembered and saved with the settings" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t24out")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cfg_path = t.join("config.json")?
+        let good_dir = t.join("output")?
+        std.sys.Fs.make_dir_all(good_dir)?
+        let s = st_state()
+        s.config_path = cfg_path.clone()
+        let _ = state_on(mut s, .OpenSettings)
+        assert s.form.numbered == false
+
+        // R12.1: the layout changes and is remembered at once.
+        let laid = state_on(mut s, .PickLayout { layout: .Workbench })
+        assert s.layout == .Workbench && s.window_memory.layout == .Workbench
+        assert laid.len() == 1 && st_effect_tag(laid[0]) == "save-window"
+
+        // The folder and numbering come from the footer and the Output card.
+        let pick = state_on(mut s, .BrowseFolder)
+        assert pick.len() == 1 && st_effect_tag(pick[0]) == "pick-folder"
+        let chosen = state_on(mut s, .ChosenFolder { path: good_dir.clone() })
+        assert s.saving.folder == good_dir && chosen.len() == 1 && st_effect_tag(chosen[0]) == "save-window"
+        let _ = state_on(mut s, .PickNumbered { numbered: true })
+        let saved = state_on(mut s, .SaveSettings)
+        assert saved.len() == 0 && s.form.note == "✅ Settings saved." && s.form.tone == .Good
+        assert s.saving.folder == good_dir && s.saving.numbered
+        let stored = load_output(cfg_path)
+        assert stored.folder == good_dir && stored.numbered
+        assert load_window(cfg_path).layout == .Workbench
+
+        // A missing folder is a warning, but still saved.
+        let missing = t.join("gone")?
+        let _ = state_on(mut s, .ChosenFolder { path: missing.clone() })
+        let _ = state_on(mut s, .SaveSettings)
+        assert s.form.tone == .Warn && s.form.note.contains("does not exist")
+        assert s.saving.folder == missing && load_output(cfg_path).folder == missing
+
+        // Beside each film saves the empty folder.
+        let beside = state_on(mut s, .BesideEachFilm)
+        assert s.saving.folder == "" && beside.len() == 1 && st_effect_tag(beside[0]) == "save-window"
+        let _ = state_on(mut s, .SaveSettings)
+        assert s.form.tone == .Good && load_output(cfg_path).folder == ""
+
+        // Opening Settings again shows the stored numbering.
+        let _ = state_on(mut s, .CloseModal)
+        s.saving.numbered = true
+        let _ = state_on(mut s, .OpenSettings)
+        assert s.form.numbered
+
+        // Reset restores beside the source, skip, the default layout and the config.
+        let _ = state_on(mut s, .ResetSettings)
+        assert !s.form.numbered && s.saving.folder == "" && !s.saving.numbered
+        let reset = load_output(cfg_path)
+        assert reset.folder == "" && !reset.numbered
+    }
+}

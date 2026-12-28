@@ -1,0 +1,149 @@
+namespace app
+
+priv fn pb_probe() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(media.Stream {
+        index: 0u64, kind: "video", codec: .Some("hevc"), width: .Some(1280), height: .Some(720)
+    })
+    streams.push(media.Stream { index: 1u64, kind: "audio", codec: .Some("ac3"), channels: .Some(2), language: "eng" })
+    streams.push(media.Stream { index: 2u64, kind: "subtitle", codec: .Some("subrip"), language: "eng" })
+    media.Probe { streams, size: .Some("1048576"), duration: .Some("60.0") }
+}
+
+priv fn pb_state() -> State {
+    let s = State {
+        config: Config { ffmpeg: "C:\\ffmpeg.exe", ffprobe: "C:\\ffprobe.exe" },
+        config_path: "C:\\Temp\\config.json",
+    }
+    s.form.ffmpeg.set("C:\\ffmpeg.exe")
+    s.form.ffprobe.set("C:\\ffprobe.exe")
+    s.films = [Film { id: 1u64, path: "C:\\V\\Film.mkv", probe: .Some(pb_probe()) }]
+    s.open = .Some(1u64)
+    s
+}
+
+struct PB {
+    s: State,
+    said: Vec<Msg> = [],
+}
+
+priv fn pb_draw(b: PB, mut v: ui.View<Msg>) {
+    app.draw(b.s, mut v)
+}
+
+priv fn pb_hear(mut b: PB, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    b.said.push(m)
+    c
+}
+
+priv fn pb_tag(m: Msg) -> str {
+    match m {
+        .CloseModal => "close-modal"
+        .PickLayout { layout } => if layout == .Shelf { "layout-shelf" } else { "layout-workbench" }
+        .BrowseExe { probe } => if probe { "browse-exe:true" } else { "browse-exe:false" }
+        .EditFfmpeg { .. } => "edit-ffmpeg"
+        .EditFfprobe { .. } => "edit-ffprobe"
+        .SaveSettings => "save-settings"
+        .VerifyPaths => "verify-paths"
+        .ResetSettings => "reset-settings"
+        .ToggleTv { group, codec } => {
+            let g = match group { .Video => "video", .Audio => "audio", .Subs => "subs" }
+            "toggle-tv:${g}:${codec}"
+        }
+        .PickNumbered { numbered } => if numbered { "out-numbered" } else { "out-skip" }
+        .PreviewEarlier => "preview-earlier"
+        .PreviewLater => "preview-later"
+        _ => "other",
+    }
+}
+
+priv fn pb_last(b: PB) -> str {
+    if b.said.len() == 0u64 { return "" }
+    pb_tag(b.said[b.said.len() - 1u64].clone())
+}
+
+priv fn pb_redraw(b: PB, mut scene: ui.Scene<Msg>) {
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, pb_draw)
+}
+
+priv fn pb_click(mut b: PB, mut scene: ui.Scene<Msg>, x: f32, y: f32) {
+    scene.input_with(mut b, .Move { x, y }, pb_draw, pb_hear)
+    scene.input_with(mut b, .Down { x, y }, pb_draw, pb_hear)
+    scene.input_with(mut b, .Up { x, y }, pb_draw, pb_hear)
+}
+
+priv fn pb_key(mut b: PB, mut scene: ui.Scene<Msg>, key: ui.KeyIn) {
+    scene.input_with(mut b, .Key { key, mods: ui.Mods {} }, pb_draw, pb_hear)
+}
+
+priv fn pb_press(mut b: PB, mut scene: ui.Scene<Msg>, id: ui.Id, want: str) -> bool {
+    let .Some(r) = scene.rect_of(id) else {
+        assert false
+        return false
+    }
+    b.said.clear()
+    pb_click(mut b, mut scene, r.x + r.w / 2.0, r.y + r.h / 2.0)
+    assert pb_last(b) == want
+    pb_redraw(b, mut scene)
+    true
+}
+
+test "Settings, preview and alert panels send their messages and stay in the window" {
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 1200.0)
+    scene.prefer(.Instant)
+
+    // Settings.
+    let st = pb_state()
+    st.modal = .Settings
+    let b = PB { s: st }
+    pb_redraw(b, mut scene)
+    let q = ui.key("root").child("question").child("place").child("panel")
+    let modal = q.child("modal")
+    let cards = modal.child("settings_cards")
+    assert pb_press(mut b, mut scene, cards.child("settings_layout").child("frame").child("layout-workbench"), "layout-workbench")
+    assert pb_press(mut b, mut scene, cards.child("settings_paths").child("frame").child("ffmpeg_row").child("browse_exe"), "browse-exe:false")
+    assert pb_press(mut b, mut scene, cards.child("settings_paths").child("frame").child("ffprobe_row").child("browse_exe"), "browse-exe:true")
+    let buttons = modal.child("settings_buttons")
+    assert pb_press(mut b, mut scene, buttons.child("save_settings"), "save-settings")
+    assert pb_press(mut b, mut scene, buttons.child("verify_paths"), "verify-paths")
+    assert pb_press(mut b, mut scene, buttons.child("reset_settings"), "reset-settings")
+    let out_card = cards.child("settings_output").child("frame")
+    assert pb_press(mut b, mut scene, out_card.child("out_exists_row").child("out-numbered"), "out-numbered")
+    assert pb_press(mut b, mut scene, out_card.child("out_exists_row").child("out-skip"), "out-skip")
+    let tv = cards.child("settings_tv").child("frame").child("tv_groups")
+    assert pb_press(mut b, mut scene, tv.child("tv_video").child("grid").child("row0").child("tv-video-h264"), "toggle-tv:video:h264")
+    assert pb_press(mut b, mut scene, tv.child("tv_subs").child("grid").child("row0").child("tv-subs-ass"), "toggle-tv:subs:ass")
+
+    // A click outside the sheet closes it without pressing what lies behind.
+    let .Some(pr) = scene.rect_of(q) else { assert false; return }
+    b.said.clear()
+    pb_click(mut b, mut scene, pr.x - 40.0, pr.y + 120.0)
+    assert pb_last(b) == "close-modal"
+    pb_redraw(b, mut scene)
+    b.said.clear()
+    pb_key(mut b, mut scene, .Escape)
+    assert pb_last(b) == "close-modal"
+
+    // Preview panel.
+    let pv = pb_state()
+    pv.modal = .Preview
+    pv.preview = PreviewState {
+        path: "C:\\V\\Film.mkv", track: 2u64, pending: false, have: true, at: 12.5,
+        mapped: false, first: false, last: false
+    }
+    let pb = PB { s: pv }
+    pb_redraw(pb, mut scene)
+    let pm = ui.key("root").child("question").child("place").child("panel").child("modal")
+    assert pb_press(mut pb, mut scene, pm.child("preview_panel").child("preview_buttons").child("preview-earlier"), "preview-earlier")
+    assert pb_press(mut pb, mut scene, pm.child("preview_panel").child("preview_buttons").child("preview-later"), "preview-later")
+
+    // Alert.
+    let al = pb_state()
+    al.modal = .Alert { title: "Probe Error", text: "Could not read file:\nBad probe data" }
+    let ab = PB { s: al }
+    pb_redraw(ab, mut scene)
+    let am = ui.key("root").child("question").child("place").child("panel").child("modal")
+    assert pb_press(mut ab, mut scene, am.child("alert_buttons").child("alert_ok"), "close-modal")
+}

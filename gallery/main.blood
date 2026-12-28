@@ -302,420 +302,75 @@ priv fn gallery_shot(screen: u64, scale: ui.BackingScale, path: str) -> bool nee
 
 // ---- The real window -------------------------------------------------------------------------
 
-const G_WIN_PATH: str = "C:\\Videos\\日本語のアニメ第01話 非常に長いファイル名とサブタイトル [BD 1080p] café's.mkv"
-const G_WIN_PATH_B: str = "C:\\Videos\\episode-two-café.mkv"
-const G_WIN_PATH_C: str = "C:\\Videos\\第三話 長い名前 日本語のエピソード.mkv"
-const G_WIN_FMT: str = "E:\\DoVi Scripts\\tools\\ffmpeg.exe"
-const G_WIN_PRB: str = "E:\\DoVi Scripts\\tools\\ffprobe.exe"
-const G_WIN_TITLE: str = "日本語の音声 非常に長いタイトルがここに続いても表示が崩れないことを確かめるための長い長い名前"
+const G_WIN_FORMAT: str = "E:\\DoVi Scripts\\tools\\ffmpeg.exe"
+const G_WIN_PROBE: str = "E:\\DoVi Scripts\\tools\\ffprobe.exe"
 
 struct WinShot {
     s: app.State
     w: f32 = 820.0
     h: f32 = 780.0
-    scroll: f32 = 0.0
-}
-
-/// A file whose film, audio and subtitle are all outside the starting TV formats, so the details
-/// card has a word to say on each of its four rows.
-priv fn gwin_probe() -> media.Probe {
-    let streams = Vec.new<media.Stream>()
-    streams.push(media.Stream {
-        index: 0u64, kind: "video", codec: .Some("h264"), width: .Some(1920), height: .Some(1080),
-        pix_fmt: "yuv420p10le"
-    })
-    streams.push(media.Stream {
-        index: 1u64, kind: "audio", codec: .Some("dts"), channels: .Some(6),
-        language: "eng", title: "English 5.1", is_default: true
-    })
-    streams.push(media.Stream {
-        index: 2u64, kind: "subtitle", codec: .Some("webvtt"), language: "jpn",
-        title: "日本語の字幕 とても長いタイトル"
-    })
-    media.Probe { streams, size: .Some("8589934592"), duration: .Some("3725.0") }
-}
-
-priv fn gwin_probe_plain() -> media.Probe {
-    let streams = Vec.new<media.Stream>()
-    streams.push(media.Stream {
-        index: 0u64, kind: "video", codec: .Some("hevc"), width: .Some(1920), height: .Some(1080),
-        color_transfer: "smpte2084", color_primaries: "bt2020", color_space: "bt2020nc", pix_fmt: "yuv420p10le"
-    })
-    streams.push(media.Stream {
-        index: 1u64, kind: "audio", codec: .Some("dts"), channels: .Some(6),
-        language: "eng", title: "English 5.1", is_default: true
-    })
-    streams.push(media.Stream {
-        index: 2u64, kind: "audio", codec: .Some("ac3"), channels: .Some(2),
-        language: "jpn", title: G_WIN_TITLE
-    })
-    streams.push(media.Stream {
-        index: 3u64, kind: "subtitle", codec: .Some("ass"), language: "eng",
-        title: "English Signs & Songs"
-    })
-    streams.push(media.Stream {
-        index: 4u64, kind: "subtitle", codec: .Some("subrip"), language: "jpn",
-        title: "日本語の字幕 とても長いタイトル"
-    })
-    media.Probe { streams, size: .Some("8589934592"), duration: .Some("3725.0") }
 }
 
 priv fn gwin_base() -> app.State {
     app.State {
-        config: app.Config { ffmpeg: G_WIN_FMT, ffprobe: G_WIN_PRB }
-        config_path: "C:\\Temp\\config.json"
-    }
-}
-
-priv fn gwin_summary(mut s: app.State) {
-    if s.files.len() == 0u64 {
-        s.summary = ["Open a video file to see the planned result."]
-        return
-    }
-    let path = s.files[0].clone()
-    match media.settled(s.options.clone()) {
-        .Some(opts) => {
-            s.summary = media.result_lines(.Some(path), s.probe.clone(), opts, { _p => false })
+        config: app.Config { ffmpeg: G_WIN_FORMAT, ffprobe: G_WIN_PROBE }
+        config_path: "C:\\Temp\\.mkvtoolkit_config.json"
+        form: app.SettingsForm {
+            ffmpeg: ui.TextField { value: G_WIN_FORMAT }
+            ffprobe: ui.TextField { value: G_WIN_PROBE }
         }
-        .None => { s.summary = ["Choose something to do"] }
     }
 }
-
-priv fn gwin_one_with(move base: app.State, probe: media.Probe) -> app.State {
-    let s = base
-    s.files = [G_WIN_PATH]
-    s.probe = .Some(probe.clone())
-    s.jobs = [media.Job { path: G_WIN_PATH }]
-    s.range = app.Range { total: 3725.0, start: 600.0, end: 2730.0 }
-    s.start = ui.TextField { value: "00:10:00" }
-    s.end = ui.TextField { value: "00:45:30" }
-    s.options.crop_start = "00:10:00"
-    s.options.crop_end = "00:45:30"
-    let crops = Vec<u64>.new()
-    for i in 0..probe.streams.len() { crops.push(probe.streams[i].index) }
-    s.options.crop_streams = crops
-    s.command = "ffmpeg -i \"input.mkv\" -map 0 \"output.mkv\""
-    s.log = [
-        "▶ Command:",
-        "  ffmpeg -i input.mkv output.mkv",
-        "frame=  120 fps= 24 q=28.0 size= 512kB time=00:00:05.00 bitrate= 839.0kbits/s",
-        "frame=  480 fps= 24 q=28.0 size= 2048kB time=00:00:20.00 bitrate= 839.0kbits/s",
-        "Done."
-    ]
-    s.form = app.SettingsForm {
-        ffmpeg: ui.TextField { value: G_WIN_FMT }
-        ffprobe: ui.TextField { value: G_WIN_PRB }
-        note: "✅ Settings saved."
-        tone: .Good
-    }
-    gwin_summary(mut s)
-    s
-}
-
-priv fn gwin_one() -> app.State { gwin_one_with(gwin_base(), gwin_probe()) }
 
 priv fn gwin_state(id: u64) -> app.State {
-    if id == 0u64 {
-        let s = gwin_base()
-        gwin_summary(mut s)
+    let s = gwin_base()
+    if id == 0u64 { return s }
+    if id == 1u64 {
+        s.modal = .Settings
         return s
     }
-    if id == 1u64 {
-        return gwin_one()
+    let found = app.Release {
+        version: "0.1.7",
+        file: "MKVToolkit-0.1.7-full.nupkg",
+        size: 12_345_678u64,
+        sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     }
     if id == 2u64 {
-        let s = gwin_one_with(gwin_base(), gwin_probe_plain())
-        s.details_open = false
-        s.options.both_audio.action = .KeepOne
-        s.options.both_audio.track = .None
-        s.options.both_sub.action = .Copy
-        gwin_summary(mut s)
-        return s
-    }
-    if id == 3u64 {
-        let s = gwin_one_with(gwin_base(), gwin_probe_plain())
-        s.details_open = false
-        s.options.both_audio.action = .Leave
-        s.options.both_sub.action = .KeepOne
-        s.options.both_sub.track = .None
-        gwin_summary(mut s)
-        return s
-    }
-    if id == 4u64 {
-        let s = gwin_one_with(gwin_base(), gwin_probe_plain())
-        s.details_open = false
-        s.options.both_audio.action = .Leave
-        s.options.both_sub.action = .Burn
-        s.options.both_sub.burn = .None
-        gwin_summary(mut s)
-        return s
-    }
-    if id == 5u64 {
-        let s = gwin_one_with(gwin_base(), gwin_probe_plain())
-        s.details_open = false
-        s.options.both_sub.action = .Extract
-        gwin_summary(mut s)
-        return s
-    }
-    if id == 6u64 {
-        let s = gwin_one_with(gwin_base(), gwin_probe_plain())
-        s.details_open = false
-        s.options.page = .Crop
-        gwin_summary(mut s)
-        return s
-    }
-    if id == 8u64 {
-        let s = gwin_one_with(gwin_base(), gwin_probe_plain())
-        s.details_open = false
-        let outs = Vec.new<str>(); outs.push("D:\\Converted\\日本語のアニメ第01話.tv.mkv")
-        s.jobs = [media.Job {
-            path: G_WIN_PATH, state: .Ready, tracks: "1:02:05  A:2 S:1",
-            output: "日本語のアニメ第01話.tv.mkv", outs,
-        }]
-        s.options.folder = "D:\\Converted"
-        gwin_summary(mut s)
-        return s
-    }
-    if id == 9u64 {
-        let s = gwin_one_with(gwin_base(), gwin_probe_plain())
-        s.details_open = false
-        s.files = [G_WIN_PATH, G_WIN_PATH_B, G_WIN_PATH_C]
-        let o0 = Vec.new<str>(); o0.push("D:\\Converted\\日本語のアニメ第01話-very-long-output-name-that-needs-an-ellipsis.tv.mkv")
-        let o1 = Vec.new<str>(); o1.push("D:\\Converted\\episode-two-café.tv.mkv")
-        let o2 = Vec.new<str>(); o2.push("D:\\Converted\\第三話.tv.mkv")
-        s.jobs = [
-            media.Job { path: G_WIN_PATH, state: .Completed, tracks: "1:02:05  A:2 S:1", output: "日本語のアニメ第01話-very-long-output-name-that-needs-an-ellipsis.tv.mkv", outs: o0 },
-            media.Job { path: G_WIN_PATH_B, state: .Failed, reason: "Output is incomplete: 0:43:10 instead of 1:02:05", tracks: "0:02:00  A:1 S:0", output: "episode-two-café.tv.mkv", outs: o1, audio_track: .Some(2) },
-            media.Job { path: G_WIN_PATH_C, state: .Skipped, reason: "Not run", tracks: "0:03:00  A:1 S:1", output: "第三話.tv.mkv", outs: o2 },
-        ]
-        s.selected = .Some(1u64)
-        s.options.folder = "D:\\Converted"
-        s.options.numbered = true
-        s.ran = .Some(media.Options {
-            tab: .Audio,
-            audio: media.AudioChoice { action: .KeepOne, track: .Some(0) },
-            sub: media.SubChoice { action: .Copy, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" },
-            both_audio: media.AudioChoice { action: .Add, track: Option<u64>.None },
-            both_sub: media.SubChoice { action: .Copy, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" },
-            folder: "D:\\Converted",
-            numbered: true,
-        })
-        gwin_summary(mut s)
-        return s
-    }
-    if id == 10u64 {
-        let s = gwin_one_with(gwin_base(), gwin_probe_plain())
-        s.details_open = false
-        s.files = [G_WIN_PATH, G_WIN_PATH_B, G_WIN_PATH_C]
-        let o0 = Vec.new<str>(); o0.push("D:\\Converted\\日本語のアニメ第01話.tv.mkv")
-        let o1 = Vec.new<str>(); o1.push("D:\\Converted\\episode-two-café.tv.mkv")
-        let o2 = Vec.new<str>(); o2.push("D:\\Converted\\第三話.tv.mkv")
-        s.jobs = [
-            media.Job { path: G_WIN_PATH, state: .Completed, tracks: "1:02:05  A:2 S:1", output: "日本語のアニメ第01話.tv.mkv", outs: o0 },
-            media.Job { path: G_WIN_PATH_B, state: .Running, tracks: "0:02:00  A:1 S:0", output: "episode-two-café.tv.mkv", outs: o1 },
-            media.Job { path: G_WIN_PATH_C, state: .Ready, tracks: "0:03:00  A:1 S:1", output: "第三話.tv.mkv", outs: o2 },
-        ]
-        s.selected = .Some(1u64)
-        s.options.folder = "D:\\Converted"
-        s.busy = .Running
-        s.active = 1u64
-        s.percent = 63.5
-        s.pace_left = .Some(720.0)
-        s.pace_speed = .Some(3.4)
-        s.status = "Processing file 2 of 3: ${media.file_name(G_WIN_PATH_B)}"
-        s.log = ["[1/3] ▶ Command:", "frame= 120 fps=24 time=00:00:05.00 speed=3.4x"]
-        gwin_summary(mut s)
-        return s
-    }
-    if id == 12u64 || id == 13u64 {
-        let s = gwin_one_with(gwin_base(), gwin_probe())
-        s.details_open = false
-        s.options.page = .Crop
-        s.options.crop_start = "00:00:07"
-        s.options.crop_end = "00:00:12"
-        s.start = ui.TextField { value: "00:00:07" }
-        s.end = ui.TextField { value: "00:00:12" }
-        s.range = app.Range { total: 3725.0, start: 7.0, end: 12.0 }
-        if id == 12u64 {
-            s.keyframe = app.KeyframeState { path: G_WIN_PATH, at: 7.0, starts: .Some(5.4) }
-        } else {
-            s.options.crop_exact = true
-            s.options.crop_cq = "18"
-            s.crop_cq = ui.TextField { value: "18" }
-        }
-        gwin_summary(mut s)
-        return s
-    }
-    if id == 14u64 {
-        let s = gwin_one_with(gwin_base(), gwin_probe_plain())
-        s.details_open = false
-        s.options.both_audio.action = .Leave
-        s.options.both_sub.action = .Burn
-        s.options.both_sub.burn = .Some(1u64)
-        s.modal = .Preview
-        s.preview = app.PreviewState {
-            path: G_WIN_PATH, track: 1u64, pending: false, have: true, at: 62.5,
-            mapped: true, first: false, last: false
-        }
-        gwin_summary(mut s)
-        return s
-    }
-    if id >= 15u64 && id <= 19u64 {
-        let s = gwin_one_with(gwin_base(), gwin_probe_plain())
-        let found = app.Release {
-            version: "0.1.7",
-            file: "MKVToolkit-0.1.7-full.nupkg",
-            size: 12_345_678u64,
-            sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-        }
-        if id == 19u64 {
-            s.update = app.UpdateState { installed: true, version: "0.1.0", found: .Some(found) }
-            return s
-        }
         s.modal = .Settings
-        if id == 15u64 {
-            s.update = app.UpdateState { installed: true, version: "0.1.0", newest: true }
-        } else if id == 16u64 {
-            s.update = app.UpdateState { installed: true, version: "0.1.0", found: .Some(found) }
-        } else if id == 17u64 {
-            s.update = app.UpdateState { installed: true, version: "0.1.0", found: .Some(found), downloading: true, percent: 43.0 }
-        } else {
-            s.update = app.UpdateState { installed: false, version: "0.1.0" }
-        }
+        s.update = app.UpdateState { installed: true, version: "0.1.0", found: .Some(found) }
         return s
     }
-    if id == 20u64 || id == 21u64 {
-        let s = gwin_one_with(gwin_base(), gwin_probe_plain())
-        if id == 21u64 { s.maximised = true }
-        return s
-    }
-    let s = gwin_one_with(gwin_base(), gwin_probe_plain())
-    s.modal = .Settings
-    if id == 11u64 {
-        s.form.out_use_folder = true
-        s.form.out_folder = ui.TextField { value: "D:\\Converted\\MKV Toolkit" }
-        s.form.out_numbered = true
-        s.options.folder = "D:\\Converted\\MKV Toolkit"
-        s.options.numbered = true
-        s.form.note = "✅ Settings saved."
-        s.form.tone = .Good
-    }
+    s.modal = .Alert { title: "Probe Error", text: "Could not read file:\nBad probe data" }
     s
 }
 
 priv fn gwin_name(id: u64) -> str {
     match id {
-        0u64 => "convert-empty"
-        1u64 => "convert-file"
-        2u64 => "convert-audio-picker"
-        3u64 => "convert-sub-picker"
-        4u64 => "convert-burn"
-        5u64 => "convert-extract"
-        6u64 => "crop"
-        7u64 => "settings"
-        8u64 => "queue-one"
-        9u64 => "queue-mixed"
-        10u64 => "running-pace"
-        11u64 => "settings-scrolled"
-        12u64 => "crop-fast"
-        13u64 => "crop-exact"
-        14u64 => "preview"
-        15u64 => "settings-updates-newest"
-        16u64 => "settings-updates-found"
-        17u64 => "settings-updates-downloading"
-        18u64 => "settings-updates-not-installed"
-        19u64 => "header-update"
-        20u64 => "header-hover-close"
-        _ => "header-maximised"
+        0u64 => "redesign-empty"
+        1u64 => "redesign-settings"
+        _ => "redesign-settings-update"
     }
-}
-
-priv fn gwin_scroll_for(id: u64, h: f32) -> f32 {
-    if id == 2u64 { return if h < 700.0 { 300.0 } else { 120.0 } }
-    if id == 3u64 || id == 4u64 { return 2000.0 }
-    if id == 11u64 { return 2000.0 }
-    if id == 13u64 { return if h < 700.0 { 120.0 } else { 0.0 } }
-    if id >= 15u64 && id <= 18u64 { return 2000.0 }
-    0.0
 }
 
 priv fn gwin_shot(id: u64, w: f32, h: f32, scale: ui.BackingScale, path: str) -> bool needs { ui.WindowHost } {
     let shot = WinShot { s: gwin_state(id), w, h }
-    let scroll = gwin_scroll_for(id, h)
     let r = ui.app.Runner.open_headless<ui.app.Main, app.Msg>(scale)
     r.set_idle_wait_ms(10u64)
     let st = shot
     let n: u32 = 0u32
     let ok = true
-    let uploaded = ui.ImageId.none()
     while n < 4u32 {
         let on = r.next(mut st, { ws, mut sh => sh.window_with(ui.app.MAIN, "MKV Toolkit", ui.app.WindowSpec {
             kind: .Standard { initial_size: ui.app.Size { w: ws.w, h: ws.h }, visible: true }
             capacity: 4096u64
         }) }, { _, ws, mut v => app.draw(ws.s, mut v) }, { mut _ws, move _m, mut _c => {} })
         if !on { ok = false; break }
-        if id == 14u64 && uploaded.is_none() {
-            let decoded: Option<image.Image> = try {
-                .Some(image.decode(PREVIEW_PNG[..], image.Caps {})?)
-            } catch {
-                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => Option<image.Image>.None
-            }
-            if decoded is .Some(pic) {
-                let host = r.window_handle(ui.app.MAIN)
-                let raw = ui.WindowHost.image(host, 0u64, pic.pixels.view_of(), pic.w.to_u64(), pic.h.to_u64())
-                uploaded = ui.ImageId { raw: raw.to_u32() }
-                st.s.preview.image = uploaded
-                st.s.preview.image_w = pic.w
-                st.s.preview.image_h = pic.h
-            }
-        }
         r.invalidate(ui.app.MAIN)
         n += 1u32
-    }
-    if ok && scroll > 0.0 {
-        let px: i32 = (w / 2.0).to_i32() * 16
-        let py: i32 = 300 * 16
-        let wheel_y: i32 = 0 - (scroll * 16.0).to_i32()
-        let moved = r.with_window(ui.app.MAIN, { mut win => {
-            let _ = win.post_event(3u32, 0u32, px, py)
-        } })
-        let scrolled = r.with_window(ui.app.MAIN, { mut win => {
-            let _ = win.post_event(6u32, 0u32, 0, wheel_y)
-        } })
-        st.scroll = if moved && scrolled { 1.0 } else { 0.0 }
-        let k: u32 = 0u32
-        while k < 6u32 {
-            let on = r.next(mut st, { ws, mut sh => sh.window_with(ui.app.MAIN, "MKV Toolkit", ui.app.WindowSpec {
-                kind: .Standard { initial_size: ui.app.Size { w: ws.w, h: ws.h }, visible: true }
-                capacity: 4096u64
-            }) }, { _, ws, mut v => app.draw(ws.s, mut v) }, { mut _ws, move _m, mut _c => {} })
-            if !on { break }
-            r.invalidate(ui.app.MAIN)
-            k += 1u32
-        }
-    }
-    if ok && id == 20u64 {
-        // Resting on Close is a drawn state: move the pointer there and draw it lit.
-        let px: i32 = ((w - app.HEAD_EDGE - app.KEY_W * 0.5) * 16.0).to_i32()
-        let py: i32 = (app.HEADER_H * 0.5 * 16.0).to_i32()
-        let _ = r.with_window(ui.app.MAIN, { mut win => {
-            let _ = win.post_event(3u32, 0u32, px, py)
-        } })
-        let k: u32 = 0u32
-        while k < 4u32 {
-            let on = r.next(mut st, { ws, mut sh => sh.window_with(ui.app.MAIN, "MKV Toolkit", ui.app.WindowSpec {
-                kind: .Standard { initial_size: ui.app.Size { w: ws.w, h: ws.h }, visible: true }
-                capacity: 4096u64
-            }) }, { _, ws, mut v => app.draw(ws.s, mut v) }, { mut _ws, move _m, mut _c => {} })
-            if !on { break }
-            r.invalidate(ui.app.MAIN)
-            k += 1u32
-        }
     }
     let host = r.window_handle(ui.app.MAIN)
     let bytes = std.bytes.of_str(path)
     let wrote = ui.WindowHost.screenshot(host, bytes.view_of())
-    if !uploaded.is_none() { let _ = ui.WindowHost.release_image(host, uploaded.raw.to_u64()) }
     r.close()
     ok && wrote != 0u64
 }
@@ -732,10 +387,11 @@ pub fn main() -> u8 {
         ok = gallery_shot(1u64, .Retina2x, "${out}\\question-2x.png") && ok
         ok = gallery_shot(2u64, .Scale1x, "${out}\\tip-1x.png") && ok
         ok = gallery_shot(2u64, .Retina2x, "${out}\\tip-2x.png") && ok
-        for id in 0..22u64 {
+        for id in 0..3u64 {
             let name = gwin_name(id)
             ok = gwin_shot(id, 700.0, 650.0, .Scale1x, "${out}\\${name}-700x650.png") && ok
             ok = gwin_shot(id, 820.0, 780.0, .Scale1x, "${out}\\${name}-820x780.png") && ok
+            ok = gwin_shot(id, 1600.0, 900.0, .Scale1x, "${out}\\${name}-1600x900.png") && ok
         }
         if ok { 0u8 } else { 1u8 }
     }

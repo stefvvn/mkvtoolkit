@@ -13,17 +13,12 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PARTS = ["main", "question", "tip"]
-WINDOWS = [
-    "convert-empty", "convert-file", "convert-audio-picker", "convert-sub-picker",
-    "convert-burn", "convert-extract", "crop", "settings",
-    "queue-one", "queue-mixed", "running-pace", "settings-scrolled",
-    "crop-fast", "crop-exact", "preview",
-    "settings-updates-newest", "settings-updates-found", "settings-updates-downloading",
-    "settings-updates-not-installed", "header-update", "header-hover-close", "header-maximised",
-]
+WINDOWS = ["redesign-empty", "redesign-settings", "redesign-settings-update"]
+SIZES = ["700x650", "820x780", "1600x900"]
 SHOTS = [f"{base}-{scale}.png" for base in PARTS for scale in ("1x", "2x")]
 for _name in WINDOWS:
-    SHOTS += [f"{_name}-700x650.png", f"{_name}-820x780.png"]
+    for _size in SIZES:
+        SHOTS.append(f"{_name}-{_size}.png")
 
 
 def png_size(path: pathlib.Path):
@@ -66,6 +61,14 @@ def main() -> int:
             path = out / name
             sizes[name] = png_size(path)
             print(f"{path.resolve()}  {sizes[name][0]}x{sizes[name][1]}")
+        # Every window picture has the dimensions its name says.
+        for base in WINDOWS:
+            for size in SIZES:
+                want = tuple(int(part) for part in size.split("x"))
+                got = sizes[f"{base}-{size}.png"]
+                if got != want:
+                    sys.stderr.write(f"{base}-{size}: got {got[0]}x{got[1]}, expected {want[0]}x{want[1]}\n")
+                    return 1
         # Every 2x picture has twice the pixels of its 1x companion.
         for base in PARTS:
             w1, h1 = sizes[f"{base}-1x.png"]

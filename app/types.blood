@@ -1,118 +1,146 @@
+/// Takes the place of `app/types.blood`.
 namespace app
 
 pub struct Config { pub ffmpeg: str, pub ffprobe: str }
 
 // ---- Between the window and the worker ----
 
+/// A film as it goes to the worker. The plan was made for this probe.
+pub struct Order { pub id: u64, pub path: str, pub probe: media.Probe, pub plan: media.FilmPlan, pub outs: media.Outs }
+
+/// Films are named by `Film.id`, never by their place in the list, which can change meanwhile. Two workers
+/// share these: one converts, gathers and updates, the other reads, looks and previews (R4).
 /// Each brings the config of its moment, since Settings can change the programs at any time.
 pub enum Ask {
-    Probe { path: str, config: Config }
-    Prepare { files: Vec<str>, first: media.Probe, options: media.Options, config: Config }
-    Run { jobs: Vec<media.Job>, options: media.Options, config: Config }
-    /// F9: files and folders as they were dropped or picked. `mine`: what the list has already.
-    Gather { paths: Vec<str>, mine: Vec<str>, add: bool }
+    Gather { paths: Vec<str>, mine: Vec<str> }
+    Read { id: u64, path: str, config: Config }
+    /// One frame near `at` seconds, 480 x 270, for the list and the film's page.
+    Picture { id: u64, path: str, at: f64, probe: media.Probe, config: Config }
+    Convert { films: Vec<Order>, saving: media.Saving, config: Config }
     /// F1: where a fast cut at `at` seconds really starts.
-    Keyframe { path: str, at: f64, config: Config }
-    /// F3: the film with the subtitle on it. `from` is the time last shown; without it the first picture is chosen.
+    Keyframe { id: u64, path: str, at: f64, config: Config }
+    /// F3: the film with the subtitle on it.
     Preview { path: str, probe: media.Probe, track: u64, from: Option<f64>, seek: Seek, config: Config }
-    /// F6. `asked`: by the user, who then also hears that there is nothing new.
     CheckUpdate { asked: bool }
     Update { to: Release }
     Quit
 }
 
 @derive(Copy, Eq) pub enum Seek { Here, Earlier, Later }
-/// A version that can be installed, as the list of releases names it.
 pub struct Release { pub version: str, pub file: str, pub size: u64, pub sha256: str }
 
 pub enum Event {
-    Probed { path: str, probe: media.Probe }
-    NotProbed { path: str, why: str }
-    Prepared { jobs: Vec<media.Job> }
-    JobIs { job: u64, state: media.JobState, reason: str }
-    /// F4.4: the names a job was prepared with were taken meanwhile.
-    WritesTo { job: u64, outs: Vec<str> }
-    Percent { job: u64, percent: f64 }
-    /// F2: seconds left and times real speed; `None` while not known.
-    Pace { job: u64, left: Option<f64>, speed: Option<f64> }
-    /// F9. `why` is not empty when something is worth saying, such as that there was nothing usable.
-    Gathered { files: Vec<str>, why: str, add: bool }
-    /// F1: for the time that was asked, so that a late answer can be told. `None`: not to be found out.
-    KeyframeIs { path: str, at: f64, starts: Option<f64> }
-    /// F3: `image` is a temporary PNG that the window deletes.
+    Gathered { files: Vec<str>, why: str }
+    Read { id: u64, probe: media.Probe }
+    NotRead { id: u64, why: str }
+    /// `image` is a temporary PNG that the window deletes.
+    PictureIs { id: u64, at: f64, image: str }
+    NoPicture { id: u64, at: f64 }
+    /// `KillLook` ended a `Read`, `Picture` or `Keyframe` before it had an answer.
+    LookEnded { id: u64 }
+    FilmIs { id: u64, stage: Stage, why: str }
+    /// The names were taken meanwhile, so these are used.
+    WritesTo { id: u64, outs: media.Outs }
+    Percent { id: u64, percent: f64 }
+    Pace { id: u64, left: Option<f64>, speed: Option<f64> }
+    /// The bytes that were written, once a film is done.
+    Wrote { id: u64, bytes: u64 }
+    KeyframeIs { id: u64, at: f64, starts: Option<f64> }
     PreviewIs { image: str, at: f64, mapped: bool, first: bool, last: bool }
     NoPreview { why: str }
-    /// F6: `to` is `None` when there is nothing newer; then, or on a failure, `why` is for one who asked.
     UpdateIs { asked: bool, to: Option<Release>, why: str }
     UpdatePercent { percent: f64 }
-    /// Downloaded and checked; the program ends now and starts again.
     UpdateReady
     UpdateFailed { why: str }
     Log { text: str }
-    Status { text: str }
-    Command { text: str }
-    /// The run is over. `why` is only set where the original stops a whole run with a message.
-    Finished { why: Option<str> }
-    Cancelled
+    /// The run is over, also after a cancel.
+    Finished { cancelled: bool }
+}
+
+// ---- Films ----
+
+/// A cancelled film, or one a cancel kept from starting, is `Ready` again with the reason in `why`.
+@derive(Copy, Eq) pub enum Stage { Reading, Unreadable, Ready, Waiting, Running, Done, Failed }
+
+/// Where a film stands in the list. A run never moves a film to another group.
+@derive(Copy, Eq) pub enum Group { Convert, Plays, LeftOut, Reading }
+
+pub struct FilmPicture {
+    pub image: ui.ImageId = ui.ImageId.none()
+    pub at: f64 = 0.0
+    pub asked: bool = false
+    /// None can be had, so none is asked for again.
+    pub never: bool = false
+}
+
+pub struct Film {
+    pub id: u64
+    pub path: str
+    pub stage: Stage = .Reading
+    pub group: Group = .Reading
+    /// Why it could not be read or converted.
+    pub why: str = ""
+    pub probe: Option<media.Probe> = .None
+    pub plan: media.FilmPlan = media.FilmPlan {}
+    /// The plan was changed here, so new TV formats leave it alone.
+    pub by_hand: bool = false
+    pub outs: media.Outs = media.Outs {}
+    pub check: media.Check = media.Check {}
+    pub words: media.Words = media.Words {}
+    pub picture: FilmPicture = FilmPicture {}
+    pub percent: f64 = 0.0
+    pub left: Option<f64> = .None
+    pub speed: Option<f64> = .None
+    pub wrote: Option<u64> = .None
 }
 
 // ---- The window ----
 
-@derive(Copy, Eq) pub enum Busy { Idle, Probing, Preparing, Running, Cancelling }
-@derive(Copy, Eq) pub enum Flash { Off, Done, Copied, Keyframe }
+@derive(Copy, Eq) pub enum Layout { Shelf, Workbench }
+@derive(Copy, Eq) pub enum Busy { Idle, Running, Cancelling }
+@derive(Copy, Eq) pub enum Flash { Off, Copied, Keyframe, Picture, Said }
 @derive(Copy, Eq) pub enum Tone { Plain, Good, Warn, Bad }
-pub enum Modal { Closed, Settings, Review, Alert { title: str, text: str }, Preview }
+pub enum Modal { Closed, Settings, Alert { title: str, text: str }, Preview, Commands, Log }
 
-/// F1: the keyframe found for a fast cut, for the start that was asked about.
-pub struct KeyframeState {
-    pub path: str = "",
-    pub at: f64 = 0.0,
-    pub starts: Option<f64> = .None,
+/// Beside `at`, the place of what was pressed: left, top, width, height.
+pub enum Menu {
+    Closed
+    Track { id: u64, sub: bool, track: u64, at: [f32; 4] }
+    OfFilm { id: u64, at: [f32; 4] }
+    Where { at: [f32; 4] }
+    More { at: [f32; 4] }
 }
 
-/// F3: the preview panel and the picture the window holds for it.
+pub struct KeyframeState { pub id: u64 = 0, pub at: f64 = 0.0, pub starts: Option<f64> = .None }
+
 pub struct PreviewState {
     pub path: str = ""
-    pub track: u64 = 0,
-    pub pending: bool = false,
-    pub have: bool = false,
-    pub at: f64 = 0.0,
-    pub mapped: bool = false,
-    pub first: bool = false,
-    pub last: bool = false,
-    pub why: str = "",
-    pub image: ui.ImageId = ui.ImageId.none(),
-    pub image_w: u32 = 0,
-    pub image_h: u32 = 0,
+    pub track: u64 = 0
+    pub pending: bool = false
+    pub have: bool = false
+    pub at: f64 = 0.0
+    pub mapped: bool = false
+    pub first: bool = false
+    pub last: bool = false
+    pub why: str = ""
+    pub image: ui.ImageId = ui.ImageId.none()
+    pub image_w: u32 = 0
+    pub image_h: u32 = 0
 }
 
-/// F4.1: what the config's `output` key holds; each value has its own fallback.
-pub struct OutputSettings { pub folder: str = "", pub numbered: bool = false }
-
-/// F10: what the taskbar button shows, independent of the Win32 type in `win`.
 @derive(Copy, Eq) pub enum TaskProgress { Off, Value { done: u64, total: u64 }, Error }
 
-/// The two handles of the timeline, in seconds.
+/// The two grips of the open film, in seconds.
 @derive(Copy) pub struct Range { pub total: f64 = 0.0, pub start: f64 = 0.0, pub end: f64 = 0.0 }
 
-/// F5: what the config's `window` key holds; each value falls back on its own.
-/// Tracks, files, times and Dry Run are deliberately absent.
+/// What the config's `window` key holds; each value falls back on its own.
 pub struct WindowMemory {
-    pub page: media.Page = .Convert
-    pub audio_action: media.AudioAction = .ForTv
-    pub sub_action: media.SubAction = .ForTv
-    pub burn_cq: str = "15"
-    pub crop_exact: bool = false
-    pub crop_cq: str = "15"
-    pub details_open: bool = true
-    pub details_many: bool = false
-    pub console_open: bool = false
+    pub layout: Layout = .Shelf
     pub place: Option<win.Rect> = .None
     pub maximised: bool = false
     pub last_update_check: Option<i64> = .None
 }
 
-/// The updates card and the header offer. Set by State.on and read by the view.
 pub struct UpdateState {
     pub installed: bool = false
     pub version: str = ""
@@ -131,199 +159,177 @@ pub struct UpdateState {
 
 pub struct SettingsForm {
     pub ffmpeg: ui.TextField, pub ffprobe: ui.TextField, pub tv: media.TvFormats = media.TvFormats {}
-    pub out_use_folder: bool = false, pub out_folder: ui.TextField = ui.TextField {}, pub out_numbered: bool = false
-    pub note: str = "", pub tone: Tone = .Plain
+    pub numbered: bool = false, pub note: str = "", pub tone: Tone = .Plain
 }
 
 @derive(Copy, Eq) pub enum TvGroup { Video, Audio, Subs }
 
-/// What is said of the control under the pointer, and where that is in the window.
 @derive(Eq) pub struct Tip { pub said: str, pub at: [f32; 4] }
 pub struct Hint { pub tip: Option<Tip> = .None, pub since_ns: u64 = 0, pub hushed: bool = false, pub shown: bool = false }
+
+/// What a whole `draw` found out. `app.main` hands it to the state when it changed.
+pub struct Seen {
+    /// Where the bar can be dragged: from, to, from, to.
+    pub free: Option<[f32; 4]> = .None
+    /// Films in sight, first and one past the last, in the order they are shown.
+    pub first: u64 = 0
+    pub end: u64 = 0
+    /// How far the list can scroll.
+    pub most: f32 = 0.0
+}
 
 pub struct State {
     pub config: Config
     pub config_path: str
-    pub files: Vec<str> = []
-    pub probe: Option<media.Probe> = .None
-    /// What the list shows: one for each file, also before anything was prepared.
-    pub jobs: Vec<media.Job> = []
-    pub selected: Option<u64> = .None
-    /// How far the list is scrolled, for `table`.
-    pub list_scroll: f32 = 0.0
-    /// Convert starts with both groups on ForTv (F7.6); Crop keeps its own page.
-    pub options: media.Options = media.Options {
-        page: .Convert,
-        both_audio: media.AudioChoice { action: .ForTv },
-        both_sub: media.SubChoice { action: .ForTv },
-    }
-    /// What the jobs were checked with, from Process on. The review shows these and the run gets them, whatever
-    /// is clicked meanwhile.
-    pub ran: Option<media.Options> = .None
+    pub tv: media.TvFormats = media.TvFormats {}
+    pub saving: media.Saving = media.Saving {}
+    pub layout: Layout = .Shelf
+    pub films: Vec<Film> = []
+    pub next_id: u64 = 1
+    /// Shelf: the film whose page is open. Workbench: the film on the right; `None` shows the first one.
+    pub open: Option<u64> = .None
+    /// The time fields and grips of the film in `open`.
     pub start: ui.TextField = ui.TextField {}
     pub end: ui.TextField = ui.TextField {}
     pub cq: ui.TextField = ui.TextField { value: "15" }
-    pub crop_cq: ui.TextField = ui.TextField { value: "15" }
     pub range: Range = Range {}
     pub keyframe: KeyframeState = KeyframeState {}
     pub preview: PreviewState = PreviewState {}
+    pub list_scroll: f32 = 0.0
+    pub seen: Seen = Seen {}
+    /// `Read`, `Picture` or `Keyframe` is with the second worker; there is never more than one (R4).
+    pub looking: bool = false
+    pub gathering: bool = false
     pub busy: Busy = .Idle
-    /// Index of the job at work in the run, counted among the jobs sent to the worker.
-    pub active: u64 = 0
-    /// The row in `jobs` that the active run job belongs to.
-    pub active_row: u64 = 0
-    pub percent: f64 = 0.0
-    /// F2: the currently shown pace reading, reset on every new job and at the end.
-    pub pace_left: Option<f64> = .None
-    pub pace_speed: Option<f64> = .None
-    /// Worker job index -> row in `jobs` for the run in progress; empty means the same index.
-    pub run_rows: Vec<u64> = []
-    /// Rows shown in Review and sent in Confirm; empty means all jobs that are not NotInCrop.
-    pub review_rows: Vec<u64> = []
-    /// Failed rows being checked again; empty for a normal Prepare.
-    pub prep_retry_rows: Vec<u64> = []
-    pub run_dry: bool = false
+    /// The films of the run, in its order.
+    pub run: Vec<u64> = []
     pub taskbar_on: bool = false
     pub taskbar_error: bool = false
-    pub summary: Vec<str> = []
-    pub status: str = "Ready"
+    /// One line in the bar for what just happened; empty shows what the list says.
+    pub said: str = ""
     pub log: Vec<str> = []
     pub log_at: ConsoleState = ConsoleState {}
-    pub command: str = ""
-    pub details_open: bool = true
-    /// The same for a list of several files, where the card would crowd the page. Two choices, so that
-    /// neither undoes the other when files come and go.
-    pub details_many: bool = false
-    pub console_open: bool = false
     pub flash: Flash = .Off
     pub modal: Modal = .Closed
-    /// What waits until Settings or a preview is closed, so that it does not take their place.
     pub modal_next: Modal = .Closed
+    pub menu: Menu = .Closed
     pub hint: Hint = Hint {}
-    /// The header icon's uploaded picture; none while no window picture exists.
     pub icon: ui.ImageId = ui.ImageId.none()
-    /// The thinnest line at this window's scale, in points.
+    /// The texture of what is filled; none draws the plain gradient.
+    pub fill: ui.ImageId = ui.ImageId.none()
     pub hair: f32 = 1.0
-    /// Whether the window fills its screen, for the Restore sign.
     pub maximised: bool = false
     pub form: SettingsForm = SettingsForm { ffmpeg: ui.TextField {}, ffprobe: ui.TextField {} }
     pub program_path: str = ""
     pub window_memory: WindowMemory = WindowMemory {}
     pub update: UpdateState = UpdateState {}
-    /// The programs on PATH work but were not saved yet (F6.7).
     pub config_programs_unsaved: bool = false
-    /// UTC seconds handed in by app.main before each message, so state itself needs no clock.
     pub now_secs: i64 = 0
 }
 
 pub enum Msg {
-    Browse
-    /// F9: add files to the list that is already there.
+    // The list
     Add
-    Chosen { paths: Vec<str>, add: bool }
+    Chosen { paths: Vec<str> }
     Dropped { paths: Vec<str> }
-    ToggleDetails
-    PickPage { page: media.Page }
-    PickAudio { action: media.AudioAction }
-    PickAudioTrack { track: u64 }
-    PickSub { action: media.SubAction }
-    PickSubTrack { track: u64 }
-    PickBurnTrack { track: u64 }
-    EditCq { change: ui.FieldChange }
-    EditCropCq { change: ui.FieldChange }
-    PickCut { exact: bool }
-    StartAtKeyframe
+    Open { id: u64 }
+    Back
+    TakeOff { id: u64 }
+    TakeAllOff
+    ScrollList { dy: f32 }
+    Saw { seen: Seen }
+    // The open film
+    DoAudio { id: u64, track: u64, what: media.AudioDo }
+    DoSub { id: u64, track: u64, what: media.SubDo }
+    StarAudio { id: u64, track: u64 }
+    /// Pressed again, the star goes.
+    StarSub { id: u64, track: u64 }
+    TogglePicture { id: u64 }
+    ForTvAgain { id: u64 }
+    UseForAll
     EditStart { change: ui.FieldChange }
     EditEnd { change: ui.FieldChange }
     DragTime { end: bool, seconds: f64 }
-    OpenPreview
+    WholeFilm
+    PickCut { exact: bool }
+    StartAtKeyframe
+    EditCq { change: ui.FieldChange }
+    // A run
+    ConvertAll
+    ConvertOne { id: u64 }
+    Cancel
+    ShowInFolder { id: Option<u64> }
+    // Menus and panels
+    OpenMenu { menu: Menu }
+    CloseMenu
+    CloseModal
+    OpenCommands
+    OpenLog
+    CopyCommands
+    CopyLog
+    ScrollLog { dy: f32, most: f32 }
+    BesideEachFilm
+    BrowseFolder
+    ChosenFolder { path: str }
+    OpenPreview { track: u64 }
     PreviewEarlier
     PreviewLater
     PreviewPicture { id: ui.ImageId, w: u32, h: u32 }
     PreviewBad { why: str }
-    ToggleStream { index: u64 }
-    ToggleDry
-    SelectJob { job: u64 }
-    /// F10: remove one row from the queue.
-    RemoveJob { job: u64 }
-    ClearQueue
-    RetryFailed
-    OpenFolder
-    /// The wheel or a key over the list or the console: how far, and how far one can go at most. State
-    /// answers with `table_scroll` and `console_scrolled`.
-    ScrollList { dy: f32, most: f32 }
-    ScrollLog { dy: f32, most: f32 }
-    ToggleConsole
-    CopyCommand
-    CopyLog
-    Process
-    Confirm
-    Cancel
-    CloseModal
+    // Settings and updates
     OpenSettings
-    /// F6: the header's update button opens Settings at the Updates card.
     OpenUpdates
-    /// Internal: the start-of-day look, only for an installed copy.
-    QuietCheck
-    CheckUpdate
-    DownloadUpdate
-    CancelUpdate
-    OpenReleases
-    /// Internal: asks the toolkit for keyboard focus once Settings is drawn.
-    FocusBrowseNow
-    /// Carries the window rectangle from app.main into the remembered state.
-    RememberWindow { place: win.Rect, maximised: bool }
+    PickLayout { layout: Layout }
     EditFfmpeg { change: ui.FieldChange }
     EditFfprobe { change: ui.FieldChange }
-    EditOutFolder { change: ui.FieldChange }
-    PickOutputMode { folder: bool }
     PickNumbered { numbered: bool }
-    BrowseFolder
-    ChosenFolder { path: str }
     ToggleTv { group: TvGroup, codec: str }
     BrowseExe { probe: bool }
     ChosenExe { probe: bool, path: str }
     SaveSettings
     VerifyPaths
     ResetSettings
-    FlashOver { flash: Flash }
-    /// The pointer came over something that has a tip, or left it.
-    Tell { tip: Option<Tip> }
-    /// One of the window's keys in the header bar.
-    Top { key: win.TopKey }
-    /// Internal: the window's hairline width and whether it is maximised.
+    QuietCheck
+    CheckUpdate
+    DownloadUpdate
+    CancelUpdate
+    OpenReleases
+    // From `app.main`
+    FocusBrowseNow
+    RememberWindow { place: win.Rect, maximised: bool }
     WindowLook { hair: f32, maximised: bool }
-    /// Internal: the uploaded header icon.
     HeaderIcon { id: ui.ImageId }
+    FillPicture { id: ui.ImageId }
+    FilmPictureIs { id: u64, at: f64, image: ui.ImageId }
+    FlashOver { flash: Flash }
+    Tell { tip: Option<Tip> }
+    Top { key: win.TopKey }
     From { event: Event }
 }
 
-/// What `State.on` cannot do itself. `app.main` does it, tests look at it.
 pub enum Effect {
-    PickFiles { add: bool }
+    PickFiles
     PickExe { probe: bool }
     PickFolder
     Tell { ask: Ask }
-    /// Kills the running ffmpeg. Not an `Ask`: the worker is busy and would only read it afterwards.
+    /// Ends the run, or the download.
     Kill
-    /// One of the window's keys in the header bar.
+    /// Ends what the second worker does (R4).
+    KillLook
     Top { key: win.TopKey }
     Copy { text: str }
     OpenFolder { path: str }
     Taskbar { progress: TaskProgress }
-    /// F10: a run that was not dry and not cancelled ended; `app.main` decides about the notification.
     RunEnded { completed: u64, failed: u64 }
-    /// Sends `FlashOver` after so many milliseconds.
     Later { ms: u64, flash: Flash }
-    /// Reads, decodes and uploads a temporary preview PNG, deletes it, then sends `PreviewPicture` or `PreviewBad`.
+    /// Reads, decodes and uploads a film's picture, deletes the file, then sends `FilmPictureIs`.
+    LoadFilmPicture { id: u64, at: f64, path: str }
+    ReleaseImage { image: ui.ImageId }
     LoadPreview { path: str }
-    /// Deletes a preview PNG that is no longer wanted.
-    DropPreviewFile { path: str }
-    /// Frees the preview picture the window holds.
-    ReleasePreview
+    DropFile { path: str }
     OpenUrl { url: str }
     FocusBrowse
     ScrollSettings
-    /// A choice opened a card of the Convert page: it comes into sight.
-    ShowCard { key: str }
+    /// Written at once: the layout and the folder do not wait for Save.
+    SaveWindow
 }

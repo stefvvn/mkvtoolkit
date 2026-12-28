@@ -36,6 +36,8 @@ pub struct Stream {
     pub is_default: bool = false
     /// "yuv420p10le" and the like; burning depends on it.
     pub pix_fmt: str = ""
+    /// ffprobe's `profile`, as text; words for DTS-HD, DTS:X and TrueHD Atmos read it.
+    pub profile: str = ""
     pub color_transfer: str = ""
     pub color_primaries: str = ""
     pub color_space: str = ""
