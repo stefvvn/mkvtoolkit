@@ -281,7 +281,7 @@ priv fn hidden_run(d: Desk, cfg: Config, cfg_path: str, sample: str, long: str) 
             let paths = Vec.new<str>()
             paths.push(sample.clone())
             hidden_send(mut a, d, .Chosen { paths: paths.clone(), add: false })
-            hidden_send(mut a, d, .From { event: .Gathered { files: paths.clone(), why: "" } })
+            hidden_send(mut a, d, .From { event: .Gathered { files: paths.clone(), why: "", add: false } })
             step = 1u64
         } else if step == 1u64 && a.s.busy == .Idle && a.s.probe is .Some(_) {
             hidden_send(mut a, d, .PickAudio { action: .Add })
@@ -332,7 +332,7 @@ priv fn hidden_run(d: Desk, cfg: Config, cfg_path: str, sample: str, long: str) 
                     let paths = Vec.new<str>()
                     paths.push(long.clone())
                     hidden_send(mut a, d, .Chosen { paths: paths.clone(), add: false })
-                    hidden_send(mut a, d, .From { event: .Gathered { files: paths.clone(), why: "" } })
+                    hidden_send(mut a, d, .From { event: .Gathered { files: paths.clone(), why: "", add: false } })
                     step = 6u64
                 }
             }
@@ -376,7 +376,7 @@ priv fn hidden_run(d: Desk, cfg: Config, cfg_path: str, sample: str, long: str) 
                     let paths = Vec.new<str>()
                     paths.push(long.clone())
                     hidden_send(mut a, d, .Chosen { paths: paths.clone(), add: false })
-                    hidden_send(mut a, d, .From { event: .Gathered { files: paths.clone(), why: "" } })
+                    hidden_send(mut a, d, .From { event: .Gathered { files: paths.clone(), why: "", add: false } })
                     step = 10u64
                 }
             }

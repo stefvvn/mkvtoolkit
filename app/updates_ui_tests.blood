@@ -381,7 +381,7 @@ priv fn up_interrupt_check(asked: bool) needs { win.Api, std.sys.Host, std.tasks
         std.sys.Clock.sleep(std.time.millis(60))
         let t0 = std.perf.now_ns()
         let no_paths = Vec.new<str>()
-        desk_add(d, .Gather { paths: no_paths.clone(), mine: Vec.new<str>() })
+        desk_add(d, .Gather { paths: no_paths.clone(), mine: Vec.new<str>(), add: false })
         let got_gather = false
         let failed_empty = false
         let got_update = false

@@ -19,6 +19,9 @@ priv fn can_cancel(s: State) -> bool { s.busy == .Preparing || s.busy == .Runnin
 /// From the first command of a run on, also during the run. `py:3053`
 priv fn can_copy(s: State) -> bool { s.command.len() > 0 }
 
+/// Not during the check: what is changed there would not count for the jobs that are being checked.
+priv fn can_settings(s: State) -> bool { s.busy != .Preparing }
+
 priv fn can_copy_log(s: State) -> bool { s.log.len() > 0 }
 
 /// F3: a preview can be asked for only with a subtitle track chosen and while nothing is at work.

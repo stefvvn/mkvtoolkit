@@ -467,7 +467,7 @@ priv fn new_app(cfg: Config, cfg_path: str, visible: bool) -> App needs { std.sy
 
 /// One turn of the window. False when it was closed.
 priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desk) -> bool needs { win.Os, win.MonitorProc, win.WindowProc, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
-    let busy_now = if a.s.busy != .Idle || a.s.update.checking || a.s.update.downloading { Busy.Running } else { Busy.Idle }
+    let busy_now = if a.s.busy != .Idle || d.at_work() { Busy.Running } else { Busy.Idle }
     r.set_idle_wait_ms(wait_ms(busy_now, a.timers.view_of(), a.s.hint, std.sys.Clock.now()))
     let on = r.next(mut a,
         { a, mut sh => sh.window_with(ui.app.MAIN, TITLE, window_spec(a.visible)) },

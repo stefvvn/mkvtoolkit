@@ -696,6 +696,9 @@ the icon, the name, a hairline, on the right the update button when there is one
 2. Pointed at, a key lights and its sign turns gold; only close turns red. Every key has a name for screen readers and a tip.
 3. Dragging still lets the progress go on (`win/turn.blood`), and the place is remembered as before (F5).
 
+**Differences the audit asked about, kept on purpose.** With several files the details card starts closed, so that the list and the choices have the room (W3). Copy Command works as soon as
+there is a command, also during a run, and Cancel is off once it was pressed (W12). Action 7 is called "Convert one track, remove other audio": that it becomes E-AC-3 is in the tip (W6).
+
 ### Tasks for the new features
 
 They follow the layers, not the features, so that several can work at once. Shared types are in place. Each brings tests; the last four also pictures of their part at

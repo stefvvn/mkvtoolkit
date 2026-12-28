@@ -47,7 +47,7 @@ priv fn t20_load(mut s: State, probe: media.Probe, path: str) needs { std.sys.Fs
     let paths = Vec.new<str>()
     paths.push(path.clone())
     let _ = state_on(mut s, .Chosen { paths: paths.clone(), add: false })
-    let _ = state_on(mut s, .From { event: .Gathered { files: paths, why: "" } })
+    let _ = state_on(mut s, .From { event: .Gathered { files: paths, why: "", add: false } })
     let _ = state_on(mut s, .From { event: .Probed { path: path.clone(), probe: probe.clone() } })
 }
 

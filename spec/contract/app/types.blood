@@ -10,7 +10,7 @@ pub enum Ask {
     Prepare { files: Vec<str>, first: media.Probe, options: media.Options, config: Config }
     Run { jobs: Vec<media.Job>, options: media.Options, config: Config }
     /// F9: files and folders as they were dropped or picked. `mine`: what the list has already.
-    Gather { paths: Vec<str>, mine: Vec<str> }
+    Gather { paths: Vec<str>, mine: Vec<str>, add: bool }
     /// F1: where a fast cut at `at` seconds really starts.
     Keyframe { path: str, at: f64, config: Config }
     /// F3: the film with the subtitle on it. `from` is the time last shown; without it the first picture is chosen.
@@ -36,7 +36,7 @@ pub enum Event {
     /// F2: seconds left and times real speed; `None` while not known.
     Pace { job: u64, left: Option<f64>, speed: Option<f64> }
     /// F9. `why` is not empty when something is worth saying, such as that there was nothing usable.
-    Gathered { files: Vec<str>, why: str }
+    Gathered { files: Vec<str>, why: str, add: bool }
     /// F1: for the time that was asked, so that a late answer can be told. `None`: not to be found out.
     KeyframeIs { path: str, at: f64, starts: Option<f64> }
     /// F3: `image` is a temporary PNG that the window deletes.

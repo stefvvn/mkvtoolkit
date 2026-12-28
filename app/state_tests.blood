@@ -53,7 +53,7 @@ priv fn t8_chosen(mut s: State, paths: Vec<str>) -> Option<Ask> needs { std.sys.
     let effects = state_on(mut s, .Chosen { paths: paths.clone(), add: false })
     if effects.len() == 1 {
         if effects[0] is .Tell { ask: .Gather { .. } } {
-            let gathered = state_on(mut s, .From { event: .Gathered { files: paths.clone(), why: "" } })
+            let gathered = state_on(mut s, .From { event: .Gathered { files: paths.clone(), why: "", add: false } })
             if gathered.len() == 1 {
                 if gathered[0] is .Tell { ask: .Probe { .. } } {
                     return match gathered[0] {
@@ -294,7 +294,7 @@ test "dropped files and folders are gathered and ignored while processing" {
         let e = state_on(mut s, .Dropped { paths: bad })
         assert e.len() == 1 && e[0] is .Tell { ask: .Gather { .. } }
         assert s.files.len() == 0 && s.busy == .Idle
-        let _ = state_on(mut s, .From { event: .Gathered { files: [], why: "Dropped file is not a supported video format." } })
+        let _ = state_on(mut s, .From { event: .Gathered { files: [], why: "Dropped file is not a supported video format.", add: true } })
         assert s.files.len() == 0 && s.status == "Dropped file is not a supported video format."
 
         let good = Vec.new<str>()
@@ -306,7 +306,7 @@ test "dropped files and folders are gathered and ignored while processing" {
             .Tell { ask: .Gather { mine, .. } } => mine.len() == 0,
             _ => false,
         }
-        let after = state_on(mut s, .From { event: .Gathered { files: good.clone(), why: "" } })
+        let after = state_on(mut s, .From { event: .Gathered { files: good.clone(), why: "", add: false } })
         assert after.len() == 1 && after[0] is .Tell { ask: .Probe { .. } }
         assert s.files.len() == 2 && s.files[0] == "C:\\Videos\\Film.MKV"
         assert s.busy == .Probing
@@ -420,7 +420,7 @@ test "new files or another tab close a review whose jobs are gone" {
                 state_on(mut s, .PickPage { page: .Crop })
             } else {
                 let _ = state_on(mut s, .Dropped { paths: ["C:\\Videos\\Plain.mkv"] })
-                state_on(mut s, .From { event: .Gathered { files: ["C:\\Videos\\Plain.mkv"], why: "" } })
+                state_on(mut s, .From { event: .Gathered { files: ["C:\\Videos\\Plain.mkv"], why: "", add: true } })
             }
             assert s.modal is .Closed
             let _ = state_on(mut s, .From { event: .Probed { path: "C:\\Videos\\Plain.mkv", probe: t8_probe("mixed_basic")? } })
@@ -437,7 +437,7 @@ test "a file that cannot be read leaves no timeline of the one before" {
         let next = Vec.new<str>()
         next.push("C:\\Videos\\Broken.mkv")
         let _ = state_on(mut s, .Chosen { paths: next.clone(), add: false })
-        let _ = state_on(mut s, .From { event: .Gathered { files: next, why: "" } })
+        let _ = state_on(mut s, .From { event: .Gathered { files: next, why: "", add: false } })
         let _ = state_on(mut s, .From { event: .NotProbed { path: "C:\\Videos\\Broken.mkv", why: "x" } })
         assert s.range.total == 0.0 && s.options.crop_streams.len() == 0
     }
@@ -1077,7 +1077,7 @@ test "every namespace event in every busy state leaves a known state and nothing
         for bi in 0..busy_states.len() {
             let busy = busy_states[bi]
 
-            // Finished and Cancelled always settle Idle from every busy state.
+            // Finished settles Idle from every busy state, and so does Cancelled but for a read.
             let s = t8_state()
             s.busy = busy
             s.files = ["C:\\Videos\\Plain.mkv"]
@@ -1090,7 +1090,8 @@ test "every namespace event in every busy state leaves a known state and nothing
             s2.files = ["C:\\Videos\\Plain.mkv"]
             s2.jobs = t8_jobs_ready()
             let _ = state_on(mut s2, .From { event: .Cancelled })
-            assert s2.busy == .Idle
+            // A cancelled read is made again: the film is still wanted.
+            assert s2.busy == (if busy == .Probing { Busy.Probing } else { Busy.Idle })
 
             // Progress, job, log, status and command events never change busy.
             let s3 = t8_state()
@@ -1488,7 +1489,7 @@ test "gathered files replace or extend the list, and why goes to the status" {
             .Tell { ask: .Gather { mine, .. } } => mine.len() == 0,
             _ => false,
         }
-        let g = state_on(mut s, .From { event: .Gathered { files: paths.clone(), why: "" } })
+        let g = state_on(mut s, .From { event: .Gathered { files: paths.clone(), why: "", add: false } })
         assert g.len() == 1 && g[0] is .Tell { ask: .Probe { .. } }
         assert s.files.len() == 2 && s.busy == .Probing && s.probe is .None
         t8_probed(mut s, "C:\\Videos\\One.mkv")?
@@ -1505,7 +1506,7 @@ test "gathered files replace or extend the list, and why goes to the status" {
             .Tell { ask: .Gather { mine, .. } } => mine.len() == 2 && mine[0] == "C:\\Videos\\One.mkv" && mine[1] == "C:\\Videos\\Two.mkv",
             _ => false,
         }
-        let added = state_on(mut s, .From { event: .Gathered { files: extra.clone(), why: "" } })
+        let added = state_on(mut s, .From { event: .Gathered { files: extra.clone(), why: "", add: true } })
         assert added.len() == 0
         assert s.files.len() == 3 && s.files[2] == "C:\\Videos\\Three.mkv"
         assert s.jobs.len() == 3 && s.jobs[2].state == .Selected
@@ -1521,7 +1522,7 @@ test "gathered files replace or extend the list, and why goes to the status" {
             .Tell { ask: .Gather { mine, .. } } => mine.len() == 3,
             _ => false,
         }
-        let _ = state_on(mut s, .From { event: .Gathered { files: drop.clone(), why: "" } })
+        let _ = state_on(mut s, .From { event: .Gathered { files: drop.clone(), why: "", add: true } })
         assert s.files.len() == 3
         let has_two = false
         let has_four = false
@@ -1535,12 +1536,12 @@ test "gathered files replace or extend the list, and why goes to the status" {
         // stays on its file.
         let o = t8_state()
         let _ = state_on(mut o, .Chosen { paths: paths.clone(), add: false })
-        let _ = state_on(mut o, .From { event: .Gathered { files: paths.clone(), why: "" } })
+        let _ = state_on(mut o, .From { event: .Gathered { files: paths.clone(), why: "", add: false } })
         t8_probed(mut o, "C:\\Videos\\One.mkv")?
         o.jobs[0].state = .Completed
         o.selected = .Some(1u64)
         let _ = state_on(mut o, .Dropped { paths: drop.clone() })
-        let next = state_on(mut o, .From { event: .Gathered { files: drop.clone(), why: "" } })
+        let next = state_on(mut o, .From { event: .Gathered { files: drop.clone(), why: "", add: true } })
         assert next.len() == 1
         assert match next[0] {
             .Tell { ask: .Probe { path, .. } } => path == "C:\\Videos\\Two.mkv",
@@ -1552,14 +1553,14 @@ test "gathered files replace or extend the list, and why goes to the status" {
         // Nothing usable: the reason goes to the status and nothing changes.
         let nothing = state_on(mut s, .Dropped { paths: ["C:\\Videos\\note.txt"] })
         assert nothing.len() == 1
-        let _ = state_on(mut s, .From { event: .Gathered { files: [], why: "Dropped file is not a supported video format." } })
+        let _ = state_on(mut s, .From { event: .Gathered { files: [], why: "Dropped file is not a supported video format.", add: true } })
         assert s.files.len() == 3 && s.status == "Dropped file is not a supported video format."
 
         // More than 2000 files: the files are added and the explanation stays in the status.
         let more = Vec.new<str>()
         more.push("C:\\Videos\\Five.mkv")
         let _ = state_on(mut s, .Dropped { paths: more.clone() })
-        let _ = state_on(mut s, .From { event: .Gathered { files: more, why: "More than 2000 files were found; only the first 2000 were added." } })
+        let _ = state_on(mut s, .From { event: .Gathered { files: more, why: "More than 2000 files were found; only the first 2000 were added.", add: true } })
         assert s.files.len() == 4 && s.status.starts_with("More than 2000 files")
 
         // A drop on an empty list replaces it and probes the first file.
@@ -1571,7 +1572,7 @@ test "gathered files replace or extend the list, and why goes to the status" {
             .Tell { ask: .Gather { mine, .. } } => mine.len() == 0,
             _ => false,
         }
-        let first = state_on(mut e2, .From { event: .Gathered { files: one.clone(), why: "" } })
+        let first = state_on(mut e2, .From { event: .Gathered { files: one.clone(), why: "", add: false } })
         assert first.len() == 1 && first[0] is .Tell { ask: .Probe { .. } }
         assert e2.files.len() == 1 && e2.files[0] == "C:\\Videos\\New.mkv" && e2.busy == .Probing
 
@@ -1584,7 +1585,7 @@ test "gathered files replace or extend the list, and why goes to the status" {
             .Tell { ask: .Gather { mine, .. } } => mine.len() == 0,
             _ => false,
         }
-        let _ = state_on(mut e2, .From { event: .Gathered { files: repl, why: "" } })
+        let _ = state_on(mut e2, .From { event: .Gathered { files: repl, why: "", add: false } })
         assert e2.files.len() == 1 && e2.files[0] == "C:\\Videos\\Other.mkv"
         assert e2.probe is .None && e2.busy == .Probing
     }
@@ -1667,7 +1668,7 @@ test "removing files keeps the selection and probes the new first, clearing rese
         let more = Vec.new<str>()
         more.push("C:\\Videos\\Other.mkv")
         let _ = state_on(mut d, .Dropped { paths: more.clone() })
-        let _ = state_on(mut d, .From { event: .Gathered { files: more, why: "" } })
+        let _ = state_on(mut d, .From { event: .Gathered { files: more, why: "", add: true } })
         assert d.files.len() == 2 && !details_shown(d)
         let _ = state_on(mut d, .ToggleDetails)
         assert details_shown(d)

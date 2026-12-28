@@ -13,7 +13,7 @@ pub fn cq_of(text: str) -> u32 {
     let digits: u64 = 0
     while i < n {
         let b = t.byte(i)
-        if b == '_' { i += 1; continue }
+        if b == '_' && joins_digits(t, i) { i += 1; continue }
         if b < '0' || b > '9' { return 15 }
         digits += 1
         if acc <= 51 {

@@ -45,6 +45,8 @@ struct DeskState {
     next_id: u64 = 1,
     kill_upto: u64 = 0,
     quit: bool = false,
+    /// Asks the worker has not finished with.
+    open: u64 = 0,
     /// The network ask in flight; another ask ends it at once so a file does not wait a minute.
     net_id: u64 = 0,
     net_abort: bool = false,
@@ -70,6 +72,14 @@ pub fn Desk.add(d: Desk, move ask: Ask) { desk_add(d, move ask) }
 pub fn Desk.kill(d: Desk) { desk_kill(d) }
 
 pub fn Desk.quit(d: Desk) { desk_quit(d) }
+
+/// Whether an answer is still to come or to be taken. Nothing wakes the window for one, so it has to keep
+/// looking until this is false.
+pub fn Desk.at_work(d: Desk) -> bool {
+    d.state.with { i => i.open > 0 } || d.outbox.with_mutex { events => events.len() > 0 }
+}
+
+priv fn desk_finished(d: Desk) { d.state.with { mut i => if i.open > 0 { i.open -= 1 } } }
 
 /// Events ready for the window; never waits for the worker.
 pub fn Desk.take(d: Desk) -> Vec<Event> { desk_take(d) }
@@ -104,6 +114,7 @@ priv fn desk_add(d: Desk, move ask: Ask) {
         let id = i.next_id
         i.next_id += 1
         i.asks.push(Queued { id, ask })
+        i.open += 1
     }
     d.wake.release(1)
 }
@@ -203,13 +214,16 @@ priv fn work_impl_with(
                 .CheckUpdate { .. } => send(d.outbox, .UpdateFailed { why: "" }),
                 .Update { .. } => send(d.outbox, .UpdateFailed { why: "The update was cancelled." }),
                 // The window waits for none of these.
-                .Gather { .. } | .Keyframe { .. } | .Preview { .. } => (),
+                .Keyframe { .. } | .Preview { .. } => (),
+                // Someone chose these files; what was cancelled is something else.
+                .Gather { paths, mine, add } => send(d.outbox, gather(paths, mine, add)),
                 .Run { jobs, options, config } => {
                     send(d.outbox, .Status { text: "Cancelling …" })
                     let c = make_run_ctx(jobs, options, config)
                     c.finish(true, Option<str>.None, d.outbox)
                 }
             }
+            desk_finished(d)
             if desk_is_quit(d) { return }
             continue
         }
@@ -249,7 +263,7 @@ priv fn work_impl_with(
                 true,
                 { => live_clock_ms() },
                 { path, out, video, image => keep_mastering(config, d.program_files, path, out, video, image) }),
-            .Gather { paths, mine } => send(d.outbox, gather(paths, mine)),
+            .Gather { paths, mine, add } => send(d.outbox, gather(paths, mine, add)),
             .Keyframe { path, at, config } => send(d.outbox, .KeyframeIs {
                 path: path.clone(), at, starts: look_keyframe(path, at, config, { => desk_killed(d.state, id) })
             }),
@@ -274,6 +288,8 @@ priv fn work_impl_with(
                 send(d.outbox, ev)
             }
         }
+        // After the answer is in the outbox, so that `at_work` has no gap.
+        desk_finished(d)
         if desk_is_quit(d) { return }
     }
 }

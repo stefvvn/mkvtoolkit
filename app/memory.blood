@@ -78,7 +78,7 @@ fn valid_cq(s: str) -> bool {
     let digits: u64 = 0
     for k in i..n {
         let b = t.byte(k)
-        if b == '_' { continue }
+        if b == '_' && media.joins_digits(t, k) { continue }
         if b < '0' || b > '9' { return false }
         digits += 1
     }

@@ -250,8 +250,14 @@ priv fn choose_files(mut s: State, move paths: Vec<str>) -> bool {
 }
 
 /// What is known of the first file no longer holds; the caller sends `probe_ask`.
+/// Opens a panel for something the worker said, after the one someone is using.
+priv fn show_modal(mut s: State, move m: Modal) {
+    if s.modal is .Settings || s.modal is .Preview { s.modal_next = m } else { s.modal = m }
+}
+
 priv fn probe_first(mut s: State) {
     s.probe = .None
+    s.modal_next = .Closed
     s.busy = .Probing
     s.keyframe = KeyframeState {}
     let first = s.files[0].clone()
@@ -528,16 +534,14 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
         .Chosen { paths, add } => {
             if can_browse(s) && paths.len() > 0 {
                 let mine = if add { s.files.clone() } else { Vec.new<str>() }
-                s.gather_modes.push(add)
-                out.push(.Tell { ask: .Gather { paths, mine } })
+                out.push(.Tell { ask: .Gather { paths, mine, add } })
             }
         }
         .Dropped { paths } => {
             if can_browse(s) && paths.len() > 0 {
                 let add = s.files.len() > 0
                 let mine = if add { s.files.clone() } else { Vec.new<str>() }
-                s.gather_modes.push(add)
-                out.push(.Tell { ask: .Gather { paths, mine } })
+                out.push(.Tell { ask: .Gather { paths, mine, add } })
             }
         }
         .ToggleDetails => {
@@ -711,6 +715,10 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                             options: opts,
                             config: s.config.clone(),
                         } })
+                    } else {
+                        // The first film could not be read before; without it nothing can be checked.
+                        probe_first(mut s)
+                        out.push(probe_ask(s))
                     }
                 }
             }
@@ -820,12 +828,14 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                 let was_pending = s.preview.pending
                 let has_image = !s.preview.image.is_none()
                 s.preview = PreviewState {}
-                s.modal = .Closed
+                s.modal = s.modal_next.clone()
+                s.modal_next = .Closed
                 if has_image { out.push(.ReleasePreview) }
                 if was_pending { out.push(.Kill) }
             } else {
                 if s.modal is .Review { s.review_rows = Vec.new<u64>() }
-                s.modal = .Closed
+                s.modal = s.modal_next.clone()
+                s.modal_next = .Closed
             }
         }
         .OpenPreview => {
@@ -868,12 +878,12 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
             }
         }
         .OpenSettings => {
-            if s.modal is .Closed {
+            if s.modal is .Closed && can_settings(s) {
                 open_settings(mut s)
             }
         }
         .OpenUpdates => {
-            if s.modal is .Closed {
+            if s.modal is .Closed && can_settings(s) {
                 open_settings(mut s)
                 out.push(.ScrollSettings)
             } else if s.modal is .Settings {
@@ -1090,19 +1100,10 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                         if keyframe_restart(mut s) is .Some(eff) { out.push(eff) }
                     }
                 }
-                .Gathered { files, why } => {
-                    let add_mode = if s.gather_next < s.gather_modes.len() {
-                        let m = s.gather_modes[s.gather_next]
-                        s.gather_next += 1u64
-                        if s.gather_next >= s.gather_modes.len() {
-                            s.gather_modes = Vec.new<bool>()
-                            s.gather_next = 0u64
-                        }
-                        m
-                    } else { false }
+                .Gathered { files, why, add } => {
                     if !in_run(s) {
                         if files.len() > 0 {
-                            if add_mode && s.files.len() > 0 {
+                            if add && s.files.len() > 0 {
                                 let other_first = append_gathered(mut s, move files)
                                 refresh_summary(mut s)
                                 if other_first { out.push(probe_ask(s)) }
@@ -1122,7 +1123,7 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                         s.range = Range {}
                         s.options.crop_streams = []
                         s.keyframe = KeyframeState {}
-                        s.modal = .Alert { title: "Probe Error", text: "Could not read file:\n${why}" }
+                        show_modal(mut s, .Alert { title: "Probe Error", text: "Could not read file:\n${why}" })
                         refresh_summary(mut s)
                     }
                 }
@@ -1158,10 +1159,10 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                             }
                         }
                         if ready == 0 {
-                            s.modal = .Alert { title: "No ready files", text: "No files can run. Review the reasons in the file queue." }
+                            show_modal(mut s, .Alert { title: "No ready files", text: "No files can run. Review the reasons in the file queue." })
                             s.review_rows = Vec.new<u64>()
                         } else {
-                            s.modal = .Review
+                            show_modal(mut s, .Review)
                         }
                         refresh_summary(mut s)
                     } else if s.busy == .Cancelling {
@@ -1288,9 +1289,11 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                             s.console_open = true
                         }
                         refresh_summary(mut s)
-                    } else if was == .Probing {
-                        s.probe = .None
+                    } else if was == .Probing && s.files.len() > 0u64 {
+                        // Nobody cancels the reading of a file: it was behind something else that was cancelled.
+                        probe_first(mut s)
                         refresh_summary(mut s)
+                        out.push(probe_ask(s))
                     }
                     if s.taskbar_on || s.taskbar_error {
                         out.push(.Taskbar { progress: .Off })

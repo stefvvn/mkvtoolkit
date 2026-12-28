@@ -282,7 +282,7 @@ priv fn gather_drain(
     }
 }
 
-fn gather(paths: [str], mine: [str]) -> Event needs { std.sys.Fs } {
+fn gather(paths: [str], mine: [str], add: bool) -> Event needs { std.sys.Fs } {
     let found = Vec.new<GatherFound>()
     let index_of = Map.new<str, u64>()
     let mine_keys = Map.new<str, bool>()
@@ -358,5 +358,5 @@ fn gather(paths: [str], mine: [str]) -> Event needs { std.sys.Fs } {
     } else {
         ""
     }
-    .Gathered { files, why }
+    .Gathered { files, why, add }
 }

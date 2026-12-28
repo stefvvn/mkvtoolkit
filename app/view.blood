@@ -242,7 +242,7 @@ priv fn file_bar(s: State, mut v: ui.View<Msg>, win_w: f32) {
         }
 
         app.wide_button(mut v, "details", details_label, .Glass, details_w, .ToggleDetails)
-        app.wide_button(mut v, "settings", "⚙", .Glass, settings_w, .OpenSettings)
+        app.wide_button(mut v, "settings", "⚙", .Glass, settings_w, .OpenSettings, can_settings(s))
         tell_tip(mut v, "Settings")
     }
 }

@@ -1,0 +1,107 @@
+/// What the audit (T11b) found, held in tests.
+namespace app
+
+priv fn au_state() -> State {
+    State { config: Config { ffmpeg: "f", ffprobe: "p" }, config_path: "" }
+}
+
+/// Runs the worker until `done` has what it waits for, at most two seconds.
+priv fn au_work(d: Desk, done: |Desk| -> bool) -> bool needs { win.Api, std.sys.Host, std.tasks.Tasks } {
+    let got = false
+    scope(max_concurrency = 2) {
+        let worker = fork { work(d) }
+        for _ in 0..400u32 {
+            if done(d) { got = true; break }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        desk_quit(d)
+        worker.join_ok()
+    }
+    got
+}
+
+test "the window keeps looking until every answer was given and taken" {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
+        let d = desk_new(.None)
+        assert !d.at_work()
+        desk_add(d, .Gather { paths: Vec.new<str>(), mine: Vec.new<str>(), add: false })
+        assert d.at_work()
+        // Done, but its answer was not taken yet: that is still work.
+        assert au_work(d, { d => d.state.with({ i => i.open == 0 }) })
+        assert d.at_work() && desk_take(d).len() == 1 && !d.at_work()
+        desk_close(d)
+    }
+}
+
+test "chosen files arrive although something before them was cancelled" {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
+        let d = desk_new(.None)
+        desk_add(d, .Gather { paths: ["C:\\Videos\\none.txt"].to_vec(), mine: Vec.new<str>(), add: true })
+        desk_kill(d)
+        assert au_work(d, { d => d.state.with({ i => i.open == 0 }) })
+        let got = desk_take(d)
+        assert got.len() == 1 && got[0] is .Gathered { add, .. } && add
+        desk_close(d)
+    }
+}
+
+test "an answer for Add adds and one for Browse replaces, in any order" {
+    provide { std.sys.Host } {
+        let s = au_state()
+        s.files = ["C:\\V\\One.mkv"].to_vec()
+        s.jobs = [media.Job { path: "C:\\V\\One.mkv", state: .Selected }].to_vec()
+        let _ = state_on(mut s, .Chosen { paths: ["C:\\V\\A.mkv"].to_vec(), add: true })
+        let _ = state_on(mut s, .Chosen { paths: ["C:\\V\\B.mkv"].to_vec(), add: false })
+        let _ = state_on(mut s, .From { event: .Gathered { files: ["C:\\V\\B.mkv"].to_vec(), why: "", add: false } })
+        assert s.files.len() == 1 && s.files[0] == "C:\\V\\B.mkv"
+        let _ = state_on(mut s, .From { event: .Gathered { files: ["C:\\V\\A.mkv"].to_vec(), why: "", add: true } })
+        assert s.files.len() == 2 && s.files[1] == "C:\\V\\A.mkv"
+    }
+}
+
+test "Retry reads the first film again when it could not be read" {
+    provide { std.sys.Host } {
+        let s = au_state()
+        s.files = ["C:\\V\\Two.mkv"].to_vec()
+        s.jobs = [media.Job { path: "C:\\V\\Two.mkv", state: .Failed, reason: "x" }].to_vec()
+        let e = state_on(mut s, .RetryFailed)
+        assert e.len() == 1 && e[0] is .Tell { ask: .Probe { .. } } && s.busy == .Probing
+    }
+}
+
+test "Settings stay open when a film cannot be read, and the alert follows them" {
+    provide { std.sys.Host } {
+        let s = au_state()
+        s.files = ["C:\\V\\Two.mkv"].to_vec()
+        s.jobs = [media.Job { path: "C:\\V\\Two.mkv", state: .Selected }].to_vec()
+        s.busy = .Probing
+        let _ = state_on(mut s, .OpenSettings)
+        let _ = state_on(mut s, .From { event: .NotProbed { path: "C:\\V\\Two.mkv", why: "gone" } })
+        assert s.modal is .Settings
+        let _ = state_on(mut s, .CloseModal)
+        assert s.modal is .Alert { .. }
+        let _ = state_on(mut s, .CloseModal)
+        assert s.modal is .Closed
+        // During the check of the queue they do not open.
+        s.busy = .Preparing
+        let _ = state_on(mut s, .OpenSettings)
+        assert s.modal is .Closed
+    }
+}
+
+test "a film whose reading was cancelled with something else is read again" {
+    provide { std.sys.Host } {
+        let s = au_state()
+        s.files = ["C:\\V\\Slow.mkv"].to_vec()
+        s.jobs = [media.Job { path: "C:\\V\\Slow.mkv", state: .Selected }].to_vec()
+        s.busy = .Probing
+        let e = state_on(mut s, .From { event: .Cancelled })
+        assert e.len() == 1 && e[0] is .Tell { ask: .Probe { .. } } && s.busy == .Probing
+    }
+}
+
+test "an underscore in a number stands between digits" {
+    assert media.cq_of("1_0") == 10 && media.cq_of("_5") == 15 && media.cq_of("1__0") == 15 && media.cq_of("1_") == 15 && media.cq_of("+_5") == 15
+    assert valid_cq("1_0") && !valid_cq("_5") && !valid_cq("1_")
+    assert media.human_size(.Some("_1")) == "N/A" && media.human_size(.Some("1_0")) != "N/A"
+}

@@ -58,6 +58,11 @@ priv fn py_repr(s: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+/// `_` in a number stands between two digits, as in Python.
+pub fn joins_digits(t: str, at: u64) -> bool {
+    at > 0 && at + 1 < t.len() && t.byte(at - 1) >= '0' && t.byte(at - 1) <= '9' && t.byte(at + 1) >= '0' && t.byte(at + 1) <= '9'
+}
+
 priv fn parse_i64_loose(text: str) -> Option<i64> {
     let t = text.trim()
     if t.is_empty() { return .None }
@@ -70,6 +75,7 @@ priv fn parse_i64_loose(text: str) -> Option<i64> {
     while i < n {
         let b = t.byte(i)
         if b == '_' {
+            if !joins_digits(t, i) { return .None }
             i += 1
             continue
         }
