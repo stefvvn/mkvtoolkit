@@ -3,7 +3,7 @@
 namespace app
 
 /// The source version; `tools/pack.sh` refuses a VERSION argument that differs from this.
-pub const APP_VERSION: str = "0.2.0"
+pub const APP_VERSION: str = "0.2.1"
 
 /// Where a copy that was not installed sends the user to look for a release.
 pub const RELEASES_PAGE: str = "https://github.com/stefvvn/mkvtoolkit/releases"
