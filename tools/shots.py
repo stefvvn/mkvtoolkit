@@ -30,6 +30,11 @@ SHOTS.append("workbench-mockup-2560x1300.png")
 for _name in FILMS:
     for _size in SIZES:
         SHOTS.append(f"{_name}-{_size}.png")
+for _base in ("shelf-films", "shelf-converting", "shelf-empty", "shelf-one", "shelf-scrolled",
+              "shelf-stages", "shelf-japanese", "shelf-no-pictures"):
+    for _size in SIZES:
+        SHOTS.append(f"{_base}-{_size}.png")
+SHOTS.append("shelf-films-2560x1300.png")
 
 
 def png_size(path: pathlib.Path):

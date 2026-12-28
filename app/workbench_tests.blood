@@ -606,6 +606,13 @@ test "workbench a film in a run has no close mark, and its row is the one the ri
     let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
     scene.prefer(.Instant)
     wb_redraw(board, mut scene)
-    assert scene.rect_of(wb_film_off(1u64)) is .None && scene.rect_of(wb_film_off(2u64)).is_some()
+    // The mark comes with the pointer, and never for the film at work.
+    assert scene.rect_of(wb_film_off(2u64)) is .None
+    for id in [1u64, 2] {
+        let (x, y) = wb_center(scene, wb_film_hit(id))
+        scene.input_with(mut board, .Move { x, y }, wb_draw, wb_hear)
+        wb_redraw(board, mut scene)
+        assert scene.rect_of(wb_film_off(id)).is_some() == (id == 2u64)
+    }
     assert rail_row_id(1u64) == wb_film_hit(1u64)
 }

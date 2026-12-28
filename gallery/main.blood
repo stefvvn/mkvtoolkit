@@ -240,37 +240,34 @@ priv fn gallery_controls(s: GalleryState, mut v: ui.View<GalleryMsg>) {
                     app.segments(mut v, "seg-long", [G_LONG, PT_LONG_SHORT], 1, { i => .Pick(i) }, s.fill, 480.0)
                 }
                 v.col("right", ui.Box { w: .Fixed(480.0), gap: 7.0 }) { mut v =>
-                    gallery_label(mut v, "lbl-tile", "PICTURE TILE  ·  PICTURE, NO PICTURE, RUNNING, BAD, GOLD")
+                    gallery_label(mut v, "lbl-tile", "PICTURE TILE  ·  GOLD, NO PICTURE, FAILED, RUNNING, WHITE")
                     v.row("tilerow1", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                         app.picture_tile(mut v, "tile-1", 148.0, 83.0,
                             app.TileFace { image: s.sample, badge: "DTS-HD", badge_ink: .Gold, length: "1:46:12", share: .None },
-                            true, .Pick(1u64), .Pick(2u64), { _at => .Pick(3u64) }, "Sintel", s.fill)
+                            s.fill)
                         app.picture_tile(mut v, "tile-2", 148.0, 83.0,
                             app.TileFace { image: ui.ImageId.none(), badge: "Left out", badge_ink: .Muted, length: "", share: .None },
-                            true, .Pick(1u64), .Pick(2u64), { _at => .Pick(3u64) }, "Left out film", s.fill)
+                            s.fill)
                         app.picture_tile(mut v, "tile-3", 148.0, 83.0,
-                            app.TileFace { image: s.sample, badge: "Failed", badge_ink: .Bad, length: "0:52:07", share: .Some(0.41) },
-                            true, .Pick(1u64), .Pick(2u64), { _at => .Pick(3u64) }, "Tears of Steel", s.fill)
+                            app.TileFace { image: s.sample, badge: "Failed", badge_ink: .Bad, length: "0:52:07" },
+                            s.fill)
                     }
                     v.row("tilerow2", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                         app.picture_tile(mut v, "tile-4", 148.0, 83.0,
-                            app.TileFace { image: s.sample, badge: "Done", badge_ink: .Gold, length: "1:31:05", share: .None },
-                            true, .Pick(1u64), .Pick(2u64), { _at => .Pick(3u64) }, "Big Buck Bunny", s.fill)
-                        app.picture_tile(mut v, "tile-5", 64.0, 36.0,
-                            app.TileFace { image: s.sample, badge: "", badge_ink: .Text, length: "", share: .Some(0.72) },
-                            true, .Pick(1u64), .Pick(2u64), { _at => .Pick(3u64) }, "Rail row", s.fill)
+                            app.TileFace { image: s.sample, badge: "Done", badge_ink: .Gold, length: "1:31:05", share: .Some(0.41) },
+                            s.fill)
                         app.picture_tile(mut v, "tile-6", 148.0, 83.0,
                             app.TileFace { image: ui.ImageId.none(), badge: "Plays", badge_ink: .Text, length: "2:04:33", share: .None },
-                            false, .Pick(1u64), .Pick(2u64), { _at => .Pick(3u64) }, "Spring", s.fill)
+                            s.fill)
                     }
                     gallery_label(mut v, "lbl-tile-white", "BADGES OVER PURE WHITE  ·  GOLD AND WHITE WORDS")
                     v.row("tilerow3", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                         app.picture_tile(mut v, "tile-7", 224.0, 126.0,
                             app.TileFace { image: s.white, badge: "DTS-HD", badge_ink: .Gold, length: "1:46:12", share: .None },
-                            false, .Pick(1u64), .Pick(2u64), { _at => .Pick(3u64) }, "Snow", s.fill)
+                            s.fill)
                         app.picture_tile(mut v, "tile-8", 224.0, 126.0,
                             app.TileFace { image: s.white, badge: "Done", badge_ink: .Gold, length: "", share: .None },
-                            false, .Pick(1u64), .Pick(2u64), { _at => .Pick(3u64) }, "Snow Done", s.fill)
+                            s.fill)
                     }
                     gallery_label(mut v, "lbl-tl", "TIMELINE  ·  TEXTURE, GRADIENT, OFF, NO LENGTH")
                     app.timeline(mut v, "ctl-tl-img", s.range, 480.0, { end, seconds => .Timeline { end, seconds } }, true, s.fill)
@@ -395,22 +392,7 @@ priv fn gallery_states(s: GalleryState, mut v: ui.View<GalleryMsg>) {
                 v.row("c0", ui.Box { w: .Fixed(190.0) }) { mut v =>
                     app.picture_tile(mut v, "st-tile-hover", 170.0, 96.0,
                         app.TileFace { image: s.sample, badge: "DTS-HD", badge_ink: .Gold, length: "1:46:12", share: .None },
-                        true, .Pick(1u64), .Pick(2u64), { _at => .Pick(3u64) }, "Sintel", s.fill, true, .Hover)
-                }
-                v.row("c1", ui.Box { w: .Fixed(190.0) }) { mut v =>
-                    app.picture_tile(mut v, "st-tile-pressed", 170.0, 96.0,
-                        app.TileFace { image: s.sample, badge: "DTS-HD", badge_ink: .Gold, length: "1:46:12", share: .None },
-                        true, .Pick(1u64), .Pick(2u64), { _at => .Pick(3u64) }, "Sintel", s.fill, true, .Pressed)
-                }
-                v.row("c2", ui.Box { w: .Fixed(190.0) }) { mut v =>
-                    app.picture_tile(mut v, "st-tile-focused", 170.0, 96.0,
-                        app.TileFace { image: s.sample, badge: "DTS-HD", badge_ink: .Gold, length: "1:46:12", share: .None },
-                        true, .Pick(1u64), .Pick(2u64), { _at => .Pick(3u64) }, "Sintel", s.fill, true, .Focused)
-                }
-                v.row("c3", ui.Box { w: .Fixed(190.0) }) { mut v =>
-                    app.picture_tile(mut v, "st-tile-off", 170.0, 96.0,
-                        app.TileFace { image: s.sample, badge: "DTS-HD", badge_ink: .Gold, length: "1:46:12", share: .None },
-                        true, .Pick(1u64), .Pick(2u64), { _at => .Pick(3u64) }, "Sintel", s.fill, true, .Off)
+                        s.fill, true)
                 }
             }
             v.row("r-tl", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
@@ -703,6 +685,7 @@ pub fn main() -> u8 {
         }
         ok = shoot_workbench(out) && ok
         ok = film_pages(out) && ok
+        ok = shelf_pages(out) && ok
         if ok { 0u8 } else { 1u8 }
     }
 }

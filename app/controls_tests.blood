@@ -6,9 +6,6 @@ namespace app
     Pick(u64)
     Open { x: f32, y: f32, w: f32, h: f32 }
     Seg(u64)
-    Card(u64)
-    Remove(u64)
-    CardMenu { x: f32, y: f32 }
     Mark(u64)
     MenuClose
     Vessel
@@ -42,10 +39,10 @@ priv fn ctl_draw(b: CtlBoard, mut v: ui.View<CtlMsg>) {
             v.row("tiles", ui.Box { gap: 10.0, align: .Center }) { mut v =>
                 app.picture_tile(mut v, "tile", 224.0, 126.0,
                     TileFace { image: ui.ImageId.none(), badge: "DTS-HD", badge_ink: .Gold, length: "1:46:12", share: .None },
-                    true, .Card(1u64), .Remove(1u64), { at => .CardMenu { x: at[0], y: at[1] } }, "Sintel", ui.ImageId.none())
+                    ui.ImageId.none())
                 app.picture_tile(mut v, "tile_run", 224.0, 126.0,
                     TileFace { image: ui.ImageId.none(), badge: "", badge_ink: .Text, length: "", share: .Some(0.41) },
-                    false, .Card(2u64), .Remove(2u64), { at => .CardMenu { x: at[0], y: at[1] } }, "Run", ui.ImageId.none())
+                    ui.ImageId.none())
             }
             v.row("fills", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 app.fill(mut v, "fill_img", 120.0, 30.0, 6.0, ui.ImageId { raw: 7u32 })
@@ -157,29 +154,8 @@ test "new controls press by mouse and keyboard; off controls send nothing" {
     ctl_redraw(board, mut scene)
 
     // A running tile leaves its foot to the tube: no badge or length tags.
-    assert scene.rect_of(root.child("page").child("tiles").child("tile_run").child("face").child("tags")).is_none()
-    assert scene.rect_of(root.child("page").child("tiles").child("tile_run").child("face").child("tube_place")).is_some()
-
-    // Picture tile: press opens, close mark takes off.
-    let tile = root.child("page").child("tiles").child("tile")
-    let before = board.said.len()
-    let (tx, ty) = ctl_center(scene, tile.child("hit"))
-    ctl_press(mut board, mut scene, tx, ty)
-    assert board.said.len() == before + 1u64
-    match board.said[board.said.len() - 1u64] {
-        .Card(n) => assert n == 1u64
-        _ => assert false
-    }
-    ctl_redraw(board, mut scene)
-    let before = board.said.len()
-    let (cx, cy) = ctl_center(scene, tile.child("close_place").child("close"))
-    ctl_press(mut board, mut scene, cx, cy)
-    assert board.said.len() == before + 1u64
-    match board.said[board.said.len() - 1u64] {
-        .Remove(n) => assert n == 1u64
-        _ => assert false
-    }
-    ctl_redraw(board, mut scene)
+    assert scene.rect_of(root.child("page").child("tiles").child("tile_run").child("tags")).is_none()
+    assert scene.rect_of(root.child("page").child("tiles").child("tile_run").child("tube_place")).is_some()
 
     // Tab reaches enabled controls, skips the off ones, and shows the focus ring.
     let visited: Vec<ui.Id> = []
@@ -201,8 +177,6 @@ test "new controls press by mouse and keyboard; off controls send nothing" {
         root.child("page").child("segs").child("seg0").child("hit"),
         root.child("page").child("segs").child("seg1").child("hit"),
         root.child("page").child("segs").child("seg2").child("hit"),
-        root.child("page").child("tiles").child("tile").child("hit"),
-        root.child("page").child("tiles").child("tile").child("close_place").child("close"),
     ] {
         let seen = false
         for v in visited { if v == wanted { seen = true } }
@@ -244,20 +218,6 @@ test "new controls press by mouse and keyboard; off controls send nothing" {
     }
     ctl_redraw(board, mut scene)
 
-    // Card by keyboard, and Delete takes it off.
-    assert ctl_tab_to(mut board, mut scene, root.child("page").child("tiles").child("tile").child("hit"))
-    let before = board.said.len()
-    scene.input_with(mut board, .Key { key: .Enter }, ctl_draw, ctl_hear)
-    match board.said[board.said.len() - 1u64] {
-        .Card(n) => assert n == 1u64 && board.said.len() == before + 1u64
-        _ => assert false
-    }
-    scene.input_with(mut board, .Key { key: .Delete }, ctl_draw, ctl_hear)
-    assert board.said.len() == before + 2u64
-    match board.said[board.said.len() - 1u64] {
-        .Remove(n) => assert n == 1u64
-        _ => assert false
-    }
 }
 
 // ---- Menu -------------------------------------------------------------------------------------
@@ -386,52 +346,6 @@ priv fn ctl_menu_long_draw(b: CtlBoard, mut v: ui.View<CtlMsg>) {
     }
 }
 
-// ---- Right click ------------------------------------------------------------------------------
-
-priv fn ctl_right_draw(_b: CtlBoard, mut v: ui.View<CtlMsg>) {
-    v.stack("root", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
-        app.picture_tile(mut v, "tile", 224.0, 126.0,
-            TileFace { image: ui.ImageId.none(), badge: "DTS-HD", badge_ink: .Gold, length: "1:46:12", share: .None },
-            true, .Card(1u64), .Remove(1u64), { at => .CardMenu { x: at[0], y: at[1] } }, "Sintel", ui.ImageId.none())
-    }
-}
-
-test "a right click on a picture tile sends the film menu anchor at the pointer" {
-    provide { ui.WindowHost, std.sys.Host } {
-        let board = CtlBoard {}
-        let r = ui.app.Runner.open_headless<u64, CtlMsg>(.Scale1x)
-        r.set_idle_wait_ms(10u64)
-        let n: u32 = 0u32
-        let ok = true
-        while n < 4u32 {
-            let on = r.next(mut board, { _b, mut sh => sh.window_with(1u64, "Controls", ui.app.WindowSpec {
-                kind: .Standard { initial_size: ui.app.Size { w: 400.0, h: 300.0 }, visible: true }
-                capacity: 4096u64
-            }) }, { _, b, mut v => ctl_right_draw(b, mut v) }, { mut b, move m, mut _c => { b.said.push(m) } })
-            if !on { ok = false; break }
-            r.invalidate(1u64)
-            n += 1u32
-        }
-        if !ok { r.close(); assert false; return }
-        let host = r.window_handle(1u64)
-        let right: u64 = 1u64 << 16u64
-        let _ = ui.WindowHost.post_event(host, ui.engine.EV_DOWN.to_u64(), right, 50i64 * 16i64, 50i64 * 16i64)
-        let _ = ui.WindowHost.post_event(host, ui.engine.EV_UP.to_u64(), right, 50i64 * 16i64, 50i64 * 16i64)
-        let _ = r.next(mut board, { _b, mut sh => sh.window_with(1u64, "Controls", ui.app.WindowSpec {
-            kind: .Standard { initial_size: ui.app.Size { w: 400.0, h: 300.0 }, visible: true }
-            capacity: 4096u64
-        }) }, { _, b, mut v => ctl_right_draw(b, mut v) }, { mut b, move m, mut _c => { b.said.push(m) } })
-        r.close()
-        assert board.said.len() > 0u64
-        match board.said[board.said.len() - 1u64] {
-            .CardMenu { x, y } => {
-                assert std.f32.abs(x - 50.0) < 1.5 && std.f32.abs(y - 50.0) < 1.5
-            }
-            _ => assert false
-        }
-    }
-}
-
 // ---- Off controls -----------------------------------------------------------------------------
 
 priv fn ctl_off_draw(_b: CtlBoard, mut v: ui.View<CtlMsg>) {
@@ -439,9 +353,6 @@ priv fn ctl_off_draw(_b: CtlBoard, mut v: ui.View<CtlMsg>) {
         app.vessel_button(mut v, "off_go", 160.0, "Convert 3 films", 1.0, true, ui.ImageId.none(), .Vessel, .Off)
         app.picker(mut v, "off_pick", 160.0, "Keep", .Plain, true, { _r => .Pick(0u64) }, .Off)
         app.segments(mut v, "off_seg", ["One", "Two"], 0, { i => .Pick(i) }, ui.ImageId.none(), 300.0, true, .Off)
-        app.picture_tile(mut v, "off_tile", 180.0, 102.0,
-            TileFace { image: ui.ImageId.none(), badge: "DTS-HD", badge_ink: .Gold, length: "1:46:12", share: .None },
-            true, .Card(1u64), .Remove(1u64), { at => .CardMenu { x: at[0], y: at[1] } }, "Off tile", ui.ImageId.none(), true, .Off)
         app.timeline(mut v, "off_tl", Range { total: 60.0, start: 10.0, end: 40.0 }, 320.0,
             { _e, _s => .Vessel }, true, ui.ImageId.none(), .Off)
     }
@@ -457,7 +368,7 @@ test "off controls draw dimmed, send nothing and are skipped by Tab" {
     let root = ui.key("root")
     for id in [
         root.child("off_go"), root.child("off_pick"), root.child("off_seg"),
-        root.child("off_tile"), root.child("off_tl"),
+        root.child("off_tl"),
     ] {
         let (x, y) = ctl_center(scene, id)
         scene.input_with(mut board, .Move { x, y }, ctl_off_draw, ctl_hear)
@@ -489,9 +400,8 @@ priv fn ctl_parts_draw(_b: CtlBoard, mut v: ui.View<CtlMsg>) {
             app.vessel_button(mut v, "vb_off", 120.0, "Off", 1.0, false, ui.ImageId { raw: 7u32 }, .Vessel)
         }
         v.row("smalls", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            app.picture_tile(mut v, "tile_small", 64.0, 36.0,
-                TileFace { image: ui.ImageId.none(), badge: "Done", badge_ink: .Gold, length: "1:00:00", share: .Some(0.5) },
-                true, .Card(3u64), .Remove(3u64), { at => .CardMenu { x: at[0], y: at[1] } }, "Rail", ui.ImageId { raw: 7u32 })
+            app.picture_tile(mut v, "tile_waits", 64.0, 36.0, TileFace { waiting: true }, ui.ImageId.none())
+            app.picture_tile(mut v, "tile_never", 64.0, 36.0, TileFace {}, ui.ImageId.none())
         }
         app.timeline(mut v, "tl_img", Range { total: 60.0, start: 10.0, end: 40.0 }, 360.0,
             { _e, _s => .Vessel }, true, ui.ImageId { raw: 7u32 })
@@ -511,10 +421,9 @@ test "fill and vessel draw texture or gradient, and timeline grips carry the tex
     // With an image the fill is tiled; without one it is the gradient.
     assert scene.rect_of(root.child("fills").child("fill_img").child("tiles")).is_some()
     assert scene.rect_of(root.child("fills").child("fill_grad").child("ground")).is_some()
-    // A small rail tile leaves badge, length and tube out by itself.
-    let rail = root.child("smalls").child("tile_small")
-    assert scene.rect_of(rail.child("face").child("tags")).is_none()
-    assert scene.rect_of(rail.child("face").child("tube_place")).is_none()
+    // A picture still to come is dark glass; only a film without one gets the sign.
+    assert scene.rect_of(root.child("smalls").child("tile_waits").child("empty")).is_none()
+    assert scene.rect_of(root.child("smalls").child("tile_never").child("empty")).is_some()
     // 0% has no fill row, 41% has one, and the label is inside the vessel.
     let ves0 = root.child("vessels").child("ves0")
     let ves41 = root.child("vessels").child("ves41")

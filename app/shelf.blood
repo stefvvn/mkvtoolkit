@@ -1,18 +1,470 @@
-/// The Shelf layout (R6): films as cards in groups. T31 fills it; T24 keeps the names so the
-/// empty body is harmless.
+/// The Shelf layout (R6): films as cards in groups. Only the cards that can be seen are
+/// declared, and the geometry is worked out with arithmetic rather than by walking films.
 namespace app
+
+const SHELF_HEADING_TOP: f32 = 13.0
+const SHELF_HEADING_FIRST: f32 = 4.0
+const SHELF_HEADING_BOTTOM: f32 = 8.0
+const SHELF_HEADING_H: f32 = 17.0
+const SHELF_GAP_X: f32 = 13.0
+const SHELF_GAP_Y: f32 = 16.0
+const SHELF_MIN_CARD_W: f32 = 200.0
+const SHELF_PIC_GAP: f32 = 7.0
+const SHELF_NAME_H: f32 = 18.0
+const SHELF_LINE_H: f32 = 16.0
+const SHELF_MIN_COLS: u64 = 3u64
+const SHELF_LINE_HEX: u32 = 0x93a5c7
+const SHELF_HEAD_HEX: u32 = 0xa9b9d6
+const SHELF_BAR_W: f32 = 8.0
+const SHELF_CLOSE: f32 = 22.0
+const SHELF_CLOSE_IN: f32 = 6.0
+const SHELF_CLOSE_SAYS: str = "Take off the list. The file stays."
+
+@derive(Copy) struct ShelfGroup {
+    pub gi: u64
+    pub count: u64
+    pub start: u64
+    pub head_pad: f32
+    pub head_y: f32
+    pub head_h: f32
+    pub grid_top: f32
+    pub rows: u64
+    pub item_base: u64
+}
+
+@derive(Copy) struct ShelfItem {
+    pub kind: u64
+    pub gi: u64
+    pub row: u64
+    pub start: u64
+    pub count: u64
+    pub ix: u64
+    pub y: f32
+    pub h: f32
+    pub head_pad: f32
+}
+
+/// At least three columns, and never a card narrower than 200 pt.
+fn shelf_cols(w: f32) -> u64 {
+    let fit = ((w + SHELF_GAP_X) / (SHELF_MIN_CARD_W + SHELF_GAP_X)).to_u64()
+    std.num.max(fit, SHELF_MIN_COLS)
+}
+
+fn shelf_card_w(w: f32) -> f32 {
+    let cols = shelf_cols(w)
+    std.num.max((w - SHELF_GAP_X * (cols - 1u64).to_f32()) / cols.to_f32(), 1.0)
+}
+
+fn shelf_pic_h(card_w: f32) -> f32 { card_w * 9.0 / 16.0 }
+
+fn shelf_card_h(card_w: f32) -> f32 {
+    shelf_pic_h(card_w) + SHELF_PIC_GAP + SHELF_NAME_H + SHELF_LINE_H
+}
+
+fn shelf_heading(gi: u64) -> str {
+    match gi {
+        0u64 => "Needs converting",
+        1u64 => "Already plays on your TV",
+        2u64 => "Left out",
+        _ => "Reading",
+    }
+}
+
+fn shelf_rank_index(g: Group) -> u64 {
+    match g {
+        .Convert => 0u64,
+        .Plays => 1u64,
+        .LeftOut => 2u64,
+        .Reading => 3u64,
+    }
+}
+
+fn shelf_counts(s: State, order: [u64]) -> Vec<u64> {
+    let counts = Vec.new<u64>()
+    for _ in 0..4u64 { counts.push(0u64) }
+    for place in order {
+        let idx = shelf_rank_index(s.films[place].group)
+        counts[idx] = counts[idx] + 1u64
+    }
+    counts
+}
+
+/// The film's visible name is its file name without the extension, as in the mockups.
+fn shelf_name(path: str) -> str {
+    media.file_name(media.beside(path, ""))
+}
+
+fn shelf_badge(f: Film) -> (str, Ink) {
+    match f.stage {
+        .Waiting => ("Waiting", .Text)
+        .Running => ("", .Text)
+        .Done => ("Done", .Gold)
+        .Failed => ("Failed", .Bad)
+        _ => {
+            let word = f.words.badge.clone()
+            let meaning: Ink = if f.group == .Convert { .Gold } else { .Text }
+            (word, meaning)
+        }
+    }
+}
+
+fn shelf_line(f: Film) -> str {
+    match f.stage {
+        .Done => shelf_done_line(f),
+        .Failed => if f.why.len() > 0u64 { f.why.clone() } else { f.words.line.clone() },
+        .Waiting | .Running => f.words.line.clone(),
+        _ => if f.why.len() > 0u64 { f.why.clone() } else { f.words.line.clone() },
+    }
+}
+
+fn shelf_done_line(f: Film) -> str {
+    let name = match f.outs.film {
+        .Some(path) => media.file_name(path),
+        .None => if f.outs.files.len() > 0u64 { media.file_name(f.outs.files[0].path) } else { "" },
+    }
+    let size = match f.wrote {
+        .Some(bytes) => media.human_size(.Some("${bytes}")),
+        .None => "",
+    }
+    if name.len() > 0u64 && size.len() > 0u64 && size != "N/A" { return "${name}, ${size}" }
+    if name.len() > 0u64 { return name }
+    if size.len() > 0u64 && size != "N/A" { return size }
+    f.words.line.clone()
+}
+
+fn shelf_length(f: Film) -> str {
+    let .Some(probe) = f.probe else { return "" }
+    let text = media.format_duration(probe.duration)
+    if text == "N/A" { "" } else { text }
+}
+
+fn shelf_share(f: Film) -> Option<f32> {
+    if f.stage != .Running { return .None }
+    let pct = std.num.clamp(f.percent, 0.0, 100.0)
+    .Some((pct / 100.0).to_f32())
+}
+
+fn shelf_in_active_run(s: State, f: Film) -> bool {
+    in_run(s) && s.run.contains(f.id)
+}
+
+fn shelf_close_shown(s: State, f: Film) -> bool {
+    if shelf_in_active_run(s, f) { return false }
+    if f.stage == .Waiting || f.stage == .Running { return false }
+    true
+}
+
+fn shelf_card(mut v: ui.View<Msg>, s: State, f: Film, card_w: f32, card_h: f32, most: f32) {
+    let id = f.id
+    let pic_h = shelf_pic_h(card_w)
+    let name = shelf_name(f.path)
+    let line = shelf_line(f)
+    let (badge, badge_ink) = shelf_badge(f)
+    let name_font = ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+    let line_font = ui.Font.sized(12.0, ui.FACE_REGULAR)
+    let name_fit = fit_text(mut v, name, name_font, card_w)
+    let line_fit = fit_text(mut v, line, line_font, card_w)
+    let name_tip = if name_fit != name { f.path.clone() } else { "" }
+    let line_tip = if line_fit != line { line.clone() } else { "" }
+    let close_shown = shelf_close_shown(s, f)
+    let face = TileFace {
+        image: f.picture.image, waiting: !f.picture.never && f.stage != .Unreadable,
+        badge, badge_ink, length: shelf_length(f), share: shelf_share(f)
+    }
+    let name_top = pic_h + SHELF_PIC_GAP
+    let line_top = name_top + SHELF_NAME_H
+    v.stack("film-${id}", ui.Box { w: .Fixed(card_w), h: .Fixed(card_h) }) { mut v =>
+        let hot = v.hover_within(v.scope_id())
+        v.col("content", ui.Box { h: .Fill, w: .Fill, gap: 0.0 }) { mut v =>
+            v.decorative()
+            picture_tile(mut v, "pic", card_w, pic_h, face, s.fill, hot)
+            v.spacer("name_gap", .Fixed(card_w), .Fixed(SHELF_PIC_GAP))
+            v.row("name_row", ui.Box { w: .Fixed(card_w), h: .Fixed(SHELF_NAME_H), align: .Center }) { mut v =>
+                v.text("card_name", name_fit, v.style(ui.Style { font: name_font, color: .Some(text_ink()) }))
+            }
+            v.row("line_row", ui.Box { w: .Fixed(card_w), h: .Fixed(SHELF_LINE_H), align: .Center }) { mut v =>
+                v.text("card_line", line_fit, v.style(ui.Style { font: line_font, color: .Some(rgb(SHELF_LINE_HEX, 1.0)) }))
+            }
+        }
+        // One press target for the picture and its words, so Tab stops once at every film.
+        let hit_id = v.scope_id().child("hit")
+        v.button_box("hit", name, .Fill, .Fill, v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0u8), radius: 9.0, bg: .Some(ui.Color.clear()),
+            hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(rgb(0x02040d, 0.18)), focus_for: hit_id
+        }), .Open { id })
+        if close_shown { v.on_key(.Delete, ui.Mods {}, .TakeOff { id }) }
+        // The mark is there only while the film is pointed at: Tab would otherwise stop at
+        // something that cannot be seen, and Delete does the same by keyboard.
+        if close_shown && hot {
+            v.col("close_place", ui.Box {
+                w: .Fill, h: .Fixed(pic_h), align: .End,
+                pad: ui.Insets { left: 0.0, top: SHELF_CLOSE_IN, right: SHELF_CLOSE_IN, bottom: 0.0 }
+            }) { mut v =>
+                v.button_box("film-${id}-off", "\u{2715}", .Fixed(SHELF_CLOSE), .Fixed(SHELF_CLOSE), v.style(ui.Style {
+                    font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center), radius: SHELF_CLOSE / 2.0,
+                    bg: .Some(rgb(TAG_HEX, TAG_ALPHA)), hover_bg: .Some(rgb(0x22345e, 1.0)),
+                    pressed_bg: .Some(rgb(0x0c1324, 1.0)),
+                    color: .Some(rgb(0xffffff, 1.0)), hover_color: .Some(rgb(0xffffff, 1.0)),
+                    text_align: .Some(.Center), text_trim: .Cap, pad: ui.Insets.all(0.0),
+                    border_w: 1.0, border: .Some(rgb(0xb0ceff, 0.35)), hover_border: .Some(rgb(0xebd29a, 0.75))
+                }), .TakeOff { id })
+                v.describe(ui.SELECTABLE, SHELF_CLOSE_SAYS)
+            }
+        }
+    }
+    v.on_input({ move e => match e.kind {
+        .Move => {
+            let from_right = card_w - e.x - SHELF_CLOSE_IN
+            let from_top = e.y - SHELF_CLOSE_IN
+            let on_close = close_shown && from_right >= 0.0 && from_right <= SHELF_CLOSE
+                && from_top >= 0.0 && from_top <= SHELF_CLOSE
+            if on_close {
+                .Send(.Tell { tip: .Some(Tip {
+                    said: SHELF_CLOSE_SAYS,
+                    at: [e.rect.x + card_w - SHELF_CLOSE_IN - SHELF_CLOSE, e.rect.y + SHELF_CLOSE_IN, SHELF_CLOSE, SHELF_CLOSE]
+                }) })
+            } else if name_tip.len() > 0u64 && e.y >= name_top && e.y < line_top {
+                .Send(.Tell { tip: .Some(Tip {
+                    said: name_tip.clone(), at: [e.rect.x, e.rect.y + name_top, card_w, SHELF_NAME_H]
+                }) })
+            } else if line_tip.len() > 0u64 && e.y >= line_top {
+                .Send(.Tell { tip: .Some(Tip {
+                    said: line_tip.clone(), at: [e.rect.x, e.rect.y + line_top, card_w, SHELF_LINE_H]
+                }) })
+            } else { .Send(.Tell { tip: .None }) }
+        }
+        .Leave => .Send(.Tell { tip: .None }),
+        .Down { button, .. } => if button == .Right {
+            .Send(.OpenMenu { menu: .OfFilm { id, at: [e.rect.x + e.x, e.rect.y + e.y, 0.0, 0.0] } })
+        } else { .Pass },
+        .Wheel { dy, .. } => if most > 0.0 { .Send(.ScrollList { dy }) } else { .Take },
+        _ => .Pass,
+    } })
+}
+
+fn shelf_bar(mut v: ui.View<Msg>, s: State, h: f32, most: f32, off: f32) {
+    let thumb_h = std.num.max(std.num.min(h * h / (h + most), h), 24.0)
+    let room = std.num.max(h - thumb_h, 1.0)
+    let thumb_y = std.num.clamp(off / most, 0.0, 1.0) * room
+    let track_style = v.style(ui.Style { radius: 2.0, bg: .Some(rgb(0x1a2540, 0.55)) })
+    let thumb_style = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(0x8fa1c1, 0.75)) })
+    v.row("bar_row", ui.Box { h: .Fill, w: .Fill, justify: .End }) { mut v =>
+        v.stack("shelf-bar", ui.Box { w: .Fixed(SHELF_BAR_W), h: .Fill }) { mut v =>
+            v.col("track_col", ui.Box {
+                w: .Fixed(SHELF_BAR_W), h: .Fill, align: .Center
+            }) { mut v =>
+                v.rect("track", ui.Box { w: .Fixed(4.0), h: .Fill, style: track_style })
+            }
+            v.col("thumb_col", ui.Box {
+                w: .Fixed(SHELF_BAR_W), h: .Fill, align: .Center
+            }) { mut v =>
+                v.spacer("up", .Fixed(1.0), .Fixed(thumb_y))
+                v.rect("thumb", ui.Box { w: .Fixed(6.0), h: .Fixed(thumb_h), style: thumb_style })
+            }
+        }
+        v.on_drag({ e => match e.kind {
+            .Start | .Move => {
+                let local_y = std.num.clamp(e.y - e.rect.y - thumb_h / 2.0, 0.0, room)
+                let target = local_y / room * most
+                let delta = target - s.list_scroll
+                if std.f32.abs(delta) > 0.01 { .Some(.ScrollList { dy: delta }) } else { .None }
+            }
+            _ => .None,
+        } })
+    }
+}
+
+fn shelf_dashed_border(mut v: ui.View<Msg>, w: f32, h: f32) {
+    let ink = rgb(0x3a4c7a, 1.0)
+    let r: f32 = 12.0
+    let rw = std.num.max(w, 2.0 * r + 2.0)
+    let rh = std.num.max(h, 2.0 * r + 2.0)
+    v.canvas_static("dashed_border", ui.Size { w: rw, h: rh }) { mut c =>
+        let half = 0.5
+        let st = ui.canvas.StrokeStyle {
+            width: 1.0, ink, caps: ui.CAP_DASH, dash_period: 8.0, dash_duty: 0.5
+        }
+        let r = std.num.min(r, std.num.min(rw, rh) * 0.5)
+        let pi = 3.14159265
+        c.line(ui.canvas.Pt { x: r, y: half }, ui.canvas.Pt { x: rw - r, y: half }, st)
+        c.line(ui.canvas.Pt { x: rw - half, y: r }, ui.canvas.Pt { x: rw - half, y: rh - r }, st)
+        c.line(ui.canvas.Pt { x: rw - r, y: rh - half }, ui.canvas.Pt { x: r, y: rh - half }, st)
+        c.line(ui.canvas.Pt { x: half, y: rh - r }, ui.canvas.Pt { x: half, y: r }, st)
+        c.arc(ui.canvas.Pt { x: rw - r, y: r }, r, -pi / 2.0, 0.0, st)
+        c.arc(ui.canvas.Pt { x: rw - r, y: rh - r }, r, 0.0, pi / 2.0, st)
+        c.arc(ui.canvas.Pt { x: r, y: rh - r }, r, pi / 2.0, pi, st)
+        c.arc(ui.canvas.Pt { x: r, y: r }, r, pi, pi * 1.5, st)
+    }
+}
+
+/// The empty Shelf and Workbench: "Drop your films here". While films are only being gathered,
+/// the heading says so in the same place without moving anything else.
+pub fn nothing_yet(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let ww = std.num.max(w, 40.0)
+    let hh = std.num.max(h, 40.0)
+    let headline = if s.gathering { "Reading films \u{2026}" } else { "Drop your films here" }
+    let sub = "You'll see which ones your TV can't play, and why."
+    let button_w = std.num.max(app.button_width(mut v, "Choose films"), 102.0)
+    v.stack("nothing_yet", ui.Box { w: .Fixed(ww), h: .Fixed(hh) }) { mut v =>
+        shelf_dashed_border(mut v, ww, hh)
+        v.col("inside", ui.Box {
+            w: .Fixed(ww), h: .Fixed(hh), align: .Center, justify: .Center
+        }) { mut v =>
+            v.col("words", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 0.0 }) { mut v =>
+                let head = fit_text(mut v, headline, ui.Font.sized(19.0, ui.FACE_SEMIBOLD), std.num.max(ww - 40.0, 80.0))
+                v.text("headline", head, v.style(ui.Style {
+                    font: ui.Font.sized(19.0, ui.FACE_SEMIBOLD), color: .Some(text_ink())
+                }))
+                v.spacer("gap1", .Fixed(1.0), .Fixed(6.0))
+                let sub_fit = fit_text(mut v, sub, ui.Font.sized(13.0, ui.FACE_REGULAR), std.num.max(ww - 40.0, 80.0))
+                v.text("sub", sub_fit, v.style(ui.Style {
+                    font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(muted())
+                }))
+                v.spacer("gap2", .Fixed(1.0), .Fixed(16.0))
+                app.wide_button(mut v, "choose", "Choose films", .Blood, button_w, .Add)
+            }
+        }
+    }
+}
 
 /// Draws the film cards and returns what came into sight.
 pub fn shelf(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
-    let _ = s
-    let _ = w
-    let _ = h
-    Seen {}
-}
-
-/// The empty Shelf: "Drop your films here". T31 fills it.
-pub fn nothing_yet(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
-    let _ = s
-    let _ = w
-    let _ = h
+    let ww = std.num.max(w, 40.0)
+    let hh = std.num.max(h, 40.0)
+    let cols = shelf_cols(ww)
+    let card_w = shelf_card_w(ww)
+    let card_h = shelf_card_h(card_w)
+    let pitch = card_h + SHELF_GAP_Y
+    let order = order_of(s)
+    let counts = shelf_counts(s, order.view_of())
+    let groups = Vec.new<ShelfGroup>()
+    let y = 0.0
+    let start = 0u64
+    let next_item = 0u64
+    let first_active = true
+    for gi in 0..4u64 {
+        let count = counts[gi]
+        if count > 0u64 {
+            let head_pad = if first_active { SHELF_HEADING_FIRST } else { SHELF_HEADING_TOP }
+            first_active = false
+            let head_h = head_pad + SHELF_HEADING_H + SHELF_HEADING_BOTTOM
+            let head_y = y
+            let grid_top = y + head_h
+            let rows = (count + cols - 1u64) / cols
+            let grid_h = rows.to_f32() * card_h + (rows - 1u64).to_f32() * SHELF_GAP_Y
+            groups.push(ShelfGroup {
+                gi: gi, count: count, start: start, head_pad: head_pad, head_y: head_y,
+                head_h: head_h, grid_top: grid_top, rows: rows, item_base: next_item
+            })
+            next_item += 1u64 + rows
+            y = grid_top + grid_h
+            start += count
+        }
+    }
+    let content_h = y
+    let most = std.num.max(content_h - hh, 0.0)
+    let off = std.num.clamp(s.list_scroll, 0.0, most)
+    let vis_bottom = off + hh
+    let items = Vec.new<ShelfItem>()
+    let seen_first = 0u64
+    let seen_end = 0u64
+    for g in groups {
+        if g.head_y + g.head_h > off && g.head_y < vis_bottom {
+            items.push(ShelfItem {
+                kind: 0u64, gi: g.gi, row: 0u64, start: 0u64, count: 0u64,
+                ix: g.item_base, y: g.head_y, h: g.head_h, head_pad: g.head_pad
+            })
+        }
+        if g.rows > 0u64 {
+            let r0: u64 = if off <= g.grid_top { 0u64 } else { ((off - g.grid_top) / pitch).to_u64() }
+            if r0 > g.rows { r0 = g.rows }
+            while r0 < g.rows && g.grid_top + r0.to_f32() * pitch + card_h <= off {
+                r0 += 1u64
+            }
+            let r = r0
+            while r < g.rows && g.grid_top + r.to_f32() * pitch < vis_bottom {
+                let ry = g.grid_top + r.to_f32() * pitch
+                let first_film = g.start + r * cols
+                let cnt = std.num.min(cols, g.count - r * cols)
+                let item_h = card_h + if r + 1u64 < g.rows { SHELF_GAP_Y } else { 0.0 }
+                items.push(ShelfItem {
+                    kind: 1u64, gi: g.gi, row: r, start: first_film, count: cnt,
+                    ix: g.item_base + 1u64 + r, y: ry, h: item_h, head_pad: 0.0
+                })
+                r += 1u64
+            }
+        }
+    }
+    if items.len() > 0u64 {
+        let last_item = items[items.len() - 1u64]
+        if last_item.kind == 1u64 {
+            seen_end = last_item.start + last_item.count
+        } else if items.len() > 1u64 {
+            let prev = items[items.len() - 2u64]
+            seen_end = prev.start + prev.count
+        }
+        let i = 0u64
+        while i < items.len() {
+            if items[i].kind == 1u64 {
+                seen_first = items[i].start
+                break
+            }
+            i += 1u64
+        }
+    }
+    let seen = Seen { first: seen_first, end: seen_end, most: most }
+    v.stack("shelf", ui.Box {
+        w: .Fixed(ww), h: .Fixed(hh),
+        style: v.style(ui.Style { clip_children: true })
+    }) { mut v =>
+        if items.len() > 0u64 {
+            let first_ix = items[0u64].ix
+            let last_ix = items[items.len() - 1u64].ix + 1u64
+            let lead = std.num.max(off - items[0u64].y, 0.0)
+            v.list("items", ui.Box { w: .Fill, h: .Fill }, ui.ListAt {
+                first: first_ix, end: last_ix, anchor: first_ix, top: 0.0 - lead,
+                sticky: .None, count: next_item
+            }) { mut v =>
+                for item in items {
+                    if item.kind == 0u64 {
+                        v.col_at("head", item.ix, ui.Box {
+                            w: .Fill, h: .Fixed(item.h),
+                            pad: ui.Insets { left: 0.0, top: item.head_pad, right: 0.0, bottom: SHELF_HEADING_BOTTOM }
+                        }) { mut v =>
+                            let title = shelf_heading(item.gi)
+                            let font = ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+                            let fitted = fit_text(mut v, title, font, ww)
+                            v.text("title", fitted, v.style(ui.Style {
+                                font: font, color: .Some(rgb(SHELF_HEAD_HEX, 1.0))
+                            }))
+                        }
+                    } else {
+                        v.row_at("cards", item.ix, ui.Box {
+                            w: .Fill, h: .Fixed(item.h), gap: SHELF_GAP_X, align: .Start
+                        }) { mut v =>
+                            for c in 0..item.count {
+                                let place = order[item.start + c]
+                                shelf_card(mut v, s, s.films[place], card_w, card_h, most)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if most > 0.0 {
+            shelf_bar(mut v, s, hh, most, off)
+        }
+    }
+    let page = std.num.max(hh * 0.9, 40.0)
+    if most > 0.0 {
+        v.key(.PageDown, ui.Mods {}, .ScrollList { dy: page })
+        v.key(.PageUp, ui.Mods {}, .ScrollList { dy: 0.0 - page })
+        v.key(.Home, ui.Mods {}, .ScrollList { dy: -1.0e9 })
+        v.key(.End, ui.Mods {}, .ScrollList { dy: 1.0e9 })
+    }
+    v.on_input({ move e => match e.kind {
+        .Wheel { dy, .. } => if most > 0.0 { .Send(.ScrollList { dy }) } else { .Take },
+        _ => .Pass,
+    } })
+    seen
 }

@@ -343,8 +343,8 @@ priv fn wb_draw_row(
             }
         }
 
-        if !held {
-            // The close mark stands over the picture's upper right, on hover as on the Shelf.
+        if !held && hovered {
+            // Over the picture's upper right, only while the row is pointed at, as on the Shelf.
             let close_id = v.scope_id().child("film-${id}-off")
             let close_style = v.style(ui.Style {
                 font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center), radius: 10.0,
@@ -354,9 +354,7 @@ priv fn wb_draw_row(
                 text_align: .Some(.Center), text_trim: .Cap, pad: ui.Insets.all(0.0),
                 border_w: 1.0, border: .Some(rgb(0xb0ceff, 0.35)),
                 hover_border: .Some(rgb(0xebd29a, 0.75)),
-                opacity: if hovered { 1.0 } else { 0.0 },
-                hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0),
-                inherit_hover: true, focus_for: close_id
+                focus_for: close_id
             })
             v.row("close_row", ui.Box {
                 h: .Fill, w: .Fill, align: .Start,

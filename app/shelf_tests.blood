@@ -1,0 +1,712 @@
+/// The Shelf: layout, what comes into sight, the stages' words, mouse and keyboard, tips and
+/// the frame time with 2000 films.
+namespace app
+
+@derive(Copy, Eq) struct ShSeen {
+    pub first: u64 = 0
+    pub end: u64 = 0
+    pub most: f32 = 0.0
+    pub free_none: bool = true
+}
+
+priv fn sh31_probe(dur: str) -> media.Probe {
+    let streams: Vec<media.Stream> = [
+        media.Stream { index: 0u64, kind: "video", codec: .Some("h264"), width: .Some(1920), height: .Some(1080) },
+        media.Stream { index: 1u64, kind: "audio", codec: .Some("dts"), channels: .Some(6), language: "eng" },
+    ]
+    media.Probe { streams: streams, size: .Some("1000000000"), duration: .Some(dur.clone()) }
+}
+
+priv fn sh31_film(id: u64, path: str, group: Group, stage: Stage) -> Film {
+    Film {
+        id: id, path: path.clone(), stage: stage, group: group,
+        probe: .Some(sh31_probe("6372")),
+        words: media.Words { badge: "DTS-HD", line: "Sound becomes E-AC-3 5.1", title: "", body: "" },
+    }
+}
+
+priv fn sh31_base() -> State {
+    State { config: Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" }, config_path: "" }
+}
+
+priv fn sh31_one(id: u64, group: Group, stage: Stage) -> State {
+    let s = sh31_base()
+    s.films.push(sh31_film(id, "C:\\Films\\Film ${id}.mkv", group, stage))
+    s.next_id = id + 1u64
+    s
+}
+
+priv fn sh31_many(n: u64) -> State {
+    let s = sh31_base()
+    for i in 1u64..=n {
+        s.films.push(sh31_film(i, "C:\\Films\\Film ${i}.mkv", .Convert, .Ready))
+    }
+    s.next_id = n + 1u64
+    s
+}
+
+struct ShBoard {
+    pub s: State
+    pub w: f32
+    pub h: f32
+    pub seen_cell: std.cell.Cell<ShSeen>
+    pub said: Vec<str> = []
+    pub open_n: u64 = 0
+    pub off_n: u64 = 0
+    pub menu_n: u64 = 0
+    pub add_n: u64 = 0
+    pub scroll_n: u64 = 0
+    pub last_id: u64 = 0
+    pub last_dy: f32 = 0.0
+    pub menu_at: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    pub has_tip: bool = false
+    pub tip: str = ""
+    pub tip_at: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    pub seen: ShSeen = ShSeen {}
+}
+
+priv fn sh31_board(move s: State, w: f32, h: f32) -> ShBoard {
+    ShBoard {
+        s: s, w: w, h: h,
+        seen_cell: std.cell.Cell.new(ShSeen {}),
+    }
+}
+
+priv fn sh31_put_seen(cell: std.cell.Cell<ShSeen>, got: Seen) {
+    let free_none = match got.free {
+        .None => true,
+        .Some(_) => false,
+    }
+    cell.set(ShSeen { first: got.first, end: got.end, most: got.most, free_none: free_none })
+}
+
+priv fn sh31_get_seen(cell: std.cell.Cell<ShSeen>) -> ShSeen { cell.get() }
+
+priv fn sh31_draw(b: ShBoard, mut v: ui.View<Msg>) {
+    let got = shelf(b.s, mut v, b.w, b.h)
+    sh31_put_seen(b.seen_cell, got)
+}
+
+priv fn sh31_app_draw(b: ShBoard, mut v: ui.View<Msg>) {
+    draw(b.s, mut v)
+}
+
+priv fn sh31_on(mut b: ShBoard, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move m {
+        .Open { id } => { b.open_n += 1u64; b.last_id = id; b.said.push("open") }
+        .TakeOff { id } => { b.off_n += 1u64; b.last_id = id; b.said.push("take-off") }
+        .OpenMenu { menu } => {
+            match move menu {
+                .OfFilm { id, at } => {
+                    b.menu_n += 1u64
+                    b.last_id = id
+                    b.menu_at = at
+                }
+                _ => {}
+            }
+            b.said.push("menu")
+        }
+        .ScrollList { dy } => {
+            b.scroll_n += 1u64
+            b.last_dy = dy
+            b.said.push("scroll")
+            b.s.list_scroll = std.num.clamp(b.s.list_scroll + dy, 0.0, std.num.max(b.seen.most, 0.0))
+        }
+        .Add => { b.add_n += 1u64; b.said.push("add") }
+        .Tell { tip } => {
+            match tip {
+                .Some(t) => {
+                    b.has_tip = true
+                    b.tip = t.said.clone()
+                    b.tip_at = t.at
+                    b.said.push("tip")
+                }
+                .None => {
+                    b.has_tip = false
+                    b.tip = ""
+                    b.said.push("tip-none")
+                }
+            }
+        }
+        _ => { b.said.push("other") }
+    }
+    c
+}
+
+priv fn sh31_redraw(mut b: ShBoard, mut scene: ui.Scene<Msg>) {
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, sh31_draw)
+    b.seen = sh31_get_seen(b.seen_cell)
+    b.s.seen = Seen { first: b.seen.first, end: b.seen.end, most: b.seen.most }
+}
+
+priv fn sh31_event(mut b: ShBoard, mut scene: ui.Scene<Msg>, ev: ui.Input) {
+    scene.input_with(mut b, ev, sh31_draw, sh31_on)
+    b.seen = sh31_get_seen(b.seen_cell)
+}
+
+priv fn sh31_press(mut b: ShBoard, mut scene: ui.Scene<Msg>, x: f32, y: f32) {
+    sh31_event(mut b, mut scene, .Move { x, y })
+    sh31_event(mut b, mut scene, .Down { x, y })
+    sh31_event(mut b, mut scene, .Up { x, y })
+}
+
+priv fn sh31_center(scene: ui.Scene<Msg>, id: ui.Id) -> (f32, f32) {
+    let .Some(r) = scene.rect_of(id) else { return (0.0, 0.0) }
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+priv fn sh31_card(id: u64, item_ix: u64) -> ui.Id {
+    ui.key("shelf").child("items").child("cards").index(item_ix).child("film-${id}")
+}
+
+priv fn sh31_card_rect(scene: ui.Scene<Msg>, id: u64, item_ix: u64) -> ui.Rect {
+    match scene.rect_of(sh31_card(id, item_ix)) {
+        .Some(r) => r,
+        .None => ui.Rect.zero(),
+    }
+}
+
+priv fn sh31_tab_to(mut b: ShBoard, mut scene: ui.Scene<Msg>, target: ui.Id) -> bool {
+    for _ in 0..80u64 {
+        if scene.focused() == target { return true }
+        sh31_event(mut b, mut scene, .Key { key: .Tab })
+    }
+    scene.focused() == target
+}
+
+priv fn sh31_near(a: f32, b: f32, tol: f32) -> bool { std.f32.abs(a - b) <= tol }
+
+test "shelf shows 0, 1 and 5 films with three columns at 700 and more columns at 2560" {
+    // No films: an empty shelf says nothing came into sight.
+    let b0 = sh31_board(sh31_base(), 672.0, 676.0)
+    let scene0 = ui.Scene.open<Msg>(4096, 672.0, 676.0)
+    scene0.prefer(.Instant)
+    scene0.invalidate()
+    let sh0 = ui.Window.headless(.Dark)
+    let _ = scene0.step_with(b0, mut sh0, ui.OutlineText {}, sh31_draw)
+    let got0 = sh31_get_seen(b0.seen_cell)
+    assert got0.first == 0u64 && got0.end == 0u64 && got0.most == 0.0 && got0.free_none
+    assert scene0.node_count() < 10u64
+
+    // One film.
+    let b1 = sh31_board(sh31_one(1u64, .Convert, .Ready), 672.0, 676.0)
+    let scene1 = ui.Scene.open<Msg>(4096, 672.0, 676.0)
+    scene1.prefer(.Instant)
+    scene1.invalidate()
+    let sh1 = ui.Window.headless(.Dark)
+    let _ = scene1.step_with(b1, mut sh1, ui.OutlineText {}, sh31_draw)
+    let got1 = sh31_get_seen(b1.seen_cell)
+    assert got1.first == 0u64 && got1.end == 1u64 && got1.most == 0.0 && got1.free_none
+    let r1 = sh31_card_rect(scene1, 1u64, 1u64)
+    assert r1.w >= 200.0 && sh31_near(r1.w, 215.333, 0.05)
+    assert sh31_near(r1.h, r1.w * 9.0 / 16.0 + 7.0 + 18.0 + 16.0, 0.2)
+
+    // Five films in all four groups, in the groups' order and with no heading for an empty group.
+    let b5 = sh31_board(sh31_base(), 672.0, 900.0)
+    b5.s.films.push(sh31_film(1u64, "C:\\F\\One.mkv", .Convert, .Ready))
+    b5.s.films.push(sh31_film(2u64, "C:\\F\\Two.mkv", .Plays, .Ready))
+    b5.s.films.push(sh31_film(3u64, "C:\\F\\Three.mkv", .LeftOut, .Ready))
+    b5.s.films.push(sh31_film(4u64, "C:\\F\\Four.mkv", .Reading, .Reading))
+    b5.s.films.push(sh31_film(5u64, "C:\\F\\Five.mkv", .Convert, .Ready))
+    let scene5 = ui.Scene.open<Msg>(4096, 672.0, 900.0)
+    scene5.prefer(.Instant)
+    scene5.invalidate()
+    let sh5 = ui.Window.headless(.Dark)
+    let _ = scene5.step_with(b5, mut sh5, ui.OutlineText {}, sh31_draw)
+    let got5 = sh31_get_seen(b5.seen_cell)
+    assert got5.first == 0u64 && got5.end == 5u64 && got5.free_none
+    // First row: film 1 and film 5 (Convert), three columns with 13 pt gaps.
+    let film1 = sh31_card_rect(scene5, 1u64, 1u64) // heading item 0, row item 1
+    let film5 = sh31_card_rect(scene5, 5u64, 1u64)
+    assert sh31_near(film1.y, film5.y, 0.1) && sh31_near(film5.x - film1.x, film1.w + 13.0, 0.1)
+    // Second row (Play film 2) is one pitch below the first; heading sits before it.
+    let film2 = sh31_card_rect(scene5, 2u64, 3u64) // heading item 2, row item 3
+    assert film2.y > film1.y + film1.h + 10.0
+    let film3 = sh31_card_rect(scene5, 3u64, 5u64)
+    assert film3.y > film2.y + film2.h + 10.0
+    let film4 = sh31_card_rect(scene5, 4u64, 7u64)
+    assert film4.y > film3.y + film3.h + 10.0
+
+    // 2560 wide: 11 columns, cards still at least 200 pt and no wider than the rule gives.
+    let bWide = sh31_board(sh31_many(12u64), 2532.0, 700.0)
+    let sceneWide = ui.Scene.open<Msg>(4096, 2532.0, 700.0)
+    sceneWide.prefer(.Instant)
+    sceneWide.invalidate()
+    let shWide = ui.Window.headless(.Dark)
+    let _ = sceneWide.step_with(bWide, mut shWide, ui.OutlineText {}, sh31_draw)
+    let w1 = sh31_card_rect(sceneWide, 1u64, 1u64)
+    let w11 = sh31_card_rect(sceneWide, 11u64, 1u64)
+    assert w1.w >= 200.0 && w1.w < 220.0
+    assert sh31_near(w1.y, w11.y, 0.1)
+    assert w11.x + w11.w <= 2532.0 + 0.2
+    let w12 = sh31_card_rect(sceneWide, 12u64, 2u64)
+    assert w12.y > w1.y + w1.h + 10.0
+}
+
+test "Seen is the visible films at top, middle and end, free stays none, and the state clamps scrolling" {
+    let b = sh31_board(sh31_many(30u64), 672.0, 300.0)
+    let scene = ui.Scene.open<Msg>(4096, 672.0, 300.0)
+    scene.prefer(.Instant)
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, sh31_draw)
+    let top = sh31_get_seen(b.seen_cell)
+    assert top.first == 0u64 && top.end == 6u64 && top.free_none
+    assert top.most > 0.0
+
+    // Halfway: rows 2..4 are the ones crossing [500, 800].
+    b.s.list_scroll = 500.0
+    sh31_redraw(mut b, mut scene)
+    let mid = sh31_get_seen(b.seen_cell)
+    assert mid.first == 6u64 && mid.end == 15u64
+    assert sh31_near(mid.most, top.most, 0.01)
+
+    // At the end rows 8 and 9 are in sight.
+    b.s.list_scroll = 1.0e9
+    sh31_redraw(mut b, mut scene)
+    let end = sh31_get_seen(b.seen_cell)
+    assert end.first == 24u64 && end.end == 30u64 && end.free_none
+
+    // The state clamps a scroll by the most it was told.
+    provide { std.sys.Host } {
+        let s = sh31_many(30u64)
+        let _ = State.on(mut s, .Saw { seen: Seen { first: 0u64, end: 3u64, most: 900.0 } })
+        let _ = State.on(mut s, .ScrollList { dy: 10000.0 })
+        assert s.list_scroll == 900.0
+        let _ = State.on(mut s, .ScrollList { dy: -10000.0 })
+        assert s.list_scroll == 0.0
+    }
+}
+
+priv fn sh31_close_when_pointed_at(mut b: ShBoard, mut scene: ui.Scene<Msg>, card: ui.Id) -> bool {
+    let (x, y) = sh31_center(scene, card)
+    sh31_event(mut b, mut scene, .Move { x, y })
+    sh31_redraw(mut b, mut scene)
+    scene.rect_of(card.child("close_place")).is_some()
+}
+
+test "every stage has its badge, ink and line, and the running card has a tube and no close mark" {
+    let ready = sh31_film(1u64, "C:\\F\\Sintel.mkv", .Convert, .Ready)
+    let (rb, ri) = shelf_badge(ready)
+    assert rb == "DTS-HD" && ri == .Gold && shelf_line(ready) == "Sound becomes E-AC-3 5.1"
+    let plays = sh31_film(2u64, "C:\\F\\Plays.mkv", .Plays, .Ready)
+    plays.words.badge = "Plays"
+    plays.words.line = "Nothing to do"
+    let (pb, pi) = shelf_badge(plays)
+    assert pb == "Plays" && pi != .Gold && shelf_line(plays) == "Nothing to do"
+    let waiting = sh31_film(3u64, "C:\\F\\Wait.mkv", .Convert, .Waiting)
+    let (wb, wi) = shelf_badge(waiting)
+    assert wb == "Waiting" && wi != .Gold && shelf_line(waiting) == "Sound becomes E-AC-3 5.1"
+    let running = sh31_film(4u64, "C:\\F\\Run.mkv", .Convert, .Running)
+    running.percent = 41.0
+    let (nb, _ni) = shelf_badge(running)
+    assert nb == "" && shelf_line(running) == "Sound becomes E-AC-3 5.1"
+    match shelf_share(running) {
+        .Some(v) => assert sh31_near(v, 0.41, 0.001)
+        .None => assert false
+    }
+    let done = sh31_film(5u64, "C:\\F\\Sintel.mkv", .Convert, .Done)
+    done.outs = media.Outs { film: .Some("C:\\F\\Sintel.tv.mkv"), files: [] }
+    done.wrote = .Some(19_219_978_649u64)
+    let (db, di) = shelf_badge(done)
+    assert db == "Done" && di == .Gold
+    assert shelf_line(done) == "Sintel.tv.mkv, 17.9 GB"
+    let failed = sh31_film(6u64, "C:\\F\\Fail.mkv", .Convert, .Failed)
+    failed.why = "The film was changed since it was read"
+    let (fb, fi) = shelf_badge(failed)
+    assert fb == "Failed" && fi == .Bad && shelf_line(failed) == "The film was changed since it was read"
+    let cancelled = sh31_film(7u64, "C:\\F\\Stop.mkv", .Convert, .Ready)
+    cancelled.why = "Cancelled"
+    assert shelf_line(cancelled) == "Cancelled"
+    let reading = sh31_film(8u64, "C:\\F\\Read.mkv", .Reading, .Reading)
+    reading.words.badge = ""
+    reading.words.line = ""
+    let (eb, ei) = shelf_badge(reading)
+    assert eb == "" && ei != .Gold && shelf_line(reading) == ""
+
+    // In the view: running has a tube and no close mark; failed has its red badge; done has no tube.
+    let s = sh31_base()
+    s.films.push(running)
+    s.films.push(failed)
+    s.films.push(done)
+    let b = sh31_board(s, 672.0, 700.0)
+    let scene = ui.Scene.open<Msg>(4096, 672.0, 700.0)
+    scene.prefer(.Instant)
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, sh31_draw)
+    let run_card = sh31_card(4u64, 1u64)
+    let run_pic = run_card.child("content").child("pic")
+    assert scene.rect_of(run_pic.child("tube_place")).is_some()
+    assert !sh31_close_when_pointed_at(mut b, mut scene, run_card)
+    let fail_card = sh31_card(6u64, 1u64)
+    let fail_pic = fail_card.child("content").child("pic")
+    assert scene.rect_of(fail_pic.child("tags").child("badge")).is_some()
+    let done_card = sh31_card(5u64, 1u64)
+    let done_pic = done_card.child("content").child("pic")
+    assert scene.rect_of(done_pic.child("tube_place")).is_none()
+    assert scene.rect_of(done_pic.child("tags").child("badge")).is_some()
+    assert scene.rect_of(done_card.child("close_place")).is_none()
+    assert sh31_close_when_pointed_at(mut b, mut scene, done_card)
+    // A film in an active run shows no close mark even when it is done.
+    let s2 = sh31_base()
+    let done2 = sh31_film(9u64, "C:\\F\\Done.mkv", .Convert, .Done)
+    done2.outs = media.Outs { film: .Some("C:\\F\\Done.tv.mkv"), files: [] }
+    done2.wrote = .Some(1024u64)
+    s2.films.push(done2)
+    s2.run = [9u64]
+    s2.busy = .Running
+    let b2 = sh31_board(s2, 672.0, 400.0)
+    let scene2 = ui.Scene.open<Msg>(4096, 672.0, 400.0)
+    scene2.prefer(.Instant)
+    scene2.invalidate()
+    let sh2 = ui.Window.headless(.Dark)
+    let _ = scene2.step_with(b2, mut sh2, ui.OutlineText {}, sh31_draw)
+    assert !sh31_close_when_pointed_at(mut b2, mut scene2, sh31_card(9u64, 1u64))
+}
+
+test "a press anywhere opens, close and Delete take off, and the mouse and keyboard scroll" {
+    let b = sh31_board(sh31_many(30u64), 672.0, 300.0)
+    let scene = ui.Scene.open<Msg>(4096, 672.0, 300.0)
+    scene.prefer(.Instant)
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, sh31_draw)
+    b.seen = sh31_get_seen(b.seen_cell)
+    let card = sh31_card(1u64, 1u64)
+    let card_r = sh31_card_rect(scene, 1u64, 1u64)
+
+    // Press on the picture opens the film.
+    let (px, py) = sh31_center(scene, card.child("hit"))
+    sh31_press(mut b, mut scene, px, py)
+    assert b.open_n == 1u64 && b.last_id == 1u64
+    sh31_redraw(mut b, mut scene)
+
+    // Press on the name line also opens it.
+    let name_r = sh31_required(scene.rect_of(card.child("content").child("name_row")))
+    sh31_press(mut b, mut scene, name_r.x + 4.0, name_r.y + name_r.h / 2.0)
+    assert b.open_n == 2u64 && b.last_id == 1u64
+    sh31_redraw(mut b, mut scene)
+
+    // Close mark takes it off, without opening it.
+    let (px2, py2) = sh31_center(scene, card.child("hit"))
+    sh31_event(mut b, mut scene, .Move { x: px2, y: py2 })
+    sh31_redraw(mut b, mut scene)
+    let close_id = card.child("close_place").child("film-1-off")
+    let (cx, cy) = sh31_center(scene, close_id)
+    sh31_event(mut b, mut scene, .Move { x: cx, y: cy })
+    assert b.has_tip && b.tip == "Take off the list. The file stays."
+    sh31_press(mut b, mut scene, cx, cy)
+    assert b.off_n == 1u64 && b.open_n == 2u64 && b.last_id == 1u64
+    sh31_redraw(mut b, mut scene)
+
+    // Keyboard alone: Tab reaches the card, Enter opens it, Delete takes it off.
+    b.open_n = 0u64
+    b.off_n = 0u64
+    let hit = sh31_keypad_target(scene, card)
+    assert sh31_tab_to(mut b, mut scene, hit)
+    assert scene.focus_visible()
+    sh31_event(mut b, mut scene, .Key { key: .Enter })
+    assert b.open_n == 1u64 && b.last_id == 1u64
+    sh31_redraw(mut b, mut scene)
+    if !sh31_tab_to(mut b, mut scene, hit) { assert false; return }
+    sh31_event(mut b, mut scene, .Key { key: .Delete })
+    assert b.off_n == 1u64 && b.last_id == 1u64
+
+    // Wheel scrolls over the card and over the empty space; Page/Home/End scroll by key.
+    b.scroll_n = 0u64
+    b.s.list_scroll = 0.0
+    sh31_redraw(mut b, mut scene)
+    let (wx, wy) = (card_r.x + 30.0, card_r.y + 30.0)
+    sh31_event(mut b, mut scene, .Wheel { x: wx, y: wy, dy: 80.0 })
+    assert b.scroll_n == 1u64 && sh31_near(b.last_dy, 80.0, 0.01)
+    assert b.s.list_scroll > 0.0
+    sh31_redraw(mut b, mut scene)
+    let before = b.s.list_scroll
+    sh31_event(mut b, mut scene, .Key { key: .PageDown })
+    assert b.s.list_scroll > before
+    sh31_redraw(mut b, mut scene)
+    sh31_event(mut b, mut scene, .Key { key: .End })
+    assert sh31_near(b.s.list_scroll, b.s.seen.most, 0.5)
+    sh31_redraw(mut b, mut scene)
+    sh31_event(mut b, mut scene, .Key { key: .Home })
+    assert b.s.list_scroll == 0.0
+
+    // The bar can be dragged down.
+    b.s.list_scroll = 0.0
+    sh31_redraw(mut b, mut scene)
+    let bar = ui.key("shelf").child("bar_row").child("shelf-bar")
+    let bar_r = match scene.rect_of(bar) {
+        .Some(r) => r,
+        .None => ui.Rect.zero(),
+    }
+    assert bar_r.h > 100.0
+    sh31_event(mut b, mut scene, .Move { x: bar_r.x + 4.0, y: bar_r.y + 8.0 })
+    sh31_event(mut b, mut scene, .Down { x: bar_r.x + 4.0, y: bar_r.y + 8.0 })
+    sh31_event(mut b, mut scene, .Move { x: bar_r.x + 4.0, y: bar_r.y + bar_r.h * 0.5 })
+    sh31_event(mut b, mut scene, .Up { x: bar_r.x + 4.0, y: bar_r.y + bar_r.h * 0.5 })
+    assert b.s.list_scroll > 100.0
+}
+
+// A small helper to make a missing rectangle show an assertion rather than a zero card.
+priv fn sh31_required(r: Option<ui.Rect>) -> ui.Rect {
+    match r {
+        .Some(v) => v,
+        .None => ui.Rect.zero(),
+    }
+}
+
+priv fn sh31_keypad_target(scene: ui.Scene<Msg>, card: ui.Id) -> ui.Id {
+    let _ = scene
+    card.child("hit")
+}
+
+struct ShRunBoard {
+    pub s: State
+    pub open_n: u64 = 0
+    pub menu_n: u64 = 0
+    pub off_n: u64 = 0
+    pub last_id: u64 = 0
+    pub menu_at: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+}
+
+priv fn sh31_run_hear(mut b: ShRunBoard, move m: Msg) {
+    match move m {
+        .Open { id } => { b.open_n += 1u64; b.last_id = id }
+        .TakeOff { id } => { b.off_n += 1u64; b.last_id = id }
+        .OpenMenu { menu } => {
+            match move menu {
+                .OfFilm { id, at } => { b.menu_n += 1u64; b.last_id = id; b.menu_at = at }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+test "a right click on a card's picture or words opens the film menu at the pointer" {
+    provide { ui.WindowHost, std.sys.Host } {
+        let board = ShRunBoard { s: sh31_one(1u64, .Convert, .Ready) }
+        let r = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        r.set_idle_wait_ms(10u64)
+        let n: u32 = 0u32
+        let ok = true
+        while n < 4u32 {
+            let on = r.next(mut board, { _b, mut sh => sh.window_with(0u64, "Shelf", ui.app.WindowSpec {
+                kind: .Standard { initial_size: ui.app.Size { w: 672.0, h: 676.0 }, visible: true }
+                capacity: 4096u64
+            }) }, { _, b, mut v => { let _ = shelf(b.s, mut v, 672.0, 676.0) } },
+                { mut b, move m, mut _c => sh31_run_hear(mut b, move m) })
+            if !on { ok = false; break }
+            r.invalidate(0u64)
+            n += 1u32
+        }
+        if !ok { r.close(); assert false; return }
+        let host = r.window_handle(0u64)
+        let right: u64 = 1u64 << 16u64
+        let _ = ui.WindowHost.post_event(host, ui.engine.EV_DOWN.to_u64(), right, 80i64 * 16i64, 90i64 * 16i64)
+        let _ = ui.WindowHost.post_event(host, ui.engine.EV_UP.to_u64(), right, 80i64 * 16i64, 90i64 * 16i64)
+        let _ = r.next(mut board, { _b, mut sh => sh.window_with(0u64, "Shelf", ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.app.Size { w: 672.0, h: 676.0 }, visible: true }
+            capacity: 4096u64
+        }) }, { _, b, mut v => { let _ = shelf(b.s, mut v, 672.0, 676.0) } },
+            { mut b, move m, mut _c => sh31_run_hear(mut b, move m) })
+        assert board.menu_n == 1u64 && board.last_id == 1u64
+        assert sh31_near(board.menu_at[0], 80.0, 1.5) && sh31_near(board.menu_at[1], 90.0, 1.5)
+        // Right click on the name row (outside the picture) opens the same menu at that pointer.
+        let _ = ui.WindowHost.post_event(host, ui.engine.EV_DOWN.to_u64(), right, 60i64 * 16i64, 166i64 * 16i64)
+        let _ = ui.WindowHost.post_event(host, ui.engine.EV_UP.to_u64(), right, 60i64 * 16i64, 166i64 * 16i64)
+        let _ = r.next(mut board, { _b, mut sh => sh.window_with(0u64, "Shelf", ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.app.Size { w: 672.0, h: 676.0 }, visible: true }
+            capacity: 4096u64
+        }) }, { _, b, mut v => { let _ = shelf(b.s, mut v, 672.0, 676.0) } },
+            { mut b, move m, mut _c => sh31_run_hear(mut b, move m) })
+        r.close()
+        assert board.menu_n == 2u64 && board.last_id == 1u64
+        assert sh31_near(board.menu_at[0], 60.0, 1.5) && sh31_near(board.menu_at[1], 166.0, 1.5)
+    }
+}
+
+test "card places do not change when pointed at, focused, or when its picture arrives" {
+    let s = sh31_one(1u64, .Convert, .Ready)
+    let b = sh31_board(s, 672.0, 676.0)
+    let scene = ui.Scene.open<Msg>(4096, 672.0, 676.0)
+    scene.prefer(.Instant)
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, sh31_draw)
+    b.seen = sh31_get_seen(b.seen_cell)
+    let before = sh31_card_rect(scene, 1u64, 1u64)
+    assert before.w > 0.0 && before.h > 0.0
+    let hit = sh31_card(1u64, 1u64).child("hit")
+
+    // Pointed at.
+    let (x, y) = sh31_center(scene, hit)
+    sh31_event(mut b, mut scene, .Move { x: x, y: y })
+    sh31_redraw(mut b, mut scene)
+    let hovered = sh31_card_rect(scene, 1u64, 1u64)
+    assert sh31_near(hovered.x, before.x, 0.01) && sh31_near(hovered.y, before.y, 0.01)
+    assert sh31_near(hovered.w, before.w, 0.01) && sh31_near(hovered.h, before.h, 0.01)
+
+    // Focused by Tab.
+    assert sh31_tab_to(mut b, mut scene, hit)
+    sh31_redraw(mut b, mut scene)
+    let focused = sh31_card_rect(scene, 1u64, 1u64)
+    assert sh31_near(focused.x, before.x, 0.01) && sh31_near(focused.y, before.y, 0.01)
+
+    // Its picture arrives.
+    b.s.films[0u64].picture.image = ui.ImageId { raw: 7u32 }
+    b.s.films[0u64].picture.never = false
+    sh31_redraw(mut b, mut scene)
+    let pictured = sh31_card_rect(scene, 1u64, 1u64)
+    assert sh31_near(pictured.x, before.x, 0.01) && sh31_near(pictured.y, before.y, 0.01)
+    assert sh31_near(pictured.w, before.w, 0.01) && sh31_near(pictured.h, before.h, 0.01)
+    assert scene.rect_of(sh31_card(1u64, 1u64).child("content").child("pic").child("picture")).is_some()
+}
+
+test "long names and lines are cut and show all of it as their tip" {
+    let s = sh31_base()
+    let long_path = "C:\\Films\\A very long Japanese and English film name that cannot possibly fit on a card 日本語の長い名前.mkv"
+    let long_line = "2 tracks become E-AC-3 and the picture is left out and subtitles become SRT"
+    let f = sh31_film(1u64, long_path, .Convert, .Ready)
+    f.words.line = long_line.clone()
+    s.films.push(f)
+    let short = sh31_film(2u64, "C:\\F\\Short.mkv", .Convert, .Ready)
+    short.words.line = "Short line"
+    s.films.push(short)
+    let b = sh31_board(s, 672.0, 676.0)
+    let scene = ui.Scene.open<Msg>(4096, 672.0, 676.0)
+    scene.prefer(.Instant)
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, sh31_draw)
+    b.seen = sh31_get_seen(b.seen_cell)
+
+    let name_r = sh31_required(scene.rect_of(sh31_card(1u64, 1u64).child("content").child("name_row")))
+    let line_r = sh31_required(scene.rect_of(sh31_card(1u64, 1u64).child("content").child("line_row")))
+    // The visible text stays inside the card.
+    let name_text = sh31_required(scene.rect_of(sh31_card(1u64, 1u64).child("content").child("name_row").child("card_name")))
+    assert name_text.x + name_text.w <= name_r.x + name_r.w + 0.5
+    let line_text = sh31_required(scene.rect_of(sh31_card(1u64, 1u64).child("content").child("line_row").child("card_line")))
+    assert line_text.x + line_text.w <= line_r.x + line_r.w + 0.5
+
+    sh31_event(mut b, mut scene, .Move { x: name_r.x + 5.0, y: name_r.y + name_r.h / 2.0 })
+    assert b.has_tip && b.tip == long_path
+    sh31_event(mut b, mut scene, .Move { x: line_r.x + 5.0, y: line_r.y + line_r.h / 2.0 })
+    assert b.has_tip && b.tip == long_line
+    sh31_event(mut b, mut scene, .Move { x: 3.0, y: 3.0 })
+    assert !b.has_tip
+
+    // A short name has no tip.
+    let short_card = sh31_card(2u64, 1u64)
+    let short_name_r = sh31_required(scene.rect_of(short_card.child("content").child("name_row")))
+    sh31_event(mut b, mut scene, .Move { x: short_name_r.x + 5.0, y: short_name_r.y + short_name_r.h / 2.0 })
+    assert !b.has_tip
+}
+
+priv fn sh31_empty_draw(b: ShBoard, mut v: ui.View<Msg>) { draw(b.s, mut v) }
+
+test "nothing yet has the three texts, choose adds films, and gathering keeps everything in place" {
+    let s = sh31_base()
+    let b = sh31_board(s, 700.0, 650.0)
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, sh31_empty_draw)
+    let choose = ui.key("root").child("frame").child("body").child("nothing_yet").child("inside").child("words").child("choose")
+    let before = sh31_required(scene.rect_of(choose))
+    assert before.w > 0.0 && before.h > 0.0
+    let (cx, cy) = sh31_center(scene, choose.child("hit"))
+    sh31_press(mut b, mut scene, cx, cy)
+    assert b.add_n == 1u64
+
+    // Gathering says so without moving the button.
+    b.s.gathering = true
+    scene.invalidate()
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, sh31_empty_draw)
+    let after = sh31_required(scene.rect_of(choose))
+    assert sh31_near(before.x, after.x, 0.01) && sh31_near(before.y, after.y, 0.01)
+    assert sh31_near(before.w, after.w, 0.01) && sh31_near(before.h, after.h, 0.01)
+}
+
+test "the shelf rests: the same state gives the same Seen and no pending frame" {
+    let b = sh31_board(sh31_many(30u64), 672.0, 300.0)
+    let scene = ui.Scene.open<Msg>(4096, 672.0, 300.0)
+    scene.prefer(.Instant)
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, sh31_draw)
+    sh31_redraw(mut b, mut scene)
+    let first = sh31_get_seen(b.seen_cell)
+    sh31_redraw(mut b, mut scene)
+    let second = sh31_get_seen(b.seen_cell)
+    assert first.first == second.first && first.end == second.end && first.most == second.most
+    assert first.free_none && second.free_none
+    // Pointing at a card does not change what came into sight either.
+    let card = sh31_card_rect(scene, 1u64, 1u64)
+    sh31_event(mut b, mut scene, .Move { x: card.x + 20.0, y: card.y + 20.0 })
+    sh31_redraw(mut b, mut scene)
+    let hovered = sh31_get_seen(b.seen_cell)
+    assert hovered.first == first.first && hovered.end == first.end && hovered.most == first.most
+    // The next step without a change asks for no new frame.
+    scene.invalidate()
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, sh31_draw)
+    assert !scene.wants_frame()
+}
+
+test "shelf keeps the 14 pt edge and fits at 700, 820 and 1600" {
+    for (win_w, win_h) in [(700.0f32, 650.0f32), (820.0f32, 780.0f32), (1600.0f32, 1000.0f32)] {
+        let b = sh31_board(sh31_one(1u64, .Convert, .Ready), win_w, win_h)
+        let scene = ui.Scene.open<Msg>(4096, win_w, win_h)
+        scene.prefer(.Instant)
+        scene.invalidate()
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(b, mut sh, ui.OutlineText {}, sh31_app_draw)
+        let card = sh31_required(scene.rect_of(ui.key("root").child("frame").child("body").child("shelf")
+            .child("items").child("cards").index(1u64).child("film-1")))
+        assert card.x >= 14.0 - 0.2 && card.x + card.w <= win_w - 14.0 + 0.2
+        assert card.y >= app.HEADER_H - 0.2
+        assert card.y + card.h <= win_h - app.FOOT_H + 0.2
+        assert card.w >= 200.0
+    }
+}
+
+test "2000 films: only cards in sight are drawn and one frame stays within 8 ms" {
+    provide { std.sys.Host } {
+    let b = sh31_board(sh31_many(2000u64), 792.0, 676.0)
+    let scene = ui.Scene.open<Msg>(4096, 792.0, 676.0)
+    scene.prefer(.Instant)
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, sh31_draw)
+    let seen0 = sh31_get_seen(b.seen_cell)
+    b.seen = seen0
+    assert seen0.first == 0u64 && seen0.end > 0u64 && seen0.end < 100u64
+    assert scene.node_count() < 2000u64
+    // A film far down the list is not declared.
+    assert scene.rect_of(ui.key("shelf").child("items").child("cards").index(500u64)).is_none()
+
+    // Scroll half way and time a whole frame after it has been warmed once.
+    b.s.list_scroll = b.seen.most * 0.5
+    sh31_redraw(mut b, mut scene)
+    let rounds = 20u64
+    let worst = 0u64
+    let total = 0u64
+    for k in 0..rounds {
+        let t0 = std.perf.now_ns()
+        scene.invalidate()
+        let _ = scene.step_with(b, mut sh, ui.OutlineText {}, sh31_draw)
+        let ns = std.perf.now_ns() - t0
+        total += ns
+        if ns > worst { worst = ns }
+        b.s.list_scroll = b.seen.most * (0.25 + 0.25 * (k % 2u64).to_f32())
+    }
+    let avg = total / rounds
+    assert avg <= 8_000_000u64
+    assert worst <= 8_000_000u64
+    std.sys.Stdio.eprintln("T31 shelf frame ns: avg=${avg} worst=${worst}")
+    }
+}

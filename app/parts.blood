@@ -631,6 +631,8 @@ pub struct MenuRow<M> {
 
 pub struct TileFace {
     pub image: ui.ImageId = ui.ImageId.none()
+    /// The picture is still to come: dark glass, not the sign of a film that has none.
+    pub waiting: bool = false
     pub badge: str = ""
     pub badge_ink: Ink = .Text
     pub length: str = ""
@@ -1195,14 +1197,17 @@ pub fn segments<M>(
     }
 }
 
-priv fn tile_tag<M>(mut v: ui.View<M>, key: str, text: str, gold_tag: bool, badge: bool, max_w: f32) {
+priv fn tile_tag<M>(mut v: ui.View<M>, key: str, text: str, meaning: Ink, badge: bool, max_w: f32) {
     let face = if badge { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
     let font = ui.Font.sized(11.5, face)
     let natural = v.measure_text(text, font) + 16.0
     let w = std.num.max(std.num.min(natural, std.num.max(max_w, 16.0)), 16.0)
     let fitted = fit_text(mut v, text, font, std.num.max(w - 16.0, 0.0))
-    let ink_c = if gold_tag { rgb(TAG_GOLD_HEX, 1.0) } else { text_ink() }
-    let border_c = if gold_tag { rgb(GOLD_HEX, 0.60) } else { rgb(0xb0ceff, 0.25) }
+    let (ink_c, border_c) = match meaning {
+        .Gold => (rgb(TAG_GOLD_HEX, 1.0), rgb(GOLD_HEX, 0.60)),
+        .Bad => (bad(), rgb(BAD_HEX, 0.55)),
+        _ => (text_ink(), rgb(0xb0ceff, 0.25)),
+    }
     v.col(key, ui.Box {
         w: .Fixed(w), h: .Hug, align: .Center, justify: .Center,
         pad: ui.Insets { left: 7.0, top: 2.0, right: 7.0, bottom: 2.0 },
@@ -1229,120 +1234,51 @@ priv fn tile_film_sign<M>(mut v: ui.View<M>) {
     }
 }
 
-/// A film's picture with its badge, length and running tube, and a card's press, right click,
-/// Delete and close. The close mark shows when the card is pointed at, or when the mark itself
-/// has focus; when `hover_close` is false there is no close mark. A click on the card sends
-/// `msg`, Delete while it is focused sends `close_msg`, the close mark sends `close_msg`, and a
-/// right click sends `menu_at(rect at the pointer)`. `name` is the card's accessible label and
-/// `fill_image` the texture of a running tube. A card shorter than 60 pt (the Workbench rail)
-/// leaves its badge, length and tube out by itself. `enabled` false and `look` show the off and
-/// forced gallery states.
-pub fn picture_tile<M: std.Clone>(
-    mut v: ui.View<M>, key: str, w: f32, h: f32, face: TileFace, hover_close: bool,
-    move msg: M, move close_msg: M, menu_at: |[f32; 4]| -> M,
-    name: str = "", fill_image: ui.ImageId = ui.ImageId.none(),
-    enabled: bool = true, look: Look = .Auto,
+/// A film's picture with its badge, length and running tube. It only draws: the card around it
+/// answers to the pointer and the keys, and says with `hot` that it is pointed at.
+pub fn picture_tile<M>(
+    mut v: ui.View<M>, key: str, w: f32, h: f32, face: TileFace, fill_image: ui.ImageId, hot: bool = false,
 ) {
     let rw = std.num.max(w, 24.0)
     let rh = std.num.max(h, 16.0)
-    let r = if rh <= 40.0 { 5.0 } else { 9.0 }
-    let small = rh < 60.0
-    let off = !enabled || look == .Off
-    let accessible = if name.len() > 0u64 { name } else { face.badge }
-    let close_action = close_msg.clone()
-    v.stack(key, ui.Box { w: .Fixed(rw), h: .Fixed(rh) }) { mut v =>
-        if look == .Focused { focus_ring_face(mut v, rw, rh, r) }
-        v.stack("face", ui.Box {
+    let r: f32 = 9.0
+    v.stack(key, ui.Box {
+        w: .Fixed(rw), h: .Fixed(rh),
+        style: v.style(ui.Style { radius: r, clip_children: true, bg: .Some(rgb(0x05070d, 1.0)) })
+    }) { mut v =>
+        v.decorative()
+        if !face.image.is_none() {
+            v.image("picture", ui.Size { w: rw, h: rh }, face.image)
+        } else if !face.waiting {
+            v.col("empty", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center }) { mut v =>
+                tile_film_sign(mut v)
+            }
+        }
+        let has_badge = face.badge.len() > 0u64
+        let has_length = face.length.len() > 0u64
+        if face.share is .Some(s) {
+            tile_tube(mut v, rw, rh, s, fill_image)
+        } else if has_badge || has_length {
+            v.row("tags", ui.Box {
+                h: .Fill, w: .Fill, align: .End, gap: 6.0,
+                pad: ui.Insets { left: 7.0, top: 0.0, right: 7.0, bottom: 7.0 }
+            }) { mut v =>
+                if has_badge {
+                    tile_tag(mut v, "badge", face.badge, face.badge_ink, true, std.num.max(rw - 70.0, 40.0))
+                }
+                v.space()
+                if has_length {
+                    tile_tag(mut v, "length", face.length, .Text, false, std.num.max(rw - 60.0, 40.0))
+                }
+            }
+        }
+        v.rect("rim", ui.Box {
             h: .Fill, w: .Fill,
-            style: v.style(ui.Style { radius: r, clip_children: true, bg: .Some(rgb(0x05070d, 1.0)) })
-        }) { mut v =>
-            if face.image.is_none() {
-                v.col("empty", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    v.decorative()
-                    tile_film_sign(mut v)
-                }
-            } else {
-                v.image("picture", ui.Size { w: rw, h: rh }, face.image)
-            }
-            if !small {
-                if face.share is .Some(s) && !off {
-                    tile_tube(mut v, rw, rh, s, fill_image)
-                }
-                let has_badge = face.badge.len() > 0u64
-                let has_length = face.length.len() > 0u64
-                if face.share is .None && (has_badge || has_length) {
-                    v.row("tags", ui.Box {
-                        h: .Fill, w: .Fill, align: .End, gap: 6.0,
-                        pad: ui.Insets { left: 7.0, top: 0.0, right: 7.0, bottom: 7.0 }
-                    }) { mut v =>
-                        v.decorative()
-                        if has_badge {
-                            let gold_tag = face.badge_ink == .Gold || face.badge_ink == .Subtitle || face.badge_ink == .Warning
-                            tile_tag(mut v, "badge", face.badge, gold_tag, true, std.num.max(rw - 70.0, 40.0))
-                        }
-                        v.space()
-                        if has_length {
-                            tile_tag(mut v, "length", face.length, false, false, std.num.max(rw - 60.0, 40.0))
-                        }
-                    }
-                }
-            }
-        }
-        if off {
-            v.rect("off_veil", ui.Box {
-                h: .Fill, w: .Fill,
-                style: v.style(ui.Style { radius: r, bg: .Some(rgb(BG_HEX, 0.55)) })
+            style: v.style(ui.Style {
+                radius: r, bg: .Some(ui.Color.clear()), border_w: 1.0,
+                border: .Some(if hot { rgb(0x8fb2ff, 1.0) } else { rgb(0xb0ceff, 0.18) })
             })
-            v.describe(ui.DISABLED, accessible)
-        } else {
-            // The press target covers the picture, so it also owns the card's focus and Delete.
-            let card_id = v.scope_id().child("hit")
-            let hit = v.style(ui.Style {
-                font: ui.Font.sized(0.0, 0u8), radius: r,
-                bg: look_bg(look, .Some(ui.Color.clear()), ui.Color.clear(), rgb(0x02040d, 0.18)),
-                hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(rgb(0x02040d, 0.18)),
-                border_w: 1.0,
-                border: .Some(look_border(look, rgb(0xb0ceff, 0.18), rgb(0x8fb2ff, 1.0), rgb(0x8fb2ff, 1.0))),
-                hover_border: .Some(rgb(0x8fb2ff, 1.0)), pressed_border: .Some(rgb(0x8fb2ff, 1.0)),
-                focus_for: card_id
-            })
-            v.button_box("hit", accessible, .Fill, .Fill, hit, msg.clone())
-            v.on_key(.Delete, ui.Mods {}, close_action.clone())
-            if hover_close {
-                let close_id = v.scope_id().child("close")
-                let shown = if look == .Hover || look == .Pressed { 1.0 } else { 0.0 }
-                let close_style = v.style(ui.Style {
-                    font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center), radius: 11.0,
-                    bg: .Some(rgb(TAG_HEX, TAG_ALPHA)), hover_bg: .Some(rgb(0x22345e, 1.0)),
-                    pressed_bg: .Some(rgb(0x0c1324, 1.0)),
-                    color: .Some(rgb(0xffffff, 1.0)), hover_color: .Some(rgb(0xffffff, 1.0)),
-                    text_align: .Some(.Center), text_trim: .Cap,
-                    pad: ui.Insets.all(0.0),
-                    border_w: 1.0, border: .Some(rgb(0xb0ceff, 0.35)),
-                    hover_border: .Some(rgb(0xebd29a, 0.75)),
-                    opacity: shown, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0),
-                    inherit_hover: true, focus_for: close_id
-                })
-                v.col("close_place", ui.Box {
-                    h: .Fill, w: .Fill, align: .End, justify: .Start,
-                    pad: ui.Insets { left: 0.0, top: 6.0, right: 6.0, bottom: 0.0 }
-                }) { mut v =>
-                    v.decorative()
-                    v.button_box("close", "\u{2715}", .Fixed(22.0), .Fixed(22.0), close_style, close_action.clone())
-                    v.describe(ui.SELECTABLE, "Take off the list")
-                }
-            }
-        }
-    }
-    if !off {
-        // Make this stack the hover owner of the close mark so pointing anywhere on the picture
-        // shows it, and take a right click anywhere on the tile as the film's menu at the pointer.
-        v.on_input({ move e => match e.kind {
-            .Down { button, .. } => if button == .Right {
-                .Send(menu_at([e.rect.x + e.x, e.rect.y + e.y, 0.0, 0.0]))
-            } else { .Pass }
-            _ => .Pass
-        } })
+        })
     }
 }
 
