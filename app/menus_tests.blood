@@ -438,3 +438,40 @@ test "every menu stays inside the window at each edge at 700 by 650" {
         }
     }
 }
+
+struct MnRunBoard {
+    pub s: State
+    pub shut_n: u64 = 0
+    pub other_n: u64 = 0
+}
+
+priv fn mn_run_turn(mut r: ui.app.Runner<u64, Msg>, mut b: MnRunBoard) -> bool needs { ui.WindowHost } {
+    r.next(mut b, { _b, mut sh => sh.window_with(0u64, "Menu", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size { w: 700.0, h: 650.0 }, visible: true }
+        capacity: 4096u64
+    }) }, { _, b, mut v => {
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v => menu_layer(b.s, mut v) }
+    } }, { mut b, move m, mut _c => { if m is .CloseMenu { b.shut_n += 1u64 } else { b.other_n += 1u64 } } })
+}
+
+test "a right click closes an open menu, on its rows and beside them, and chooses nothing" {
+    provide { ui.WindowHost, std.sys.Host } {
+        let board = MnRunBoard { s: mn_state() }
+        board.s.menu = .More { at: [300.0, 100.0, 40.0, 30.0] }
+        let r = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        r.set_idle_wait_ms(10u64)
+        for i in 0..4u32 {
+            if !mn_run_turn(mut r, mut board) { r.close(); assert false; return }
+            r.invalidate(0u64)
+        }
+        let host = r.window_handle(0u64)
+        let right: u64 = 1u64 << 16u64
+        for at in [(320i64, 160i64), (60i64, 500i64)] {
+            let _ = ui.WindowHost.post_event(host, ui.engine.EV_DOWN.to_u64(), right, at.0 * 16i64, at.1 * 16i64)
+            let _ = ui.WindowHost.post_event(host, ui.engine.EV_UP.to_u64(), right, at.0 * 16i64, at.1 * 16i64)
+            let _ = mn_run_turn(mut r, mut board)
+        }
+        r.close()
+        assert board.shut_n == 2u64 && board.other_n == 0u64
+    }
+}

@@ -1067,6 +1067,11 @@ pub fn menu<M: std.Clone>(
     }) { mut v =>
         v.rect("away", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
         v.on_click(close.clone())
+        let shut = close.clone()
+        v.on_input({ move e => match e.kind {
+            .Down { button, .. } => if button == .Right { .Send(shut.clone()) } else { .Pass },
+            _ => .Pass,
+        } })
         v.decorative()
         v.key(.Escape, ui.Mods {}, close.clone())
         v.key(.Down, ui.Mods {}, mark(menu_step(cursor, 1i64, n)))

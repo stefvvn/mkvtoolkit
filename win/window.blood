@@ -5,6 +5,7 @@ namespace win
 priv const WM_NCDESTROY: u32 = 0x82
 priv const WM_MOUSEWHEEL: u32 = 0x20a
 priv const WM_DROPFILES: u32 = 0x233
+priv const WM_RBUTTONUP: u32 = 0x205
 priv const WM_XBUTTONUP: u32 = 0x20c
 priv const WM_APPCOMMAND: u32 = 0x319
 /// The toolkit's own wake message; a drop posts it so the loop returns without polling.
@@ -15,6 +16,7 @@ priv const FASTER: i32 = 4
 priv const WNDPROC: [u16; 14] = [77, 107, 118, 87, 105, 110, 100, 111, 119, 80, 114, 111, 99, 0]
 priv const DROPS: [u16; 13] = [77, 107, 118, 68, 114, 111, 112, 83, 116, 97, 116, 101, 0]
 priv const BACK: [u16; 8] = [77, 107, 118, 66, 97, 99, 107, 0]
+priv const RIGHT: [u16; 9] = [77, 107, 118, 82, 105, 103, 104, 116, 0]
 /// The critical section occupies the first 40 bytes of the drop state; the list head is at 48.
 priv const STATE_BYTES: u64 = 64
 priv const STATE_HEAD: u64 = 48
@@ -89,6 +91,11 @@ priv fn answer(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { Os, std.Unsaf
         if old != 0 { return Api.call_window_proc(old, hwnd, msg, turned, l) }
         return Api.def_window_proc(hwnd, msg, turned, l)
     }
+    if msg == WM_RBUTTONUP {
+        // The bit above the place tells a click in the corner from none.
+        let _ = Api.set_prop(hwnd, RIGHT, l & 0xffff_ffff | 1 << 32)
+        let _ = Api.post_message(hwnd, WAKE, 0, 0)
+    }
     if is_back(msg, w, l) {
         let _ = Api.set_prop(hwnd, BACK, 1)
         let _ = Api.post_message(hwnd, WAKE, 0, 0)
@@ -110,6 +117,16 @@ priv fn is_back(msg: u32, w: u64, l: u64) -> bool {
 
 /// Whether "back" was pressed since the last call. The toolkit does not know of it.
 pub fn take_back(hwnd: u64) -> bool needs { Os } { hwnd != 0 && Api.remove_prop(hwnd, BACK) != 0 }
+
+/// Where the right button was let go since the last call, in the toolkit's points. The toolkit does not
+/// hear that button.
+pub fn take_right(hwnd: u64) -> Option<(f32, f32)> needs { Os } {
+    if hwnd == 0 { return .None }
+    let l = Api.remove_prop(hwnd, RIGHT)
+    if l == 0 { return .None }
+    let scale = std.num.max(Api.window_dpi(hwnd), 96).to_f32() / 96.0
+    .Some(((l & 0xffff).to_f32() / scale, (l >> 16 & 0xffff).to_f32() / scale))
+}
 
 priv fn collect_drop(hwnd: u64, drop: u64) needs { Os, std.Unsafe } {
     let state = Api.get_prop(hwnd, DROPS)
@@ -143,6 +160,7 @@ priv fn collect_drop(hwnd: u64, drop: u64) needs { Os, std.Unsafe } {
 priv fn finish_window(hwnd: u64, w: u64, l: u64) -> u64 needs { Os, std.Unsafe } {
     let _ = Api.remove_prop(hwnd, WAITS)
     let _ = Api.remove_prop(hwnd, BACK)
+    let _ = Api.remove_prop(hwnd, RIGHT)
     let old = Api.remove_prop(hwnd, WNDPROC)
     let state = Api.remove_prop(hwnd, DROPS)
     if state != 0 {

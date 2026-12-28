@@ -663,6 +663,13 @@ fn App.look(mut a: App, d: Desks) needs { win.Os, win.NotifyProc, std.Unsafe, st
         let pressed = win.take_back(a.window)
         a.pointer_back(pressed)
         if pressed { a.carry_out(d) }
+        if win.take_right(a.window) is .Some(at) {
+            // Handed on as the toolkit's own press, so that what lies there answers it.
+            let right = 1u64 << ui.engine.BUTTON_SHIFT.to_u64()
+            let (x, y) = ((at.0 * 16.0).to_i64(), (at.1 * 16.0).to_i64())
+            let _ = ui.WindowHost.post_event(a.host, ui.engine.EV_DOWN.to_u64(), right, x, y)
+            let _ = ui.WindowHost.post_event(a.host, ui.engine.EV_UP.to_u64(), right, x, y)
+        }
     }
     for m in std.mem.take(mut a.messages) {
         a.hear(m.clone())
