@@ -454,3 +454,15 @@ priv fn t20_path_exists(path: str) -> bool needs { std.sys.Fs } {
         .Err(_) => false,
     }
 }
+
+test "F3 a preview that was closed sends no answer and leaves no file" {
+    let removed = std.sync.Atomic.new(0u64)
+    let shown = Event.PreviewIs { image: "C:\\T\\p.png", at: 1.0, mapped: false, first: true, last: false }
+    let none = Event.NoPreview { why: "Preview cancelled." }
+    assert preview_wanted(shown, false, { _ => { let _ = removed.fetch_add(1u64, .SeqCst) } }) is .Some(_)
+    assert removed.load(.SeqCst) == 0u64
+    assert preview_wanted(none, true, { _ => { let _ = removed.fetch_add(1u64, .SeqCst) } }) is .None
+    assert removed.load(.SeqCst) == 0u64
+    assert preview_wanted(shown, true, { _ => { let _ = removed.fetch_add(1u64, .SeqCst) } }) is .None
+    assert removed.load(.SeqCst) == 1u64
+}

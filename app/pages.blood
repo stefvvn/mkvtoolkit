@@ -352,15 +352,19 @@ priv fn crop_tenths_text(seconds: f64) -> str {
     "${crop_two(h)}:${crop_two(m)}:${crop_two(sec)}.${frac}"
 }
 
+/// One row for the length and for where a fast cut starts, so that the Cut choices below are in sight at 700 x 650.
 priv fn keyframe_note_row(s: State, mut v: ui.View<Msg>, card_inner: f32) {
+    let (seg, seg_color) = crop_segment_text(s)
     let note = match keyframe_effective(s) {
         .Some(found) => "Really starts at ${crop_tenths_text(found.1)}, ${std.text.fmt_f64_fixed_ties_even(found.0 - found.1, 1)} s earlier",
         .None => "",
     }
-    v.row("keyframe_row", ui.Box { w: .Fixed(card_inner), h: .Fixed(34.0), gap: 8.0, align: .Center }) { mut v =>
+    v.row("keyframe_row", ui.Box { w: .Fixed(card_inner), h: .Fixed(34.0), gap: 16.0, align: .Center }) { mut v =>
+        let seg_w = mut_measure(mut v, seg, ui.Font.sized(12.0, ui.FACE_REGULAR)) + 4.0
+        v.text_box("segment", seg, .Fixed(seg_w), .Hug, v.style(text_style(12.0, ui.FACE_REGULAR, seg_color)))
         if note.len() > 0u64 {
             let btn_w = app.button_width(mut v, "Start there")
-            let room = std.num.max(card_inner - btn_w - 8.0, 20.0)
+            let room = std.num.max(card_inner - btn_w - seg_w - 32.0, 20.0)
             let shown = fit_text(mut v, note, ui.Font.sized(12.0, ui.FACE_REGULAR), room)
             v.text_box("keyframe_note", shown, .Fixed(room), .Hug,
                 v.style(text_style(12.0, ui.FACE_REGULAR, warning())))
@@ -383,9 +387,6 @@ priv fn time_range_body(s: State, mut v: ui.View<Msg>, card_inner: f32) {
         app.typing(mut v, "end", "", s.end, .Fixed(150.0), 30.0, { move c => .EditEnd { change: c } })
         tell_tip(mut v, "Format: HH:MM:SS  or  MM:SS  or  seconds")
     }
-    let (seg, seg_color) = crop_segment_text(s)
-    let seg_shown = fit_text(mut v, seg, ui.Font.sized(12.0, ui.FACE_REGULAR), card_inner)
-    v.text("segment", seg_shown, v.style(text_style(12.0, ui.FACE_REGULAR, seg_color)))
     keyframe_note_row(s, mut v, card_inner)
 }
 
@@ -465,7 +466,7 @@ priv fn streams_body(s: State, mut v: ui.View<Msg>, card_inner: f32) {
 priv fn crop_page(s: State, mut v: ui.View<Msg>, win_w: f32) {
     let page_w = std.num.max(win_w - 2.0 * EDGE, 100.0)
     let card_inner = std.num.max(page_w - 2.0 * CARD_PAD, 60.0)
-    page_desc(mut v, "Extract a time range from an MKV file without re-encoding.")
+    page_desc(mut v, "Cut a time range out of a film. Without a new encode, unless you ask for an exact start.")
 
     app.card(mut v, "time_range_card", "Time Range", page_w, { mut v =>
         time_range_body(s, mut v, card_inner)

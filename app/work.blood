@@ -205,14 +205,24 @@ priv fn work_impl(d: Desk, free_space: str -> Option<u64>) needs { win.Api, std.
             .Keyframe { path, at, config } => send(d.outbox, .KeyframeIs {
                 path: path.clone(), at, starts: look_keyframe(path, at, config, { => desk_killed(d.state, id) })
             }),
-            .Preview { path, probe, track, from, seek, config } =>
-                send(d.outbox, look_preview(path, probe, track, from, seek, config, { => desk_killed(d.state, id) })),
+            .Preview { path, probe, track, from, seek, config } => {
+                let seen = look_preview(path, probe, track, from, seek, config, { => desk_killed(d.state, id) })
+                if preview_wanted(seen, desk_killed(d.state, id), { image => live_remove(image) }) is .Some(e) { send(d.outbox, e) }
+            }
             .CheckUpdate { asked } => send(d.outbox, look_for_update(asked, { => desk_killed(d.state, id) })),
             .Update { to } =>
                 send(d.outbox, fetch_update(to, { e => send(d.outbox, e.clone()) }, { => desk_killed(d.state, id) })),
         }
         if desk_is_quit(d) { return }
     }
+}
+
+/// A look whose panel was closed says nothing: the panel may be open again by then, and would take the
+/// answer for its own.
+priv fn preview_wanted(seen: Event, killed: bool, remove: str -> ()) -> Option<Event> {
+    if !killed { return .Some(seen.clone()) }
+    if seen is .PreviewIs { image, .. } { remove(image) }
+    .None
 }
 
 // ---- Live effects ----
