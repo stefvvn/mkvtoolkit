@@ -105,3 +105,29 @@ test "an underscore in a number stands between digits" {
     assert valid_cq("1_0") && !valid_cq("_5") && !valid_cq("1_")
     assert media.human_size(.Some("_1")) == "N/A" && media.human_size(.Some("1_0")) != "N/A"
 }
+
+priv const AU_PLAYS: str = "{\"streams\":[{\"index\":0,\"codec_type\":\"video\",\"codec_name\":\"h264\",\"pix_fmt\":\"yuv420p\"},{\"index\":1,\"codec_type\":\"audio\",\"codec_name\":\"ac3\",\"channels\":6}],\"format\":{\"duration\":\"3.0\"}}"
+
+test "RESULT promises no file for a film that would be skipped" {
+    provide { std.sys.Host } {
+        let s = au_state()
+        s.files = ["C:\\V\\None\\Plays.mkv"].to_vec()
+        s.probe = .Some(media.parse_probe(AU_PLAYS)?)
+        refresh_summary(mut s)
+        assert s.summary.contains("Output: none")
+        assert s.summary.contains("Skipped: Already plays on your TV")
+        // Something to do brings the output back.
+        s.options.both_audio = media.AudioChoice { action: .KeepOne, track: .Some(0u64) }
+        refresh_summary(mut s)
+        assert s.summary.contains("Output: C:\\V\\None\\Plays.av.mkv")
+        for line in s.summary { assert !line.starts_with("Skipped:") }
+    }
+}
+
+test "RESULT keeps its own words for an output that exists and a track not chosen" {
+    let lines = ["Audio: select a track to keep", "Output: C:\\V\\A.mkv"]
+    assert media.skipped_lines(lines, "Selected audio track differs from the preview").len() == 2
+    assert media.skipped_lines(lines, "Output already exists")[1] == lines[1]
+    let said = media.skipped_lines(["Audio: no eligible tracks; this file will be skipped", "Output: C:\\V\\A.mkv"], "No supported audio tracks")
+    assert said.len() == 2 && said[1] == "Output: none"
+}

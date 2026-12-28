@@ -415,7 +415,8 @@ priv fn dt_edit_field(mut b: DTBoard, mut scene: ui.Scene<Msg>, id: ui.Id, text:
 // ---- Press every control ---------------------------------------------------------------------
 
 priv fn dt_scroll_page(mut b: DTBoard, mut scene: ui.Scene<Msg>, dy: f32) {
-    let .Some(pr) = scene.rect_of(idf("page")) else { assert false; return }
+    let page = if scene.rect_of(idf("page_crop")) is .Some(_) { idf("page_crop") } else { idf("page") }
+    let .Some(pr) = scene.rect_of(page) else { assert false; return }
     dt_clear(mut b)
     scene.input_with(mut b, .Wheel { x: pr.x + 60.0, y: pr.y + 60.0, dy }, dt_draw, dt_hear)
     dt_redraw(b, mut scene)
@@ -480,10 +481,10 @@ test "view sends the message of every control across pages and pickers" {
     sc.options.page = .Crop
     let b4 = DTBoard { s: sc }
     dt_redraw(b4, mut scene)
-    let time_frame = idf("page").child("time_range_card").child("frame")
+    let time_frame = idf("page_crop").child("time_range_card").child("frame")
     assert dt_edit_field(mut b4, mut scene, time_frame.child("time_row").child("start"), "00:01:00", "edit-start")
     assert dt_edit_field(mut b4, mut scene, time_frame.child("time_row").child("end"), "00:02:00", "edit-end")
-    let tl = idf("page").child("timeline_card").child("frame").child("timeline")
+    let tl = idf("page_crop").child("timeline_card").child("frame").child("timeline")
     let start_h = tl.child("track").child("surface").child("start")
     let .Some(sr) = scene.rect_of(start_h) else { assert false; return }
     // Press the start handle, then Right moves it by one second.
@@ -507,7 +508,7 @@ test "view sends the message of every control across pages and pickers" {
     assert dt_last_action(b4).starts_with("drag:")
     dt_redraw(b4, mut scene)
     dt_scroll_page(mut b4, mut scene, 400.0)
-    let streams_frame = idf("page").child("streams_card").child("frame")
+    let streams_frame = idf("page_crop").child("streams_card").child("frame")
     for i in 0..5u64 {
         assert press_id(mut b4, mut scene, streams_frame.child("rows").child("stream-${i}"), "stream:${i}")
     }
@@ -959,7 +960,7 @@ test "Tab reaches on controls in reading order, skips off ones, and arrows chang
     sc.options.page = .Crop
     let b4 = DTBoard { s: sc }
     dt_redraw(b4, mut scene)
-    let tl = idf("page").child("timeline_card").child("frame").child("timeline");
+    let tl = idf("page_crop").child("timeline_card").child("frame").child("timeline");
     let start_h = tl.child("track").child("surface").child("start");
     let .Some(sr) = scene.rect_of(start_h) else { assert false; return }
     dt_clear(mut b4)
@@ -1310,7 +1311,7 @@ test "crop page and details leave a cover picture out" {
     s.options.crop_streams = [0u64, 1u64, 3u64]
     let b = DTBoard { s }
     dt_redraw(b, mut scene)
-    let streams = idf("page").child("streams_card").child("frame").child("rows")
+    let streams = idf("page_crop").child("streams_card").child("frame").child("rows")
     assert rect_known(scene, streams.child("stream-0"))
     assert rect_known(scene, streams.child("stream-1"))
     assert rect_known(scene, streams.child("stream-3"))
@@ -1605,21 +1606,21 @@ test "T20 crop page Cut choices, keyframe line, Start there and reserved height"
     let with_note = t20_crop_panel(true)
     let b = DTBoard { s: with_note }
     dt_redraw(b, mut scene)
-    let time_frame = idf("page").child("time_range_card").child("frame")
-    let cut_frame = idf("page").child("cut_card").child("frame")
+    let time_frame = idf("page_crop").child("time_range_card").child("frame")
+    let cut_frame = idf("page_crop").child("cut_card").child("frame")
     assert rect_known(scene, time_frame.child("keyframe_row").child("keyframe_note"))
     assert rect_known(scene, time_frame.child("keyframe_row").child("start_there"))
     assert press_id(mut b, mut scene, time_frame.child("keyframe_row").child("start_there"), "start-there")
     assert press_id(mut b, mut scene, cut_frame.child("rows").child("cut-1"), "pick-cut:exact")
     assert press_id(mut b, mut scene, cut_frame.child("rows").child("cut-0"), "pick-cut:fast")
-    let .Some(tl_with) = scene.rect_of(idf("page").child("timeline_card")) else { assert false; return }
-    let .Some(cut_with) = scene.rect_of(idf("page").child("cut_card")) else { assert false; return }
+    let .Some(tl_with) = scene.rect_of(idf("page_crop").child("timeline_card")) else { assert false; return }
+    let .Some(cut_with) = scene.rect_of(idf("page_crop").child("cut_card")) else { assert false; return }
     // The note's row is reserved, so the cards below do not move when it appears.
     let without = t20_crop_panel(false)
     let b2 = DTBoard { s: without }
     dt_redraw(b2, mut scene)
-    let .Some(tl_without) = scene.rect_of(idf("page").child("timeline_card")) else { assert false; return }
-    let .Some(cut_without) = scene.rect_of(idf("page").child("cut_card")) else { assert false; return }
+    let .Some(tl_without) = scene.rect_of(idf("page_crop").child("timeline_card")) else { assert false; return }
+    let .Some(cut_without) = scene.rect_of(idf("page_crop").child("cut_card")) else { assert false; return }
     assert std.f32.abs(tl_with.y - tl_without.y) < 0.5 && std.f32.abs(cut_with.y - cut_without.y) < 0.5
     assert !rect_known(scene, time_frame.child("keyframe_row").child("start_there"))
 

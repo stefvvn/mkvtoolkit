@@ -483,9 +483,11 @@ priv fn crop_page(s: State, mut v: ui.View<Msg>, win_w: f32) {
 }
 
 /// The scrolling page of the selected page. It takes the height left above the result and below
-/// the page bar, and its content scrolls; the frame around it never moves.
+/// the page bar, and its content scrolls; the frame around it never moves. Each page has a key, and so a
+/// place, of its own: Crop would open where Convert was scrolled to.
 priv fn selected_page(s: State, mut v: ui.View<Msg>, win_w: f32) {
-    app.scroll_page(mut v, "page", EDGE, 8.0, { mut v =>
+    let key = if s.options.page == .Crop { "page_crop" } else { "page" }
+    app.scroll_page(mut v, key, EDGE, 8.0, { mut v =>
         match s.options.page {
             .Convert => convert_page(s, mut v, win_w)
             .Crop => crop_page(s, mut v, win_w)

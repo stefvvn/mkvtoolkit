@@ -307,3 +307,17 @@ pub fn result_lines(path: Option<str>, probe: Option<Probe>, options: Options, e
     }
     lines
 }
+
+/// RESULT for a file that would be skipped: no output is promised, and the reason is named. An output that
+/// is there already has a line of its own, and a track not chosen yet is asked for.
+pub fn skipped_lines(lines: [str], reason: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let told = reason == "Output already exists" || reason.starts_with("Selected ")
+    let named = false
+    for i in 0..lines.len() {
+        if lines[i].contains("this file will be skipped") { named = true }
+        if !told && lines[i].starts_with("Output: ") { out.push("Output: none") } else { out.push(lines[i].clone()) }
+    }
+    if !told && !named { out.push("Skipped: ${reason}") }
+    out
+}

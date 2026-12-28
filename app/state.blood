@@ -188,7 +188,12 @@ priv fn refresh_summary(mut s: State) needs { std.sys.Fs } {
     let settled = media.settled(s.options)
     match settled {
         .Some(opts) => {
-            s.summary = media.result_lines(first, s.probe, opts, { path => path_exists(path) })
+            let lines = media.result_lines(first, s.probe, opts, { path => path_exists(path) })
+            if first is .Some(path) && s.probe is .Some(probe) {
+                let job = media.check_job(path, probe, probe, opts, { p => path_exists(p) })
+                if job.state == .Skipped { lines = media.skipped_lines(lines, job.reason) }
+            }
+            s.summary = lines
         }
         .None => {
             if s.probe is .None || s.files.len() == 0 {

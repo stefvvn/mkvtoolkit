@@ -764,7 +764,7 @@ priv fn pages_bar(s: State, mut v: ui.View<Msg>, win_w: f32) {
 // ---- Result ----------------------------------------------------------------------------------
 
 priv fn result_color(line: str) -> ui.Color {
-    if line.starts_with("Warning:") { return warning() }
+    if line.starts_with("Warning:") || line.starts_with("Skipped:") { return warning() }
     if line.starts_with("Remove:") { return bad() }
     if line.starts_with("Dry run:") { return muted() }
     text_ink()

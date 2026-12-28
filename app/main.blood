@@ -472,7 +472,9 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desk) -> boo
     let on = r.next(mut a,
         { a, mut sh => sh.window_with(ui.app.MAIN, TITLE, window_spec(a.visible)) },
         { _, a, mut v => app.draw(a.s, mut v) },
-        { mut a, move msg, mut _cmds => a.messages.push(msg) })
+        // At once, not after the turn: the toolkit builds the next key's change on the text as it stands, and
+        // throws it away when that is stale. What the message asks for still waits for `look`.
+        { mut a, move msg, mut _cmds => a.hear(msg) })
     if !on { return false }
     a.host = r.window_handle(ui.app.MAIN)
     a.take_window()
