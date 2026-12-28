@@ -95,6 +95,40 @@ pub struct OutputSettings { pub folder: str = "", pub numbered: bool = false }
 /// The two handles of the timeline, in seconds.
 @derive(Copy) pub struct Range { pub total: f64 = 0.0, pub start: f64 = 0.0, pub end: f64 = 0.0 }
 
+/// F5: what the config's `window` key holds; each value falls back on its own.
+/// Tracks, files, times and Dry Run are deliberately absent.
+pub struct WindowMemory {
+    pub page: media.Page = .Convert
+    pub audio_action: media.AudioAction = .ForTv
+    pub sub_action: media.SubAction = .ForTv
+    pub burn_cq: str = "15"
+    pub crop_exact: bool = false
+    pub crop_cq: str = "15"
+    pub details_open: bool = true
+    pub details_many: bool = false
+    pub console_open: bool = false
+    pub place: Option<win.Rect> = .None
+    pub maximised: bool = false
+    pub last_update_check: Option<i64> = .None
+}
+
+/// The updates card and the header offer. Set by State.on and read by the view.
+pub struct UpdateState {
+    pub installed: bool = false
+    pub version: str = ""
+    pub checking: bool = false
+    pub asked: bool = false
+    pub found: Option<Release> = .None
+    pub downloading: bool = false
+    pub stopping: bool = false
+    pub cancel_by_convert: bool = false
+    pub percent: f64 = 0.0
+    pub newest: bool = false
+    pub message: str = ""
+    pub ready: bool = false
+    pub package: str = ""
+}
+
 pub struct SettingsForm {
     pub ffmpeg: ui.TextField, pub ffprobe: ui.TextField, pub tv: media.TvFormats = media.TvFormats {}
     pub out_use_folder: bool = false, pub out_folder: ui.TextField = ui.TextField {}, pub out_numbered: bool = false
@@ -168,6 +202,13 @@ pub struct State {
     /// Whether each gather still in flight adds to the list (F9); one entry for every Ask.Gather sent.
     pub gather_modes: Vec<bool> = []
     pub gather_next: u64 = 0
+    pub program_path: str = ""
+    pub window_memory: WindowMemory = WindowMemory {}
+    pub update: UpdateState = UpdateState {}
+    /// The programs on PATH work but were not saved yet (F6.7).
+    pub config_programs_unsaved: bool = false
+    /// UTC seconds handed in by app.main before each message, so state itself needs no clock.
+    pub now_secs: i64 = 0
 }
 
 pub enum Msg {
@@ -215,6 +256,18 @@ pub enum Msg {
     Cancel
     CloseModal
     OpenSettings
+    /// F6: the header's update button opens Settings at the Updates card.
+    OpenUpdates
+    /// Internal: the start-of-day look, only for an installed copy.
+    QuietCheck
+    CheckUpdate
+    DownloadUpdate
+    CancelUpdate
+    OpenReleases
+    /// Internal: asks the toolkit for keyboard focus once Settings is drawn.
+    FocusBrowseNow
+    /// Carries the window rectangle from app.main into the remembered state.
+    RememberWindow { place: win.Rect, maximised: bool }
     EditFfmpeg { change: ui.FieldChange }
     EditFfprobe { change: ui.FieldChange }
     EditOutFolder { change: ui.FieldChange }
@@ -255,4 +308,7 @@ pub enum Effect {
     DropPreviewFile { path: str }
     /// Frees the preview picture the window holds.
     ReleasePreview
+    OpenUrl { url: str }
+    FocusBrowse
+    ScrollSettings
 }

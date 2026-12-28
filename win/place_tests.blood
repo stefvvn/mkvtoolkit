@@ -1,0 +1,83 @@
+namespace win
+
+priv fn r(x: i32, y: i32, w: i32, h: i32) -> Rect { Rect { x, y, w, h } }
+
+test "minimum window size follows the DPI" {
+    assert min_window_size(96) == (700, 650)
+    assert min_window_size(120) == (875, 813)
+    assert min_window_size(144) == (1050, 975)
+    assert min_window_size(48) == (700, 650)
+}
+
+test "a saved rectangle is kept when it lies on a screen and fits the minimum" {
+    let areas: [Rect] = [r(0, 0, 1920, 1040)]
+    let want = r(100, 80, 820, 780)
+    let got = resolve_place(want, areas, 96)
+    assert got is .Some(v) && v == want
+    // Partly off the left or bottom edge is pulled back inside.
+    let left = resolve_place(r(-40, 80, 820, 780), areas, 96)
+    assert left is .Some(v) && v == r(0, 80, 820, 780)
+    let low = resolve_place(r(100, 800, 820, 780), areas, 96)
+    assert low is .Some(v) && v.x == 100 && v.y == 260 && v.w == 820 && v.h == 780
+    // Bigger than the screen is shrunk to the work area.
+    let huge = resolve_place(r(0, 0, 3000, 2000), areas, 96)
+    assert huge is .Some(v) && v == r(0, 0, 1920, 1040)
+    // Smaller than the least window is not used.
+    assert resolve_place(r(100, 80, 699, 780), areas, 96).is_none()
+    assert resolve_place(r(100, 80, 820, 649), areas, 96).is_none()
+    assert resolve_place(r(100, 80, 0, 780), areas, 96).is_none()
+    assert resolve_place(r(100, 80, 820, -4), areas, 96).is_none()
+    // No overlap with any screen means the monitor was unplugged.
+    assert resolve_place(r(1920, 0, 820, 780), areas, 96).is_none()
+    assert resolve_place(r(3000, 100, 820, 780), areas, 96).is_none()
+    assert resolve_place(r(-820, 0, 820, 780), areas, 96).is_none()
+    let none: [Rect] = []
+    assert resolve_place(want, none, 96).is_none()
+}
+
+test "several monitors with negative coordinates keep the window on its own screen" {
+    let areas: [Rect] = [
+        r(0, 0, 1920, 1040),
+        r(-1280, 0, 1280, 984),
+        r(1920, 100, 1440, 900),
+    ]
+    let on_left = r(-1200, 50, 900, 700)
+    let got = resolve_place(on_left, areas, 96)
+    assert got is .Some(v) && v == on_left
+    // Hanging over the far left edge is pulled in.
+    let edge = resolve_place(r(-1500, 50, 900, 700), areas, 96)
+    assert edge is .Some(v) && v == r(-1280, 50, 900, 700)
+    // Right monitor starts at 1920; a window there is kept, not pulled to the primary one.
+    let right = r(2400, 200, 800, 700)
+    let got_right = resolve_place(right, areas, 96)
+    assert got_right is .Some(v) && v == right
+    // A rectangle beyond every screen is not used.
+    assert resolve_place(r(3400, 0, 100, 700), areas, 96).is_none()
+    // The overlap with the closest screen wins: mostly on the left monitor, pulled inside it.
+    let mostly_left = r(-900, 100, 1000, 700)
+    let got_left = resolve_place(mostly_left, areas, 96)
+    assert got_left is .Some(v) && v.x == -1000 && v.y == 100
+}
+
+test "real work areas are read without a window" {
+    provide { std.Unsafe } { provide { Os, MonitorProc } {
+        let areas = work_areas()
+        assert areas.len() >= 1u64
+        for a in areas {
+            assert a.w > 0 && a.h > 0
+        }
+    } }
+}
+
+test "another DPI scales the least size in physical pixels" {
+    let areas: [Rect] = [r(0, 0, 2880, 1620)]
+    // 900 x 700 is fine at 100 % but below 1050 x 975 at 150 %.
+    assert resolve_place(r(10, 10, 900, 700), areas, 96) is .Some(_)
+    assert resolve_place(r(10, 10, 900, 700), areas, 144).is_none()
+    assert resolve_place(r(10, 10, 1049, 975), areas, 144).is_none()
+    let ok = resolve_place(r(10, 10, 1050, 975), areas, 144)
+    assert ok is .Some(v) && v == r(10, 10, 1050, 975)
+    // A screen smaller than the minimum at that DPI cannot hold the window.
+    let tiny: [Rect] = [r(0, 0, 900, 800)]
+    assert resolve_place(r(0, 0, 1050, 975), tiny, 144).is_none()
+}

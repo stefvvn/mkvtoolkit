@@ -40,6 +40,16 @@ pub const NOTIFYICONDATAW_uVersion: u64 = 816
 pub const NOTIFYICONDATAW_szInfoTitle: u64 = 820
 pub const NOTIFYICONDATAW_dwInfoFlags: u64 = 948
 
+// MONITORINFO, for the work areas of every screen.
+pub const SIZEOF_MONITORINFO: u64 = 40
+pub const MONITORINFO_rcMonitor: u64 = 4
+pub const MONITORINFO_rcWork: u64 = 20
+
+// WINDOWPLACEMENT, for the normal rectangle when a window is maximised or minimised.
+pub const SIZEOF_WINDOWPLACEMENT: u64 = 44
+pub const WINDOWPLACEMENT_showCmd: u64 = 8
+pub const WINDOWPLACEMENT_rcNormalPosition: u64 = 28
+
 pub const SIZEOF_WNDCLASSEXW: u64 = 80
 pub const WNDCLASSEXW_lpfnWndProc: u64 = 8
 pub const WNDCLASSEXW_hInstance: u64 = 24

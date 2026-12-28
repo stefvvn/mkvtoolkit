@@ -133,6 +133,7 @@ priv fn settings_cards(s: State, mut v: ui.View<Msg>, inner_w: f32) {
     app.card(mut v, "settings_tv", "TV Formats", inner_w, { mut v =>
         settings_tv_body(s, mut v, card_w)
     })
+    app.updates_card(s, mut v, inner_w)
 }
 
 /// The cards scroll; the note and the buttons that act on all of them stay in sight below.

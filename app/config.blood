@@ -23,7 +23,20 @@ pub fn load_output(path: str) -> OutputSettings needs { std.sys.Fs } {
 }
 
 /// Saves the original's keys, `tv`, and `output` together.
-pub fn save_settings_all(path: str, cfg: Config, tv: media.TvFormats, output: OutputSettings) needs { std.sys.Fs } {
+priv fn save_settings_all(path: str, cfg: Config, tv: media.TvFormats, output: OutputSettings) needs { std.sys.Fs } {
+    save_settings_opt(path, cfg, tv, output, Option<WindowMemory>.None)
+}
+
+/// F5: the same plus our `window` key; the original ignores it and still reads the two paths.
+pub fn save_settings_with_window(
+    path: str, cfg: Config, tv: media.TvFormats, output: OutputSettings, window: WindowMemory,
+) needs { std.sys.Fs } {
+    save_settings_opt(path, cfg, tv, output, .Some(window.clone()))
+}
+
+priv fn save_settings_opt(
+    path: str, cfg: Config, tv: media.TvFormats, output: OutputSettings, window: Option<WindowMemory>,
+) needs { std.sys.Fs } {
     let out = ""
     out.push("{\r\n  \"ffmpeg\": ")
     push_json_string(mut out, cfg.ffmpeg)
@@ -39,9 +52,28 @@ pub fn save_settings_all(path: str, cfg: Config, tv: media.TvFormats, output: Ou
     push_json_string(mut out, output.folder)
     out.push(",\r\n    \"numbered\": ")
     out.push(if output.numbered { "true" } else { "false" })
-    out.push("\r\n  }\r\n}")
+    out.push("\r\n  }")
+    if window is .Some(w) {
+        out.push(",\r\n  ")
+        append_window_json(mut out, w)
+    }
+    out.push("\r\n}")
+    write_settings_text(path, out)
+}
+
+/// The folder is made on the first write, as F6.3 asks for an installed copy. Failures are ignored.
+priv fn write_settings_text(path: str, text: str) needs { std.sys.Fs } {
+    let folder = update_folder_of(path)
+    if folder.len() > 0 {
+        let _made = try {
+            std.sys.Fs.make_dir_all(folder)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
     let _saved = try {
-        std.sys.write_text(path, out)?
+        std.sys.write_text(path, text)?
         true
     } catch {
         std.sys.IoError { .. } => false

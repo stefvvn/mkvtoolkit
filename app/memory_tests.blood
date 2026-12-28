@@ -1,0 +1,418 @@
+namespace app
+
+priv const MT_PY: str = r#"C:\Users\Stefan\AppData\Local\Python\pythoncore-3.14-64\python.exe"#
+
+const MT_ORIGINAL_CONFIG_SCRIPT: str = r#"
+import sys
+src_path, cfg_path, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+src = open(src_path, encoding="utf-8").read()
+ns = {"__name__": "mkvtoolkit_reference", "__file__": cfg_path}
+exec(compile(src, src_path, "exec"), ns)
+import pathlib
+ns["_CONFIG_PATH"] = pathlib.Path(cfg_path)
+if mode == "write_original":
+    ns["_save_config"]({"ffmpeg": "C:\\Old\\ffmpeg.exe", "ffprobe": "C:\\Old\\ffprobe.exe"})
+    open(sys.argv[4], "w", encoding="utf-8").write("ok")
+else:
+    got = ns["_load_config"]()
+    open(sys.argv[4], "w", encoding="utf-8", newline="\n").write(got["ffmpeg"] + "\n" + got["ffprobe"])
+"#
+
+priv fn mt_exists(path: str) -> bool needs { std.sys.Fs } {
+    let r: Result<bool, std.sys.IoError> = try { std.sys.Fs.exists(path)? }
+    match r {
+        .Ok(v) => v,
+        .Err(_) => false,
+    }
+}
+
+priv fn mt_save_original(config_path: str, marker: str) needs { std.sys.Host } fails { std.sys.IoError } {
+    let script = "${config_path}.py"
+    std.sys.write_text(script, MT_ORIGINAL_CONFIG_SCRIPT)?
+    let args: [str] = [MT_PY.clone(), script, "reference/mkvtoolkit.py", config_path.clone(), "write_original", marker.clone()]
+    let outcome = run_command_impl(args, Option<f64>.None, 0, { _ => () }, { _j, _p => () }, { => false }, { _l => Option<f64>.None })
+    assert outcome is .Done
+}
+
+priv fn mt_read_with_original(config_path: str, marker: str) needs { std.sys.Host } fails { std.sys.IoError } {
+    let script = "${config_path}.py"
+    std.sys.write_text(script, MT_ORIGINAL_CONFIG_SCRIPT)?
+    let args: [str] = [MT_PY.clone(), script, "reference/mkvtoolkit.py", config_path.clone(), "read_original", marker.clone()]
+    let outcome = run_command_impl(args, Option<f64>.None, 0, { _ => () }, { _j, _p => () }, { => false }, { _l => Option<f64>.None })
+    assert outcome is .Done
+}
+
+priv fn mt_place_eq(a: Option<win.Rect>, b: Option<win.Rect>) -> bool {
+    match (a, b) {
+        (.Some(x), .Some(y)) => x == y,
+        (.None, .None) => true,
+        _ => false,
+    }
+}
+
+test "window memory round trip keeps every field and the original still reads the paths" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t21mem")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join(".mkvtoolkit_config.json")?
+        let cfg = Config { ffmpeg: "C:\\Temp\\ffmpeg.exe", ffprobe: "D:\\Tools\\ffprobe.exe" }
+        let tv_ok = media.TvFormats { video: ["hevc"], audio: ["ac3", "opus"], subs: ["subrip", "ass"] }
+        let output = OutputSettings { folder: "D:\\Out", numbered: true }
+        let mem = WindowMemory {
+            page: .Crop,
+            audio_action: .KeepOne,
+            sub_action: .Burn,
+            burn_cq: "21",
+            crop_exact: true,
+            crop_cq: "17",
+            details_open: false,
+            details_many: true,
+            console_open: true,
+            place: .Some(win.Rect { x: -1200, y: 40, w: 900, h: 700 }),
+            maximised: true,
+            last_update_check: .Some(1_700_000_000i64),
+        }
+        save_settings_with_window(path.clone(), cfg.clone(), tv_ok.clone(), output.clone(), mem.clone())
+        let back = load_window(path.clone())
+        assert back.page == .Crop
+        assert back.audio_action == .KeepOne
+        assert back.sub_action == .Burn
+        assert back.burn_cq == "21"
+        assert back.crop_exact
+        assert back.crop_cq == "17"
+        assert !back.details_open
+        assert back.details_many
+        assert back.console_open
+        assert mt_place_eq(back.place, mem.place)
+        assert back.maximised
+        assert back.last_update_check == .Some(1_700_000_000i64)
+        assert load_config(path.clone()).ffmpeg == cfg.ffmpeg
+        assert load_config(path.clone()).ffprobe == cfg.ffprobe
+        assert load_output(path.clone()).folder == "D:\\Out"
+        assert load_tv(path.clone()).video.len() == 1 && load_tv(path.clone()).video[0] == "hevc"
+        let text = std.sys.Fs.read_text(path.clone())?
+        assert text.contains("\"window\": {")
+        assert text.contains("\"crop_exact\": true")
+        assert text.contains("\"last_update_check\": 1700000000")
+
+        // The original still reads the two paths from the file that has our window key.
+        let marker = t.join("marker.txt")?
+        mt_read_with_original(path.clone(), marker.clone())?
+        let seen = std.sys.Fs.read_text(marker)?
+        assert seen == "${cfg.ffmpeg}\n${cfg.ffprobe}"
+
+        // A file written by the original has no window key and is read as before.
+        mt_save_original(path.clone(), marker.clone())?
+        let from_old = load_config(path.clone())
+        assert from_old.ffmpeg == "C:\\Old\\ffmpeg.exe"
+        assert from_old.ffprobe == "C:\\Old\\ffprobe.exe"
+        let old_mem = load_window(path.clone())
+        assert old_mem.page == .Convert
+        assert old_mem.audio_action == .ForTv
+        assert old_mem.sub_action == .ForTv
+        assert old_mem.burn_cq == "15"
+        assert old_mem.details_open && !old_mem.details_many && !old_mem.console_open
+        assert old_mem.place.is_none() && !old_mem.maximised && old_mem.last_update_check.is_none()
+        // The original reading a file with window also still works after our own keys are present.
+        save_settings_with_window(path.clone(), cfg.clone(), tv_ok, output, mem)
+        mt_read_with_original(path, marker.clone())?
+        let seen2 = std.sys.Fs.read_text(marker)?
+        assert seen2 == "${cfg.ffmpeg}\n${cfg.ffprobe}"
+    }
+}
+
+test "missing and damaged window values fall back alone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t21damage")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("cfg.json")?
+        // Missing file: every value is the default.
+        let empty = load_window(path.clone())
+        assert empty.page == .Convert && empty.audio_action == .ForTv && empty.sub_action == .ForTv
+        assert empty.details_open && !empty.details_many && !empty.console_open
+        assert empty.place.is_none() && !empty.maximised && empty.last_update_check.is_none()
+
+        std.sys.write_text(path,
+            r#"{"ffmpeg":"C:\\f.exe","ffprobe":"C:\\p.exe","window":{"page":"sideways","audio_action":"replace","subtitle_action":42,"burn_cq":"abc","crop_exact":true,"crop_cq":"33","details_open":"yes","details_many":true,"console_open":1,"x":"a","y":5,"width":-1,"height":700,"maximised":"yes","last_update_check":-5,"extra":[1,2]}}"#)?
+        let one = load_window(path.clone())
+        assert one.page == .Convert
+        assert one.audio_action == .Replace
+        assert one.sub_action == .ForTv
+        assert one.burn_cq == "15"
+        assert one.crop_exact
+        assert one.crop_cq == "33"
+        assert one.details_open
+        assert one.details_many
+        assert !one.console_open
+        assert one.place.is_none()
+        assert !one.maximised
+        assert one.last_update_check.is_none()
+
+        // One wrong place coordinate drops only the place; a valid rectangle and the rest stay.
+        std.sys.write_text(path,
+            r#"{"window":{"page":"crop","audio_action":"convert_one","subtitle_action":"keep_one","burn_cq":" 7 ","crop_exact":false,"crop_cq":"15","details_open":false,"details_many":false,"console_open":true,"x":-100,"y":50,"width":"q","height":700,"maximised":true,"last_update_check":42}}"#)?
+        let two = load_window(path.clone())
+        assert two.page == .Crop
+        assert two.audio_action == .ConvertOne
+        assert two.sub_action == .KeepOne
+        assert two.burn_cq == " 7 "
+        assert !two.details_open
+        assert two.console_open
+        assert two.place.is_none()
+        assert two.maximised
+        assert two.last_update_check == .Some(42i64)
+
+        // window is not an object, or the file is broken: defaults.
+        std.sys.write_text(path, r#"{"window":[1,2],"ffmpeg":"C:\\f.exe"}"#)?
+        assert load_window(path.clone()).page == .Convert
+        std.sys.write_text(path, "{")?
+        assert load_window(path.clone()).page == .Convert
+        std.sys.write_text(path, r#"{"window":{"page":"crop","details_open":false,"x":1.5,"y":2,"width":800,"height":700}}"#)?
+        let frac = load_window(path.clone())
+        assert frac.place.is_none()
+        assert frac.page == .Crop && !frac.details_open
+    }
+}
+
+test "new window restores choices without tracks, files, times or Dry Run" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t21apply")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join(".mkvtoolkit_config.json")?
+        let cfg = Config { ffmpeg: "C:\\f.exe", ffprobe: "C:\\p.exe" }
+        let mem = WindowMemory {
+            page: .Convert,
+            audio_action: .KeepOne,
+            sub_action: .Burn,
+            burn_cq: "18",
+            crop_exact: true,
+            crop_cq: "20",
+            details_open: false,
+            details_many: true,
+            console_open: false,
+            place: .Some(win.Rect { x: 130, y: 70, w: 1000, h: 800 }),
+            maximised: true,
+            last_update_check: .Some(1234i64),
+        }
+        save_settings_with_window(path.clone(), cfg.clone(), media.TvFormats {}, OutputSettings {}, mem)
+        let a = new_app(cfg, path.clone(), true)
+        assert a.s.options.page == .Convert
+        assert a.s.options.both_audio.action == .KeepOne
+        assert a.s.options.both_audio.track is .None
+        assert a.s.options.both_sub.action == .Burn
+        assert a.s.options.both_sub.burn is .None
+        assert a.s.options.both_sub.cq == "18" && a.s.cq.value == "18"
+        assert a.s.options.crop_exact && a.s.options.crop_cq == "20" && a.s.crop_cq.value == "20"
+        assert !a.s.details_open && a.s.details_many && !a.s.console_open
+        assert a.s.files.len() == 0 && a.s.probe is .None && !a.s.options.dry
+        assert a.s.options.crop_start == "" && a.s.options.crop_end == ""
+        assert a.s.window_memory.place is .Some(r) && r.x == 130 && r.w == 1000
+        assert a.s.window_memory.maximised && a.s.window_memory.last_update_check == .Some(1234i64)
+        // A remembered place asks for the hidden first show so it is set before appearing.
+        assert a.reveal_after_place && !a.visible
+    }
+}
+
+test "Save writes the window memory and Reset leaves its place alone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t21save")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("sub\\.mkvtoolkit_config.json")?
+        let cfg = Config { ffmpeg: "C:\\f.exe", ffprobe: "C:\\p.exe" }
+        let s = State { config: cfg, config_path: path.clone() }
+        s.window_memory.place = .Some(win.Rect { x: -500, y: 20, w: 900, h: 700 })
+        s.window_memory.maximised = true
+        s.window_memory.last_update_check = .Some(555i64)
+        s.options.page = .Crop
+        s.options.both_audio.action = .Replace
+        s.options.both_sub.action = .TextToSrt
+        s.options.both_sub.cq = "22"
+        s.options.crop_exact = true
+        s.options.crop_cq = "19"
+        s.details_open = false
+        s.details_many = true
+        s.console_open = true
+        let _ = state_on(mut s, .OpenSettings)
+        let _ = state_on(mut s, .SaveSettings)
+        assert s.form.tone == .Good
+        // The folder is made on the first write.
+        assert mt_exists(path.clone())
+        let got = load_window(path.clone())
+        assert got.page == .Crop && got.audio_action == .Replace && got.sub_action == .TextToSrt
+        assert got.burn_cq == "22" && got.crop_exact && got.crop_cq == "19"
+        assert !got.details_open && got.details_many && got.console_open
+        assert got.place is .Some(r) && r.x == -500 && r.w == 900
+        assert got.maximised && got.last_update_check == .Some(555i64)
+
+        // Reset to Defaults resets paths, TV and output but keeps the saved place.
+        s.window_memory.place = .Some(win.Rect { x: 12, y: 34, w: 820, h: 780 })
+        s.window_memory.maximised = false
+        s.config_path = path.clone()
+        let _ = state_on(mut s, .ResetSettings)
+        let after = load_window(path.clone())
+        assert after.place is .Some(r) && r.x == 12 && r.y == 34 && !after.maximised
+        assert after.last_update_check == .Some(555i64)
+        assert load_config(path.clone()).ffmpeg == DEFAULT_FFMPEG
+        assert load_output(path.clone()).folder == ""
+    }
+}
+
+test "closing writes the memory and found PATH programs stay unsaved until Save" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t21close")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("new\\.mkvtoolkit_config.json")?
+        let s = State {
+            config: Config { ffmpeg: "C:\\OnPath\\ffmpeg.exe", ffprobe: "C:\\OnPath\\ffprobe.exe" },
+            config_path: path.clone(),
+            config_programs_unsaved: true,
+        }
+        s.details_open = false
+        s.options.both_sub.cq = "9"
+        s.window_memory.place = .Some(win.Rect { x: 5, y: 6, w: 820, h: 780 })
+        save_on_close(s)
+        assert mt_exists(path.clone())
+        assert !config_has_programs(path.clone())
+        let only = load_window(path.clone())
+        assert !only.details_open && only.burn_cq == "9"
+        assert only.place is .Some(r) && r.x == 5
+        // Save & Apply writes the programs once the user asks for it.
+        let _ = state_on(mut s, .OpenSettings)
+        let _ = state_on(mut s, .SaveSettings)
+        assert config_has_programs(path.clone())
+        assert load_config(path.clone()).ffmpeg == "C:\\OnPath\\ffmpeg.exe"
+        // A normal close writes the whole config with its window key.
+        let path2 = t.join("second\\.mkvtoolkit_config.json")?
+        let s2 = State { config: Config { ffmpeg: "C:\\f.exe", ffprobe: "C:\\p.exe" }, config_path: path2.clone() }
+        s2.console_open = true
+        s2.window_memory.place = .Some(win.Rect { x: 1, y: 2, w: 700, h: 650 })
+        save_on_close(s2)
+        assert config_has_programs(path2.clone())
+        assert load_window(path2.clone()).console_open
+        assert load_window(path2.clone()).place is .Some(_)
+    }
+}
+
+test "typed but unsaved paths are not written on closing, and a failed write is ignored" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t21typed")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("cfg\\.mkvtoolkit_config.json")?
+        let saved = Config { ffmpeg: "C:\\Saved\\ffmpeg.exe", ffprobe: "C:\\Saved\\ffprobe.exe" }
+        let s = State { config: saved.clone(), config_path: path.clone() }
+        let _ = state_on(mut s, .OpenSettings)
+        s.form.ffmpeg.set("C:\\Typed\\unsaved-ffmpeg.exe")
+        s.form.ffprobe.set("C:\\Typed\\unsaved-ffprobe.exe")
+        s.details_open = false
+        save_on_close(s)
+        let back = load_config(path.clone())
+        assert back.ffmpeg == saved.ffmpeg && back.ffprobe == saved.ffprobe
+        assert !load_window(path.clone()).details_open
+        // Writing where a file blocks the folder fails quietly.
+        let blocker = t.join("blocker")?
+        std.sys.write_text(blocker.clone(), "")?
+        let blocked = t.join("blocker\\cfg.json")?
+        let s2 = State { config: saved, config_path: blocked }
+        save_on_close(s2)
+    }
+}
+
+test "an installed copy shows its manifest version and a plain copy the source version" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t21ver")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.join("MKVToolkit")?
+        let cur = t.join("MKVToolkit\\current")?
+        std.sys.Fs.make_dir_all(cur.clone())?
+        let program = t.join("MKVToolkit\\current\\MKVToolkit.exe")?
+        let sq = t.join("MKVToolkit\\current\\sq.version")?
+        let update = t.join("MKVToolkit\\Update.exe")?
+        std.sys.write_text(program.clone(), "")?
+        std.sys.write_text(update, "")?
+        std.sys.write_text(sq, "<package><version>0.1.7</version></package>")?
+        assert read_installed_version(program.clone()) is .Some("0.1.7")
+        assert shown_version(true, .Some("0.1.7")) == "0.1.7"
+        assert shown_version(false, .Some("0.1.7")) == APP_VERSION
+        assert shown_version(true, .None) == APP_VERSION
+        let cfg_path = t.join("appdata\\cfg.json")?
+        let startup = ProgramStartup { config: Config { ffmpeg: "f", ffprobe: "p" } }
+        let a = new_app_for(program, cfg_path, false, startup)
+        assert a.s.update.installed && a.s.update.version == "0.1.7"
+        let _ = root
+    }
+}
+
+test "startup finds programs on PATH only when no config names them and the defaults are missing" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t21path")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let bin = t.join("bin")?
+        std.sys.Fs.make_dir_all(bin.clone())?
+        let ffmpeg = t.join("bin\\ffmpeg.exe")?
+        let ffprobe = t.join("bin\\ffprobe.exe")?
+        std.sys.write_text(ffmpeg.clone(), "")?
+        std.sys.write_text(ffprobe.clone(), "")?
+        let path_env = "C:\\NoSuch;\"${bin}\";"
+        let defaults = Config { ffmpeg: DEFAULT_FFMPEG, ffprobe: DEFAULT_FFPROBE }
+
+        let on_path = startup_programs(false, defaults.clone(), false, path_env.clone(), { p => mt_exists(p) })
+        assert on_path.from_path && on_path.status == "" && !on_path.open_settings
+        assert on_path.config.ffmpeg == ffmpeg && on_path.config.ffprobe == ffprobe
+
+        let missing = startup_programs(false, defaults.clone(), false, "C:\\NoSuch", { p => mt_exists(p) })
+        assert !missing.from_path
+        assert missing.open_settings
+        assert missing.status == "ffmpeg was not found. Choose it in Settings."
+        assert missing.config.ffmpeg == DEFAULT_FFMPEG
+
+        // A config that names both programs wins over the PATH.
+        let custom = Config { ffmpeg: "C:\\Mine\\ffmpeg.exe", ffprobe: "C:\\Mine\\ffprobe.exe" }
+        let kept = startup_programs(true, custom.clone(), false, path_env.clone(), { p => mt_exists(p) })
+        assert !kept.from_path && kept.config.ffmpeg == custom.ffmpeg
+        // Working defaults are used without searching the PATH.
+        let defaulted = startup_programs(false, defaults.clone(), true, path_env, { p => mt_exists(p) })
+        assert !defaulted.from_path && defaulted.config.ffmpeg == DEFAULT_FFMPEG
+    }
+}
+
+test "a fresh window with missing programs opens Settings at the first Browse" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t21open")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cfg_path = t.join("absent.json")?
+        let defaults = Config { ffmpeg: DEFAULT_FFMPEG, ffprobe: DEFAULT_FFPROBE }
+        let startup = ProgramStartup {
+            config: defaults.clone(),
+            status: "ffmpeg was not found. Choose it in Settings.",
+            open_settings: true,
+        }
+        let a = new_app_for("C:\\Tools\\mkvtoolkit.exe", cfg_path, false, startup)
+        assert a.s.modal is .Settings
+        assert a.s.status == "ffmpeg was not found. Choose it in Settings."
+        assert a.want_focus_browse
+        assert !a.s.update.installed
+        assert a.s.update.version == APP_VERSION
+        // The first Browse exists in the drawn Settings dialog.
+        let board = a.s
+        let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(board, mut sh, ui.OutlineText {}, { _, mut v => draw(board, mut v) })
+        let .Some(r) = scene.rect_of(settings_first_browse_id()) else { assert false; return }
+        assert r.w > 1.0 && r.h > 1.0
+    }
+}
+
+test "quiet check runs at most once a calendar day for an installed copy" {
+    let day = 86_400i64
+    let start = 1_780_000_000i64
+    assert quiet_check_due(true, .None, start)
+    assert !quiet_check_due(true, .Some(start - 1_000i64), start)
+    assert quiet_check_due(true, .Some(start - day), start)
+    assert !quiet_check_due(true, .Some(start), start)
+    assert !quiet_check_due(true, .Some(start), start + (day - 1i64) - (start % day))
+    let next_day = (start / day + 1i64) * day + 30i64
+    assert quiet_check_due(true, .Some(start), next_day)
+    assert !quiet_check_due(false, .None, start)
+    assert !quiet_check_due(false, .Some(start - day), start)
+    assert quiet_check_due(true, .Some(start + day), start)
+}

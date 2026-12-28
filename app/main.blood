@@ -19,6 +19,9 @@ priv enum Action {
     LoadPreview { path: str }
     DropPreviewFile { path: str }
     ReleasePreview
+    OpenUrl { url: str }
+    FocusBrowse
+    ScrollSettings
 }
 
 struct App {
@@ -34,6 +37,11 @@ struct App {
     host: u64 = 0u64
     preview_image: ui.ImageId = ui.ImageId.none()
     visible: bool
+    /// Starts hidden so the saved rectangle can be set before the first show.
+    reveal_after_place: bool = false
+    want_focus_browse: bool = false
+    want_scroll_updates: bool = false
+    closing_for_update: bool = false
     taskbar: Option<win.Taskbar> = .None
     notifier: Option<win.Notifier> = .None
     taskbar_error: bool = false
@@ -176,6 +184,9 @@ priv fn action_of(move e: Effect, now_ns: u64) -> Action {
         .LoadPreview { path } => .LoadPreview { path },
         .DropPreviewFile { path } => .DropPreviewFile { path },
         .ReleasePreview => .ReleasePreview,
+        .OpenUrl { url } => .OpenUrl { url },
+        .FocusBrowse => .FocusBrowse,
+        .ScrollSettings => .ScrollSettings,
     }
 }
 
@@ -207,7 +218,7 @@ fn App.release_preview_image(mut a: App) needs { ui.WindowHost } {
 }
 
 /// Reads and decodes the temporary preview PNG, deletes it whatever happens, then hands the picture over.
-fn App.load_preview(mut a: App, path: str) needs { std.sys.Fs, ui.WindowHost } {
+fn App.load_preview(mut a: App, path: str) needs { std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     let got: Option<Vec<u8>> = try {
         .Some(std.sys.Fs.read(path)?)
     } catch {
@@ -243,13 +254,14 @@ fn App.load_preview(mut a: App, path: str) needs { std.sys.Fs, ui.WindowHost } {
     a.hear(.PreviewPicture { id, w: picture.w, h: picture.h })
 }
 
-fn App.hear(mut a: App, move msg: Msg) needs { std.sys.Fs } {
+fn App.hear(mut a: App, move msg: Msg) needs { std.sys.Fs, std.sys.Clock } {
+    a.s.now_secs = std.time.wall_ns() / 1_000_000_000i64
     a.dirty = true
     for e in State.on(mut a.s, move msg) { a.effects.push(e.clone()) }
 }
 
 /// Flashes that are over, and a tip whose time has come.
-fn App.look_at_clock(mut a: App, now_ns: u64) needs { std.sys.Fs } {
+fn App.look_at_clock(mut a: App, now_ns: u64) needs { std.sys.Fs, std.sys.Clock } {
     for f in due_flashes(mut a.timers, now_ns) { a.hear(.FlashOver { flash: f }) }
     let was_shown = a.s.hint.shown
     State.wait_to_tell(mut a.s, now_ns)
@@ -330,6 +342,9 @@ fn App.carry_out(mut a: App, d: Desk) needs { win.Os, win.NotifyProc, std.Unsafe
                 .LoadPreview { path } => a.load_preview(path),
                 .DropPreviewFile { path } => preview_delete(path),
                 .ReleasePreview => a.release_preview_image(),
+                .OpenUrl { url } => { let _ = win.open_path(url, ""); }
+                .FocusBrowse => { a.want_focus_browse = true }
+                .ScrollSettings => { a.want_scroll_updates = true }
             }
         }
     }
@@ -370,38 +385,90 @@ priv fn App.look(mut a: App, d: Desk) needs { win.Os, win.NotifyProc, std.Unsafe
     }
     a.look_at_clock(std.sys.Clock.now())
     a.carry_out(d)
+    if a.s.update.ready && !a.closing_for_update && a.window != 0u64 {
+        a.closing_for_update = true
+        let _ = win.Api.post_message(a.window, 0x10, 0, 0)
+    }
+}
+
+priv fn App.note_place(mut a: App) needs { win.Os, win.MonitorProc, std.Unsafe, std.sys.Fs, std.sys.Clock } {
+    if a.window == 0u64 || !a.visible { return }
+    match win.capture(a.window) {
+        .Some((rect, maximised)) => {
+            if a.s.window_memory.place != .Some(rect) || a.s.window_memory.maximised != maximised {
+                a.hear(.RememberWindow { place: rect, maximised })
+            }
+        }
+        .None => {}
+    }
 }
 
 /// What the toolkit does not do for its window: dropped files, the wheel, the icon and the title's colour.
-priv fn App.take_window(mut a: App) needs { win.Os, win.WindowProc } {
+priv fn App.take_window(mut a: App) needs { win.Os, win.MonitorProc, win.WindowProc, std.Unsafe } {
     if a.window != 0u64 { return }
     a.window = win.own_window(TITLE)
     if a.window == 0u64 { return }
     win.watch_window(a.window)
     win.set_window_icon(a.window)
     win.set_title_colour(a.window, top_ink())
+    let mem = a.s.window_memory
+    match mem.place {
+        .Some(saved) => { let _ = win.apply_saved(a.window, saved, mem.maximised) }
+        .None => if mem.maximised { win.apply_maximised(a.window) }
+    }
+    if a.reveal_after_place {
+        a.reveal_after_place = false
+        a.visible = true
+        a.dirty = true
+    }
 }
 
-priv fn new_app(cfg: Config, cfg_path: str, visible: bool) -> App needs { std.sys.Fs } {
-    let state = State { config: cfg.clone(), config_path: cfg_path.clone() }
+priv fn new_app_for(
+    program: str, cfg_path: str, visible: bool, startup: ProgramStartup,
+) -> App needs { std.sys.Fs } {
+    let state = State {
+        config: startup.config.clone(),
+        config_path: cfg_path.clone(),
+        program_path: program.clone(),
+    }
+    let mem = load_window(cfg_path.clone())
+    state.window_memory = mem.clone()
+    apply_window_memory(mut state, mem.clone())
     state.options.tv = load_tv(cfg_path.clone())
     let output = load_output(cfg_path)
     state.options.folder = output.folder
     state.options.numbered = output.numbered
-    App {
+    state.config_programs_unsaved = startup.from_path || startup.open_settings
+    if startup.status.len() > 0u64 { state.status = startup.status.clone() }
+    if startup.open_settings { open_settings(mut state) }
+    let installed = install_root(program, { p => disk_exists(p) }).is_some()
+    let installed_version = if installed { read_installed_version(program) } else { Option<str>.None }
+    state.update.installed = installed
+    state.update.version = shown_version(installed, installed_version)
+    let hide_first = visible && (mem.place is .Some(_) || mem.maximised)
+    let app = App {
         s: state,
         messages: Vec.new<Msg>(),
         timers: Vec.new<LaterTimer>(),
         effects: Vec.new<Effect>(),
         dirty: false,
         window: 0u64,
-        visible: visible,
+        visible: if hide_first { false } else { visible },
+        reveal_after_place: hide_first,
+        want_focus_browse: startup.open_settings,
     }
+    app
+}
+
+priv fn new_app(cfg: Config, cfg_path: str, visible: bool) -> App needs { std.sys.Fs } {
+    let startup = ProgramStartup { config: cfg.clone() }
+    new_app_for("", cfg_path, visible, startup)
 }
 
 /// One turn of the window. False when it was closed.
-priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desk) -> bool needs { win.Os, win.WindowProc, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
-    r.set_idle_wait_ms(wait_ms(a.s.busy, a.timers.view_of(), a.s.hint, std.sys.Clock.now()))
+priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desk) -> bool needs { win.Os, win.MonitorProc, win.WindowProc, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    let busy_now = if a.s.busy != .Idle || a.s.update.checking || a.s.update.downloading { Busy.Running } else { Busy.Idle }
+    r.set_idle_wait_ms(wait_ms(busy_now, a.timers.view_of(), a.s.hint, std.sys.Clock.now()))
     let on = r.next(mut a,
         { a, mut sh => sh.window_with(ui.app.MAIN, TITLE, window_spec(a.visible)) },
         { _, a, mut v => app.draw(a.s, mut v) },
@@ -410,6 +477,28 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desk) -> boo
     a.host = r.window_handle(ui.app.MAIN)
     a.take_window()
     a.look(d)
+    a.note_place()
+    if a.want_scroll_updates {
+        a.want_scroll_updates = false
+        let .Some(info) = r.window(ui.app.MAIN) else { return true }
+        let px: i32 = (info.w / 2.0 * 16.0).to_i32()
+        // The middle: near the top the pointer is above the scrolling cards.
+        let py: i32 = (info.h / 2.0 * 16.0).to_i32()
+        let wheel_y: i32 = 0 - 2000 * 16
+        let _ = r.with_window(ui.app.MAIN, { mut win => {
+            let _ = win.post_event(3u32, 0u32, px, py)
+        } })
+        let _ = r.with_window(ui.app.MAIN, { mut win => {
+            let _ = win.post_event(6u32, 0u32, 0, wheel_y)
+        } })
+    }
+    if a.want_focus_browse {
+        a.want_focus_browse = false
+        let _ = r.send(mut a, ui.app.MAIN, .FocusBrowseNow, { mut a, move msg, mut cmds => {
+            cmds.focus(settings_first_browse_id())
+            a.messages.push(msg)
+        } })
+    }
     if a.dirty {
         a.dirty = false
         r.invalidate(ui.app.MAIN)
@@ -417,11 +506,21 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desk) -> boo
     true
 }
 
+/// Saves first, then hands over to the updater; tests give stand-ins to check the order.
+pub fn finish_session(package: Option<str>, save: | | -> (), apply: |str| -> ()) {
+    save()
+    match package {
+        .Some(path) => apply(path),
+        .None => {}
+    }
+}
+
 /// The window's loop: looks at the worker and its timers between turns of the toolkit, as Phial's main does.
-priv fn window_loop(d: Desk, cfg: Config, cfg_path: str) needs { win.Os, win.WindowProc, win.NotifyProc, Tick, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+priv fn window_loop(d: Desk, program: str, cfg_path: str, startup: ProgramStartup) needs { win.Os, win.MonitorProc, win.WindowProc, win.NotifyProc, Tick, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Process, ui.WindowHost } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     r.font(ui.FACE_MONO, "Consolas")
-    let a = new_app(cfg, cfg_path, true)
+    let a = new_app_for(program, cfg_path, true, startup)
+    a.messages.push(.QuietCheck)
     while turn(mut r, mut a, d) {
         if win.loop_waits(a.window) {
             let (r_, a_) = let_drag(move r, move a, d)
@@ -430,18 +529,31 @@ priv fn window_loop(d: Desk, cfg: Config, cfg_path: str) needs { win.Os, win.Win
         }
     }
     a.release_preview_image()
+    let package = if a.s.update.ready && a.s.update.package.len() > 0u64 {
+        Option<str>.Some(a.s.update.package.clone())
+    } else { Option<str>.None }
     r.close()
     a.close_services()
+    finish_session(package, { => save_on_close(a.s) }, { path => apply_update(path) })
 }
 
-priv fn window_main() needs { win.Os, win.WindowProc, win.NotifyProc, Tick, std.Unsafe, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } {
+priv fn program_config_path(program: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let appdata = std.sys.Env.var_non_empty("APPDATA") ?? ""
+    update_config_path(program, appdata, { p => disk_exists(p) })
+}
+
+priv fn window_main() needs { win.Os, win.MonitorProc, win.WindowProc, win.NotifyProc, Tick, std.Unsafe, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } {
     let program = std.sys.Process.self_path() ?? ""
-    let cfg_path = config_path_for(program)
-    let cfg = load_config(cfg_path)
+    let cfg_path = program_config_path(program)
+    let loaded = load_config(cfg_path.clone())
+    let has_programs = config_has_programs(cfg_path.clone())
+    let defaults_exist = disk_exists(DEFAULT_FFMPEG) && disk_exists(DEFAULT_FFPROBE)
+    let path_env = std.sys.Env.var_non_empty("PATH") ?? ""
+    let startup = startup_programs(has_programs, loaded, defaults_exist, path_env, { p => disk_exists(p) })
     let d = Desk.new()
     scope(max_concurrency = 4) {
         let worker = fork { work(d) }
-        window_loop(d, cfg, cfg_path)
+        window_loop(d, program, cfg_path, startup)
         d.quit()
         worker.join_ok()
         drop_preview_events(d)
@@ -450,7 +562,7 @@ priv fn window_main() needs { win.Os, win.WindowProc, win.NotifyProc, Tick, std.
 }
 
 pub fn main() -> u8 {
-    provide { std.Unsafe } { provide { win.Api, win.Call, win.WindowProc, win.NotifyProc, Tick, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+    provide { std.Unsafe } { provide { win.Api, win.Call, win.MonitorProc, win.WindowProc, win.NotifyProc, Tick, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
         let args = std.os.args()
         if args.len() > 0u64 && is_veloapp_flag(args[0]) {
             if args[0] == "--veloapp-uninstall" { remove_installed_settings() }
@@ -464,7 +576,7 @@ pub fn main() -> u8 {
         let before = win.start_console()
         defer win.end_console(before)
         let program = std.sys.Process.self_path() ?? ""
-        let cfg_path = config_path_for(program)
+        let cfg_path = program_config_path(program)
         cli_main(args.view_of(), cfg_path)
     } }
 }

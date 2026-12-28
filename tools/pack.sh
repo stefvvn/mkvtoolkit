@@ -10,6 +10,12 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 version="${1:?which version?}"
 work="${2:?into which folder?}"
 
+source_version=$(sed -n 's/^pub const APP_VERSION: str = "\([^"]*\)"$/\1/p' app/update.blood | head -n 1)
+if [[ "$source_version" != "$version" ]]; then
+  echo "VERSION $version does not match APP_VERSION ${source_version:-<missing>} in app/update.blood." >&2
+  exit 1
+fi
+
 if python -c "" >/dev/null 2>&1; then
   py=(python)
 elif [[ -x "$LOCALAPPDATA/Python/pythoncore-3.14-64/python.exe" ]]; then

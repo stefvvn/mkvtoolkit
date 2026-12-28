@@ -1,0 +1,222 @@
+/// F6: the Updates card in Settings, the header button and the strings both use.
+namespace app
+
+pub const UPDATE_RUN_TIP: str = "Not while files are being converted"
+
+/// The first Browse in Settings, so F6.7 can put the focus there when ffmpeg was not found.
+pub fn settings_first_browse_id() -> ui.Id {
+    ui.key("root").child("question").child("place").child("panel").child("modal")
+        .child("settings_cards").child("settings_paths").child("frame").child("ffmpeg_row").child("browse_exe")
+}
+
+pub fn update_allowed(s: State) -> bool { !in_run(s) }
+
+pub fn update_version_text(s: State) -> str {
+    let v = if s.update.version.len() > 0u64 { s.update.version.clone() } else { APP_VERSION.clone() }
+    "Version ${v}"
+}
+
+pub fn header_update_label(s: State) -> str {
+    match s.update.found {
+        .Some(r) => "Update to ${r.version}",
+        .None => "",
+    }
+}
+
+pub fn header_update_shown(s: State) -> bool {
+    s.update.installed && s.update.found is .Some(_) && !s.update.downloading && !s.update.ready
+}
+
+pub fn header_update_tip(s: State) -> str {
+    if !update_allowed(s) { UPDATE_RUN_TIP.clone() } else { "Open Settings to install the update" }
+}
+
+pub fn update_check_tip(s: State) -> str {
+    if !update_allowed(s) { UPDATE_RUN_TIP.clone() }
+    else if s.update.checking { "Looking for updates…" }
+    else if s.update.downloading { "Not while an update is downloading" }
+    else { "Look for a newer version on GitHub" }
+}
+
+pub fn update_found_tip(s: State) -> str {
+    if !update_allowed(s) { UPDATE_RUN_TIP.clone() }
+    else if s.update.downloading { "Not while an update is downloading" }
+    else if s.update.checking { "Wait for the check to finish" }
+    else { "Download the update and install it" }
+}
+
+pub fn update_releases_tip(s: State) -> str {
+    if !update_allowed(s) { UPDATE_RUN_TIP.clone() }
+    else { "Open the releases page in your browser" }
+}
+
+pub fn update_progress_text(percent: f64) -> str {
+    let p = std.num.clamp(percent, 0.0, 100.0)
+    "Downloading ${std.text.fmt_f64_fixed_ties_even(p, 0)} %"
+}
+
+pub fn update_size_text(r: Release) -> str {
+    media.human_size(.Some("${r.size}"))
+}
+
+pub fn update_check_failure(why: str) -> str {
+    if why == "Could not read the list of releases." {
+        return "Could not check for updates: The list of releases could not be read."
+    }
+    if why == "Could not check for updates." {
+        return "Could not check for updates: The network did not answer."
+    }
+    if why == "Could not find this program." {
+        return "Could not check for updates: The program path was not found."
+    }
+    if why == "Could not read the installed version." {
+        return "Could not check for updates: The installed version could not be read."
+    }
+    if why == "This copy was not installed." {
+        return "Could not check for updates: This copy was not installed."
+    }
+    "Could not check for updates: ${why}"
+}
+
+pub fn update_download_failure(why: str) -> str {
+    if why == "Could not create the update folder." {
+        return "Could not download the update: The update folder could not be made."
+    }
+    if why == "Could not download the update." {
+        return "Could not download the update: The network did not finish."
+    }
+    if why == "The downloaded update was damaged and has been deleted." {
+        return "Could not download the update: The downloaded update was damaged and has been deleted."
+    }
+    if why == "The update has an unsafe file name." {
+        return "Could not download the update: The update has an unsafe file name."
+    }
+    if why == "The update has no valid checksum." {
+        return "Could not download the update: The update has no valid checksum."
+    }
+    if why == "The update has no size." {
+        return "Could not download the update: The update has no size."
+    }
+    "Could not download the update: ${why}"
+}
+
+pub struct UpdateCardModel {
+    pub version_text: str = ""
+    pub show_check: bool = true
+    pub check_enabled: bool = true
+    pub check_tip: str = ""
+    pub show_found: bool = false
+    pub found_label: str = ""
+    pub found_size: str = ""
+    pub found_enabled: bool = true
+    pub found_tip: str = ""
+    pub downloading: bool = false
+    pub progress_text: str = ""
+    pub cancel_enabled: bool = true
+    pub status: str = ""
+    pub status_bad: bool = false
+    pub show_releases: bool = false
+    pub releases_enabled: bool = true
+    pub releases_tip: str = ""
+}
+
+pub fn update_card_model(s: State) -> UpdateCardModel {
+    let m = UpdateCardModel { version_text: update_version_text(s) }
+    if !s.update.installed {
+        m.show_check = false
+        m.show_releases = true
+        m.releases_enabled = update_allowed(s)
+        m.releases_tip = update_releases_tip(s)
+        m.status = "This copy was not installed, so it cannot update itself"
+        return m
+    }
+    let allowed = update_allowed(s)
+    let busy_update = s.update.checking || s.update.downloading
+    m.show_check = true
+    m.check_enabled = allowed && !busy_update
+    m.check_tip = update_check_tip(s)
+    m.downloading = s.update.downloading
+    if s.update.downloading {
+        if s.update.stopping {
+            m.progress_text = "Cancelling download…"
+            m.cancel_enabled = false
+        } else {
+            m.progress_text = update_progress_text(s.update.percent)
+            m.cancel_enabled = true
+        }
+    }
+    if s.update.found is .Some(r) && !s.update.downloading {
+        m.show_found = true
+        m.found_label = "Update to ${r.version}"
+        m.found_size = update_size_text(r)
+        m.found_enabled = allowed && !s.update.checking
+        m.found_tip = update_found_tip(s)
+    }
+    if s.update.message.len() > 0u64 {
+        m.status = s.update.message.clone()
+        m.status_bad = true
+    } else if s.update.newest {
+        m.status = "You have the newest version"
+    } else if s.update.checking && !s.update.downloading {
+        m.status = "Checking for updates…"
+    }
+    m
+}
+
+pub fn updates_card(s: State, mut v: ui.View<Msg>, inner_w: f32) {
+    let card_w = std.num.max(inner_w - 2.0 * CARD_PAD, 60.0)
+    app.card(mut v, "settings_updates", "Updates", inner_w, { mut v =>
+        updates_body(s, mut v, card_w)
+    })
+}
+
+priv fn updates_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
+    let m = update_card_model(s)
+    v.col("updates_body", ui.Box { w: .Fixed(card_w), gap: 6.0 }) { mut v =>
+        v.text_box("updates_version", m.version_text, .Fixed(card_w), .Hug,
+            v.style(text_style(12.0, ui.FACE_REGULAR, text_ink())))
+        if m.show_check {
+            let label = "Check for updates"
+            let bw = std.num.min(app.button_width(mut v, label), card_w)
+            v.row("updates_check_row", ui.Box { w: .Fixed(card_w), h: .Fixed(app.BUTTON_H), gap: 8.0, align: .Center }) { mut v =>
+                app.wide_button(mut v, "check_update", label, .Glass, bw, .CheckUpdate, m.check_enabled)
+                if m.check_tip.len() > 0u64 { tell_tip(mut v, m.check_tip) }
+            }
+        }
+        if m.downloading {
+            let cancel_w = std.num.min(app.button_width(mut v, "Cancel"), card_w)
+            v.row("updates_download_row", ui.Box { w: .Fixed(card_w), h: .Fixed(app.BUTTON_H), gap: 10.0, align: .Center }) { mut v =>
+                let pct = std.num.max(card_w - cancel_w - 18.0, 40.0)
+                v.text_box("updates_progress", m.progress_text, .Fixed(pct), .Hug,
+                    v.style(text_style(12.0, ui.FACE_SEMIBOLD, text_ink())))
+                app.wide_button(mut v, "cancel_update", "Cancel", .Glass, cancel_w, .CancelUpdate, m.cancel_enabled)
+            }
+        } else if m.show_found {
+            let bw = std.num.min(app.button_width(mut v, m.found_label), std.num.max(card_w - 90.0, 80.0))
+            v.row("updates_found_row", ui.Box { w: .Fixed(card_w), h: .Fixed(app.BUTTON_H), gap: 10.0, align: .Center }) { mut v =>
+                app.wide_button(mut v, "install_update", m.found_label, .Blood, bw, .DownloadUpdate, m.found_enabled)
+                if m.found_tip.len() > 0u64 { tell_tip(mut v, m.found_tip) }
+                let size_room = std.num.max(card_w - bw - 10.0, 20.0)
+                let size_shown = fit_text(mut v, m.found_size, ui.Font.sized(12.0, ui.FACE_REGULAR), size_room)
+                v.text_box("updates_size", size_shown, .Fixed(size_room), .Hug,
+                    v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
+                if size_shown != m.found_size { tell_tip(mut v, m.found_size) }
+            }
+        }
+        if m.status.len() > 0u64 {
+            let ink = if m.status_bad { bad() } else { muted() }
+            let shown = fit_text(mut v, m.status, ui.Font.sized(12.0, ui.FACE_REGULAR), card_w)
+            v.text_box("updates_status", shown, .Fixed(card_w), .Hug,
+                v.style(text_style(12.0, ui.FACE_REGULAR, ink)))
+            if shown != m.status { tell_tip(mut v, m.status) }
+        }
+        if m.show_releases {
+            let label = "Open the releases page"
+            let bw = std.num.min(app.button_width(mut v, label), card_w)
+            v.row("updates_releases_row", ui.Box { w: .Fixed(card_w), h: .Fixed(app.BUTTON_H), gap: 8.0, align: .Center }) { mut v =>
+                app.wide_button(mut v, "open_releases", label, .Glass, bw, .OpenReleases, m.releases_enabled)
+                if m.releases_tip.len() > 0u64 { tell_tip(mut v, m.releases_tip) }
+            }
+        }
+    }
+}

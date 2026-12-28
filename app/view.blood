@@ -174,7 +174,13 @@ priv fn files_tip(s: State) -> str {
 
 // ---- Header and file row ---------------------------------------------------------------------
 
-priv fn header_bar(mut v: ui.View<Msg>, win_w: f32) {
+priv fn header_bar(s: State, mut v: ui.View<Msg>, win_w: f32) {
+    let update_label = header_update_label(s)
+    let update_shown = header_update_shown(s)
+    let update_w = if update_shown {
+        std.num.min(app.button_width(mut v, update_label), std.num.max(win_w * 0.4, 80.0))
+    } else { 0.0 }
+    let reserve = if update_shown { update_w + 12.0 } else { 0.0 }
     v.row("header", ui.Box {
         w: .Fill, h: .Fixed(HEADER_H), gap: 0.0, align: .Center,
         pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 },
@@ -182,8 +188,13 @@ priv fn header_bar(mut v: ui.View<Msg>, win_w: f32) {
     }) { mut v =>
         v.rect("accent", ui.Box { w: .Fixed(3.0), h: .Fixed(HEADER_H), style: v.style(ui.Style { bg: .Some(accent()) }) })
         v.row("title_pad", ui.Box { w: .Fixed(12.0) }) { mut v => v.space() }
-        let title = fit_text(mut v, "MKV Toolkit", ui.Font.sized(17.0, ui.FACE_SEMIBOLD), std.num.max(win_w - 60.0, 40.0))
+        let title = fit_text(mut v, "MKV Toolkit", ui.Font.sized(17.0, ui.FACE_SEMIBOLD), std.num.max(win_w - 60.0 - reserve, 40.0))
         v.text("title", title, v.style(text_style(17.0, ui.FACE_SEMIBOLD, text_ink())))
+        if update_shown {
+            v.space()
+            app.wide_button(mut v, "update_banner", update_label, .Blood, update_w, .OpenUpdates, update_allowed(s))
+            tell_tip(mut v, header_update_tip(s))
+        }
     }
 }
 
@@ -904,7 +915,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.stack("root", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
         backdrop(mut v)
         v.col("frame", ui.Box { h: .Fill, w: .Fill, gap: ROOT_GAP, align: .Center }) { mut v =>
-            header_bar(mut v, win_w)
+            header_bar(s, mut v, win_w)
             file_bar(s, mut v, win_w)
             if details_shown(s) { details_card(s, mut v, win_w, layout.details_h) }
             if listed {

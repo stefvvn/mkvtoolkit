@@ -64,8 +64,9 @@ FFmpeg is not bundled. Set its path (and FFprobe's) in Settings, or write them i
 }
 ```
 
-The file is read from the program's own folder, not the current folder. A missing
-or unreadable file falls back to the defaults shown in Settings.
+For a plain copy the file is read from the program's own folder, not the current
+folder; an installed copy reads it from `%APPDATA%\MKV Toolkit\`. A missing or
+unreadable file falls back to the defaults shown in Settings.
 
 ## Building
 
@@ -139,12 +140,36 @@ Use `-h` or `--help` on the program or either command.
 
 ## Where the settings are
 
-`.mkvtoolkit_config.json` lives beside `mkvtoolkit.exe` and holds the FFmpeg and
-FFprobe paths, under the key `tv` the video, audio and subtitle formats your TV
-plays, and under `output` the output folder and whether taken names get a number. The
-window's Settings panel edits and saves that file: tick what your TV can play (E-AC-3
-is always on because that is what the app makes). Unknown or damaged `tv` and
-`output` values fall back on their own (the TV formats to the starting set, an LG C5
-with the Plex client). A file written by the original is still read, and the
-original ignores the `tv` and `output` keys. The command line reads the same file.
-The program never writes anywhere else.
+A plain copy keeps `.mkvtoolkit_config.json` beside `mkvtoolkit.exe`; an installed
+copy keeps it in `%APPDATA%\MKV Toolkit\.mkvtoolkit_config.json`, so an update does
+not replace it. The file holds the FFmpeg and FFprobe paths, under `tv` the video,
+audio and subtitle formats your TV plays, under `output` the output folder and
+whether taken names get a number, and under `window` what the window remembers: the
+page, the audio and subtitle actions, the burn CQ, the crop kind and CQ, the details
+and console state, and the window's size, place and maximised state, with the time
+of the last update check. Files, chosen tracks, times and Dry Run are never
+remembered. Every value that is missing or damaged falls back on its own; a saved
+place that is too small or on no screen is not used. It is written when the window
+closes and by Save & Apply; Reset to Defaults leaves the saved place alone, and
+typed paths that were not saved are not written on closing. Programs found on the
+PATH on a new computer are used but not saved until Save & Apply.
+
+The window's Settings panel edits and saves that file: tick what your TV can play
+(E-AC-3 is always on because that is what the app makes). Unknown or damaged `tv`
+and `output` values fall back on their own (the TV formats to the starting set, an
+LG C5 with the Plex client). A file written by the original is still read, and the
+original ignores the `tv`, `output` and `window` keys. The command line reads the
+same file. The program never writes anywhere else.
+
+## Updates
+
+The version appears in Settings under Updates. At the start an installed copy asks
+GitHub once a calendar day for
+`https://github.com/stefvvn/mkvtoolkit/releases/latest/download/releases.win.json`;
+a plain copy does not ask by itself. A newer version is offered as a small button in
+the header and in Settings. **Check for updates** asks for that same list at once and
+says when there is nothing newer or why the check failed. Nothing is downloaded until
+**Update to …** is clicked; then the full package is fetched from the GitHub release,
+its size and SHA-256 are checked, and `Update.exe` applies it and starts the program
+again. During a run the update buttons are off. The requests carry only the user
+agent `MKV-Toolkit`, use HTTPS, and send nothing about your files or computer.

@@ -244,7 +244,7 @@ priv fn hidden_ticks(
     (move r_, move back, good)
 }
 
-priv fn hidden_run(d: Desk, cfg: Config, cfg_path: str, sample: str, long: str) -> u8 needs { win.Os, win.WindowProc, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost } {
+priv fn hidden_run(d: Desk, cfg: Config, cfg_path: str, sample: str, long: str) -> u8 needs { win.Os, win.MonitorProc, win.WindowProc, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Stdio, ui.WindowHost } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     let a = new_app(cfg, cfg_path, false)
     let step = 0u64
@@ -431,7 +431,7 @@ priv fn mt_run_ffmpeg(parts: [str], out: str) -> bool needs { std.sys.Process } 
 }
 
 test "hidden window runs a dry run, a real audio job, a cancel and a close" {
-    provide { std.Unsafe } { provide { win.Api, win.Call, win.WindowProc, win.NotifyProc, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+    provide { std.Unsafe } { provide { win.Api, win.Call, win.MonitorProc, win.WindowProc, win.NotifyProc, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
         let t = std.r#test.TempDir.with_prefix("mkvhidden")?
         defer std.r#test.TempDir.close_quiet(move t)
         let short = t.join("short.mkv")?

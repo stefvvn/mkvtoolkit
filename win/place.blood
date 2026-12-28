@@ -1,0 +1,171 @@
+/// F5: where the window was last time. The decision itself is pure so that monitors and DPI can
+/// be tried without a screen; the live part only reads Win32 and applies the answer.
+namespace win
+
+@derive(Copy, Eq) pub struct Rect { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
+
+pub const MIN_W_PT: i32 = 700
+pub const MIN_H_PT: i32 = 650
+
+/// The smallest window in physical pixels at `dpi`; 96 is the 100 % baseline.
+pub fn min_window_size(dpi: u32) -> (i32, i32) {
+    let d = if dpi < 96u32 { 96u32 } else { dpi }.to_i64()
+    let mw = ((MIN_W_PT.to_i64() * d) + 95i64) / 96i64
+    let mh = ((MIN_H_PT.to_i64() * d) + 95i64) / 96i64
+    (mw.to_i32(), mh.to_i32())
+}
+
+priv fn overlap_area(a: Rect, b: Rect) -> i64 {
+    let left = std.num.max(a.x, b.x)
+    let top = std.num.max(a.y, b.y)
+    let right = std.num.min(a.x + a.w, b.x + b.w)
+    let bottom = std.num.min(a.y + a.h, b.y + b.h)
+    if right <= left || bottom <= top { return 0i64 }
+    (right - left).to_i64() * (bottom - top).to_i64()
+}
+
+/// The saved rectangle when it is at least the minimum size and touches a screen, pulled wholly
+/// inside the screen it overlaps most. `.None` means the default place is used.
+pub fn resolve_place(saved: Rect, areas: [Rect], dpi: u32) -> Option<Rect> {
+    let (min_w, min_h) = min_window_size(dpi)
+    if saved.w <= 0 || saved.h <= 0 { return .None }
+    if saved.w < min_w || saved.h < min_h { return .None }
+    let best: Option<Rect> = .None
+    let best_area: i64 = 0
+    for a in areas {
+        if a.w <= 0 || a.h <= 0 { continue }
+        let area = overlap_area(saved, a)
+        if area > 0i64 && (best is .None || area > best_area) {
+            best = .Some(a)
+            best_area = area
+        }
+    }
+    let .Some(a) = best else { return .None }
+    let w = std.num.min(saved.w, a.w)
+    let h = std.num.min(saved.h, a.h)
+    if w < min_w || h < min_h { return .None }
+    let x = std.num.clamp(saved.x, a.x, a.x + a.w - w)
+    let y = std.num.clamp(saved.y, a.y, a.y + a.h - h)
+    .Some(Rect { x, y, w, h })
+}
+
+const MAX_AREAS: u64 = 16
+
+priv fn load_i32(p: u64, off: u64) -> i32 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<i32>(p + off).read()
+}
+
+priv fn store_i32(p: u64, off: u64, v: i32) needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<i32>(p + off).write(v)
+}
+
+@c_fn("mkv_win_collect_monitor")
+pub fn collect_monitor(monitor: u64, _hdc: u64, _clip: u64, data: u64) -> i32 {
+    provide { std.Unsafe } { provide { Os } { collect_one(monitor, data) } }
+}
+
+pub shareable extern service MonitorProc {
+    @c_symbol("mkv_win_collect_monitor")
+    fn address() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> i32>;
+}
+
+priv fn collect_one(monitor: u64, data: u64) -> i32 needs { Os, std.Unsafe } {
+    if data == 0 || monitor == 0 { return 1 }
+    let info = Api.calloc(1, SIZEOF_MONITORINFO)
+    if info == 0 { return 1 }
+    defer Api.mem_free(info)
+    wr32(info, 0, SIZEOF_MONITORINFO.to_u32())
+    if Api.monitor_info(monitor, info) == 0 { return 1 }
+    let count = rd64(data, 0)
+    if count < MAX_AREAS {
+        let left = load_i32(info, MONITORINFO_rcWork + 0)
+        let top = load_i32(info, MONITORINFO_rcWork + 4)
+        let right = load_i32(info, MONITORINFO_rcWork + 8)
+        let bottom = load_i32(info, MONITORINFO_rcWork + 12)
+        let at = 8u64 + count * 16u64
+        store_i32(data, at + 0, left)
+        store_i32(data, at + 4, top)
+        store_i32(data, at + 8, right - left)
+        store_i32(data, at + 12, bottom - top)
+        wr64(data, 0, count + 1u64)
+    }
+    1
+}
+
+/// The work area of every screen, taskbars left out.
+pub fn work_areas() -> Vec<Rect> needs { Os, std.Unsafe, MonitorProc } {
+    let out: Vec<Rect> = []
+    let data = Api.calloc(1, 8u64 + MAX_AREAS * 16u64)
+    if data == 0 { return out }
+    defer Api.mem_free(data)
+    let _ = Api.enum_display_monitors(0, 0, MonitorProc.address().raw(), data)
+    let count = rd64(data, 0)
+    for i in 0..count {
+        let at = 8u64 + i * 16u64
+        out.push(Rect {
+            x: load_i32(data, at + 0),
+            y: load_i32(data, at + 4),
+            w: load_i32(data, at + 8),
+            h: load_i32(data, at + 12),
+        })
+    }
+    out
+}
+
+/// The normal rectangle and whether the window is maximised. Zero when Windows has no answer.
+pub fn capture(hwnd: u64) -> Option<(Rect, bool)> needs { Os, std.Unsafe } {
+    if hwnd == 0 { return .None }
+    let buf = Api.calloc(1, SIZEOF_WINDOWPLACEMENT)
+    if buf == 0 { return .None }
+    defer Api.mem_free(buf)
+    wr32(buf, 0, SIZEOF_WINDOWPLACEMENT.to_u32())
+    if Api.window_placement(hwnd, buf) == 0 { return .None }
+    let cmd = rd32(buf, WINDOWPLACEMENT_showCmd)
+    let zoomed = Api.is_zoomed(hwnd) != 0
+    let maximised = zoomed || cmd == 3u32
+    if maximised || cmd == 2u32 || cmd == 6u32 || cmd == 7u32 {
+        let left = load_i32(buf, WINDOWPLACEMENT_rcNormalPosition + 0)
+        let top = load_i32(buf, WINDOWPLACEMENT_rcNormalPosition + 4)
+        let right = load_i32(buf, WINDOWPLACEMENT_rcNormalPosition + 8)
+        let bottom = load_i32(buf, WINDOWPLACEMENT_rcNormalPosition + 12)
+        let w = right - left
+        let h = bottom - top
+        if w <= 0 || h <= 0 { return .None }
+        return .Some((Rect { x: left, y: top, w, h }, maximised))
+    }
+    let r: [i32; 4] = [0, 0, 0, 0]
+    if Api.window_rect(hwnd, mut r) == 0 { return .None }
+    let w = r[2] - r[0]
+    let h = r[3] - r[1]
+    if w <= 0 || h <= 0 { return .None }
+    .Some((Rect { x: r[0], y: r[1], w, h }, maximised))
+}
+
+/// Moves and sizes a window without activating it; a maximised window is shown maximised.
+pub fn apply(hwnd: u64, rect: Rect, maximised: bool) needs { Os } {
+    if hwnd == 0 { return }
+    // SWP_NOZORDER | SWP_NOACTIVATE.
+    let _ = Api.set_window_pos(hwnd, 0, rect.x, rect.y, rect.w, rect.h, 0x14)
+    if maximised { let _ = Api.show_window(hwnd, 3) }
+}
+
+/// Maximises a window that had no usable saved rectangle.
+pub fn apply_maximised(hwnd: u64) needs { Os } {
+    if hwnd != 0 { let _ = Api.show_window(hwnd, 3) }
+}
+
+/// Applies the saved rectangle if it still makes sense on this screen; false means keep the default.
+pub fn apply_saved(hwnd: u64, saved: Rect, maximised: bool) -> bool needs { Os, MonitorProc, std.Unsafe } {
+    if hwnd == 0 { return false }
+    let raw_dpi = Api.window_dpi(hwnd)
+    let dpi = if raw_dpi < 96u32 { 96u32 } else { raw_dpi }
+    let areas = work_areas()
+    let resolved = if areas.len() > 0u64 { resolve_place(saved, areas.view_of(), dpi) } else { Option<Rect>.None }
+    match resolved {
+        .Some(r) => { apply(hwnd, r, maximised); true }
+        .None => {
+            if maximised { let _ = Api.show_window(hwnd, 3) }
+            false
+        }
+    }
+}

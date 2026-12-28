@@ -1,0 +1,408 @@
+/// F5: remembered window choices, kept in the config's `window` key; F6.3/F6.7: settings path and
+/// the programs on PATH. Pure decisions live here so the window and CLIs share them.
+namespace app
+
+pub fn audio_action_key(a: media.AudioAction) -> str {
+    match a {
+        .Add => "add"
+        .Replace => "replace"
+        .AddDefault => "add_default"
+        .Strip => "strip"
+        .KeepOne => "keep_one"
+        .OnlyConverted => "only_converted"
+        .ConvertOne => "convert_one"
+        .Leave => "leave"
+        .ForTv => "fortv"
+    }
+}
+
+pub fn audio_action_from(s: str) -> Option<media.AudioAction> {
+    if s == "add" { return .Some(.Add) }
+    if s == "replace" { return .Some(.Replace) }
+    if s == "add_default" { return .Some(.AddDefault) }
+    if s == "strip" { return .Some(.Strip) }
+    if s == "keep_one" { return .Some(.KeepOne) }
+    if s == "only_converted" { return .Some(.OnlyConverted) }
+    if s == "convert_one" { return .Some(.ConvertOne) }
+    if s == "leave" { return .Some(.Leave) }
+    if s == "fortv" { return .Some(.ForTv) }
+    .None
+}
+
+pub fn sub_action_key(a: media.SubAction) -> str {
+    match a {
+        .Copy => "copy"
+        .AssToSrt => "ass_to_srt"
+        .TextToSrt => "text_to_srt"
+        .Extract => "extract"
+        .KeepOne => "keep_one"
+        .Burn => "burn"
+        .RemoveAll => "remove_all"
+        .ForTv => "fortv"
+    }
+}
+
+pub fn sub_action_from(s: str) -> Option<media.SubAction> {
+    if s == "copy" { return .Some(.Copy) }
+    if s == "ass_to_srt" { return .Some(.AssToSrt) }
+    if s == "text_to_srt" { return .Some(.TextToSrt) }
+    if s == "extract" { return .Some(.Extract) }
+    if s == "keep_one" { return .Some(.KeepOne) }
+    if s == "burn" { return .Some(.Burn) }
+    if s == "remove_all" { return .Some(.RemoveAll) }
+    if s == "fortv" { return .Some(.ForTv) }
+    .None
+}
+
+fn page_key(p: media.Page) -> str {
+    match p {
+        .Convert => "convert",
+        .Crop => "crop",
+    }
+}
+
+fn page_from(s: str) -> Option<media.Page> {
+    if s == "convert" { return .Some(.Convert) }
+    if s == "crop" { return .Some(.Crop) }
+    .None
+}
+
+/// Same shape as `media.cq_of` accepts: spaces, one sign, digits and underscores with at least one digit.
+fn valid_cq(s: str) -> bool {
+    let t = s.trim()
+    let n = t.len()
+    if n == 0 || n > 32 { return false }
+    let first = t.byte(0)
+    let i: u64 = if first == '-' || first == '+' { 1 } else { 0 }
+    if i >= n { return false }
+    let digits: u64 = 0
+    for k in i..n {
+        let b = t.byte(k)
+        if b == '_' { continue }
+        if b < '0' || b > '9' { return false }
+        digits += 1
+    }
+    digits > 0
+}
+
+fn push_bool(mut out: str, v: bool) { out.push(if v { "true" } else { "false" }) }
+
+fn push_window_object(mut out: str, w: WindowMemory) {
+    out.push("{\r\n    \"page\": \"")
+    out.push(page_key(w.page))
+    out.push("\",\r\n    \"audio_action\": \"")
+    out.push(audio_action_key(w.audio_action))
+    out.push("\",\r\n    \"subtitle_action\": \"")
+    out.push(sub_action_key(w.sub_action))
+    out.push("\",\r\n    \"burn_cq\": ")
+    push_json_string(mut out, w.burn_cq)
+    out.push(",\r\n    \"crop_exact\": ")
+    push_bool(mut out, w.crop_exact)
+    out.push(",\r\n    \"crop_cq\": ")
+    push_json_string(mut out, w.crop_cq)
+    out.push(",\r\n    \"details_open\": ")
+    push_bool(mut out, w.details_open)
+    out.push(",\r\n    \"details_many\": ")
+    push_bool(mut out, w.details_many)
+    out.push(",\r\n    \"console_open\": ")
+    push_bool(mut out, w.console_open)
+    match w.place {
+        .Some(r) => {
+            out.push(",\r\n    \"x\": ${r.x},\r\n    \"y\": ${r.y},\r\n    \"width\": ${r.w},\r\n    \"height\": ${r.h}")
+        }
+        .None => {
+            out.push(",\r\n    \"x\": null,\r\n    \"y\": null,\r\n    \"width\": null,\r\n    \"height\": null")
+        }
+    }
+    out.push(",\r\n    \"maximised\": ")
+    push_bool(mut out, w.maximised)
+    out.push(",\r\n    \"last_update_check\": ")
+    match w.last_update_check {
+        .Some(t) => out.push("${t}"),
+        .None => out.push("null"),
+    }
+    out.push("\r\n  }")
+}
+
+pub fn append_window_json(mut out: str, w: WindowMemory) {
+    out.push("\"window\": ")
+    push_window_object(mut out, w)
+}
+
+priv fn read_bool_field(mut p: std.json.Pull) -> Option<bool> fails { std.json.Bad } {
+    if p.peek_kind()? is .Bool { .Some(p.read_bool()?) } else { p.skip_value()?; .None }
+}
+
+priv fn read_str_field(mut p: std.json.Pull) -> Option<str> fails { std.json.Bad } {
+    if p.peek_kind()? is .Str { .Some(p.read_str()?) } else { p.skip_value()?; .None }
+}
+
+priv fn read_i32_field(mut p: std.json.Pull) -> Option<i32> fails { std.json.Bad } {
+    if p.peek_kind()? is .Number {
+        let v: Result<f64, std.json.Bad> = try { p.read_f64()? }
+        match v {
+            .Ok(f) => if std.f64.is_finite(f) && std.f64.floor(f) == f
+                && f >= -2_147_483_648.0 && f <= 2_147_483_647.0 {
+                .Some(f.to_i32())
+            } else { .None },
+            .Err(_) => .None,
+        }
+    } else {
+        p.skip_value()?
+        .None
+    }
+}
+
+priv fn read_i64_field(mut p: std.json.Pull) -> Option<i64> fails { std.json.Bad } {
+    if p.peek_kind()? is .Number {
+        let v: Result<f64, std.json.Bad> = try { p.read_f64()? }
+        match v {
+            .Ok(f) => if std.f64.is_finite(f) && std.f64.floor(f) == f
+                && f >= -9_007_199_254_740_991.0 && f <= 9_007_199_254_740_991.0 {
+                .Some(f.to_i64())
+            } else { .None },
+            .Err(_) => .None,
+        }
+    } else {
+        p.skip_value()?
+        .None
+    }
+}
+
+priv fn read_window_object(mut p: std.json.Pull) -> Option<WindowMemory> fails { std.json.Bad } {
+    let d = WindowMemory {}
+    let page: Option<media.Page> = .None
+    let audio: Option<media.AudioAction> = .None
+    let sub: Option<media.SubAction> = .None
+    let burn_cq: Option<str> = .None
+    let crop_exact: Option<bool> = .None
+    let crop_cq: Option<str> = .None
+    let details_open: Option<bool> = .None
+    let details_many: Option<bool> = .None
+    let console_open: Option<bool> = .None
+    let x: Option<i32> = .None
+    let y: Option<i32> = .None
+    let w: Option<i32> = .None
+    let h: Option<i32> = .None
+    let maximised: Option<bool> = .None
+    let last_check: Option<i64> = .None
+    p.enter_object()?
+    loop {
+        let .Some(key) = p.next_field_key()? else { break }
+        if std.json.key_eq(key, "page") {
+            let .Some(s) = read_str_field(mut p)? else { continue }
+            page = page_from(s)
+        } else if std.json.key_eq(key, "audio_action") {
+            let .Some(s) = read_str_field(mut p)? else { continue }
+            audio = audio_action_from(s)
+        } else if std.json.key_eq(key, "subtitle_action") {
+            let .Some(s) = read_str_field(mut p)? else { continue }
+            sub = sub_action_from(s)
+        } else if std.json.key_eq(key, "burn_cq") {
+            let .Some(s) = read_str_field(mut p)? else { continue }
+            burn_cq = if valid_cq(s) { .Some(s) } else { .None }
+        } else if std.json.key_eq(key, "crop_exact") {
+            crop_exact = read_bool_field(mut p)?
+        } else if std.json.key_eq(key, "crop_cq") {
+            let .Some(s) = read_str_field(mut p)? else { continue }
+            crop_cq = if valid_cq(s) { .Some(s) } else { .None }
+        } else if std.json.key_eq(key, "details_open") {
+            details_open = read_bool_field(mut p)?
+        } else if std.json.key_eq(key, "details_many") {
+            details_many = read_bool_field(mut p)?
+        } else if std.json.key_eq(key, "console_open") {
+            console_open = read_bool_field(mut p)?
+        } else if std.json.key_eq(key, "x") {
+            x = read_i32_field(mut p)?
+        } else if std.json.key_eq(key, "y") {
+            y = read_i32_field(mut p)?
+        } else if std.json.key_eq(key, "width") {
+            w = read_i32_field(mut p)?
+        } else if std.json.key_eq(key, "height") {
+            h = read_i32_field(mut p)?
+        } else if std.json.key_eq(key, "maximised") {
+            maximised = read_bool_field(mut p)?
+        } else if std.json.key_eq(key, "last_update_check") {
+            let v = read_i64_field(mut p)?
+            if v is .Some(t) && t >= 0i64 { last_check = v }
+        } else {
+            p.skip_value()?
+        }
+    }
+    let place: Option<win.Rect> = match (x, y, w, h) {
+        (.Some(px), .Some(py), .Some(pw), .Some(ph)) => if pw > 0 && ph > 0 {
+            .Some(win.Rect { x: px, y: py, w: pw, h: ph })
+        } else { .None },
+        _ => .None,
+    }
+    let v = WindowMemory {
+        page: page ?? d.page,
+        audio_action: audio ?? d.audio_action,
+        sub_action: sub ?? d.sub_action,
+        burn_cq: burn_cq ?? d.burn_cq,
+        crop_exact: crop_exact ?? d.crop_exact,
+        crop_cq: crop_cq ?? d.crop_cq,
+        details_open: details_open ?? d.details_open,
+        details_many: details_many ?? d.details_many,
+        console_open: console_open ?? d.console_open,
+        place,
+        maximised: maximised ?? d.maximised,
+        last_update_check: last_check,
+    }
+    .Some(v)
+}
+
+priv fn parse_window(src: [u8]) -> Option<WindowMemory> fails { std.json.Bad } {
+    let p = std.json.Pull.new(src)
+    p.enter_object()?
+    let window: Option<WindowMemory> = .None
+    loop {
+        let .Some(key) = p.next_field_key()? else { break }
+        if std.json.key_eq(key, "window") {
+            if p.peek_kind()? is .Object {
+                window = read_window_object(mut p)?
+            } else {
+                p.skip_value()?
+            }
+        } else {
+            p.skip_value()?
+        }
+    }
+    if !p.at_end() { return .None }
+    window
+}
+
+pub fn load_window(path: str) -> WindowMemory needs { std.sys.Fs } {
+    let .Some(text) = read_utf8_document(path) else { return WindowMemory {} }
+    let source = std.bytes.of_str(text)
+    let parsed: Option<WindowMemory> = try {
+        parse_window(source)?
+    } catch {
+        std.json.Bad { .. } => Option<WindowMemory>.None
+    }
+    match parsed {
+        .Some(v) => v,
+        .None => WindowMemory {},
+    }
+}
+
+pub fn save_window_only(path: str, w: WindowMemory) needs { std.sys.Fs } {
+    let out = "{\r\n  "
+    append_window_json(mut out, w)
+    out.push("\r\n}")
+    write_settings_text(path, out)
+}
+
+/// Whether the file names both programs itself. A file with only our `window` key is not a
+/// programs file; F6.7 still looks on the PATH.
+pub fn config_has_programs(path: str) -> bool needs { std.sys.Fs } {
+    let .Some(text) = read_utf8_document(path) else { return false }
+    let source = std.bytes.of_str(text)
+    let r: Option<bool> = try { parse_has_programs(source)? } catch {
+        std.json.Bad { .. } => Option<bool>.None
+    }
+    match r {
+        .Some(v) => v,
+        .None => false,
+    }
+}
+
+priv fn parse_has_programs(src: [u8]) -> Option<bool> fails { std.json.Bad } {
+    let p = std.json.Pull.new(src)
+    p.enter_object()?
+    let have_ffmpeg = false
+    let have_ffprobe = false
+    loop {
+        let .Some(key) = p.next_field_key()? else { break }
+        if std.json.key_eq(key, "ffmpeg") {
+            if p.peek_kind()? is .Str {
+                if p.read_str()?.len() > 0 { have_ffmpeg = true }
+            } else { p.skip_value()? }
+        } else if std.json.key_eq(key, "ffprobe") {
+            if p.peek_kind()? is .Str {
+                if p.read_str()?.len() > 0 { have_ffprobe = true }
+            } else { p.skip_value()? }
+        } else {
+            p.skip_value()?
+        }
+    }
+    if !p.at_end() { return .None }
+    .Some(have_ffmpeg && have_ffprobe)
+}
+
+pub struct ProgramStartup {
+    pub config: Config
+    pub status: str = ""
+    pub open_settings: bool = false
+    pub from_path: bool = false
+}
+
+pub fn startup_programs(
+    config_has_programs: bool, loaded: Config, defaults_exist: bool, path_env: str, exists: |str| -> bool,
+) -> ProgramStartup {
+    if config_has_programs || defaults_exist {
+        return ProgramStartup { config: loaded.clone() }
+    }
+    match programs_on_path(path_env, exists) {
+        .Some(found) => ProgramStartup { config: found, from_path: true },
+        .None => ProgramStartup {
+            config: loaded.clone(),
+            status: "ffmpeg was not found. Choose it in Settings.",
+            open_settings: true,
+        },
+    }
+}
+
+/// Once a calendar day in UTC. Any other day is due, a later one too: a clock that was once wrong must not
+/// stop the checks for good.
+pub fn quiet_check_due(installed: bool, last_secs: Option<i64>, now_secs: i64) -> bool {
+    if !installed { return false }
+    let .Some(prev) = last_secs else { return true }
+    now_secs / 86_400i64 != prev / 86_400i64
+}
+
+pub fn apply_window_memory(mut s: State, mem: WindowMemory) {
+    s.options.page = mem.page
+    s.options.both_audio.action = mem.audio_action
+    s.options.both_sub.action = mem.sub_action
+    s.options.audio.action = mem.audio_action
+    s.options.sub.action = mem.sub_action
+    s.cq.set(mem.burn_cq.clone())
+    s.options.both_sub.cq = mem.burn_cq.clone()
+    s.options.sub.cq = mem.burn_cq.clone()
+    s.options.crop_exact = mem.crop_exact
+    s.crop_cq.set(mem.crop_cq.clone())
+    s.options.crop_cq = mem.crop_cq.clone()
+    s.details_open = mem.details_open
+    s.details_many = mem.details_many
+    s.console_open = mem.console_open
+}
+
+pub fn window_memory_of(s: State) -> WindowMemory {
+    WindowMemory {
+        page: s.options.page,
+        audio_action: s.options.both_audio.action,
+        sub_action: s.options.both_sub.action,
+        burn_cq: s.options.both_sub.cq.clone(),
+        crop_exact: s.options.crop_exact,
+        crop_cq: s.options.crop_cq.clone(),
+        details_open: s.details_open,
+        details_many: s.details_many,
+        console_open: s.console_open,
+        place: s.window_memory.place,
+        maximised: s.window_memory.maximised,
+        last_update_check: s.window_memory.last_update_check,
+    }
+}
+
+/// F5: written when the window closes; programs found on PATH stay unsaved until Save & Apply.
+pub fn save_on_close(s: State) needs { std.sys.Fs } {
+    let mem = window_memory_of(s)
+    if s.config_programs_unsaved {
+        save_window_only(s.config_path, mem)
+    } else {
+        save_settings_with_window(
+            s.config_path, s.config, s.options.tv.clone(),
+            OutputSettings { folder: s.options.folder.clone(), numbered: s.options.numbered }, mem)
+    }
+}

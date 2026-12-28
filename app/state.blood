@@ -374,7 +374,6 @@ priv fn clear_to_empty(mut s: State) needs { std.sys.Fs } {
     s.options.crop_start = ""
     s.options.crop_end = ""
     s.options.crop_streams = Vec.new<u64>()
-    s.options.crop_exact = false
     s.keyframe = KeyframeState {}
     s.ran = Option<media.Options>.None
     s.review_rows = Vec.new<u64>()
@@ -438,6 +437,10 @@ priv fn has_stream(crops: [u64], index: u64) -> bool {
     false
 }
 
+priv fn download_cancelled(by_convert: bool) -> str {
+    if by_convert { "Download cancelled because files are being converted." } else { "Download cancelled." }
+}
+
 priv fn toggle_stream(mut s: State, index: u64) {
     let .Some(p) = s.probe.clone() else { return }
     let found = for i in 0..p.streams.len() {
@@ -483,12 +486,26 @@ priv fn run_success(s: State, why: Option<str>) -> bool {
     failed == 0 && done > 0
 }
 
+/// Fills the Settings form from what is saved and opens the panel.
+pub fn open_settings(mut s: State) {
+    s.form.ffmpeg.set(s.config.ffmpeg.clone())
+    s.form.ffprobe.set(s.config.ffprobe.clone())
+    s.form.tv = s.options.tv.clone()
+    s.form.out_use_folder = s.options.folder.len() > 0u64
+    s.form.out_folder.set(s.options.folder.clone())
+    s.form.out_numbered = s.options.numbered
+    s.form.note = ""
+    s.form.tone = .Plain
+    s.modal = .Settings
+}
+
 /// The one way a message changes the window. The answer is what `app.main` has to do for it.
 pub fn State.on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs } { state_on(mut s, msg) }
 
 priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs } {
     let out = Vec.new<Effect>()
     let quiet = msg is .Tell { .. } || msg is .From { .. } || msg is .FlashOver { .. }
+        || msg is .RememberWindow { .. } || msg is .FocusBrowseNow
     if !quiet {
         s.hint = hush(s.hint.clone())
         if s.taskbar_error && s.busy == .Idle {
@@ -733,6 +750,11 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                 } else if s.probe is .Some(first_probe) {
                     let settled_now = media.settled(s.options)
                     if settled_now is .Some(opts) {
+                        if s.update.downloading && !s.update.stopping {
+                            s.update.cancel_by_convert = true
+                            s.update.stopping = true
+                            out.push(.Kill)
+                        }
                         s.busy = .Preparing
                         s.prep_retry_rows = Vec.new<u64>()
                         s.review_rows = Vec.new<u64>()
@@ -847,16 +869,62 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
         }
         .OpenSettings => {
             if s.modal is .Closed {
-                s.form.ffmpeg.set(s.config.ffmpeg.clone())
-                s.form.ffprobe.set(s.config.ffprobe.clone())
-                s.form.tv = s.options.tv.clone()
-                s.form.out_use_folder = s.options.folder.len() > 0u64
-                s.form.out_folder.set(s.options.folder.clone())
-                s.form.out_numbered = s.options.numbered
-                s.form.note = ""
-                s.form.tone = .Plain
-                s.modal = .Settings
+                open_settings(mut s)
             }
+        }
+        .OpenUpdates => {
+            if s.modal is .Closed {
+                open_settings(mut s)
+                out.push(.ScrollSettings)
+            } else if s.modal is .Settings {
+                out.push(.ScrollSettings)
+            }
+        }
+        .QuietCheck => {
+            if quiet_check_due(s.update.installed, s.window_memory.last_update_check, s.now_secs)
+                && !s.update.checking && !s.update.downloading {
+                s.update.checking = true
+                s.update.asked = false
+                out.push(.Tell { ask: .CheckUpdate { asked: false } })
+            }
+        }
+        .CheckUpdate => {
+            if update_allowed(s) && !s.update.checking && !s.update.downloading && s.update.installed {
+                s.update.checking = true
+                s.update.asked = true
+                s.update.message = ""
+                s.update.newest = false
+                out.push(.Tell { ask: .CheckUpdate { asked: true } })
+            }
+        }
+        .DownloadUpdate => {
+            if update_allowed(s) && !s.update.checking && !s.update.downloading && s.update.installed {
+                if s.update.found is .Some(r) {
+                    s.update.downloading = true
+                    s.update.stopping = false
+                    s.update.cancel_by_convert = false
+                    s.update.percent = 0.0
+                    s.update.message = ""
+                    out.push(.Tell { ask: .Update { to: r.clone() } })
+                }
+            }
+        }
+        .CancelUpdate => {
+            if s.update.downloading && !s.update.stopping {
+                s.update.stopping = true
+                s.update.cancel_by_convert = false
+                out.push(.Kill)
+            }
+        }
+        .OpenReleases => {
+            if update_allowed(s) {
+                out.push(.OpenUrl { url: RELEASES_PAGE.clone() })
+            }
+        }
+        .FocusBrowseNow => {}
+        .RememberWindow { place, maximised } => {
+            s.window_memory.place = .Some(place)
+            s.window_memory.maximised = maximised
         }
         .EditFfmpeg { change } => {
             if s.modal is .Settings {
@@ -932,9 +1000,11 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                     s.options.tv = s.form.tv.clone()
                     s.options.folder = folder.clone()
                     s.options.numbered = s.form.out_numbered
-                    save_settings_all(
+                    s.config_programs_unsaved = false
+                    save_settings_with_window(
                         s.config_path, s.config, s.options.tv.clone(),
-                        OutputSettings { folder: folder.clone(), numbered: s.options.numbered })
+                        OutputSettings { folder: folder.clone(), numbered: s.options.numbered },
+                        window_memory_of(s))
                     if !in_run(s) { refresh_summary(mut s) }
                     if folder.len() > 0u64 && !path_is_dir(folder) {
                         if path_exists(folder) {
@@ -983,9 +1053,10 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                 s.form.out_numbered = false
                 s.options.folder = ""
                 s.options.numbered = false
-                save_settings_all(
+                s.config_programs_unsaved = false
+                save_settings_with_window(
                     s.config_path, s.config, s.options.tv.clone(),
-                    OutputSettings {})
+                    OutputSettings {}, window_memory_of(s))
                 if !in_run(s) { refresh_summary(mut s) }
                 s.form.note = "✅ Reset to defaults and saved."
                 s.form.tone = .Good
@@ -1262,7 +1333,76 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                         s.preview.why = why
                     }
                 }
-                .UpdateIs { .. } | .UpdatePercent { .. } | .UpdateReady | .UpdateFailed { .. } => ()
+                .UpdateIs { asked, to, why } => {
+                    s.update.checking = false
+                    s.update.asked = false
+                    if to is .Some(r) {
+                        s.update.found = .Some(r)
+                        s.update.newest = false
+                        s.update.message = ""
+                        if s.now_secs > 0i64 { s.window_memory.last_update_check = .Some(s.now_secs) }
+                    } else if why == "You have the latest version." {
+                        s.update.found = .None
+                        s.update.newest = true
+                        s.update.message = ""
+                        if s.now_secs > 0i64 { s.window_memory.last_update_check = .Some(s.now_secs) }
+                    } else if why.len() > 0u64 && asked {
+                        s.update.message = update_check_failure(why)
+                        s.update.newest = false
+                    } else if why.len() == 0u64 && !asked {
+                        // Quiet check had an answer: nothing newer.
+                        s.update.newest = false
+                        if s.now_secs > 0i64 { s.window_memory.last_update_check = .Some(s.now_secs) }
+                    }
+                }
+                .UpdatePercent { percent } => {
+                    if s.update.downloading {
+                        s.update.percent = std.num.clamp(percent, 0.0, 100.0)
+                    }
+                }
+                .UpdateReady => {
+                    // The last bytes can arrive just after Cancel or Convert; the window must not close then.
+                    let unwanted = s.update.stopping || in_run(s)
+                    let by_convert = s.update.cancel_by_convert || in_run(s)
+                    s.update.downloading = false
+                    s.update.stopping = false
+                    s.update.cancel_by_convert = false
+                    if unwanted {
+                        s.update.message = download_cancelled(by_convert)
+                    } else {
+                        s.update.ready = true
+                        if s.update.found is .Some(r) {
+                            s.update.package = ready_package(s.program_path.clone(), r.file.clone())
+                        }
+                    }
+                }
+                .UpdateFailed { why } => {
+                    if why.len() == 0u64 {
+                        // A check ended by another ask is made again behind that ask.
+                        if s.update.checking {
+                            out.push(.Tell { ask: .CheckUpdate { asked: s.update.asked } })
+                        }
+                    } else if s.update.downloading || s.update.stopping {
+                        let by_convert = s.update.cancel_by_convert
+                        s.update.downloading = false
+                        s.update.stopping = false
+                        s.update.cancel_by_convert = false
+                        s.update.newest = false
+                        if why == "The update was cancelled." {
+                            s.update.message = download_cancelled(by_convert)
+                        } else {
+                            s.update.message = update_download_failure(why)
+                        }
+                    } else {
+                        let was_asked = s.update.asked
+                        s.update.checking = false
+                        s.update.asked = false
+                        if was_asked {
+                            s.update.message = update_check_failure(why)
+                            s.update.newest = false
+                        }
+                    }
+                }
             }
         }
     }

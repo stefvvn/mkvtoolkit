@@ -45,6 +45,9 @@ struct DeskState {
     next_id: u64 = 1,
     kill_upto: u64 = 0,
     quit: bool = false,
+    /// The network ask in flight; another ask ends it at once so a file does not wait a minute.
+    net_id: u64 = 0,
+    net_abort: bool = false,
 }
 
 /// Mutex with inbox/outbox and a counting semaphore as the wake event: an idle
@@ -97,6 +100,7 @@ priv fn desk_add(d: Desk, move ask: Ask) {
         return
     }
     d.state.with { mut i =>
+        if i.net_id != 0 { i.net_abort = true }
         let id = i.next_id
         i.next_id += 1
         i.asks.push(Queued { id, ask })
@@ -122,6 +126,26 @@ priv fn desk_killed(state: std.sync.Mutex<DeskState>, id: u64) -> bool {
     state.with { i => i.quit || i.kill_upto >= id }
 }
 
+priv fn desk_net_killed(state: std.sync.Mutex<DeskState>, id: u64) -> bool {
+    state.with { i => i.quit || i.kill_upto >= id || (i.net_id == id && i.net_abort) }
+}
+
+priv fn desk_net_start(d: Desk, id: u64, more_waiting: bool) {
+    d.state.with { mut i =>
+        i.net_id = id
+        i.net_abort = more_waiting || i.next_id - 1u64 > id || i.net_abort
+    }
+}
+
+priv fn desk_net_end(d: Desk, id: u64) {
+    d.state.with { mut i =>
+        if i.net_id == id {
+            i.net_id = 0
+            i.net_abort = false
+        }
+    }
+}
+
 priv fn desk_is_quit(d: Desk) -> bool {
     d.state.with { i => i.quit }
 }
@@ -130,6 +154,28 @@ priv fn desk_is_quit(d: Desk) -> bool {
 pub fn work(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs } { work_impl(d, { folder => win.free_space(folder) }) }
 
 priv fn work_impl(d: Desk, free_space: str -> Option<u64>) needs { win.Api, std.sys.Process, std.sys.Fs } {
+    work_impl_with(d, free_space, false)
+}
+
+/// A stand-in check that waits for the kill, used by the interruption test without a network.
+priv fn work_with_waiting_check(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs } {
+    work_impl_with(d, { folder => win.free_space(folder) }, true)
+}
+
+priv fn waiting_check(asked: bool, is_killed: () -> bool) -> Event {
+    let start = std.perf.now_ns()
+    while !is_killed() && std.perf.now_ns() - start < 2_000_000_000u64 {
+        // Wait for another ask to end this check.
+    }
+    if is_killed() { Event.UpdateFailed { why: "" } }
+    else { Event.UpdateIs { asked, to: Option<Release>.None, why: "" } }
+}
+
+priv fn work_impl_with(
+    d: Desk,
+    free_space: str -> Option<u64>,
+    check_waits: bool,
+) needs { win.Api, std.sys.Process, std.sys.Fs } {
     let pending = Vec<Queued>.new()
     loop {
         if pending.len() == 0 {
@@ -154,8 +200,10 @@ priv fn work_impl(d: Desk, free_space: str -> Option<u64>) needs { win.Api, std.
             match ask {
                 .Quit => return,
                 .Probe { .. } | .Prepare { .. } => send(d.outbox, .Cancelled),
+                .CheckUpdate { .. } => send(d.outbox, .UpdateFailed { why: "" }),
+                .Update { .. } => send(d.outbox, .UpdateFailed { why: "The update was cancelled." }),
                 // The window waits for none of these.
-                .Gather { .. } | .Keyframe { .. } | .Preview { .. } | .CheckUpdate { .. } | .Update { .. } => (),
+                .Gather { .. } | .Keyframe { .. } | .Preview { .. } => (),
                 .Run { jobs, options, config } => {
                     send(d.outbox, .Status { text: "Cancelling …" })
                     let c = make_run_ctx(jobs, options, config)
@@ -209,9 +257,22 @@ priv fn work_impl(d: Desk, free_space: str -> Option<u64>) needs { win.Api, std.
                 let seen = look_preview(path, probe, track, from, seek, config, { => desk_killed(d.state, id) })
                 if preview_wanted(seen, desk_killed(d.state, id), { image => live_remove(image) }) is .Some(e) { send(d.outbox, e) }
             }
-            .CheckUpdate { asked } => send(d.outbox, look_for_update(asked, { => desk_killed(d.state, id) })),
-            .Update { to } =>
-                send(d.outbox, fetch_update(to, { e => send(d.outbox, e.clone()) }, { => desk_killed(d.state, id) })),
+            .CheckUpdate { asked } => {
+                desk_net_start(d, id, pending.len() > 0u64)
+                let ev = if check_waits {
+                    waiting_check(asked, { => desk_net_killed(d.state, id) })
+                } else {
+                    look_for_update(asked, { => desk_net_killed(d.state, id) })
+                }
+                desk_net_end(d, id)
+                send(d.outbox, ev)
+            }
+            .Update { to } => {
+                desk_net_start(d, id, pending.len() > 0u64)
+                let ev = fetch_update(to, { e => send(d.outbox, e.clone()) }, { => desk_net_killed(d.state, id) })
+                desk_net_end(d, id)
+                send(d.outbox, ev)
+            }
         }
         if desk_is_quit(d) { return }
     }

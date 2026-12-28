@@ -2,6 +2,9 @@
 /// GitHub releases; `Update.exe`, which the installer puts beside the program's own folder, applies them.
 namespace app
 
+/// The source version; `tools/pack.sh` refuses a VERSION argument that differs from this.
+pub const APP_VERSION: str = "0.1.0"
+
 /// Where a copy that was not installed sends the user to look for a release.
 pub const RELEASES_PAGE: str = "https://github.com/stefvvn/mkvtoolkit/releases"
 priv const FEED_URL: str = "https://github.com/stefvvn/mkvtoolkit/releases/latest/download/releases.win.json"
@@ -290,34 +293,84 @@ priv fn apply_update(package: str) needs { win.Os, std.sys.Process } {
     std.sys.Process.exit(0)
 }
 
+/// Shown in Settings and in the header. An installed copy's manifest wins; a plain copy uses the source.
+pub fn shown_version(installed: bool, installed_version: Option<str>) -> str {
+    if !installed { return APP_VERSION.clone() }
+    match installed_version {
+        .Some(v) => v.clone(),
+        .None => APP_VERSION.clone(),
+    }
+}
+
+/// F6.4: the package path `Update.exe` is given once a download is ready.
+pub fn ready_package(program_path: str, file: str) -> str needs { std.sys.Fs } {
+    let .Some(root) = install_root(program_path, { p => disk_exists(p) }) else {
+        return file.clone()
+    }
+    "${root}\\packages\\${file}"
+}
+
+priv fn feed_decision(feed: str, current: str) -> Result<Option<Release>, str> {
+    let r: Result<Option<Release>, std.json.Bad> = try { newest_release(feed, current)? }
+    match r {
+        .Err(_) => .Err("Could not read the list of releases."),
+        .Ok(v) => .Ok(v),
+    }
+}
+
 /// Reads the release feed and answers with the newest installable release, or why there is none.
+/// Being interrupted by a newer ask is `UpdateFailed { why: "" }`, which is not an answer.
 priv fn look_for_update(asked: bool, is_killed: () -> bool) -> Event needs { win.Api, std.sys.Process, std.sys.Fs } {
     let program = std.sys.Process.self_path() ?? ""
-    if program.len() == 0 { return update_unavailable(asked, "Could not find this program.") }
+    if program.len() == 0 { return .UpdateFailed { why: "Could not find this program." } }
     if install_root(program, { p => disk_exists(p) }).is_none() {
-        return update_unavailable(asked, "This copy was not installed.")
+        return .UpdateFailed { why: "This copy was not installed." }
     }
     let .Some(current) = read_installed_version(program) else {
-        return update_unavailable(asked, "Could not read the installed version.")
+        return .UpdateFailed { why: "Could not read the installed version." }
     }
+    if is_killed() { return .UpdateFailed { why: "" } }
     let .Some(feed) = win.get_text(FEED_URL, FEED_MOST, is_killed) else {
-        if is_killed() { return update_unavailable(asked, "The check for updates was cancelled.") }
-        return update_unavailable(asked, "Could not check for updates.")
+        if is_killed() { return .UpdateFailed { why: "" } }
+        return .UpdateFailed { why: "Could not check for updates." }
     }
-    update_from_feed(feed, current, asked)
+    if is_killed() { return .UpdateFailed { why: "" } }
+    match feed_decision(feed, current) {
+        .Err(why) => .UpdateFailed { why },
+        .Ok(.Some(release)) => .UpdateIs { asked, to: .Some(release), why: "" },
+        .Ok(.None) => .UpdateIs {
+            asked,
+            to: .None,
+            why: if asked { "You have the latest version." } else { "" },
+        },
+    }
 }
 
 /// Downloads `to` to the installed copy's packages folder, checks it, and reports `UpdatePercent`.
 /// Reports `UpdateReady` or `UpdateFailed`.
 priv fn fetch_update(to: Release, tell: Event -> (), is_killed: () -> bool) -> Event needs { win.Api, std.sys.Process, std.sys.Fs } {
+    let program = std.sys.Process.self_path() ?? ""
+    let root = match install_root(program, { p => disk_exists(p) }) {
+        .Some(r) => Option<str>.Some(r),
+        .None => Option<str>.None,
+    }
+    fetch_update_core(to, tell, is_killed, root, { url, path, on_bytes, killed =>
+        win.get_file(url, path, on_bytes, killed) })
+}
+
+priv fn fetch_update_core(
+    to: Release,
+    tell: Event -> (),
+    is_killed: () -> bool,
+    root: Option<str>,
+    download: (str, str, u64 -> (), () -> bool) -> bool,
+) -> Event needs { std.sys.Fs } {
     if !safe_package_name(to.file) { return .UpdateFailed { why: "The update has an unsafe file name." } }
     if !valid_sha256(to.sha256) { return .UpdateFailed { why: "The update has no valid checksum." } }
     if to.size == 0 { return .UpdateFailed { why: "The update has no size." } }
-    let program = std.sys.Process.self_path() ?? ""
-    let .Some(root) = install_root(program, { p => disk_exists(p) }) else {
-        return .UpdateFailed { why: "This copy was not installed." }
-    }
-    let dir = "${root}\\packages"
+    if is_killed() { return .UpdateFailed { why: "The update was cancelled." } }
+    let .Some(base) = root else { return .UpdateFailed { why: "This copy was not installed." } }
+    let dir = "${base}\\packages"
     let made = try {
         std.sys.Fs.make_dir_all(dir)?
         true
@@ -328,7 +381,7 @@ priv fn fetch_update(to: Release, tell: Event -> (), is_killed: () -> bool) -> E
     let path = "${dir}\\${to.file}"
     let url = update_package_url(to)
     let total = to.size
-    let ok = win.get_file(url, path, { got => tell(.UpdatePercent { percent: update_percent(got, total) }) }, is_killed)
+    let ok = download(url, path, { got => tell(.UpdatePercent { percent: update_percent(got, total) }) }, is_killed)
     if !ok {
         update_delete_quiet(path)
         if is_killed() { return .UpdateFailed { why: "The update was cancelled." } }

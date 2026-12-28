@@ -1,0 +1,435 @@
+namespace app
+
+priv fn up_release() -> Release {
+    Release {
+        version: "0.1.7",
+        file: "MKVToolkit-0.1.7-full.nupkg",
+        size: 12_345_678u64,
+        sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    }
+}
+
+priv fn up_state() -> State {
+    State {
+        config: Config { ffmpeg: "C:\\f.exe", ffprobe: "C:\\p.exe" },
+        config_path: "C:\\Temp\\.mkvtoolkit_config.json",
+        update: UpdateState { installed: true, version: "0.1.0" },
+    }
+}
+
+priv fn up_exists(path: str) -> bool needs { std.sys.Fs } {
+    let r: Result<bool, std.sys.IoError> = try { std.sys.Fs.exists(path)? }
+    match r {
+        .Ok(v) => v,
+        .Err(_) => false,
+    }
+}
+
+priv fn up_write(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let r: Result<(), std.sys.IoError> = try { std.sys.write_text(path, text)? }
+    match r {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+priv fn up_fake_download(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let _ = up_write(path, text)
+    true
+}
+
+priv fn up_fake_fail(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let _ = up_write(path, text)
+    false
+}
+
+priv fn up_record(h: std.sync.Shared<std.sync.Mutex<Vec<Event>>>, e: Event) {
+    h.with_mutex { mut v => v.push(e.clone()) }
+}
+
+priv fn up_saw_100(h: std.sync.Shared<std.sync.Mutex<Vec<Event>>>) -> bool {
+    h.with_mutex { v =>
+        let found = false
+        for e in v {
+            if e is .UpdatePercent { percent } { if percent == 100.0 { found = true } }
+        }
+        found
+    }
+}
+
+priv fn up_note(h: std.sync.Shared<std.sync.Mutex<Vec<str>>>, text: str) {
+    h.with_mutex { mut v => v.push(text.clone()) }
+}
+
+priv fn up_notes(h: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> Vec<str> {
+    h.with_mutex { v => v.clone() }
+}
+
+test "the Updates card shows the right words and tips in every state" {
+    let installed = update_card_model(up_state())
+    assert installed.version_text == "Version 0.1.0"
+    assert installed.show_check && installed.check_enabled && !installed.show_releases
+    assert installed.status == "" && !installed.downloading && !installed.show_found
+
+    let newest = up_state()
+    newest.update.newest = true
+    let nm = update_card_model(newest)
+    assert nm.status == "You have the newest version" && !nm.status_bad
+
+    let found = up_state()
+    found.update.found = .Some(up_release())
+    let fm = update_card_model(found)
+    assert fm.show_found && fm.found_label == "Update to 0.1.7"
+    assert fm.found_size == media.human_size(.Some("12345678"))
+    assert fm.found_enabled
+
+    let downloading = up_state()
+    downloading.update.found = .Some(up_release())
+    downloading.update.downloading = true
+    downloading.update.percent = 43.0
+    let dm = update_card_model(downloading)
+    assert dm.downloading && dm.progress_text == "Downloading 43 %" && dm.cancel_enabled
+    assert !dm.show_found && !dm.check_enabled
+    downloading.update.stopping = true
+    let sm = update_card_model(downloading)
+    assert sm.progress_text == "Cancelling download…" && !sm.cancel_enabled
+
+    let plain = State {
+        config: Config { ffmpeg: "f", ffprobe: "p" },
+        config_path: "",
+        update: UpdateState { installed: false, version: "" },
+    }
+    let pm = update_card_model(plain)
+    assert pm.version_text == "Version 0.1.0"
+    assert !pm.show_check && pm.show_releases && pm.releases_enabled
+    assert pm.status == "This copy was not installed, so it cannot update itself"
+    assert pm.show_found == false
+
+    let failed = up_state()
+    failed.update.message = update_check_failure("Could not read the list of releases.")
+    let er = update_card_model(failed)
+    assert er.status_bad && er.status.starts_with("Could not ") && er.status.contains(": ")
+
+    // During a run every update button is off with the same tip.
+    let running = up_state()
+    running.update.found = .Some(up_release())
+    running.busy = .Running
+    let rm = update_card_model(running)
+    assert !rm.check_enabled && rm.check_tip == UPDATE_RUN_TIP
+    assert !rm.found_enabled && rm.found_tip == UPDATE_RUN_TIP
+    let plain_running = State {
+        config: Config { ffmpeg: "f", ffprobe: "p" },
+        config_path: "",
+        update: UpdateState { installed: false, version: "0.1.0" },
+        busy: .Running,
+    }
+    let pr = update_card_model(plain_running)
+    assert !pr.releases_enabled && pr.releases_tip == UPDATE_RUN_TIP
+    assert header_update_tip(running) == UPDATE_RUN_TIP
+}
+
+test "the new effects map to what main carries out" {
+    let now = 0u64
+    let url = action_of(.OpenUrl { url: "https://example.test/releases" }, now)
+    assert url is .OpenUrl { url: "https://example.test/releases" }
+    assert action_of(.FocusBrowse, now) is .FocusBrowse
+    assert action_of(.ScrollSettings, now) is .ScrollSettings
+}
+
+test "the header offer appears only for an installed copy with a newer version" {
+    let s = up_state()
+    assert !header_update_shown(s) && header_update_label(s) == ""
+    s.update.found = .Some(up_release())
+    assert header_update_shown(s) && header_update_label(s) == "Update to 0.1.7"
+    s.update.downloading = true
+    assert !header_update_shown(s)
+    s.update.downloading = false
+    s.update.installed = false
+    assert !header_update_shown(s)
+}
+
+test "update messages open the releases page, the header opens Settings, and a run turns them off" {
+    provide { std.sys.Host } {
+        let s = up_state()
+        s.update.found = .Some(up_release())
+        let rel = state_on(mut s, .OpenReleases)
+        assert rel.len() == 1 && rel[0] is .OpenUrl { url } && url == RELEASES_PAGE
+        let up = state_on(mut s, .OpenUpdates)
+        assert s.modal is .Settings
+        assert up.len() == 1 && up[0] is .ScrollSettings
+        // OpenUpdates on an already open Settings card still scrolls there.
+        let again = state_on(mut s, .OpenUpdates)
+        assert again.len() == 1 && again[0] is .ScrollSettings
+
+        let r = up_state()
+        r.update.found = .Some(up_release())
+        r.busy = .Preparing
+        assert state_on(mut r, .CheckUpdate).len() == 0
+        assert state_on(mut r, .DownloadUpdate).len() == 0
+        assert state_on(mut r, .OpenReleases).len() == 0
+        assert !r.update.checking && !r.update.downloading
+    }
+}
+
+test "Settings draws the Updates card last and the header shows the update button" {
+    let s = up_state()
+    s.update.found = .Some(up_release())
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, { _, mut v => draw(s, mut v) })
+    let header_btn = ui.key("root").child("frame").child("header").child("update_banner")
+    assert scene.rect_of(header_btn) is .Some(_)
+
+    let t = up_state()
+    t.update.installed = false
+    t.update.version = "0.1.0"
+    open_settings(mut t)
+    let scene2 = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene2.prefer(.Instant)
+    let sh2 = ui.Window.headless(.Dark)
+    let _ = scene2.step_with(t, mut sh2, ui.OutlineText {}, { _, mut v => draw(t, mut v) })
+    let modal = ui.key("root").child("question").child("place").child("panel").child("modal")
+    let cards = modal.child("settings_cards")
+    assert scene2.rect_of(cards.child("settings_updates").child("frame").child("updates_body").child("updates_releases_row").child("open_releases")) is .Some(_)
+    let .Some(tv_r) = scene2.rect_of(cards.child("settings_tv")) else { assert false; return }
+    let .Some(up_r) = scene2.rect_of(cards.child("settings_updates")) else { assert false; return }
+    assert tv_r.y < up_r.y
+}
+
+test "check messages, quiet once a day, and interrupted checks made again" {
+    provide { std.sys.Host } {
+    let s = up_state()
+    let day: i64 = 86_400i64
+    s.now_secs = 1_780_000_000i64
+    let e = state_on(mut s, .QuietCheck)
+    assert e.len() == 1 && e[0] is .Tell { ask: .CheckUpdate { asked: false } }
+    assert s.update.checking && !s.update.asked && s.update.installed
+    // While checking another quiet ask does nothing.
+    assert state_on(mut s, .QuietCheck).len() == 0
+    let _ = state_on(mut s, .From { event: .UpdateIs { asked: false, to: Option<Release>.None, why: "" } })
+    assert !s.update.checking && s.window_memory.last_update_check == .Some(s.now_secs)
+    assert state_on(mut s, .QuietCheck).len() == 0
+    s.now_secs += day
+    let next = state_on(mut s, .QuietCheck)
+    assert next.len() == 1 && next[0] is .Tell { ask: .CheckUpdate { asked: false } }
+
+    // A check ended by another ask had no answer, so it is made again behind that ask.
+    let t = up_state()
+    t.now_secs = 1_780_000_000i64
+    let _ = state_on(mut t, .QuietCheck)
+    let again = state_on(mut t, .From { event: .UpdateFailed { why: "" } })
+    assert t.update.checking && t.window_memory.last_update_check.is_none()
+    assert again.len() == 1 && again[0] is .Tell { ask: .CheckUpdate { asked: false } }
+    let _ = state_on(mut t, .From { event: .UpdateIs { asked: false, to: Option<Release>.None, why: "" } })
+    assert !t.update.checking && t.window_memory.last_update_check.is_some()
+    // One that nobody waits for is not.
+    assert state_on(mut t, .From { event: .UpdateFailed { why: "" } }).len() == 0
+
+    // Asked checks: found, newest, and failures.
+    let a = up_state()
+    a.now_secs = 1_780_000_000i64
+    let ask = state_on(mut a, .CheckUpdate)
+    assert ask.len() == 1 && ask[0] is .Tell { ask: .CheckUpdate { asked: true } }
+    let ask2 = state_on(mut a, .CheckUpdate)
+    assert ask2.len() == 0
+    let _ = state_on(mut a, .From { event: .UpdateIs { asked: true, to: .Some(up_release()), why: "" } })
+    assert a.update.found is .Some(r) && r.version == "0.1.7"
+    assert a.window_memory.last_update_check == .Some(a.now_secs)
+    let _ = state_on(mut a, .CheckUpdate)
+    let _ = state_on(mut a, .From { event: .UpdateIs { asked: true, to: Option<Release>.None, why: "You have the latest version." } })
+    assert a.update.newest && a.update.found.is_none() && a.update.message == ""
+    let _ = state_on(mut a, .CheckUpdate)
+    let _ = state_on(mut a, .From { event: .UpdateFailed { why: "Could not check for updates." } })
+    assert !a.update.checking && !a.update.newest
+    assert a.update.message == "Could not check for updates: The network did not answer."
+
+    // Not installed: no quiet check.
+    let plain = State {
+        config: Config { ffmpeg: "f", ffprobe: "p" },
+        config_path: "",
+        update: UpdateState { installed: false, version: "0.1.0" },
+    }
+    plain.now_secs = 1_780_000_000i64
+    assert state_on(mut plain, .QuietCheck).len() == 0
+    }
+}
+
+test "download messages, cancel, ready package and the save-before-apply handoff" {
+    provide { std.sys.Host } {
+    let s = up_state()
+    s.update.found = .Some(up_release())
+    let ask = state_on(mut s, .DownloadUpdate)
+    assert ask.len() == 1 && ask[0] is .Tell { ask: .Update { to } } && to.version == "0.1.7"
+    assert s.update.downloading && s.update.percent == 0.0
+    let _ = state_on(mut s, .From { event: .UpdatePercent { percent: 43.0 } })
+    assert s.update.percent == 43.0
+    let _ = state_on(mut s, .From { event: .UpdatePercent { percent: 120.0 } })
+    assert s.update.percent == 100.0
+    let cancel = state_on(mut s, .CancelUpdate)
+    assert cancel.len() == 1 && cancel[0] is .Kill && s.update.stopping
+    let _ = state_on(mut s, .From { event: .UpdateFailed { why: "The update was cancelled." } })
+    assert !s.update.downloading && !s.update.stopping
+    assert s.update.message == "Download cancelled."
+
+    // Downloading again and finishing sets the package ready.
+    s.program_path = "C:\\Plain\\mkvtoolkit.exe"
+    let _ = state_on(mut s, .DownloadUpdate)
+    assert s.update.downloading
+    let ready = state_on(mut s, .From { event: .UpdateReady })
+    assert ready.len() == 0
+    assert s.update.ready && !s.update.downloading
+    assert s.update.package == "MKVToolkit-0.1.7-full.nupkg"
+
+    // The window closes and saves before the updater starts.
+    let order = std.sync.Shared.new_mutex(Vec.new<str>())
+    defer order.release_mutex()
+    finish_session(.Some("C:\\pkg.nupkg"), { => up_note(order, "save") }, { p => up_note(order, "apply ${p}") })
+    let got_order = up_notes(order)
+    assert got_order.len() == 2 && got_order[0] == "save" && got_order[1] == "apply C:\\pkg.nupkg"
+    let plain_order = std.sync.Shared.new_mutex(Vec.new<str>())
+    defer plain_order.release_mutex()
+    finish_session(Option<str>.None, { => up_note(plain_order, "save") }, { _p => up_note(plain_order, "apply") })
+    let got_plain = up_notes(plain_order)
+    assert got_plain.len() == 1 && got_plain[0] == "save"
+    }
+}
+
+test "Convert during a download ends it and says so in the card" {
+    provide { std.sys.Host } {
+    let s = up_state()
+    s.update.found = .Some(up_release())
+    s.update.downloading = true
+    s.update.percent = 20.0
+    let files = Vec.new<str>()
+    files.push("C:\\Videos\\File.mkv")
+    s.files = files
+    s.probe = .Some(media.Probe { streams: Vec.new<media.Stream>() })
+    let effects = state_on(mut s, .Process)
+    assert effects.len() == 2
+    assert effects[0] is .Kill
+    assert effects[1] is .Tell { ask: .Prepare { .. } }
+    assert s.update.cancel_by_convert && s.update.stopping
+    assert s.busy == .Preparing
+    let _ = state_on(mut s, .From { event: .UpdateFailed { why: "The update was cancelled." } })
+    assert !s.update.downloading && !s.update.stopping
+    assert s.update.message == "Download cancelled because files are being converted."
+    }
+}
+
+test "fetch update rejects too short, wrong hash and cancel, and accepts a checked package" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t21fetch")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let hello = std.bytes.of_str("hello")
+        let release = Release {
+            version: "0.1.7",
+            file: "MKVToolkit-0.1.7-full.nupkg",
+            size: 5u64,
+            sha256: update_sha256_hex(hello.view_of()),
+        }
+        let dest = t.join("packages\\MKVToolkit-0.1.7-full.nupkg")?
+
+        let short_tells = std.sync.Shared.new_mutex(Vec.new<Event>())
+        defer short_tells.release_mutex()
+        let short = fetch_update_core(release.clone(), { e => up_record(short_tells, e) }, { => false }, .Some(root.clone()),
+            { _url, path, _on_bytes, _killed => up_fake_download(path, "hell") })
+        assert short is .UpdateFailed { why } && why == "The downloaded update was damaged and has been deleted."
+        assert !up_exists(dest.clone())
+
+        let wrong = fetch_update_core(release.clone(), { _e => () }, { => false }, .Some(root.clone()),
+            { _url, path, _on_bytes, _killed => up_fake_download(path, "world") })
+        assert wrong is .UpdateFailed { why } && why == "The downloaded update was damaged and has been deleted."
+        assert !up_exists(dest.clone())
+
+        let cancelled = fetch_update_core(release.clone(), { _e => () }, { => true }, .Some(root.clone()),
+            { _url, path, _on_bytes, _killed => up_fake_fail(path, "hello") })
+        assert cancelled is .UpdateFailed { why } && why == "The update was cancelled."
+        assert !up_exists(dest.clone())
+
+        let ok_tells = std.sync.Shared.new_mutex(Vec.new<Event>())
+        defer ok_tells.release_mutex()
+        let ok = fetch_update_core(release.clone(), { e => up_record(ok_tells, e) }, { => false }, .Some(root.clone()),
+            { _url, path, _on_bytes, _killed => up_fake_download(path, "hello") })
+        assert ok is .UpdateReady
+        assert up_exists(dest.clone())
+        assert std.sys.Fs.read_text(dest)? == "hello"
+        assert up_saw_100(ok_tells)
+    }
+}
+
+priv fn up_worker(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs } {
+    work_with_waiting_check(d)
+}
+
+priv fn up_interrupt_check(asked: bool) needs { win.Api, std.sys.Host, std.tasks.Tasks } {
+    let d = desk_new(.None)
+    scope(max_concurrency = 2) {
+        let worker = fork { up_worker(d) }
+        desk_add(d, .CheckUpdate { asked })
+        // Give the worker time to be inside the waiting stand-in.
+        std.sys.Clock.sleep(std.time.millis(60))
+        let t0 = std.perf.now_ns()
+        let no_paths = Vec.new<str>()
+        desk_add(d, .Gather { paths: no_paths.clone(), mine: Vec.new<str>() })
+        let got_gather = false
+        let failed_empty = false
+        let got_update = false
+        for _ in 0..400u32 {
+            for e in desk_take(d) {
+                if e is .Gathered { .. } { got_gather = true }
+                if e is .UpdateFailed { why } {
+                    got_update = true
+                    if why == "" { failed_empty = true }
+                }
+            }
+            if got_gather && got_update { break }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000u64
+        assert got_gather && got_update && failed_empty
+        assert elapsed_ms < 1500u64
+        desk_quit(d)
+        worker.join_ok()
+    }
+    desk_close(d)
+}
+
+test "a new ask ends a quiet or asked check at once and it is made again later" {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
+        up_interrupt_check(false)
+        up_interrupt_check(true)
+    }
+}
+
+test "a download that finishes just after Cancel or Convert does not close the window" {
+    provide { std.sys.Host } {
+    let s = up_state()
+    s.update.found = .Some(up_release())
+    let _ = state_on(mut s, .DownloadUpdate)
+    let _ = state_on(mut s, .CancelUpdate)
+    let _ = state_on(mut s, .From { event: .UpdateReady })
+    assert !s.update.ready && !s.update.downloading && !s.update.stopping && s.update.package == ""
+    assert s.update.message == "Download cancelled."
+
+    let r = up_state()
+    r.update.found = .Some(up_release())
+    r.files = ["C:\\Videos\\File.mkv"].to_vec()
+    r.probe = .Some(media.Probe { streams: Vec.new<media.Stream>() })
+    let _ = state_on(mut r, .DownloadUpdate)
+    let _ = state_on(mut r, .Process)
+    let _ = state_on(mut r, .From { event: .UpdateReady })
+    assert !r.update.ready && !r.update.downloading && r.busy == .Preparing
+    assert r.update.message == "Download cancelled because files are being converted."
+    }
+}
+
+test "emptying the queue keeps the kind of cut for the next film" {
+    provide { std.sys.Host } {
+        let s = up_state()
+        s.options.crop_exact = true
+        clear_to_empty(mut s)
+        assert s.options.crop_exact
+    }
+}
