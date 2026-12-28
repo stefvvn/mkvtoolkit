@@ -689,6 +689,13 @@ one frame, which a player may take for the film. `-map 0:V` leaves it out. Attac
 3. Crop offers a cover no more, and its command never gets one.
 - **Accept when** a sample with a cover and a font gives, for every action, one video track and, where subtitles stay, the font with its file name; golden cases it touches get D25.
 
+**F15. One bar.** Windows' own title bar is gone, as in Phial (`library/top.blood`, `drag.blood`, `mouse.blood`): the header moves the window and holds, from the left,
+the icon, the name, a hairline, on the right the update button when there is one, and the window's keys: minimize, maximize or restore, close, in one piece of cut glass.
+1. Dragging, double click, the edges and corners, snapping, the layouts over the maximize key, the window's menu by a right click on the header, Alt+Space and Alt+F4 work as in any window; also maximised, on
+   a second screen and at 100, 150 and 200 %. While a panel is open the keys still work, and a press beside the panel closes it instead of moving the window.
+2. Pointed at, a key lights and its sign turns gold; only close turns red. Every key has a name for screen readers and a tip.
+3. Dragging still lets the progress go on (`win/turn.blood`), and the place is remembered as before (F5).
+
 ### Tasks for the new features
 
 They follow the layers, not the features, so that several can work at once. Shared types are in place. Each brings tests; the last four also pictures of their part at
