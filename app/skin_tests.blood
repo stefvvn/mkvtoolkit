@@ -41,6 +41,50 @@ test "semantic colours keep at least 4.5:1 on every ground a part draws text on"
     assert contrast_ratio(0x6e80a3, BG_HEX) >= 4.5
 }
 
+priv fn srgb_byte(x: f64) -> u32 {
+    let c = if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 }
+    std.num.clamp(std.f64.round(c * 255.0), 0.0, 255.0).to_u32()
+}
+
+test "gold and white words on a tile stay 4.5:1 over a pure white picture" {
+    // The renderer blends in linear light; tag ground is TAG_HEX at TAG_ALPHA over white.
+    let a = TAG_ALPHA.to_f64()
+    let r = (channel_lin((TAG_HEX >> 16u32) & 255u32) * a + (1.0 - a))
+    let g = (channel_lin((TAG_HEX >> 8u32) & 255u32) * a + (1.0 - a))
+    let b = (channel_lin(TAG_HEX & 255u32) * a + (1.0 - a))
+    let ground = (srgb_byte(r) << 16u32) | (srgb_byte(g) << 8u32) | srgb_byte(b)
+    assert contrast_ratio(TAG_GOLD_HEX, ground) >= 4.5
+    assert contrast_ratio(TEXT_HEX, ground) >= 4.5
+    assert contrast_ratio(0xffffff, ground) >= 4.5
+}
+
+test "white words on a veil over the real fill texture keep 4.5:1" {
+    let decoded: Option<image.Image> = try {
+        .Some(image.decode(FILL_PNG[..], image.Caps {})?)
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => Option<image.Image>.None
+    }
+    let .Some(pic) = decoded else { assert false; return }
+    assert pic.w == FILL_W && pic.h == FILL_H
+    let bytes = pic.pixels.view_of()
+    let w = FILL_W.to_u64()
+    let h = FILL_H.to_u64()
+    let worst = 999.0f64
+    for y in 0..h {
+        for x in 0..w {
+            let at = (y * w + x) * 4u64
+            let pixel = (bytes[at].to_u32() << 16u32) | (bytes[at + 1u64].to_u32() << 8u32) | bytes[at + 2u64].to_u32()
+            let ground = blend_linear(VEIL_HEX, pixel, VEIL_ALPHA)
+            worst = std.f64.min(worst, contrast_ratio(0xffffff, ground))
+        }
+    }
+    assert worst >= 4.5
+    // The steps of the soft dark add up to the one alpha measured here.
+    let open = 1.0f64
+    for _ in 0..VEIL_STEPS { open *= 1.0 - veil_step().to_f64() }
+    assert std.f64.abs(1.0 - open - VEIL_ALPHA.to_f64()) < 0.001
+}
+
 test "the palette uses the Astral token values" {
     assert BG_HEX == 0x060912 && SURFACE_HEX == 0x0f1629
     assert TEXT_HEX == 0xeef3fc && MUTED_HEX == 0x9eb0cf

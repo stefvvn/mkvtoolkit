@@ -104,6 +104,7 @@ struct App {
     /// Starts hidden so the bar can be taken off and the saved rectangle set before the first show.
     reveal_after_place: bool = false
     want_focus_browse: bool = false
+    focus: FocusKeeper = FocusKeeper {}
     want_scroll_updates: bool = false
     closing_for_update: bool = false
     taskbar: Option<win.Taskbar> = .None
@@ -413,9 +414,8 @@ fn App.load_preview(mut a: App, path: str) needs { std.sys.Fs, std.sys.Clock, ui
 /// The fill texture is loaded once, as soon as there is a host to hold it.
 fn App.load_fill_picture(mut a: App) needs { std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     if !a.fill_image.is_none() || a.host == 0u64 { return }
-    let .Some(data) = fill_png() else { return }
     let decoded: Option<image.Image> = try {
-        .Some(image.decode(data.view_of(), image.Caps {})?)
+        .Some(image.decode(FILL_PNG[..], image.Caps {})?)
     } catch {
         image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => Option<image.Image>.None
     }
@@ -834,6 +834,14 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desks) -> bo
         } })
         let _ = r.with_window(ui.app.MAIN, { mut win => {
             let _ = win.post_event(6u32, 0u32, 0, wheel_y)
+        } })
+    }
+    let covered = !(a.s.menu is .Closed) || !(a.s.modal is .Closed)
+    let back = a.focus.after_turn(covered, focus_in(mut r, ui.app.MAIN))
+    if !back.is_none() {
+        let _ = r.send(mut a, ui.app.MAIN, .FocusBrowseNow, { mut a, move msg, mut cmds => {
+            cmds.focus(back)
+            a.messages.push(msg)
         } })
     }
     if a.want_focus_browse {

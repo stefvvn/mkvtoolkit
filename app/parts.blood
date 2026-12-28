@@ -22,9 +22,11 @@ pub fn check_row<M>(
     let fitted = fit_text(mut v, label, font, label_room)
     v.stack(key, ui.Box { w: if max_w > 0.0 { .Fixed(max_w) } else { .Fill }, h: .Fixed(ROW_H) }) { mut v =>
         if enabled {
+            let hit_id = v.scope_id().child("hit")
             let hit = v.style(ui.Style {
                 font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear())
                 hover_bg: .Some(row_hover()), pressed_bg: .Some(key_pressed())
+                focus_for: hit_id
             })
             v.button_box("hit", label, .Fill, .Fill, hit, move msg)
             let flags: u8 = ui.SELECTABLE | (if checked { ui.CHECKED } else { 0u8 })
@@ -94,15 +96,19 @@ pub fn tab_bar<M>(
                     v.decorative()
                     v.rect("gradient", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, gradient: .Some(fill_gradient()) }) })
                     v.rect("scrim", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, gradient: .Some(fill_scrim()) }) })
+                    let hit_id = v.scope_id().child("hit")
                     let hit = v.style(ui.Style {
                         font: ui.Font.sized(0.0, 0u8), radius: 7.0, bg: .Some(ui.Color.clear())
                         hover_bg: .Some(rgb(0xffffff, 0.10)), pressed_bg: .Some(rgb(0x02040d, 0.35))
+                        focus_for: hit_id
                     })
                     v.button_box("hit", tabs[i].label, .Fill, .Fill, hit, choose(i))
                 } else if enabled {
+                    let hit_id = v.scope_id().child("hit")
                     let hit = v.style(ui.Style {
                         font: ui.Font.sized(0.0, 0u8), radius: 7.0, bg: .Some(ui.Color.clear())
                         hover_bg: .Some(row_hover()), pressed_bg: .Some(key_pressed())
+                        focus_for: hit_id
                     })
                     v.button_box("hit", tabs[i].label, .Fill, .Fill, hit, choose(i))
                 } else {
@@ -297,11 +303,13 @@ pub fn table<M>(
                         v.row_at("row", r, ui.Box { h: .Fixed(TABLE_ROW_H), w: .Fill }) { mut v =>
                             v.stack("fill", ui.Box { h: .Fill, w: .Fill }) { mut v =>
                                 if enabled {
+                                    let hit_id = v.scope_id().child("hit")
                                     let hit = v.style(ui.Style {
                                         font: ui.Font.sized(0.0, 0u8), radius: 4.0
                                         bg: .Some(if is_picked { picked_bg() } else { ui.Color.clear() })
                                         hover_bg: .Some(if is_picked { picked_bg() } else { row_hover() })
                                         pressed_bg: .Some(key_pressed())
+                                        focus_for: hit_id
                                     })
                                     let first_cell = if cols > 0 { cell(r, 0u64) } else { "Row ${r + 1u64}" }
                                     v.button_box("hit", first_cell, .Fill, .Fill, hit, on_pick(r))
@@ -608,7 +616,7 @@ pub fn scroll_page<M>(
     }) { mut v => body(mut v) }
 }
 
-// ---- Redesign controls: T24 stubs, T26 fills them --------------------------------------------
+// ---- Redesign controls ------------------------------------------------------------------------
 
 @derive(Copy, Eq) pub enum PickTone { Plain, Makes, Gone }
 
@@ -629,94 +637,779 @@ pub struct TileFace {
     pub share: Option<f32> = .None
 }
 
-/// A rounded filled area; T26 adds the texture image inside it.
+/// A rounded filled area with the Astral texture tiled at its height, or the plain gradient
+/// when there is no picture. The texture is bright: words on it need `label_veil` behind them.
 pub fn fill<M>(mut v: ui.View<M>, key: str, w: f32, h: f32, radius: f32, image: ui.ImageId) {
-    let _ = image
-    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
-        v.rect("ground", ui.Box { h: .Fill, style: v.style(ui.Style {
-            radius, gradient: .Some(fill_gradient()), border_w: 1.0, border: .Some(rgb(0x9ec4ff, 0.45))
-        }) })
-    }
-}
-
-/// A vessel for the go key and running tubes; T26 fills it by `share`.
-pub fn vessel<M>(mut v: ui.View<M>, key: str, w: f32, h: f32, share: f32, label: str, image: ui.ImageId) {
-    let _ = share
-    let _ = image
-    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, style: v.style(ui.Style {
-        radius: 8.0, bg: .Some(key_bg()), border_w: 1.0, border: .Some(rgb(0x223055, 1.0))
-    }) }) { mut v =>
-        v.text("label", label, v.style(text_style(12.0, ui.FACE_MEDIUM, text_ink())))
-    }
-}
-
-/// A vessel that is also a button; T26 adds its states.
-pub fn vessel_button<M>(
-    mut v: ui.View<M>, key: str, w: f32, label: str, share: f32, on: bool, image: ui.ImageId, move msg: M,
-) {
-    let _ = share
-    let _ = image
-    let kind = if on { Kind.Blood } else { Kind.Glass }
-    app.wide_button(mut v, key, label, kind, w, move msg)
-}
-
-/// A picker that opens its sheet beside itself; T26 draws each tone.
-pub fn picker<M>(
-    mut v: ui.View<M>, key: str, w: f32, label: str, tone: PickTone, enabled: bool, open: [f32; 4] -> M,
-) {
-    let _ = tone
-    let room = std.num.max(w, 40.0)
-    v.stack(key, ui.Box { w: .Fixed(room), h: .Fixed(30.0) }) { mut v =>
-        if enabled {
-            let hit = v.style(ui.Style {
-                radius: 7.0, bg: .Some(key_bg()), border_w: 1.0, border: .Some(rgb(0xe0c284, 0.35))
-                hover_bg: .Some(key_hover()), pressed_bg: .Some(key_pressed())
-            })
-            v.button_box("hit", label, .Fill, .Fill, hit, open([0.0, 0.0, room, 30.0]))
+    let rw = std.num.max(w, 1.0)
+    let rh = std.num.max(h, 1.0)
+    let r = std.num.max(std.num.min(radius, std.num.min(rw, rh) * 0.5), 0.0)
+    v.stack(key, ui.Box {
+        w: .Fixed(rw), h: .Fixed(rh),
+        style: v.style(ui.Style { radius: r, clip_children: true, bg: .Some(rgb(FILL_DEEP_HEX, 1.0)) })
+    }) { mut v =>
+        if image.is_none() {
+            v.rect("ground", ui.Box { h: .Fill, style: v.style(ui.Style { radius: r, gradient: .Some(fill_gradient()) }) })
         } else {
+            let aspect = if FILL_H > 0u32 { FILL_W.to_f32() / FILL_H.to_f32() } else { 2.0 }
+            let tile_w = std.num.max(rh * aspect, 1.0)
+            let count = (rw / tile_w).to_u64() + 1u64
+            v.row("tiles", ui.Box { h: .Fill }) { mut v =>
+                v.decorative()
+                for i in 0..count {
+                    v.row_ix(i, ui.Box { w: .Fixed(tile_w), h: .Fixed(rh) }) { mut v =>
+                        v.image("tile", ui.Size { w: tile_w, h: rh }, image)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The dark behind white words on the texture. It is as dark as `VEIL_ALPHA` under the words and
+/// fades out over 7 points, so it reads as the words' shadow and not as a plate.
+priv fn label_veil<M>(mut v: ui.View<M>, width: f32, height: f32) {
+    let w = std.num.max(width - 2.0 * VEIL_FADE, 4.0)
+    let h = std.num.max(height - 2.0 * VEIL_FADE, 4.0)
+    v.stack("label_veil", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.decorative()
+        for i in 0..VEIL_STEPS {
+            let out = VEIL_FADE * (VEIL_STEPS - 1u64 - i).to_f32() / (VEIL_STEPS - 1u64).to_f32()
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(0.0 - out, 0.0 - out, w + out * 2.0, h + out * 2.0),
+                radius: 3.0 + out, fill: rgb(VEIL_HEX, veil_step())
+            })
+        }
+    }
+}
+
+/// A vessel for the go key and running tubes: the track is dark and the part up to `share`
+/// fills with the texture and its veil. The label sits above both, centred. `radius` is 8 unless
+/// a running tube inside a card asks for 6.
+pub fn vessel<M>(
+    mut v: ui.View<M>, key: str, w: f32, h: f32, share: f32, label: str, image: ui.ImageId,
+    radius: f32 = 8.0,
+) {
+    let rw = std.num.max(w, 8.0)
+    let rh = std.num.max(h, 8.0)
+    let r = std.num.max(std.num.min(radius, std.num.min(rw, rh) * 0.5), 0.0)
+    let amount = std.num.clamp(share, 0.0, 1.0)
+    let inner_w = std.num.max(rw - 2.0, 0.0)
+    let inner_h = std.num.max(rh - 2.0, 0.0)
+    let fill_w = amount * inner_w
+    v.stack(key, ui.Box {
+        w: .Fixed(rw), h: .Fixed(rh),
+        style: v.style(ui.Style {
+            radius: r, clip_children: true,
+            gradient: .Some(ui.Gradient { from: rgb(0x04060c, 1.0), to: rgb(0x0d1426, 1.0), vertical: true }),
+            border_w: 1.0, border: .Some(rgb(0x6b83b8, 0.85))
+        })
+    }) { mut v =>
+        if fill_w > 0.5 {
+            v.row("fill_row", ui.Box {
+                h: .Fill, w: .Fill, align: .Center, pad: ui.Insets.all(1.0)
+            }) { mut v =>
+                v.decorative()
+                fill(mut v, "fill", std.num.max(fill_w, 1.0), inner_h, 0.0, image)
+                if amount < 1.0 {
+                    v.rect("edge", ui.Box {
+                        w: .Fixed(2.0), h: .Fill,
+                        style: v.style(ui.Style { bg: .Some(rgb(FILL_LINE_HEX, 0.9)) })
+                    })
+                }
+            }
+        }
+        let font = ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center)
+        let fitted = fit_text(mut v, label, font, std.num.max(rw - 20.0, 0.0))
+        if fitted.len() > 0 {
+            let tw = v.measure_text(fitted, font) + 2.0 * VEIL_FADE + 4.0
+            v.row("veil_row", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                label_veil(mut v, std.num.min(tw, std.num.max(rw - 4.0, 8.0)), std.num.min(rh - 2.0, 28.0))
+            }
+        }
+        v.row("words", ui.Box {
+            h: .Fill, w: .Fill, align: .Center, justify: .Center,
+            pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }
+        }) { mut v =>
+            v.decorative()
+            if fitted.len() > 0 {
+                v.text("label", fitted, v.style(ui.Style {
+                    font, color: .Some(rgb(0xffffff, 1.0)), text_trim: .Cap
+                }))
+            }
+        }
+    }
+}
+
+/// The go key: a vessel that is also a button. Its label sits on the fill, which reaches `share`
+/// (1 for a full primary key, the run's share during a run). When `on` is false it is off glass.
+pub fn vessel_button<M>(
+    mut v: ui.View<M>, key: str, w: f32, label: str, share: f32, on: bool, image: ui.ImageId,
+    move msg: M, look: Look = .Auto,
+) {
+    let rw = std.num.max(w, 24.0)
+    if !on || look == .Off {
+        v.stack(key, ui.Box { w: .Fixed(rw), h: .Fixed(BUTTON_H) }) { mut v =>
+            v.rect("off", ui.Box { h: .Fill, style: v.style(ui.Style {
+                radius: 8.0, bg: .Some(surface()), border_w: 1.0, border: .Some(rgb(0x223055, 1.0))
+            }) })
+            v.describe(ui.DISABLED, label)
+            v.row("words", ui.Box {
+                h: .Fill, w: .Fill, align: .Center, justify: .Center,
+                pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }
+            }) { mut v =>
+                v.decorative()
+                let font = ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
+                let fitted = fit_text(mut v, label, font, std.num.max(rw - 20.0, 0.0))
+                if fitted.len() > 0 {
+                    v.text("label", fitted, v.style(ui.Style { font, color: .Some(muted()), text_trim: .Cap }))
+                }
+            }
+        }
+        return
+    }
+    let amount = std.num.clamp(share, 0.0, 1.0)
+    let inner_w = std.num.max(rw - 2.0, 0.0)
+    let inner_h = std.num.max(BUTTON_H - 2.0, 0.0)
+    let fill_w = amount * inner_w
+    v.stack(key, ui.Box { w: .Fixed(rw), h: .Fixed(BUTTON_H) }) { mut v =>
+        halo(mut v, rw, BUTTON_H, 8.0)
+        if look == .Focused { focus_ring_face(mut v, rw, BUTTON_H, 8.0) }
+        v.stack("vessel_track", ui.Box {
+            h: .Fill, w: .Fill,
+            style: v.style(ui.Style {
+                radius: 8.0, clip_children: true,
+                gradient: .Some(ui.Gradient { from: rgb(0x1a2542, 1.0), to: rgb(0x121a30, 1.0), vertical: true })
+            })
+        }) { mut v =>
+            if fill_w > 0.5 {
+                v.row("fill_row", ui.Box {
+                    h: .Fill, w: .Fill, align: .Center, pad: ui.Insets.all(1.0)
+                }) { mut v =>
+                    v.decorative()
+                    fill(mut v, "fill", std.num.max(fill_w, 1.0), inner_h, 0.0, image)
+                    if amount < 1.0 {
+                        v.rect("edge", ui.Box {
+                            w: .Fixed(2.0), h: .Fill,
+                            style: v.style(ui.Style { bg: .Some(rgb(FILL_LINE_HEX, 0.9)) })
+                        })
+                    }
+                }
+            }
+        }
+        let hit_id = v.scope_id().child("hit")
+        let font = ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center)
+        let fitted = fit_text(mut v, label, font, std.num.max(rw - 20.0, 0.0))
+        if fitted.len() > 0 {
+            let tw = v.measure_text(fitted, font) + 2.0 * VEIL_FADE + 4.0
+            v.row("veil_row", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                label_veil(mut v, std.num.min(tw, std.num.max(rw - 4.0, 8.0)), std.num.min(BUTTON_H - 2.0, 28.0))
+            }
+        }
+        let hit = v.style(ui.Style {
+            font, radius: 8.0,
+            bg: look_bg(look, .Some(ui.Color.clear()), rgb(HOVER_HEX, 0.14), rgb(0x02040d, 0.28)),
+            hover_bg: .Some(rgb(HOVER_HEX, 0.14)), pressed_bg: .Some(rgb(0x02040d, 0.28)),
+            color: .Some(rgb(0xffffff, 1.0)), hover_color: .Some(rgb(0xffffff, 1.0)),
+            pressed_color: .Some(rgb(0xffffff, 1.0)),
+            text_align: .Some(.Center), text_trim: .Cap,
+            pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 },
+            border_w: 1.0,
+            border: .Some(look_border(look, rgb(0x8fb2ff, 0.95), rgb(0xdce8ff, 1.0), rgb(0x8fb2ff, 0.95))),
+            hover_border: .Some(rgb(0xdce8ff, 1.0)), pressed_border: .Some(rgb(0x8fb2ff, 0.95)),
+            focus_for: hit_id
+        })
+        v.button_box("hit", fitted, .Fill, .Fill, hit, move msg)
+    }
+}
+
+priv fn picker_chevron<M>(mut v: ui.View<M>, ink: ui.Color) {
+    v.canvas_static("chev", ui.Size { w: 8.0, h: 8.0 }) { mut c =>
+        let st = ui.canvas.StrokeStyle { ink, width: 1.4 }
+        c.line(ui.canvas.Pt { x: 1.0, y: 2.0 }, ui.canvas.Pt { x: 4.0, y: 5.2 }, st)
+        c.line(ui.canvas.Pt { x: 4.0, y: 5.2 }, ui.canvas.Pt { x: 7.0, y: 2.0 }, st)
+    }
+}
+
+/// A picker that opens its sheet beside itself. `open` receives the picker's real rectangle in
+/// the window: it is taken from the input event, not guessed. `tone` gives the plain glass,
+/// the blue rim of a choice that makes a change, or the quiet text of a removed track.
+pub fn picker<M>(
+    mut v: ui.View<M>, key: str, w: f32, label: str, tone: PickTone, enabled: bool,
+    open: |[f32; 4]| -> M, look: Look = .Auto,
+) {
+    let room = std.num.max(w, 40.0)
+    let h: f32 = 30.0
+    let font = ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Left)
+    let fitted = fit_text(mut v, label, font, std.num.max(room - 34.0, 0.0))
+    v.stack(key, ui.Box { w: .Fixed(room), h: .Fixed(h) }) { mut v =>
+        if !enabled || look == .Off {
             v.rect("off", ui.Box { h: .Fill, style: v.style(ui.Style {
                 radius: 7.0, bg: .Some(surface()), border_w: 1.0, border: .Some(rgb(0x223055, 0.55))
             }) })
-        }
-        v.col("words", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 9.0, top: 0.0, right: 9.0, bottom: 0.0 } }) { mut v =>
-            v.decorative()
-            v.text("label", label, v.style(text_style(12.5, ui.FACE_MEDIUM, if enabled { text_ink() } else { muted() })))
+            v.describe(ui.DISABLED, label)
+            v.row("words", ui.Box {
+                h: .Fill, w: .Fill, align: .Center, justify: .Center,
+                pad: ui.Insets { left: 9.0, top: 0.0, right: 9.0, bottom: 0.0 }
+            }) { mut v =>
+                v.decorative()
+                v.text("label", fitted, v.style(ui.Style {
+                    font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Left), color: .Some(muted()), text_trim: .Cap
+                }))
+                v.space()
+                picker_chevron(mut v, muted().with_alpha(0.55))
+            }
+        } else {
+            let (base_grad, border_c, hover_border_c, ink_c) = match tone {
+                .Plain => (pick_gradient(), rgb(0xe0c284, 0.28), rgb(0xebd29a, 0.54), text_ink())
+                .Makes => (pick_make_gradient(), rgb(0x6b9aff, 0.67), rgb(0x9ec4ff, 0.88), text_ink())
+                .Gone => (pick_gradient(), rgb(0xe0c284, 0.28), rgb(0xebd29a, 0.54), rgb(0x8294b8, 1.0))
+            }
+            if look == .Focused { focus_ring_face(mut v, room, h, 7.0) }
+            v.rect("base", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, gradient: .Some(base_grad) }) })
+            let chev_ink = if tone == .Gone { rgb(0x8294b8, 1.0) } else { muted() }
+            v.row("chev_row", ui.Box {
+                h: .Fill, w: .Fill, align: .Center, justify: .End,
+                pad: ui.Insets { left: 0.0, top: 0.0, right: 9.0, bottom: 0.0 }
+            }) { mut v =>
+                v.decorative()
+                picker_chevron(mut v, chev_ink)
+            }
+            let hit_id = v.scope_id().child("hit")
+            let hit = v.style(ui.Style {
+                font, radius: 7.0,
+                bg: look_bg(look, .Some(ui.Color.clear()), rgb(HOVER_HEX, 0.10), rgb(0x02040d, 0.28)),
+                color: .Some(ink_c), hover_color: .Some(if tone == .Gone { rgb(0xb9c9e4, 1.0) } else { rgb(0xffffff, 1.0) }),
+                pressed_color: .Some(rgb(0xffffff, 1.0)),
+                text_align: .Some(.Left), text_trim: .Cap,
+                pad: ui.Insets { left: 9.0, top: 0.0, right: 31.0, bottom: 0.0 },
+                hover_bg: .Some(rgb(HOVER_HEX, 0.10)), pressed_bg: .Some(rgb(0x02040d, 0.28)),
+                border_w: 1.0,
+                border: .Some(look_border(look, border_c, hover_border_c, hover_border_c)),
+                hover_border: .Some(hover_border_c),
+                pressed_border: .Some(hover_border_c), focus_for: hit_id
+            })
+            // The button's own message is only a fallback; on_input below carries the real rect.
+            v.button_box("hit", fitted, .Fill, .Fill, hit, open([0.0, 0.0, room, h]))
+            v.describe(ui.SELECTABLE, "")
+            v.on_input({ move e => match e.kind {
+                .Down { button, .. } => if button == .Left {
+                    .Send(open([e.rect.x, e.rect.y, e.rect.w, e.rect.h]))
+                } else { .Pass }
+                .Up { .. } => .Take
+                .Key { key: k, .. } => match k {
+                    .Space | .Enter => .Send(open([e.rect.x, e.rect.y, e.rect.w, e.rect.h]))
+                    _ => .Pass
+                }
+                _ => .Pass
+            } })
         }
     }
 }
 
-/// The sheet menu; T26 places and draws the rows inside the window.
-pub fn menu<M>(mut v: ui.View<M>, at: [f32; 4], rows: [MenuRow<M>], close: M) {
-    let _ = at
-    let _ = rows
-    let _ = close
+/// Where a menu `w` by `h` goes beside rectangle `at`, inside a window `win_w` by `win_h`:
+/// aligned to the anchor's right edge, below it, flipped above when there is no room, and
+/// clamped to an 8 pt margin. A zero-size `at` is a pointer: the menu opens down and right of it.
+pub fn menu_place(at: [f32; 4], w: f32, h: f32, win_w: f32, win_h: f32) -> (f32, f32) {
+    let edge: f32 = 8.0
+    let gap: f32 = 4.0
+    let max_x = std.num.max(win_w - w - edge, edge)
+    let max_y = std.num.max(win_h - h - edge, edge)
+    let pointer = at[2] <= 0.0 && at[3] <= 0.0
+    let want_x: f32 = if pointer {
+        if at[0] + w + gap <= win_w - edge { at[0] } else { at[0] - w }
+    } else {
+        at[0] + at[2] - w
+    }
+    let x = std.num.clamp(want_x, edge, max_x)
+    let below = at[1] + at[3] + gap
+    let above = at[1] - gap - h
+    let y_want: f32 = if below <= max_y { below } else if above >= edge { above } else { below }
+    let y = std.num.clamp(y_want, edge, max_y)
+    (x, y)
 }
 
-/// Side-by-side choices in a groove; T26 draws the picked one with the fill.
-pub fn segments<M>(mut v: ui.View<M>, key: str, labels: [str], pick: u64, choose: |u64| -> M) {
-    let n = labels.len()
-    let shown = if pick < n { labels[pick] } else { "" }
-    v.row(key, ui.Box { h: .Fixed(34.0), align: .Center, gap: 2.0, style: v.style(groove(9.0)) }) { mut v =>
-        for i in 0..n {
-            v.text("seg${i}", labels[i], v.style(text_style(12.0, if i == pick { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR },
-                if i == pick { text_ink() } else { muted() })))
-        }
-        let _ = shown
+/// The cursor after an arrow key in a menu of `n` rows: from no highlight it goes to the first
+/// or last row, and otherwise wraps. It stays 0 when the menu is empty.
+pub fn menu_step(current: u64, delta: i64, n: u64) -> u64 {
+    if n == 0u64 { return 0u64 }
+    if current >= n {
+        return if delta < 0i64 { n - 1u64 } else { 0u64 }
+    }
+    if delta < 0i64 {
+        if current == 0u64 { n - 1u64 } else { current - 1u64 }
+    } else {
+        (current + 1u64) % n
     }
 }
 
-/// A film's picture with its badge and length; T26 draws every hover state.
-pub fn picture_tile<M>(
-    mut v: ui.View<M>, key: str, w: f32, h: f32, face: TileFace, hover_close: bool, move msg: M,
+priv fn menu_row_face<M: std.Clone>(
+    mut v: ui.View<M>, key: str, label: str, on: bool, danger: bool, line_before: bool, index: u64,
+    width: f32, is_cur: bool, look: Look, forced: bool, move msg: M,
 ) {
-    let _ = hover_close
-    let _ = face
-    let room = std.num.max(w, 40.0)
-    let tall = std.num.max(h, 24.0)
-    v.stack(key, ui.Box { w: .Fixed(room), h: .Fixed(tall), style: v.style(ui.Style {
-        radius: 9.0, bg: .Some(card_bg()), border_w: 1.0, border: .Some(rgb(0xb0ceff, 0.18))
-    }) }) { mut v =>
-        let hit = v.style(ui.Style { radius: 9.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(row_hover()), pressed_bg: .Some(key_pressed()) })
-        v.button_box("hit", "", .Fill, .Fill, hit, move msg)
+    if line_before {
+        v.row("line${index}", ui.Box {
+            h: .Fixed(9.0), w: .Fill, align: .Center,
+            pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 }
+        }) { mut v =>
+            v.rect("rule", ui.Box {
+                h: .Fixed(1.0), w: .Fill,
+                style: v.style(ui.Style { bg: .Some(rgb(0x223055, 1.0)) })
+            })
+        }
+    }
+    let face = if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+    let row_fnt = ui.Font.aligned(13.0, face, .Left)
+    let fitted = fit_text(mut v, label, row_fnt, std.num.max(width - 50.0, 0.0))
+    let ink_c = if danger { bad() } else if on { gold() } else { text_ink() }
+    let hover_c = if danger { bad() } else if on { rgb(0xf7dca4, 1.0) } else { rgb(0xffffff, 1.0) }
+    let f = forced && look != .Auto
+    let active: Look = if f { look } else { .Auto }
+    let resting: Option<ui.Color> = if f {
+        match look {
+            .Hover => Option<ui.Color>.Some(rgb(0x22345e, 1.0)),
+            .Pressed => Option<ui.Color>.Some(rgb(0x18274c, 1.0)),
+            _ => .Some(ui.Color.clear()),
+        }
+    } else { .Some(if is_cur { rgb(0x22345e, 1.0) } else { ui.Color.clear() }) }
+    v.stack(key, ui.Box { h: .Fixed(32.0), w: .Fill }) { mut v =>
+        let hit_id = v.scope_id().child("hit")
+        if f && look == .Focused { focus_ring_face(mut v, std.num.max(width - 10.0, 20.0), 32.0, 6.0) }
+        let hit = v.style(ui.Style {
+            font: row_fnt, radius: 6.0,
+            bg: look_bg(active, resting, rgb(0x22345e, 1.0), rgb(0x18274c, 1.0)),
+            hover_bg: .Some(rgb(0x22345e, 1.0)), pressed_bg: .Some(rgb(0x18274c, 1.0)),
+            color: .Some(if f && look == .Off { muted() } else { ink_c }),
+            hover_color: .Some(hover_c), pressed_color: .Some(hover_c),
+            text_align: .Some(.Left), text_trim: .Cap,
+            pad: ui.Insets { left: 30.0, top: 0.0, right: 10.0, bottom: 0.0 },
+            focus_for: hit_id
+        })
+        v.button_box("hit", fitted, .Fill, .Fill, hit, move msg)
+        if on {
+            v.row("tick_row", ui.Box {
+                h: .Fill, w: .Fill, align: .Center,
+                pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 }
+            }) { mut v =>
+                v.decorative()
+                v.text("tick", "\u{2713}", v.style(ui.Style {
+                    font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(gold())
+                }))
+            }
+        }
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    }
+}
+
+/// One menu sheet drawn in place, without the overlay, for the gallery's state page. It uses
+/// the same row drawing as `menu`; `look` forces a state on the row at `look_row`.
+pub fn menu_preview<M: std.Clone>(
+    mut v: ui.View<M>, key: str, width: f32, rows: [MenuRow<M>], look: Look, look_row: u64 = 0u64,
+) {
+    let n = rows.len()
+    let lines: u64 = 0u64
+    for i in 0..n {
+        if rows[i].line_before { lines += 1u64 }
+    }
+    let height = 10.0 + n.to_f32() * 32.0 + lines.to_f32() * 9.0
+    v.col(key, ui.Box {
+        w: .Fixed(width), h: .Fixed(height),
+        style: v.style(ui.Style {
+            pad: ui.Insets.all(5.0), radius: 10.0, bg: .Some(rgb(MENU_HEX, 1.0)),
+            border_w: 1.0, border: .Some(rgb(0xe0c284, 0.40)),
+            shadow_blur: 24.0, shadow_dy: 10.0, shadow_alpha: 0.65,
+            opacity: if look == .Off { 0.55 } else { 1.0 }
+        })
+    }) { mut v =>
+        edge(mut v, width)
+        for i in 0..n {
+            menu_row_face(mut v, rows[i].key, rows[i].label, rows[i].on, rows[i].danger,
+                rows[i].line_before, i, width, false, look, i == look_row, rows[i].msg.clone())
+        }
+    }
+}
+
+/// The sheet menu. Rows show a gold tick for the current choice, gold words, danger words and a
+/// hairline before rows that ask for one. Up and Down send `mark(row)` for the row they reach;
+/// Enter picks the row at `cursor`; Escape or a press elsewhere sends `close`. A `cursor` past the
+/// last row marks none, which is how a menu opens.
+/// A long list is capped to the window and scrolls.
+pub fn menu<M: std.Clone>(
+    mut v: ui.View<M>, at: [f32; 4], rows: [MenuRow<M>], close: M,
+    cursor: u64, mark: |u64| -> M,
+) {
+    let win_w = v.width()
+    let win_h = v.height()
+    let n = rows.len()
+    let row_font = ui.Font.sized(13.0, ui.FACE_REGULAR)
+    let row_font_m = ui.Font.sized(13.0, ui.FACE_MEDIUM)
+    let widest: f32 = 0.0
+    let lines: u64 = 0u64
+    for i in 0..n {
+        widest = std.num.max(widest, v.measure_text(rows[i].label, row_font))
+        widest = std.num.max(widest, v.measure_text(rows[i].label, row_font_m))
+        if rows[i].line_before { lines += 1u64 }
+    }
+    let max_w = std.num.max(win_w - 16.0, 120.0)
+    let width = std.num.max(std.num.min(std.num.max(200.0, widest + 50.0), max_w), 120.0)
+    let natural_h = 10.0 + n.to_f32() * 32.0 + lines.to_f32() * 9.0
+    let max_h = std.num.max(win_h - 24.0, 40.0)
+    let panel_h = std.num.min(natural_h, max_h)
+    let (px, py) = menu_place(at, width, panel_h, win_w, win_h)
+    let has_cur = cursor < n
+    let cur = if has_cur { cursor } else { 0u64 }
+    v.stack("menu", ui.Box {
+        h: .Fill, w: .Fill,
+        style: v.style(ui.Style { overlay: true, blocks_input: true })
+    }) { mut v =>
+        v.rect("away", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(close.clone())
+        v.decorative()
+        v.key(.Escape, ui.Mods {}, close.clone())
+        v.key(.Down, ui.Mods {}, mark(menu_step(cursor, 1i64, n)))
+        v.key(.Up, ui.Mods {}, mark(menu_step(cursor, -1i64, n)))
+        if has_cur {
+            v.key(.Enter, ui.Mods {}, rows[cur].msg.clone())
+        }
+        v.col("place", ui.Box {
+            h: .Fill, w: .Fill,
+            pad: ui.Insets { left: px, top: py, right: 0.0, bottom: 0.0 }
+        }) { mut v =>
+            v.col("sheet", ui.Box {
+                w: .Fixed(width), h: .Fixed(panel_h),
+                style: v.style(ui.Style {
+                    pad: ui.Insets.all(5.0), radius: 10.0, bg: .Some(rgb(MENU_HEX, 1.0)),
+                    border_w: 1.0, border: .Some(rgb(0xe0c284, 0.40)),
+                    shadow_blur: 24.0, shadow_dy: 10.0, shadow_alpha: 0.65, clip_children: true
+                })
+            }) { mut v =>
+                v.describe(ui.EXPANDED, "menu")
+                edge(mut v, width)
+                v.scroll("rows", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                    for i in 0..n {
+                        menu_row_face(mut v, rows[i].key, rows[i].label, rows[i].on, rows[i].danger,
+                            rows[i].line_before, i, width, has_cur && i == cur, .Auto, false, rows[i].msg.clone())
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Side-by-side choices in a groove. The picked one fills with the texture and its veil, with
+/// a blue rim and tight glow; click, Space or Enter on one sends `choose(i)`; Tab reaches each.
+/// `image` is the fill texture (none shows the gradient). `enabled` false is off and sends
+/// nothing; `look` is for the gallery's forced state page and applies to the picked segment.
+pub fn segments<M>(
+    mut v: ui.View<M>, key: str, labels: [str], pick: u64, choose: |u64| -> M,
+    image: ui.ImageId = ui.ImageId.none(), max_w: f32 = 0.0,
+    enabled: bool = true, look: Look = .Auto,
+) {
+    let n = labels.len()
+    let seg_h: f32 = 34.0
+    let inner_h: f32 = 26.0
+    let pad: f32 = 3.0
+    if n == 0u64 {
+        v.row(key, ui.Box { h: .Fixed(seg_h), w: .Fixed(2.0 * pad), style: v.style(groove(9.0)) }) { mut v => v.decorative() }
+        return
+    }
+    let off = !enabled || look == .Off
+    let font_m = ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
+    let natural: Vec<f32> = []
+    let total: f32 = 0.0
+    for label in labels {
+        let w = std.num.max(v.measure_text(label, font_m) + 22.0, 30.0)
+        natural.push(w)
+        total += w
+    }
+    let gaps = (n - 1u64).to_f32()
+    let room = if max_w > 0.0 { std.num.max(max_w, 60.0) } else { std.num.max(v.width() - 16.0, 60.0) }
+    let available = std.num.max(room - 2.0 * pad - gaps, 12.0)
+    let scale = if total > available && total > 0.0 { available / total } else { 1.0 }
+    let used: f32 = if total > available { available } else { total }
+    let track_w = used + gaps + 2.0 * pad
+    let target = if pick < n { pick } else { 0u64 }
+    v.row(key, ui.Box {
+        w: .Fixed(track_w), h: .Fixed(seg_h), gap: 1.0, align: .Center,
+        style: v.style(ui.Style { pad: ui.Insets.all(pad), ..groove(9.0) })
+    }) { mut v =>
+        if off { v.describe(ui.DISABLED, labels[target]) }
+        for i in 0..n {
+            let on = i == pick
+            let sw = std.num.max(natural[i] * scale, 8.0)
+            let face = if on { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
+            let font = ui.Font.aligned(13.0, face, .Center)
+            let fitted = fit_text(mut v, labels[i], font, std.num.max(sw - 12.0, 0.0))
+            let forced = !off && look != .Auto && i == target
+            let c = if off { muted() } else if on || forced && look == .Hover { rgb(0xffffff, 1.0) } else { rgb(0xa9b9d6, 1.0) }
+            v.stack("seg${i}", ui.Box { w: .Fixed(sw), h: .Fixed(inner_h) }) { mut v =>
+                if off {
+                    if on {
+                        v.rect("off_sel", ui.Box { h: .Fill, style: v.style(ui.Style {
+                            radius: 7.0, bg: .Some(rgb(0x24324f, 1.0)), border_w: 1.0, border: .Some(rgb(0x3a4a6b, 1.0))
+                        }) })
+                    } else {
+                        v.rect("off", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()) }) })
+                    }
+                    v.row("words", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        v.text("label", fitted, v.style(ui.Style { font, color: .Some(muted()), text_align: .Some(.Center), text_trim: .Cap }))
+                    }
+                } else {
+                    if forced && look == .Focused { focus_ring_face(mut v, sw, inner_h, 7.0) }
+                    if on {
+                        halo(mut v, sw, inner_h, 7.0)
+                        fill(mut v, "fill", sw, inner_h, 7.0, image)
+                        let tw = v.measure_text(fitted, font) + 2.0 * VEIL_FADE + 2.0
+                        v.row("veil_row", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            v.decorative()
+                            label_veil(mut v, std.num.min(tw, std.num.max(sw - 2.0, 8.0)), inner_h - 2.0)
+                        }
+                    }
+                    let hit_id = v.scope_id().child("hit")
+                    let hit = v.style(ui.Style {
+                        font, radius: 7.0,
+                        bg: look_bg(if forced { look } else { .Auto }, .Some(ui.Color.clear()),
+                            if on { rgb(HOVER_HEX, 0.14) } else { rgb(HOVER_HEX, 0.08) }, rgb(0x02040d, 0.30)),
+                        color: .Some(c), hover_color: .Some(rgb(0xffffff, 1.0)),
+                        pressed_color: .Some(rgb(0xffffff, 1.0)),
+                        text_align: .Some(.Center), text_trim: .Cap,
+                        pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 },
+                        hover_bg: .Some(if on { rgb(HOVER_HEX, 0.14) } else { rgb(HOVER_HEX, 0.08) }),
+                        pressed_bg: .Some(rgb(0x02040d, 0.30)),
+                        border_w: 1.0,
+                        border: .Some(look_border(if forced { look } else { .Auto },
+                            if on { rgb(0x8fb2ff, 0.95) } else { ui.Color.clear() },
+                            if on { rgb(0xdce8ff, 1.0) } else { ui.Color.clear() },
+                            if on { rgb(0x8fb2ff, 0.95) } else { ui.Color.clear() })),
+                        hover_border: .Some(if on { rgb(0xdce8ff, 1.0) } else { ui.Color.clear() }),
+                        pressed_border: .Some(if on { rgb(0x8fb2ff, 0.95) } else { ui.Color.clear() }),
+                        focus_for: hit_id
+                    })
+                    v.button_box("hit", fitted, .Fill, .Fill, hit, choose(i))
+                    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                }
+            }
+        }
+    }
+}
+
+priv fn tile_tag<M>(mut v: ui.View<M>, key: str, text: str, gold_tag: bool, badge: bool, max_w: f32) {
+    let face = if badge { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
+    let font = ui.Font.sized(11.5, face)
+    let natural = v.measure_text(text, font) + 16.0
+    let w = std.num.max(std.num.min(natural, std.num.max(max_w, 16.0)), 16.0)
+    let fitted = fit_text(mut v, text, font, std.num.max(w - 16.0, 0.0))
+    let ink_c = if gold_tag { rgb(TAG_GOLD_HEX, 1.0) } else { text_ink() }
+    let border_c = if gold_tag { rgb(GOLD_HEX, 0.60) } else { rgb(0xb0ceff, 0.25) }
+    v.col(key, ui.Box {
+        w: .Fixed(w), h: .Hug, align: .Center, justify: .Center,
+        pad: ui.Insets { left: 7.0, top: 2.0, right: 7.0, bottom: 2.0 },
+        style: v.style(ui.Style {
+            radius: 5.0, bg: .Some(rgb(TAG_HEX, TAG_ALPHA)), border_w: 1.0, border: .Some(border_c)
+        })
+    }) { mut v =>
+        v.text("text", fitted, v.style(ui.Style { font, color: .Some(ink_c) }))
+    }
+}
+
+priv fn tile_film_sign<M>(mut v: ui.View<M>) {
+    let ink = muted().with_alpha(0.55)
+    v.canvas_static("sign", ui.Size { w: 28.0, h: 22.0 }) { mut c =>
+        let st = ui.canvas.StrokeStyle { ink, width: 1.5 }
+        c.line(ui.canvas.Pt { x: 2.0, y: 3.0 }, ui.canvas.Pt { x: 26.0, y: 3.0 }, st)
+        c.line(ui.canvas.Pt { x: 26.0, y: 3.0 }, ui.canvas.Pt { x: 26.0, y: 19.0 }, st)
+        c.line(ui.canvas.Pt { x: 26.0, y: 19.0 }, ui.canvas.Pt { x: 2.0, y: 19.0 }, st)
+        c.line(ui.canvas.Pt { x: 2.0, y: 19.0 }, ui.canvas.Pt { x: 2.0, y: 3.0 }, st)
+        c.line(ui.canvas.Pt { x: 2.0, y: 7.0 }, ui.canvas.Pt { x: 26.0, y: 7.0 }, st)
+        c.line(ui.canvas.Pt { x: 2.0, y: 15.0 }, ui.canvas.Pt { x: 26.0, y: 15.0 }, st)
+        c.line(ui.canvas.Pt { x: 9.0, y: 7.0 }, ui.canvas.Pt { x: 9.0, y: 15.0 }, st)
+        c.line(ui.canvas.Pt { x: 19.0, y: 7.0 }, ui.canvas.Pt { x: 19.0, y: 15.0 }, st)
+    }
+}
+
+/// A film's picture with its badge, length and running tube, and a card's press, right click,
+/// Delete and close. The close mark shows when the card is pointed at, or when the mark itself
+/// has focus; when `hover_close` is false there is no close mark. A click on the card sends
+/// `msg`, Delete while it is focused sends `close_msg`, the close mark sends `close_msg`, and a
+/// right click sends `menu_at(rect at the pointer)`. `name` is the card's accessible label and
+/// `fill_image` the texture of a running tube. A card shorter than 60 pt (the Workbench rail)
+/// leaves its badge, length and tube out by itself. `enabled` false and `look` show the off and
+/// forced gallery states.
+pub fn picture_tile<M: std.Clone>(
+    mut v: ui.View<M>, key: str, w: f32, h: f32, face: TileFace, hover_close: bool,
+    move msg: M, move close_msg: M, menu_at: |[f32; 4]| -> M,
+    name: str = "", fill_image: ui.ImageId = ui.ImageId.none(),
+    enabled: bool = true, look: Look = .Auto,
+) {
+    let rw = std.num.max(w, 24.0)
+    let rh = std.num.max(h, 16.0)
+    let r = if rh <= 40.0 { 5.0 } else { 9.0 }
+    let small = rh < 60.0
+    let off = !enabled || look == .Off
+    let accessible = if name.len() > 0u64 { name } else { face.badge }
+    let close_action = close_msg.clone()
+    v.stack(key, ui.Box { w: .Fixed(rw), h: .Fixed(rh) }) { mut v =>
+        if look == .Focused { focus_ring_face(mut v, rw, rh, r) }
+        v.stack("face", ui.Box {
+            h: .Fill, w: .Fill,
+            style: v.style(ui.Style { radius: r, clip_children: true, bg: .Some(rgb(0x05070d, 1.0)) })
+        }) { mut v =>
+            if face.image.is_none() {
+                v.col("empty", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    tile_film_sign(mut v)
+                }
+            } else {
+                v.image("picture", ui.Size { w: rw, h: rh }, face.image)
+            }
+            if !small {
+                if face.share is .Some(s) && !off {
+                    tile_tube(mut v, rw, rh, s, fill_image)
+                }
+                let has_badge = face.badge.len() > 0u64
+                let has_length = face.length.len() > 0u64
+                if face.share is .None && (has_badge || has_length) {
+                    v.row("tags", ui.Box {
+                        h: .Fill, w: .Fill, align: .End, gap: 6.0,
+                        pad: ui.Insets { left: 7.0, top: 0.0, right: 7.0, bottom: 7.0 }
+                    }) { mut v =>
+                        v.decorative()
+                        if has_badge {
+                            let gold_tag = face.badge_ink == .Gold || face.badge_ink == .Subtitle || face.badge_ink == .Warning
+                            tile_tag(mut v, "badge", face.badge, gold_tag, true, std.num.max(rw - 70.0, 40.0))
+                        }
+                        v.space()
+                        if has_length {
+                            tile_tag(mut v, "length", face.length, false, false, std.num.max(rw - 60.0, 40.0))
+                        }
+                    }
+                }
+            }
+        }
+        if off {
+            v.rect("off_veil", ui.Box {
+                h: .Fill, w: .Fill,
+                style: v.style(ui.Style { radius: r, bg: .Some(rgb(BG_HEX, 0.55)) })
+            })
+            v.describe(ui.DISABLED, accessible)
+        } else {
+            // The press target covers the picture, so it also owns the card's focus and Delete.
+            let card_id = v.scope_id().child("hit")
+            let hit = v.style(ui.Style {
+                font: ui.Font.sized(0.0, 0u8), radius: r,
+                bg: look_bg(look, .Some(ui.Color.clear()), ui.Color.clear(), rgb(0x02040d, 0.18)),
+                hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(rgb(0x02040d, 0.18)),
+                border_w: 1.0,
+                border: .Some(look_border(look, rgb(0xb0ceff, 0.18), rgb(0x8fb2ff, 1.0), rgb(0x8fb2ff, 1.0))),
+                hover_border: .Some(rgb(0x8fb2ff, 1.0)), pressed_border: .Some(rgb(0x8fb2ff, 1.0)),
+                focus_for: card_id
+            })
+            v.button_box("hit", accessible, .Fill, .Fill, hit, msg.clone())
+            v.on_key(.Delete, ui.Mods {}, close_action.clone())
+            if hover_close {
+                let close_id = v.scope_id().child("close")
+                let shown = if look == .Hover || look == .Pressed { 1.0 } else { 0.0 }
+                let close_style = v.style(ui.Style {
+                    font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center), radius: 11.0,
+                    bg: .Some(rgb(TAG_HEX, TAG_ALPHA)), hover_bg: .Some(rgb(0x22345e, 1.0)),
+                    pressed_bg: .Some(rgb(0x0c1324, 1.0)),
+                    color: .Some(rgb(0xffffff, 1.0)), hover_color: .Some(rgb(0xffffff, 1.0)),
+                    text_align: .Some(.Center), text_trim: .Cap,
+                    pad: ui.Insets.all(0.0),
+                    border_w: 1.0, border: .Some(rgb(0xb0ceff, 0.35)),
+                    hover_border: .Some(rgb(0xebd29a, 0.75)),
+                    opacity: shown, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0),
+                    inherit_hover: true, focus_for: close_id
+                })
+                v.col("close_place", ui.Box {
+                    h: .Fill, w: .Fill, align: .End, justify: .Start,
+                    pad: ui.Insets { left: 0.0, top: 6.0, right: 6.0, bottom: 0.0 }
+                }) { mut v =>
+                    v.decorative()
+                    v.button_box("close", "\u{2715}", .Fixed(22.0), .Fixed(22.0), close_style, close_action.clone())
+                    v.describe(ui.SELECTABLE, "Take off the list")
+                }
+            }
+        }
+    }
+    if !off {
+        // Make this stack the hover owner of the close mark so pointing anywhere on the picture
+        // shows it, and take a right click anywhere on the tile as the film's menu at the pointer.
+        v.on_input({ move e => match e.kind {
+            .Down { button, .. } => if button == .Right {
+                .Send(menu_at([e.rect.x + e.x, e.rect.y + e.y, 0.0, 0.0]))
+            } else { .Pass }
+            _ => .Pass
+        } })
+    }
+}
+
+/// The running tube drawn over a picture's foot when `TileFace.share` is set. Badge and length
+/// stay out of its way (the caller leaves them out while a share is set), and the percentage
+/// stands to the right of the fill edge while there is room, otherwise to its left, never
+/// crossed by the edge line.
+priv fn tile_tube<M>(mut v: ui.View<M>, w: f32, h: f32, share: f32, image: ui.ImageId) {
+    let _ = h
+    let tube_h: f32 = 22.0
+    let amount = std.num.clamp(share, 0.0, 1.0)
+    v.col("tube_place", ui.Box {
+        h: .Fill, w: .Fill, justify: .End, pad: ui.Insets { left: 7.0, top: 0.0, right: 7.0, bottom: 7.0 }
+    }) { mut v =>
+        v.decorative()
+        let tube_w = std.num.max(w - 14.0, 20.0)
+        let inner_w = std.num.max(tube_w - 2.0, 1.0)
+        let fill_w = amount * inner_w
+        let edge_left = 1.0 + fill_w
+        let pct = "${std.f32.round_ties_even(amount * 100.0).to_u64()}%"
+        let font = ui.Font.aligned(11.5, ui.FACE_BOLD, .Left)
+        let lw = v.measure_text(pct, font)
+        let label_x: f32 = if amount >= 1.0 {
+            std.num.max(tube_w - 4.0 - lw, 2.0)
+        } else if amount <= 0.0 {
+            4.0
+        } else if edge_left + 2.0 + 4.0 + lw <= tube_w - 4.0 {
+            edge_left + 2.0 + 4.0
+        } else {
+            std.num.max(edge_left - 4.0 - lw, 2.0)
+        }
+        v.stack("tube", ui.Box {
+            w: .Fixed(tube_w), h: .Fixed(tube_h),
+            style: v.style(ui.Style {
+                radius: 6.0, clip_children: true, bg: .Some(rgb(0x060a16, 0.85)),
+                border_w: 1.0, border: .Some(rgb(0x6b83b8, 1.0))
+            })
+        }) { mut v =>
+            if amount > 0.0 {
+                v.row("fill_row", ui.Box {
+                    h: .Fill, w: .Fill, align: .Center, pad: ui.Insets.all(1.0)
+                }) { mut v =>
+                    v.decorative()
+                    fill(mut v, "fill", std.num.max(fill_w, 1.0), tube_h - 2.0, 0.0, image)
+                    if amount < 1.0 {
+                        v.rect("edge", ui.Box {
+                            w: .Fixed(2.0), h: .Fill,
+                            style: v.style(ui.Style { bg: .Some(rgb(FILL_LINE_HEX, 0.9)) })
+                        })
+                    }
+                }
+            }
+            let plate_left = std.num.max(label_x - 2.0, 1.0)
+            let plate_w = lw + 4.0 + 2.0 * VEIL_FADE
+            v.row("plate_row", ui.Box { h: .Fill, w: .Fill, align: .Center }) { mut v =>
+                v.decorative()
+                v.spacer("before", .Fixed(plate_left), .Fill)
+                label_veil(mut v, plate_w, 24.0)
+                v.spacer("after", .Fill, .Fill)
+            }
+            v.row("words", ui.Box { h: .Fill, w: .Fill, align: .Center }) { mut v =>
+                v.decorative()
+                v.spacer("before", .Fixed(label_x), .Fill)
+                v.text("label", pct, v.style(ui.Style {
+                    font, color: .Some(rgb(0xffffff, 1.0)), text_trim: .Cap
+                }))
+            }
+        }
     }
 }

@@ -146,7 +146,8 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                 out.push(.Kill)
             }
         }
-        .OpenMenu { menu } => s.menu = menu,
+        .OpenMenu { menu } => { s.menu = menu; s.menu_row = std.u64.MAX }
+        .MenuRow { row } => s.menu_row = row,
         .CloseMenu => s.menu = .Closed,
         .ScrollLog { dy, most } => s.log_at = console_scrolled(s.log_at, dy, most),
         .ScrollList { dy } => s.list_scroll = std.num.max(s.list_scroll + dy, 0.0),

@@ -26,13 +26,46 @@ pub const BADGE_HEX: u32 = 0x121a30
 pub const TOP_HEX: u32 = 0x0d1428
 pub const ACCENT_HEX: u32 = 0x4c7dff
 pub const ACCENT_DEEP_HEX: u32 = 0x163894
+pub const GOLD_HEX: u32 = 0xf0cd86
+pub const KEY_TOP_HEX: u32 = 0x1c2846
+pub const KEY_LOW_HEX: u32 = 0x131b33
+pub const PICK_TOP_HEX: u32 = 0x1a2542
+pub const PICK_LOW_HEX: u32 = 0x121a30
+pub const PICK_MAKE_TOP_HEX: u32 = 0x22397a
+pub const PICK_MAKE_LOW_HEX: u32 = 0x182a5c
+pub const MENU_HEX: u32 = 0x121a31
+pub const TAG_HEX: u32 = 0x070c1a
+pub const TAG_GOLD_HEX: u32 = 0xf7dca4
+/// Near-opaque: the renderer blends in linear light, so 80 % sRGB would turn grey over snow.
+pub const TAG_ALPHA: f32 = 0.96
+pub const FILL_DEEP_HEX: u32 = 0x17348c
+pub const FILL_EDGE_HEX: u32 = 0x9ec4ff
+pub const FILL_LINE_HEX: u32 = 0xdbe7ff
+pub const FILL_SCRIM_TOP_HEX: u32 = 0x050b24
+pub const FILL_SCRIM_BOTTOM_HEX: u32 = 0x030718
+pub const FILL_SCRIM_TOP_A: f32 = 0.54
+pub const FILL_SCRIM_BOTTOM_A: f32 = 0.72
+pub const VEIL_HEX: u32 = 0x030718
+/// The plate under white words on the texture, opaque enough in linear light for 4.5:1.
+pub const VEIL_ALPHA: f32 = 0.86
+/// How far the dark behind words fades out, and in how many steps.
+pub const VEIL_FADE: f32 = 7.0
+pub const VEIL_STEPS: u64 = 8u64
+/// Light over a control that is pointed at. Blue, because white over dark turns it grey when it
+/// is blended in linear light.
+pub const HOVER_HEX: u32 = 0x4c7dff
+
+/// The alpha of one step, so that all of them together come to `VEIL_ALPHA`.
+pub fn veil_step() -> f32 {
+    (1.0 - std.f64.pow(1.0 - VEIL_ALPHA.to_f64(), 1.0 / VEIL_STEPS.to_f64())).to_f32()
+}
 
 /// A hexadecimal sRGB colour with `alpha` (0 to 1).
 pub fn rgb(hex: u32, alpha: f32) -> ui.Color { ui.Color.from_rgb(hex, alpha) }
 
 /// What text means, in one colour. Every one of these is at least 4.5:1 on every ground a part
 /// puts text on: `bg`, `surface`, `card`, `key`, `groove`, `badge`, `picked` and `row_hover`.
-@derive(Copy, Eq) pub enum Ink { Text, Muted, Video, Audio, Subtitle, Good, Warning, Bad }
+@derive(Copy, Eq) pub enum Ink { Text, Muted, Video, Audio, Subtitle, Gold, Good, Warning, Bad }
 
 /// Primary text colour, #eef3fc.
 pub fn text_ink() -> ui.Color { rgb(TEXT_HEX, 1.0) }
@@ -44,6 +77,8 @@ pub fn video() -> ui.Color { rgb(VIDEO_HEX, 1.0) }
 pub fn audio() -> ui.Color { rgb(AUDIO_HEX, 1.0) }
 /// Meaning colour for subtitles, #f0cd86.
 pub fn subtitle() -> ui.Color { rgb(SUBTITLE_HEX, 1.0) }
+/// Starlight gold, #f0cd86, for the current choice and things that need attention.
+pub fn gold() -> ui.Color { rgb(GOLD_HEX, 1.0) }
 /// Meaning colour for good states, #7ed6a5.
 pub fn good() -> ui.Color { rgb(GOOD_HEX, 1.0) }
 /// Meaning colour for warnings, #e8bd6c.
@@ -59,6 +94,7 @@ pub fn ink(i: Ink) -> ui.Color {
         .Video => video()
         .Audio => audio()
         .Subtitle => subtitle()
+        .Gold => gold()
         .Good => good()
         .Warning => warning()
         .Bad => bad()
@@ -114,12 +150,32 @@ pub fn fill_gradient() -> ui.Gradient {
 
 /// The dark veil over the fill under white words, so their ground stays above 4.5:1.
 pub fn fill_scrim() -> ui.Gradient {
-    ui.Gradient { from: rgb(0x050b24, 0.35), to: rgb(0x030718, 0.60), vertical: true }
+    ui.Gradient {
+        from: rgb(FILL_SCRIM_TOP_HEX, FILL_SCRIM_TOP_A)
+        to: rgb(FILL_SCRIM_BOTTOM_HEX, FILL_SCRIM_BOTTOM_A)
+        vertical: true
+    }
 }
 
-/// The gradient, darkened by the scrim. A test checks white text against both ends.
-priv fn fill_under_text_top() -> u32 { blend(0x050b24, ACCENT_HEX, 0.35) }
-priv fn fill_under_text_bottom() -> u32 { blend(0x030718, ACCENT_DEEP_HEX, 0.60) }
+/// The resting gradient of an ordinary key: `#1c2846` to `#131b33`.
+pub fn key_gradient() -> ui.Gradient {
+    ui.Gradient { from: rgb(KEY_TOP_HEX, 1.0), to: rgb(KEY_LOW_HEX, 1.0), vertical: true }
+}
+
+/// The resting gradient of a picker: `#1a2542` to `#121a30`.
+pub fn pick_gradient() -> ui.Gradient {
+    ui.Gradient { from: rgb(PICK_TOP_HEX, 1.0), to: rgb(PICK_LOW_HEX, 1.0), vertical: true }
+}
+
+/// The gradient of a picker whose choice makes a change: `#22397a` to `#182a5c`.
+pub fn pick_make_gradient() -> ui.Gradient {
+    ui.Gradient { from: rgb(PICK_MAKE_TOP_HEX, 1.0), to: rgb(PICK_MAKE_LOW_HEX, 1.0), vertical: true }
+}
+
+/// The gradient, darkened by the scrim, blended the way the renderer does (in linear light).
+/// A test checks white text against both ends.
+priv fn fill_under_text_top() -> u32 { blend_linear(FILL_SCRIM_TOP_HEX, ACCENT_HEX, FILL_SCRIM_TOP_A) }
+priv fn fill_under_text_bottom() -> u32 { blend_linear(FILL_SCRIM_BOTTOM_HEX, ACCENT_DEEP_HEX, FILL_SCRIM_BOTTOM_A) }
 
 priv fn blend(fg: u32, ground: u32, alpha: f32) -> u32 {
     let a = std.num.clamp(alpha, 0.0, 1.0)
@@ -133,7 +189,77 @@ priv fn blend(fg: u32, ground: u32, alpha: f32) -> u32 {
     out
 }
 
+priv fn linear_channel(byte: u32) -> f64 {
+    let c = byte.to_f64() / 255.0
+    if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+priv fn srgb_channel(linear: f64) -> u32 {
+    let l = std.num.clamp(linear, 0.0, 1.0)
+    let c = if l <= 0.0031308 { l * 12.92 } else { 1.055 * std.f64.pow(l, 1.0 / 2.4) - 0.055 }
+    std.num.clamp(std.f64.round(c * 255.0), 0.0, 255.0).to_u32()
+}
+
+/// The renderer's linear-light blend of a foreground at `alpha` over an opaque ground.
+priv fn blend_linear(fg: u32, ground: u32, alpha: f32) -> u32 {
+    let a = std.num.clamp(alpha, 0.0, 1.0).to_f64()
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] {
+        let f = linear_channel((fg >> shift) & 255u32)
+        let g = linear_channel((ground >> shift) & 255u32)
+        out = out << 8 | srgb_channel(f * a + g * (1.0 - a))
+    }
+    out
+}
+
+/// A forced look for the gallery's state page; the controls' own pointer and key states are
+/// `.Auto`. `.Off` is the disabled glass.
+@derive(Copy, Eq) pub enum Look { Auto, Hover, Pressed, Focused, Off }
+
+/// The background a control shows for a forced `look`: its resting one for `.Auto`, and the
+/// same hover or pressed ground the toolkit uses when the pointer rests or presses.
+pub fn look_bg(look: Look, rest: Option<ui.Color>, hover: ui.Color, pressed: ui.Color) -> Option<ui.Color> {
+    match look {
+        .Auto => rest
+        .Hover => .Some(hover)
+        .Pressed => .Some(pressed)
+        .Focused | .Off => rest
+    }
+}
+
+/// The border a control shows for a forced `look`.
+pub fn look_border(look: Look, rest: ui.Color, hover: ui.Color, pressed: ui.Color) -> ui.Color {
+    match look {
+        .Auto => rest
+        .Hover => hover
+        .Pressed => pressed
+        .Focused | .Off => rest
+    }
+}
+
+/// The ring the toolkit paints around a focused control (1.5 pt, 3.5 pt out, text at 80 %),
+/// for the gallery's forced focus state.
+pub fn focus_ring_face<Msg>(mut v: ui.View<Msg>, w: f32, h: f32, radius: f32) {
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(-3.5, -3.5, w + 7.0, h + 7.0), radius: radius + 3.5,
+        fill: ui.Color.clear(), border_w: 1.5, border_color: rgb(TEXT_HEX, 0.80)
+    })
+}
+
 // ---- Glass ------------------------------------------------------------------------------------
+
+/// A tight bloom around what matters most, `w` by `h` with `radius`: nothing past 8 points.
+pub fn halo<Msg>(mut v: ui.View<Msg>, w: f32, h: f32, radius: f32) {
+    let glow = rgb(0x6b9aff, 1.0)
+    for i in 0..8u64 {
+        let out = (8u64 - i).to_f32()
+        let near = (i + 1u64).to_f32() / 8.0
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(0.0 - out, 0.0 - out, w + out * 2.0, h + out * 2.0),
+            radius: radius + out, fill: glow.with_alpha(near * near * 0.075)
+        })
+    }
+}
 
 /// Dark glass: brighter where light falls on its upper edge.
 pub fn glass(radius: f32) -> ui.Style {
@@ -243,9 +369,11 @@ pub fn wide_button<Msg>(
                 v.rect("gradient", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 8.0, gradient: .Some(fill_gradient()), border_w: 1.0, border: .Some(rgb(0x9ec4ff, 0.55)) }) })
                 v.rect("scrim", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 8.0, gradient: .Some(fill_scrim()) }) })
             }
+            let hit_id = v.scope_id().child("hit")
             let hit = v.style(ui.Style {
                 font: ui.Font.sized(0.0, 0u8), radius: 8.0, bg: .Some(ui.Color.clear())
                 hover_bg: .Some(rgb(0xffffff, 0.10)), pressed_bg: .Some(rgb(0x02040d, 0.35))
+                focus_for: hit_id
             })
             v.button_box("hit", label, .Fill, .Fill, hit, move msg)
         } else {
@@ -259,8 +387,10 @@ pub fn wide_button<Msg>(
                 s
             } else { key_glass(8.0) }
             let ink_color = if kind == .Danger { bad() } else { t.text }
+            let hit_id = v.scope_id().child("hit")
             let hit = v.style(ui.Style {
                 font: ui.Font.sized(0.0, 0u8), color: .Some(ink_color), hover_color: .Some(rgb(0xffffff, 1.0))
+                focus_for: hit_id
                 ..base
             })
             v.button_box("hit", label, .Fill, .Fill, hit, move msg)
@@ -296,7 +426,8 @@ pub fn face_button<Msg>(
 ) {
     v.stack(key, ui.Box { w: .Fixed(BUTTON_H), h: .Fixed(BUTTON_H) }) { mut v =>
         if enabled {
-            v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), ..key_glass(8.0) }), move msg)
+            let hit_id = v.scope_id().child("hit")
+            v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), focus_for: hit_id, ..key_glass(8.0) }), move msg)
         } else {
             v.rect("off", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 8.0, bg: .Some(surface()), border_w: 1.0, border: .Some(rgb(0x223055, 1.0)) }) })
             v.describe(ui.DISABLED, label)
@@ -325,9 +456,11 @@ pub fn radio_row<Msg>(
     let fitted = fit_text(mut v, label, ui.Font.sized(13.0, ui.FACE_REGULAR), label_room)
     v.stack(key, ui.Box { w: if max_w > 0.0 { .Fixed(max_w) } else { .Fill }, h: .Fixed(ROW_H) }) { mut v =>
         if enabled {
+            let hit_id = v.scope_id().child("hit")
             let hit = v.style(ui.Style {
                 font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear())
                 hover_bg: .Some(row_hover()), pressed_bg: .Some(key_pressed())
+                focus_for: hit_id
             })
             v.button_box("hit", label, .Fill, .Fill, hit, move msg)
             v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
@@ -393,6 +526,7 @@ pub fn chips<Msg>(
             let w = std.num.max(natural * scale, 8.0)
             let fitted = fit_text(mut v, labels[i], font, std.num.max(w - 14.0, 0.0))
             v.stack("${key}-${i}", ui.Box { w: .Fixed(w), h: .Fixed(CHIP_H) }) { mut v =>
+                let hit_id = v.scope_id().child("hit")
                 if !enabled {
                     if on {
                         v.rect("off_sel", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, bg: .Some(rgb(0x24324f, 1.0)), border_w: 1.0, border: .Some(rgb(0x3a4a6b, 1.0)) }) })
@@ -406,6 +540,7 @@ pub fn chips<Msg>(
                     let hit = v.style(ui.Style {
                         font: ui.Font.sized(0.0, 0u8), radius: 7.0, bg: .Some(ui.Color.clear())
                         hover_bg: .Some(rgb(0xffffff, 0.10)), pressed_bg: .Some(rgb(0x02040d, 0.35))
+                        focus_for: hit_id
                     })
                     v.button_box("hit", labels[i], .Fill, .Fill, hit, choose(i))
                 } else {
@@ -413,6 +548,7 @@ pub fn chips<Msg>(
                         font: ui.Font.sized(0.0, 0u8), radius: 7.0, bg: .Some(ui.Color.clear())
                         hover_bg: .Some(row_hover()), pressed_bg: .Some(key_pressed())
                         color: .Some(t.muted), hover_color: .Some(rgb(0xffffff, 1.0))
+                        focus_for: hit_id
                     })
                     v.button_box("hit", labels[i], .Fill, .Fill, hit, choose(i))
                 }

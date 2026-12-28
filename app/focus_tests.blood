@@ -1,0 +1,111 @@
+/// The focus comes back after a menu, through the toolkit's real loop.
+namespace app
+
+@derive(Copy) enum FocMsg { Open, Close, Pick, Mark(u64), Back, Go }
+
+struct FocBoard {
+    open: bool = false
+    row: u64 = std.u64.MAX
+    picked: u64 = 0
+    keeper: FocusKeeper = FocusKeeper {}
+}
+
+priv fn foc_draw(b: FocBoard, mut v: ui.View<FocMsg>) {
+    v.stack("root", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+        v.col("page", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+            app.vessel_button(mut v, "go", 160.0, "Convert", 1.0, true, ui.ImageId.none(), .Go)
+            app.picker(mut v, "pick", 180.0, "Keep", .Plain, true, { _r => .Open })
+        }
+        if b.open {
+            let rows: [MenuRow<FocMsg>; 1] = [MenuRow { key: "keep", label: "Keep", on: true, danger: false, line_before: false, msg: .Pick }]
+            app.menu(mut v, [0.0, 40.0, 180.0, 30.0], rows, .Close, b.row, { row => .Mark(row) })
+        }
+    }
+}
+
+priv fn foc_hear(mut b: FocBoard, m: FocMsg) {
+    match m {
+        .Open => { b.open = true; b.row = std.u64.MAX }
+        .Close => b.open = false,
+        .Pick => { b.open = false; b.picked += 1u64 }
+        .Mark(row) => b.row = row,
+        .Back | .Go => {}
+    }
+}
+
+priv fn foc_turn(mut r: ui.app.Runner<u64, FocMsg>, mut b: FocBoard) -> bool needs { ui.WindowHost } {
+    let on = r.next(mut b, { _b, mut sh => sh.window_with(1u64, "Focus", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size { w: 400.0, h: 300.0 }, visible: true }
+        capacity: 4096u64
+    }) }, { _, b, mut v => foc_draw(b, mut v) }, { mut b, move m, mut _c => foc_hear(mut b, m) })
+    if !on { return false }
+    let focus = focus_in(mut r, 1u64)
+    let back = b.keeper.after_turn(b.open, focus)
+    if !back.is_none() {
+        let _ = r.send(mut b, 1u64, .Back, { mut b, move m, mut cmds => {
+            cmds.focus(back)
+            foc_hear(mut b, m)
+        } })
+    }
+    r.invalidate(1u64)
+    true
+}
+
+priv fn foc_key(mut r: ui.app.Runner<u64, FocMsg>, mut b: FocBoard, key: i32) -> bool needs { ui.WindowHost } {
+    let _ = r.with_window(1u64, { mut w => { let _ = w.post_event(ui.engine.EV_KEY, 0u32, key, 0i32) } })
+    foc_turn(mut r, mut b) && foc_turn(mut r, mut b)
+}
+
+test "the focus is back on the picker after a menu, chosen or closed" {
+    provide { ui.WindowHost, std.sys.Host } {
+        let b = FocBoard {}
+        let r = ui.app.Runner.open_headless<u64, FocMsg>(.Scale1x)
+        defer r.close()
+        r.set_idle_wait_ms(5u64)
+        for _ in 0..3u64 { assert foc_turn(mut r, mut b) }
+        let pick = ui.key("root").child("page").child("pick").child("hit")
+        assert foc_key(mut r, mut b, ui.engine.HOST_KEY_TAB) && foc_key(mut r, mut b, ui.engine.HOST_KEY_TAB)
+        assert focus_in(mut r, 1u64) == pick
+        for ending in [ui.engine.HOST_KEY_ENTER, ui.engine.HOST_KEY_ESCAPE] {
+            assert foc_key(mut r, mut b, ui.engine.HOST_KEY_SPACE)
+            assert b.open
+            assert foc_key(mut r, mut b, ui.engine.HOST_KEY_DOWN)
+            assert b.row == 0u64
+            assert foc_key(mut r, mut b, ending)
+            assert !b.open
+            assert focus_in(mut r, 1u64) == pick
+        }
+        assert b.picked == 1u64
+    }
+}
+
+test "the focus goes back once, and never over something else that has it" {
+    let k = FocusKeeper {}
+    let a = ui.key("a")
+    let b = ui.key("b")
+    assert k.after_turn(false, a).is_none()
+    assert k.after_turn(true, ui.Id.none()).is_none()
+    assert k.after_turn(false, ui.Id.none()) == a
+    assert k.after_turn(false, ui.Id.none()).is_none()
+    assert k.after_turn(false, a).is_none()
+    assert k.after_turn(true, ui.Id.none()).is_none()
+    assert k.after_turn(false, b).is_none()
+}
+
+test "after the mouse no focus ring appears when the menu closes" {
+    provide { ui.WindowHost, std.sys.Host } {
+        let b = FocBoard {}
+        let r = ui.app.Runner.open_headless<u64, FocMsg>(.Scale1x)
+        defer r.close()
+        r.set_idle_wait_ms(5u64)
+        for _ in 0..3u64 { assert foc_turn(mut r, mut b) }
+        // The picker is under the 32 pt go key; a press opens the menu, Escape closes it.
+        for ev in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+            let _ = r.with_window(1u64, { mut w => { let _ = w.post_event(ev, 0u32, 60i32 * 16i32, 46i32 * 16i32) } })
+            assert foc_turn(mut r, mut b) && foc_turn(mut r, mut b)
+        }
+        assert b.open
+        assert foc_key(mut r, mut b, ui.engine.HOST_KEY_ESCAPE)
+        assert !b.open && focus_in(mut r, 1u64).is_none()
+    }
+}

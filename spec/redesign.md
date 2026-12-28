@@ -246,10 +246,14 @@ can_change(s, f) can_convert(s) can_cancel(s) can_use_for_all(s) -> bool
 go_label(s) -> str    go_tip(s) -> str    run_share(s) -> f32
 // app/parts.blood, skin.blood: controls, for any Msg
 fill(mut v, key, w, h, radius, image)                  vessel(mut v, key, w, h, share: f32, label, image)
-vessel_button(mut v, key, w, label, share, on, image, msg)
+vessel_button(mut v, key, w, label, share, on, image, msg)       // share 1 for a full key
 picker(mut v, key, w, label, tone: PickTone, enabled, open: |[f32; 4]| -> Msg)            // Plain, Makes, Gone
-menu(mut v, at: [f32; 4], rows: [MenuRow], close: Msg)          MenuRow { key, label, on, danger, line_before, msg }
-segments(mut v, key, labels, pick, choose)                      picture_tile(mut v, key, w, h, face: TileFace, hover_close, …)
+menu(mut v, at: [f32; 4], rows: [MenuRow], close: Msg, cursor, mark: |u64| -> Msg)       // cursor is s.menu_row, mark is .MenuRow
+MenuRow { key, label, on, danger, line_before, msg }            // draw it in the outermost stack, or it does not cover the window
+segments(mut v, key, labels, pick, choose, image, max_w, enabled)
+picture_tile(mut v, key, w, h, face: TileFace, hover_close, msg, close_msg, menu_at: |[f32; 4]| -> Msg, name, fill_image, enabled)
+timeline(mut v, key, range, width, make: |bool, f64| -> Msg, enabled, image)               // the tube of R8, edge to edge
+// app/focus.blood: main gives the focus back after a menu or a panel; a view does nothing for it
 TileFace { image, badge, badge_ink, length, share: Option<f32> }
 // app/view.blood                                      // draws the whole window, for both layouts
 draw(s, mut v)                         draw_seen(s, mut v) -> Seen

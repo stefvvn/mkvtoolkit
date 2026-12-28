@@ -1,0 +1,604 @@
+/// Headless checks of the redesign controls: mouse and keyboard, off states, menu keys,
+/// texture or gradient, and the menu staying inside the window.
+namespace app
+
+@derive(Copy) enum CtlMsg {
+    Pick(u64)
+    Open { x: f32, y: f32, w: f32, h: f32 }
+    Seg(u64)
+    Card(u64)
+    Remove(u64)
+    CardMenu { x: f32, y: f32 }
+    Mark(u64)
+    MenuClose
+    Vessel
+}
+
+struct CtlBoard {
+    said: Vec<CtlMsg> = []
+    cursor: u64 = std.u64.MAX
+    open: bool = false
+}
+
+priv fn ctl_draw(b: CtlBoard, mut v: ui.View<CtlMsg>) {
+    let _ = b
+    v.stack("root", ui.Box { h: .Fill, w: .Fill, pad: ui.Insets.all(12.0), style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
+        v.col("page", ui.Box { h: .Fill, w: .Fill, gap: 8.0 }) { mut v =>
+            v.row("top", ui.Box { gap: 8.0, align: .Center, w: .Fill }) { mut v =>
+                app.vessel_button(mut v, "go", 160.0, "Convert 3 films", 1.0, true, ui.ImageId.none(), .Vessel)
+                app.vessel_button(mut v, "go_off", 120.0, "Off", 1.0, false, ui.ImageId.none(), .Vessel)
+                app.vessel(mut v, "ves", 130.0, 32.0, 0.41, "41%", ui.ImageId.none())
+                app.vessel(mut v, "ves0", 100.0, 32.0, 0.0, "0%", ui.ImageId.none())
+            }
+            v.row("pickrow", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                app.picker(mut v, "pick", 180.0, "E-AC-3 5.1", .Makes, true, { r =>
+                    CtlMsg.Open { x: r[0], y: r[1], w: r[2], h: r[3] }
+                })
+                app.picker(mut v, "pick_off", 140.0, "Keep", .Plain, false, { r =>
+                    CtlMsg.Open { x: r[0], y: r[1], w: r[2], h: r[3] }
+                })
+            }
+            app.segments(mut v, "segs", ["One", "Two", "Three"], 1, { i => .Seg(i) }, ui.ImageId.none(), 400.0)
+            v.row("tiles", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                app.picture_tile(mut v, "tile", 224.0, 126.0,
+                    TileFace { image: ui.ImageId.none(), badge: "DTS-HD", badge_ink: .Gold, length: "1:46:12", share: .None },
+                    true, .Card(1u64), .Remove(1u64), { at => .CardMenu { x: at[0], y: at[1] } }, "Sintel", ui.ImageId.none())
+                app.picture_tile(mut v, "tile_run", 224.0, 126.0,
+                    TileFace { image: ui.ImageId.none(), badge: "", badge_ink: .Text, length: "", share: .Some(0.41) },
+                    false, .Card(2u64), .Remove(2u64), { at => .CardMenu { x: at[0], y: at[1] } }, "Run", ui.ImageId.none())
+            }
+            v.row("fills", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                app.fill(mut v, "fill_img", 120.0, 30.0, 6.0, ui.ImageId { raw: 7u32 })
+                app.fill(mut v, "fill_grad", 120.0, 30.0, 6.0, ui.ImageId.none())
+            }
+            app.timeline(mut v, "tl", Range { total: 60.0, start: 10.0, end: 40.0 }, 360.0,
+                { end, _seconds => .Mark(if end { 1u64 } else { 0u64 }) }, true, ui.ImageId { raw: 7u32 })
+        }
+    }
+}
+
+priv fn ctl_hear(mut b: CtlBoard, move m: CtlMsg, move c: ui.Cmds<CtlMsg>) -> ui.Cmds<CtlMsg> {
+    match m {
+        .Mark(row) => { b.cursor = row }
+        _ => {}
+    }
+    b.said.push(m)
+    c
+}
+
+priv fn ctl_redraw(b: CtlBoard, mut scene: ui.Scene<CtlMsg>) {
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, ctl_draw)
+}
+
+priv fn ctl_press(mut b: CtlBoard, mut scene: ui.Scene<CtlMsg>, x: f32, y: f32) {
+    scene.input_with(mut b, .Move { x, y }, ctl_draw, ctl_hear)
+    scene.input_with(mut b, .Down { x, y }, ctl_draw, ctl_hear)
+    scene.input_with(mut b, .Up { x, y }, ctl_draw, ctl_hear)
+}
+
+priv fn ctl_center(scene: ui.Scene<CtlMsg>, id: ui.Id) -> (f32, f32) {
+    let .Some(r) = scene.rect_of(id) else { return (0.0, 0.0) }
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+priv fn ctl_is_vessel(m: CtlMsg) -> bool {
+    match m { .Vessel => true, _ => false }
+}
+priv fn ctl_is_close(m: CtlMsg) -> bool {
+    match m { .MenuClose => true, _ => false }
+}
+priv fn ctl_pick_of(m: CtlMsg) -> Option<u64> {
+    match m { .Pick(n) => .Some(n), _ => .None }
+}
+
+priv fn ctl_tab_to(mut b: CtlBoard, mut scene: ui.Scene<CtlMsg>, target: ui.Id) -> bool {
+    for _ in 0..60u64 {
+        if scene.focused() == target { return true }
+        scene.input_with(mut b, .Key { key: .Tab }, ctl_draw, ctl_hear)
+    }
+    scene.focused() == target
+}
+
+test "new controls press by mouse and keyboard; off controls send nothing" {
+    let board = CtlBoard {}
+    let scene = ui.Scene.open<CtlMsg>(4096, 760.0, 560.0)
+    scene.prefer(.Instant)
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(board, mut sh, ui.OutlineText {}, ctl_draw)
+    let root = ui.key("root")
+
+    // Mouse press on the vessel button.
+    let (x, y) = ctl_center(scene, root.child("page").child("top").child("go"))
+    ctl_press(mut board, mut scene, x, y)
+    assert board.said.len() == 1u64 && ctl_is_vessel(board.said[0])
+    ctl_redraw(board, mut scene)
+
+    // Off vessel button sends nothing.
+    let before = board.said.len()
+    let (ox, oy) = ctl_center(scene, root.child("page").child("top").child("go_off"))
+    ctl_press(mut board, mut scene, ox, oy)
+    assert board.said.len() == before
+    ctl_redraw(board, mut scene)
+
+    // Picker opens and reports its real rectangle.
+    let pick = root.child("page").child("pickrow").child("pick")
+    let .Some(pick_r) = scene.rect_of(pick) else { assert false; return }
+    let (px, py) = ctl_center(scene, pick)
+    ctl_press(mut board, mut scene, px, py)
+    assert board.said.len() == before + 1u64
+    match board.said[board.said.len() - 1u64] {
+        .Open { x, y, w, h } => {
+            assert std.f32.abs(x - pick_r.x) < 0.7 && std.f32.abs(y - pick_r.y) < 0.7
+            assert std.f32.abs(w - pick_r.w) < 0.7 && std.f32.abs(h - pick_r.h) < 0.7
+        }
+        _ => assert false
+    }
+    ctl_redraw(board, mut scene)
+
+    // Off picker sends nothing.
+    let before = board.said.len()
+    let (pox, poy) = ctl_center(scene, root.child("page").child("pickrow").child("pick_off"))
+    ctl_press(mut board, mut scene, pox, poy)
+    assert board.said.len() == before
+    ctl_redraw(board, mut scene)
+
+    // Segments: click each, and the second is selected.
+    let before = board.said.len()
+    let (sx, sy) = ctl_center(scene, root.child("page").child("segs").child("seg1").child("hit"))
+    ctl_press(mut board, mut scene, sx, sy)
+    assert board.said.len() == before + 1u64
+    match board.said[board.said.len() - 1u64] {
+        .Seg(i) => assert i == 1u64
+        _ => assert false
+    }
+    ctl_redraw(board, mut scene)
+
+    // A running tile leaves its foot to the tube: no badge or length tags.
+    assert scene.rect_of(root.child("page").child("tiles").child("tile_run").child("face").child("tags")).is_none()
+    assert scene.rect_of(root.child("page").child("tiles").child("tile_run").child("face").child("tube_place")).is_some()
+
+    // Picture tile: press opens, close mark takes off.
+    let tile = root.child("page").child("tiles").child("tile")
+    let before = board.said.len()
+    let (tx, ty) = ctl_center(scene, tile.child("hit"))
+    ctl_press(mut board, mut scene, tx, ty)
+    assert board.said.len() == before + 1u64
+    match board.said[board.said.len() - 1u64] {
+        .Card(n) => assert n == 1u64
+        _ => assert false
+    }
+    ctl_redraw(board, mut scene)
+    let before = board.said.len()
+    let (cx, cy) = ctl_center(scene, tile.child("close_place").child("close"))
+    ctl_press(mut board, mut scene, cx, cy)
+    assert board.said.len() == before + 1u64
+    match board.said[board.said.len() - 1u64] {
+        .Remove(n) => assert n == 1u64
+        _ => assert false
+    }
+    ctl_redraw(board, mut scene)
+
+    // Tab reaches enabled controls, skips the off ones, and shows the focus ring.
+    let visited: Vec<ui.Id> = []
+    for _ in 0..24u64 {
+        scene.input_with(mut board, .Key { key: .Tab }, ctl_draw, ctl_hear)
+        let f = scene.focused()
+        if !f.is_none() {
+            assert scene.focus_visible()
+            let found = false
+            for v in visited { if v == f { found = true } }
+            if !found { visited.push(f) }
+            assert f != root.child("page").child("top").child("go_off").child("off")
+            assert f != root.child("page").child("pickrow").child("pick_off").child("off")
+        }
+    }
+    for wanted in [
+        root.child("page").child("top").child("go").child("hit"),
+        root.child("page").child("pickrow").child("pick").child("hit"),
+        root.child("page").child("segs").child("seg0").child("hit"),
+        root.child("page").child("segs").child("seg1").child("hit"),
+        root.child("page").child("segs").child("seg2").child("hit"),
+        root.child("page").child("tiles").child("tile").child("hit"),
+        root.child("page").child("tiles").child("tile").child("close_place").child("close"),
+    ] {
+        let seen = false
+        for v in visited { if v == wanted { seen = true } }
+        assert seen
+    }
+
+    // Space and Enter press the vessel, picker, segment and card.
+    assert ctl_tab_to(mut board, mut scene, root.child("page").child("top").child("go").child("hit"))
+    let before = board.said.len()
+    scene.input_with(mut board, .Key { key: .Space }, ctl_draw, ctl_hear)
+    assert board.said.len() == before + 1u64 && ctl_is_vessel(board.said[board.said.len() - 1u64])
+    scene.input_with(mut board, .Key { key: .Enter }, ctl_draw, ctl_hear)
+    assert board.said.len() == before + 2u64 && ctl_is_vessel(board.said[board.said.len() - 1u64])
+    ctl_redraw(board, mut scene)
+
+    // Picker by Space and Enter sends the same real rectangle.
+    assert ctl_tab_to(mut board, mut scene, root.child("page").child("pickrow").child("pick").child("hit"))
+    let before = board.said.len()
+    scene.input_with(mut board, .Key { key: .Space }, ctl_draw, ctl_hear)
+    assert board.said.len() == before + 1u64
+    match board.said[board.said.len() - 1u64] {
+        .Open { x, y, w, h } => {
+            assert std.f32.abs(x - pick_r.x) < 0.7 && std.f32.abs(y - pick_r.y) < 0.7
+            assert std.f32.abs(w - pick_r.w) < 0.7 && std.f32.abs(h - pick_r.h) < 0.7
+        }
+        _ => assert false
+    }
+    scene.input_with(mut board, .Key { key: .Enter }, ctl_draw, ctl_hear)
+    assert board.said.len() == before + 2u64
+    ctl_redraw(board, mut scene)
+
+    // Segment by keyboard.
+    assert ctl_tab_to(mut board, mut scene, root.child("page").child("segs").child("seg1").child("hit"))
+    let before = board.said.len()
+    scene.input_with(mut board, .Key { key: .Space }, ctl_draw, ctl_hear)
+    match board.said[board.said.len() - 1u64] {
+        .Seg(i) => assert i == 1u64 && board.said.len() == before + 1u64
+        _ => assert false
+    }
+    ctl_redraw(board, mut scene)
+
+    // Card by keyboard, and Delete takes it off.
+    assert ctl_tab_to(mut board, mut scene, root.child("page").child("tiles").child("tile").child("hit"))
+    let before = board.said.len()
+    scene.input_with(mut board, .Key { key: .Enter }, ctl_draw, ctl_hear)
+    match board.said[board.said.len() - 1u64] {
+        .Card(n) => assert n == 1u64 && board.said.len() == before + 1u64
+        _ => assert false
+    }
+    scene.input_with(mut board, .Key { key: .Delete }, ctl_draw, ctl_hear)
+    assert board.said.len() == before + 2u64
+    match board.said[board.said.len() - 1u64] {
+        .Remove(n) => assert n == 1u64
+        _ => assert false
+    }
+}
+
+// ---- Menu -------------------------------------------------------------------------------------
+
+priv fn ctl_menu_draw(b: CtlBoard, mut v: ui.View<CtlMsg>) {
+    let _ = b
+    v.stack("root", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
+        let rows: [MenuRow<CtlMsg>; 4] = [
+            MenuRow { key: "menu-0", label: "Keep", on: false, danger: false, line_before: false, msg: .Pick(0u64) },
+            MenuRow { key: "menu-1", label: "Convert to E-AC-3 5.1", on: true, danger: false, line_before: false, msg: .Pick(1u64) },
+            MenuRow { key: "menu-2", label: "Keep and add E-AC-3", on: false, danger: false, line_before: true, msg: .Pick(2u64) },
+            MenuRow { key: "menu-3", label: "Remove", on: false, danger: true, line_before: false, msg: .Pick(3u64) },
+        ]
+        app.menu(mut v, [220.0, 100.0, 180.0, 30.0], rows, .MenuClose, b.cursor, { row => .Mark(row) })
+    }
+}
+
+priv fn ctl_menu_hear(mut b: CtlBoard, move m: CtlMsg, move c: ui.Cmds<CtlMsg>) -> ui.Cmds<CtlMsg> {
+    match m {
+        .Mark(row) => { b.cursor = row }
+        _ => {}
+    }
+    b.said.push(m)
+    c
+}
+
+priv fn ctl_menu_redraw(b: CtlBoard, mut scene: ui.Scene<CtlMsg>) {
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, ctl_menu_draw)
+}
+
+test "menu moves by arrows, picks, closes, fits each corner and scrolls when long" {
+    // Placement stays inside at every corner and at pointer anchors, also at 700 x 650.
+    for (at, x, y) in [
+        ([8.0f32, 8.0f32, 120.0f32, 30.0f32], 0u64, 0u64),
+        ([580.0, 8.0, 120.0, 30.0], 1u64, 0u64),
+        ([8.0, 610.0, 120.0, 30.0], 0u64, 1u64),
+        ([580.0, 610.0, 120.0, 30.0], 1u64, 1u64),
+        ([700.0, 650.0, 0.0, 0.0], 1u64, 1u64),
+    ] {
+        let (px, py) = menu_place(at, 220.0, 200.0, 700.0, 650.0)
+        assert px >= 8.0 && py >= 8.0 && px + 220.0 <= 700.0 - 8.0 + 0.01 && py + 200.0 <= 650.0 - 8.0 + 0.01
+        let _ = (x, y)
+    }
+    assert menu_step(std.u64.MAX, 1i64, 4u64) == 0u64
+    assert menu_step(std.u64.MAX, -1i64, 4u64) == 3u64
+    assert menu_step(0u64, -1i64, 4u64) == 3u64
+    assert menu_step(3u64, 1i64, 4u64) == 0u64
+
+    let board = CtlBoard {}
+    let scene = ui.Scene.open<CtlMsg>(4096, 760.0, 520.0)
+    scene.prefer(.Instant)
+    ctl_menu_redraw(board, mut scene)
+    let root = ui.key("root")
+    // Gold current choice has a tick and the danger row is there; the rows have their keys.
+    assert !scene.rect_of(root.child("menu").child("place").child("sheet").child("rows").child("menu-0")).is_none()
+    assert !scene.rect_of(root.child("menu").child("place").child("sheet").child("rows").child("menu-1").child("tick_row").child("tick")).is_none()
+    assert !scene.rect_of(root.child("menu").child("place").child("sheet").child("rows").child("menu-3")).is_none()
+
+    // Arrows move the cursor, Enter picks the row under it.
+    scene.input_with(mut board, .Key { key: .Down }, ctl_menu_draw, ctl_menu_hear)
+    ctl_menu_redraw(board, mut scene)
+    assert board.cursor == 0u64
+    scene.input_with(mut board, .Key { key: .Down }, ctl_menu_draw, ctl_menu_hear)
+    ctl_menu_redraw(board, mut scene)
+    assert board.cursor == 1u64
+    scene.input_with(mut board, .Key { key: .Up }, ctl_menu_draw, ctl_menu_hear)
+    ctl_menu_redraw(board, mut scene)
+    assert board.cursor == 0u64
+    scene.input_with(mut board, .Key { key: .Up }, ctl_menu_draw, ctl_menu_hear)
+    ctl_menu_redraw(board, mut scene)
+    assert board.cursor == 3u64
+    ctl_menu_redraw(board, mut scene)
+    scene.input_with(mut board, .Key { key: .Enter }, ctl_menu_draw, ctl_menu_hear)
+    assert board.said.len() > 0u64 && ctl_pick_of(board.said[board.said.len() - 1u64]) == .Some(3u64)
+
+    // Escape closes; a press outside closes; a row press picks.
+    let before = board.said.len()
+    scene.input_with(mut board, .Key { key: .Escape }, ctl_menu_draw, ctl_menu_hear)
+    assert board.said.len() == before + 1u64 && ctl_is_close(board.said[board.said.len() - 1u64])
+    ctl_menu_redraw(board, mut scene)
+    scene.input_with(mut board, .Move { x: 5.0, y: 5.0 }, ctl_menu_draw, ctl_menu_hear)
+    scene.input_with(mut board, .Down { x: 5.0, y: 5.0 }, ctl_menu_draw, ctl_menu_hear)
+    scene.input_with(mut board, .Up { x: 5.0, y: 5.0 }, ctl_menu_draw, ctl_menu_hear)
+    assert board.said.len() == before + 2u64 && ctl_is_close(board.said[board.said.len() - 1u64])
+    ctl_menu_redraw(board, mut scene)
+    let before = board.said.len()
+    let row_id = root.child("menu").child("place").child("sheet").child("rows").child("menu-2").child("hit")
+    let (rx, ry) = ctl_center(scene, row_id)
+    scene.input_with(mut board, .Move { x: rx, y: ry }, ctl_menu_draw, ctl_menu_hear)
+    scene.input_with(mut board, .Down { x: rx, y: ry }, ctl_menu_draw, ctl_menu_hear)
+    scene.input_with(mut board, .Up { x: rx, y: ry }, ctl_menu_draw, ctl_menu_hear)
+    assert board.said.len() == before + 1u64 && ctl_pick_of(board.said[board.said.len() - 1u64]) == .Some(2u64)
+
+    // A long menu at a corner stays inside and scrolls by wheel.
+    let long_board = CtlBoard {}
+    let long_scene = ui.Scene.open<CtlMsg>(4096, 700.0, 650.0)
+    long_scene.prefer(.Instant)
+    long_scene.invalidate()
+    let sh2 = ui.Window.headless(.Dark)
+    let _ = long_scene.step_with(long_board, mut sh2, ui.OutlineText {}, ctl_menu_long_draw)
+    let .Some(sheet) = long_scene.rect_of(ui.key("root").child("menu").child("place").child("sheet")) else { assert false; return }
+    assert sheet.x >= 8.0 && sheet.y >= 8.0 && sheet.x + sheet.w <= 700.0 - 8.0 + 0.01 && sheet.y + sheet.h <= 650.0 - 8.0 + 0.01
+    let rows_id = ui.key("root").child("menu").child("place").child("sheet").child("rows")
+    let before_scroll = long_scene.scroll_of(rows_id)
+    long_scene.input_with(mut long_board, .Wheel { x: sheet.x + sheet.w / 2.0, y: sheet.y + sheet.h / 2.0, dy: 120.0 }, ctl_menu_long_draw, ctl_menu_hear)
+    let after_scroll = long_scene.scroll_of(rows_id)
+    assert after_scroll > before_scroll
+}
+
+priv fn ctl_menu_long_draw(b: CtlBoard, mut v: ui.View<CtlMsg>) {
+    v.stack("root", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
+        let rows: Vec<MenuRow<CtlMsg>> = []
+        for i in 0..26u64 {
+            rows.push(MenuRow {
+                key: "menu-${i}",
+                label: "Choice ${i + 1u64} of a long menu that must scroll",
+                on: i == 2u64,
+                danger: i == 25u64,
+                line_before: i == 10u64 || i == 25u64,
+                msg: .Pick(i)
+            })
+        }
+        app.menu(mut v, [690.0, 640.0, 0.0, 0.0], rows.view_of(), .MenuClose, b.cursor, { row => .Mark(row) })
+    }
+}
+
+// ---- Right click ------------------------------------------------------------------------------
+
+priv fn ctl_right_draw(_b: CtlBoard, mut v: ui.View<CtlMsg>) {
+    v.stack("root", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
+        app.picture_tile(mut v, "tile", 224.0, 126.0,
+            TileFace { image: ui.ImageId.none(), badge: "DTS-HD", badge_ink: .Gold, length: "1:46:12", share: .None },
+            true, .Card(1u64), .Remove(1u64), { at => .CardMenu { x: at[0], y: at[1] } }, "Sintel", ui.ImageId.none())
+    }
+}
+
+test "a right click on a picture tile sends the film menu anchor at the pointer" {
+    provide { ui.WindowHost, std.sys.Host } {
+        let board = CtlBoard {}
+        let r = ui.app.Runner.open_headless<u64, CtlMsg>(.Scale1x)
+        r.set_idle_wait_ms(10u64)
+        let n: u32 = 0u32
+        let ok = true
+        while n < 4u32 {
+            let on = r.next(mut board, { _b, mut sh => sh.window_with(1u64, "Controls", ui.app.WindowSpec {
+                kind: .Standard { initial_size: ui.app.Size { w: 400.0, h: 300.0 }, visible: true }
+                capacity: 4096u64
+            }) }, { _, b, mut v => ctl_right_draw(b, mut v) }, { mut b, move m, mut _c => { b.said.push(m) } })
+            if !on { ok = false; break }
+            r.invalidate(1u64)
+            n += 1u32
+        }
+        if !ok { r.close(); assert false; return }
+        let host = r.window_handle(1u64)
+        let right: u64 = 1u64 << 16u64
+        let _ = ui.WindowHost.post_event(host, ui.engine.EV_DOWN.to_u64(), right, 50i64 * 16i64, 50i64 * 16i64)
+        let _ = ui.WindowHost.post_event(host, ui.engine.EV_UP.to_u64(), right, 50i64 * 16i64, 50i64 * 16i64)
+        let _ = r.next(mut board, { _b, mut sh => sh.window_with(1u64, "Controls", ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.app.Size { w: 400.0, h: 300.0 }, visible: true }
+            capacity: 4096u64
+        }) }, { _, b, mut v => ctl_right_draw(b, mut v) }, { mut b, move m, mut _c => { b.said.push(m) } })
+        r.close()
+        assert board.said.len() > 0u64
+        match board.said[board.said.len() - 1u64] {
+            .CardMenu { x, y } => {
+                assert std.f32.abs(x - 50.0) < 1.5 && std.f32.abs(y - 50.0) < 1.5
+            }
+            _ => assert false
+        }
+    }
+}
+
+// ---- Off controls -----------------------------------------------------------------------------
+
+priv fn ctl_off_draw(_b: CtlBoard, mut v: ui.View<CtlMsg>) {
+    v.stack("root", ui.Box { h: .Fill, w: .Fill, pad: ui.Insets.all(12.0), gap: 10.0, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
+        app.vessel_button(mut v, "off_go", 160.0, "Convert 3 films", 1.0, true, ui.ImageId.none(), .Vessel, .Off)
+        app.picker(mut v, "off_pick", 160.0, "Keep", .Plain, true, { _r => .Pick(0u64) }, .Off)
+        app.segments(mut v, "off_seg", ["One", "Two"], 0, { i => .Pick(i) }, ui.ImageId.none(), 300.0, true, .Off)
+        app.picture_tile(mut v, "off_tile", 180.0, 102.0,
+            TileFace { image: ui.ImageId.none(), badge: "DTS-HD", badge_ink: .Gold, length: "1:46:12", share: .None },
+            true, .Card(1u64), .Remove(1u64), { at => .CardMenu { x: at[0], y: at[1] } }, "Off tile", ui.ImageId.none(), true, .Off)
+        app.timeline(mut v, "off_tl", Range { total: 60.0, start: 10.0, end: 40.0 }, 320.0,
+            { _e, _s => .Vessel }, true, ui.ImageId.none(), .Off)
+    }
+}
+
+test "off controls draw dimmed, send nothing and are skipped by Tab" {
+    let board = CtlBoard {}
+    let scene = ui.Scene.open<CtlMsg>(4096, 520.0, 460.0)
+    scene.prefer(.Instant)
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(board, mut sh, ui.OutlineText {}, ctl_off_draw)
+    let root = ui.key("root")
+    for id in [
+        root.child("off_go"), root.child("off_pick"), root.child("off_seg"),
+        root.child("off_tile"), root.child("off_tl"),
+    ] {
+        let (x, y) = ctl_center(scene, id)
+        scene.input_with(mut board, .Move { x, y }, ctl_off_draw, ctl_hear)
+        scene.input_with(mut board, .Down { x, y }, ctl_off_draw, ctl_hear)
+        scene.input_with(mut board, .Up { x, y }, ctl_off_draw, ctl_hear)
+    }
+    assert board.said.len() == 0u64
+    for _ in 0..8u64 {
+        scene.input_with(mut board, .Key { key: .Tab }, ctl_off_draw, ctl_hear)
+    }
+    assert scene.focused().is_none()
+}
+
+// ---- Texture, vessel and timeline -------------------------------------------------------------
+
+priv fn ctl_parts_draw(_b: CtlBoard, mut v: ui.View<CtlMsg>) {
+    v.stack("root", ui.Box { h: .Fill, w: .Fill, pad: ui.Insets.all(12.0), style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
+        v.row("fills", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            app.fill(mut v, "fill_img", 120.0, 30.0, 6.0, ui.ImageId { raw: 7u32 })
+            app.fill(mut v, "fill_grad", 120.0, 30.0, 6.0, ui.ImageId.none())
+        }
+        v.row("vessels", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            app.vessel(mut v, "ves0", 120.0, 32.0, 0.0, "0%", ui.ImageId { raw: 7u32 })
+            app.vessel(mut v, "ves41", 120.0, 32.0, 0.41, "41%", ui.ImageId { raw: 7u32 })
+            app.vessel(mut v, "ves100", 120.0, 32.0, 1.0, "Full", ui.ImageId.none())
+        }
+        v.row("vb", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            app.vessel_button(mut v, "vb_on", 160.0, "Convert 3 films", 1.0, true, ui.ImageId { raw: 7u32 }, .Vessel)
+            app.vessel_button(mut v, "vb_off", 120.0, "Off", 1.0, false, ui.ImageId { raw: 7u32 }, .Vessel)
+        }
+        v.row("smalls", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            app.picture_tile(mut v, "tile_small", 64.0, 36.0,
+                TileFace { image: ui.ImageId.none(), badge: "Done", badge_ink: .Gold, length: "1:00:00", share: .Some(0.5) },
+                true, .Card(3u64), .Remove(3u64), { at => .CardMenu { x: at[0], y: at[1] } }, "Rail", ui.ImageId { raw: 7u32 })
+        }
+        app.timeline(mut v, "tl_img", Range { total: 60.0, start: 10.0, end: 40.0 }, 360.0,
+            { _e, _s => .Vessel }, true, ui.ImageId { raw: 7u32 })
+        app.timeline(mut v, "tl_grad", Range { total: 60.0, start: 10.0, end: 40.0 }, 360.0,
+            { _e, _s => .Vessel }, true, ui.ImageId.none())
+    }
+}
+
+test "fill and vessel draw texture or gradient, and timeline grips carry the texture" {
+    let board = CtlBoard {}
+    let scene = ui.Scene.open<CtlMsg>(4096, 560.0, 500.0)
+    scene.prefer(.Instant)
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(board, mut sh, ui.OutlineText {}, ctl_parts_draw)
+    let root = ui.key("root")
+    // With an image the fill is tiled; without one it is the gradient.
+    assert scene.rect_of(root.child("fills").child("fill_img").child("tiles")).is_some()
+    assert scene.rect_of(root.child("fills").child("fill_grad").child("ground")).is_some()
+    // A small rail tile leaves badge, length and tube out by itself.
+    let rail = root.child("smalls").child("tile_small")
+    assert scene.rect_of(rail.child("face").child("tags")).is_none()
+    assert scene.rect_of(rail.child("face").child("tube_place")).is_none()
+    // 0% has no fill row, 41% has one, and the label is inside the vessel.
+    let ves0 = root.child("vessels").child("ves0")
+    let ves41 = root.child("vessels").child("ves41")
+    assert scene.rect_of(ves0.child("fill_row")).is_none()
+    assert scene.rect_of(ves41.child("fill_row").child("fill")).is_some()
+    let .Some(lbl) = scene.rect_of(ves41.child("words").child("label")) else { assert false; return }
+    let .Some(vr) = scene.rect_of(ves41) else { assert false; return }
+    assert lbl.x >= vr.x - 0.1 && lbl.x + lbl.w <= vr.x + vr.w + 0.1
+    // Timeline has the texture fill and its two grips; the gradient version has ground instead.
+    let tl = root.child("tl_img")
+    assert scene.rect_of(tl.child("grip_start_row").child("grip_start")).is_some()
+    assert scene.rect_of(tl.child("grip_end_row").child("grip_end")).is_some()
+    assert scene.rect_of(tl.child("kept").child("fill").child("tiles")).is_some()
+    let tl2 = root.child("tl_grad")
+    assert scene.rect_of(tl2.child("kept").child("fill").child("ground")).is_some()
+    // Timeline with no image still drags by mouse like before.
+    let .Some(tr) = scene.rect_of(tl2) else { assert false; return }
+    let x10 = tr.x + (10.0 / 60.0) * 360.0
+    let x20 = tr.x + (20.0 / 60.0) * 360.0
+    scene.input_with(mut board, .Move { x: x10, y: tr.y + 19.0 }, ctl_parts_draw, ctl_hear)
+    scene.input_with(mut board, .Down { x: x10, y: tr.y + 19.0 }, ctl_parts_draw, ctl_hear)
+    scene.input_with(mut board, .Move { x: x20, y: tr.y + 19.0 }, ctl_parts_draw, ctl_hear)
+    scene.input_with(mut board, .Up { x: x20, y: tr.y + 19.0 }, ctl_parts_draw, ctl_hear)
+    assert board.said.len() > 0u64
+}
+
+// ---- A menu over the picker that opened it ----------------------------------------------------
+
+priv fn ctl_over_draw(b: CtlBoard, mut v: ui.View<CtlMsg>) {
+    v.stack("root", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
+        app.picker(mut v, "pick", 180.0, "Keep", .Plain, true, { r => .Open { x: r[0], y: r[1], w: r[2], h: r[3] } })
+        if b.open {
+            let rows: [MenuRow<CtlMsg>; 2] = [
+                MenuRow { key: "keep", label: "Keep", on: true, danger: false, line_before: false, msg: .Pick(0u64) },
+                MenuRow { key: "remove", label: "Remove", on: false, danger: true, line_before: false, msg: .Pick(1u64) },
+            ]
+            app.menu(mut v, [0.0, 0.0, 180.0, 30.0], rows, .MenuClose, b.cursor, { row => .Mark(row) })
+        }
+    }
+}
+
+priv fn ctl_over_hear(mut b: CtlBoard, move m: CtlMsg, move c: ui.Cmds<CtlMsg>) -> ui.Cmds<CtlMsg> {
+    match m {
+        .Open { .. } => { b.open = true; b.cursor = std.u64.MAX }
+        .Mark(row) => { b.cursor = row }
+        .Pick(_) | .MenuClose => { b.open = false }
+        _ => {}
+    }
+    b.said.push(m)
+    c
+}
+
+priv fn ctl_over_redraw(b: CtlBoard, mut scene: ui.Scene<CtlMsg>) {
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, ctl_over_draw)
+}
+
+test "a menu opened by the keyboard is used by the keyboard while its picker has the focus" {
+    let board = CtlBoard {}
+    let scene = ui.Scene.open<CtlMsg>(4096, 500.0, 400.0)
+    scene.prefer(.Instant)
+    ctl_over_redraw(board, mut scene)
+    scene.input_with(mut board, .Key { key: .Tab }, ctl_over_draw, ctl_over_hear)
+    for opener in [ui.KeyIn.Space, ui.KeyIn.Enter] {
+        // The program gives the focus back after a menu (`FocusKeeper`); here Tab does.
+        if scene.focused().is_none() { scene.input_with(mut board, .Key { key: .Tab }, ctl_over_draw, ctl_over_hear) }
+        assert scene.focused() == ui.key("root").child("pick").child("hit")
+        board.said = []
+        for key in [opener, ui.KeyIn.Down, ui.KeyIn.Down, ui.KeyIn.Enter] {
+            scene.input_with(mut board, .Key { key }, ctl_over_draw, ctl_over_hear)
+            ctl_over_redraw(board, mut scene)
+        }
+        assert board.said.len() == 4u64 && !board.open
+        assert ctl_pick_of(board.said[3u64]) == .Some(1u64)
+    }
+    // Enter with no row marked picks nothing and does not open the menu again.
+    if scene.focused().is_none() { scene.input_with(mut board, .Key { key: .Tab }, ctl_over_draw, ctl_over_hear) }
+    scene.input_with(mut board, .Key { key: .Space }, ctl_over_draw, ctl_over_hear)
+    ctl_over_redraw(board, mut scene)
+    assert board.open
+    board.said = []
+    scene.input_with(mut board, .Key { key: .Enter }, ctl_over_draw, ctl_over_hear)
+    assert board.said.len() == 0u64
+    scene.input_with(mut board, .Key { key: .Escape }, ctl_over_draw, ctl_over_hear)
+    assert !board.open
+}

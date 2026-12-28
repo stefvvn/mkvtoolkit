@@ -1,0 +1,31 @@
+/// The keyboard's place in the window. The toolkit takes the focus away from what a menu or a
+/// panel covers and does not give it back, so Tab would start at the top after each choice.
+namespace app
+
+pub struct FocusKeeper {
+    priv place: ui.Id = ui.Id.none()
+    priv covered: bool = false
+}
+
+/// After each turn: `covered` while a menu or a panel is open, `focus` what has the focus now.
+/// Gives what to focus again, once, when the cover has gone and nothing else took the focus.
+pub fn FocusKeeper.after_turn(mut k: FocusKeeper, covered: bool, focus: ui.Id) -> ui.Id {
+    if covered {
+        k.covered = true
+        return ui.Id.none()
+    }
+    let back = if k.covered && focus.is_none() { k.place } else { ui.Id.none() }
+    k.covered = false
+    k.place = if back.is_none() { focus } else { back }
+    back
+}
+
+/// What shows the focus in window `id`. None when there is no such window, and none after the mouse:
+/// a focus given back always shows its ring, which nobody asked for who only points.
+pub fn focus_in<WinId: std.Eq, M>(mut r: ui.app.Runner<WinId, M>, id: WinId) -> ui.Id {
+    let .Some(ix) = r.find_slot(id) else { return ui.Id.none() }
+    let .Some(slot) = r.take_slot(ix) else { return ui.Id.none() }
+    let focus = if slot.session.scene.focus_visible() { slot.session.scene.focused() } else { ui.Id.none() }
+    r.restore_slot(ix, move slot)
+    focus
+}

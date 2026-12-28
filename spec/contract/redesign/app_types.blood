@@ -213,6 +213,7 @@ pub struct State {
     pub modal: Modal = .Closed
     pub modal_next: Modal = .Closed
     pub menu: Menu = .Closed
+    pub menu_row: u64 = std.u64.MAX
     pub hint: Hint = Hint {}
     pub icon: ui.ImageId = ui.ImageId.none()
     /// The texture of what is filled; none draws the plain gradient.
@@ -262,6 +263,8 @@ pub enum Msg {
     // Menus and panels
     OpenMenu { menu: Menu }
     CloseMenu
+    /// The arrows reached this row of the open menu; `menu_row` starts past the last one.
+    MenuRow { row: u64 }
     CloseModal
     OpenCommands
     OpenLog

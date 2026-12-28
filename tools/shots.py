@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PARTS = ["main", "question", "tip"]
+PARTS = ["main", "question", "tip", "controls", "menu", "menu-long", "states"]
 WINDOWS = ["redesign-empty", "redesign-settings", "redesign-settings-update"]
 SIZES = ["700x650", "820x780", "1600x900"]
 SHOTS = [f"{base}-{scale}.png" for base in PARTS for scale in ("1x", "2x")]
