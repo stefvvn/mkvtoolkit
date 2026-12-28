@@ -1,0 +1,376 @@
+namespace media
+
+const T25R_FFMPEG: str = r#"E:\DoVi Scripts\tools\ffmpeg.exe"#
+const T25R_FFPROBE: str = r#"E:\DoVi Scripts\tools\ffprobe.exe"#
+
+priv fn t25r_cmd(args: [str]) -> std.sys.Command {
+    let cmd = std.sys.command(args[0].clone())
+    for i in 1..args.len() {
+        std.sys.arg(mut cmd, args[i].clone())
+    }
+    cmd
+}
+
+priv fn t25r_run(args: [str]) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Process.run_status(t25r_cmd(args))?
+}
+
+priv fn t25r_ok(args: [str]) -> bool needs { std.sys.Process } {
+    let out = try {
+        t25r_run(args)?
+    } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    match out.status {
+        .Code { code: 0 } => true,
+        _ => false,
+    }
+}
+
+priv fn t25r_probe(path: str) -> Probe needs { std.sys.Process } fails { std.sys.IoError } {
+    let args = Vec.new<str>()
+    args.push(T25R_FFPROBE.clone())
+    args.push("-v")
+    args.push("error")
+    args.push("-print_format")
+    args.push("json")
+    args.push("-show_streams")
+    args.push("-show_format")
+    args.push(path.clone())
+    let out = t25r_run(args)?
+    let parsed = try {
+        parse_probe(out.stdout)?
+    } catch {
+        BadProbe { .. } => Probe { streams: Vec.new<Stream>() },
+    }
+    parsed
+}
+
+priv fn t25r_aud(items: [AudioDo]) -> Vec<AudioDo> {
+    let out = Vec.new<AudioDo>()
+    for x in items { out.push(x) }
+    out
+}
+
+priv fn t25r_sub(items: [SubDo]) -> Vec<SubDo> {
+    let out = Vec.new<SubDo>()
+    for x in items { out.push(x) }
+    out
+}
+
+priv fn t25r_lit_count(path: str, at: str, raw: str) -> u64 needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let args = Vec.new<str>()
+    args.push(T25R_FFMPEG.clone())
+    args.push("-hide_banner")
+    args.push("-loglevel")
+    args.push("error")
+    args.push("-y")
+    args.push("-ss")
+    args.push(at.clone())
+    args.push("-i")
+    args.push(path.clone())
+    args.push("-frames:v")
+    args.push("1")
+    args.push("-vf")
+    args.push("format=gray")
+    args.push("-f")
+    args.push("rawvideo")
+    args.push(raw.clone())
+    let out = t25r_run(args)?
+    assert out.status is std.sys.Exit.Code { code: 0 }
+    let bytes = std.sys.Fs.read(raw)?
+    let lit: u64 = 0
+    for b in bytes {
+        if b > 40 { lit += 1 }
+    }
+    lit
+}
+
+test "real film plan makes one run with Both star and saved files" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t25r1")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let ass = t.join("a.ass")?
+        let srt = t.join("b.srt")?
+        let vtt = t.join("c.vtt")?
+        std.sys.write_text(ass, "[Script Info]\nScriptType: v4.00+\nPlayResX: 320\nPlayResY: 180\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,Hello\n")?
+        std.sys.write_text(srt, "1\n00:00:00,000 --> 00:00:03,000\nHello\n")?
+        std.sys.write_text(vtt, "WEBVTT\n\n00:00:00.000 --> 00:00:03.000\nHello\n")?
+        let src = t.join("source.mkv")?
+        let args: [str] = [
+            T25R_FFMPEG.clone(), "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=3",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3",
+            "-f", "lavfi", "-i", "sine=frequency=660:sample_rate=48000:duration=3",
+            "-i", ass.clone(), "-i", srt.clone(), "-i", vtt.clone(),
+            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s", "-map", "4:s", "-map", "5:s",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a:0", "ac3", "-ac:a:0", "6", "-b:a:0", "192k",
+            "-c:a:1", "flac", "-ac:a:1", "2",
+            "-c:s:0", "copy", "-c:s:1", "copy", "-c:s:2", "webvtt",
+            "-metadata:s:a:0", "language=eng", "-metadata:s:a:0", "title=Main",
+            "-metadata:s:a:1", "language=jpn", "-metadata:s:a:1", "title=Stereo",
+            "-metadata:s:s:0", "language=eng", "-metadata:s:s:0", "title=Signs",
+            src.clone(),
+        ]
+        assert t25r_ok(args)
+        let p = t25r_probe(src)?
+        let plan0 = tidy_plan(p, FilmPlan {
+            audio: t25r_aud([AudioDo.Both, AudioDo.Convert]),
+            subs: t25r_sub([SubDo.File, SubDo.File, SubDo.File]),
+            first_audio: .Some(0),
+            first_sub: .Some(0),
+        })
+        let outs = film_outs(src, p, plan0, TvFormats {}, Saving { folder: t.path(), numbered: false }, { _q => false })
+        let film = outs.film ?? ""
+        assert !film.is_empty()
+        assert outs.files.len() == 3
+        let cmd = film_command(T25R_FFMPEG, src, p, plan0, outs)
+        let out = t25r_run(cmd.view_of())?
+        assert out.status is std.sys.Exit.Code { code: 0 }
+        let got = t25r_probe(film)?
+        let videos = of_kind(got, "video")
+        assert videos.len() == 1 && videos[0].codec == .Some("h264")
+        let audio = of_kind(got, "audio")
+        assert audio.len() == 3
+        // Both AC-3: copy first then the made E-AC-3 with the star.
+        assert audio[0].codec == .Some("ac3") && audio[0].channels == .Some(6) && !audio[0].is_default
+        assert audio[1].codec == .Some("eac3") && audio[1].channels == .Some(6) && audio[1].is_default
+        assert audio[1].language == "eng"
+        // FLAC stereo becomes E-AC-3 2.0 (256k checked by the command tests).
+        assert audio[2].codec == .Some("eac3") && audio[2].channels == .Some(2) && !audio[2].is_default
+        assert audio[2].language == "jpn" && audio[2].title == "Stereo EAC3 2.0"
+        let subs = of_kind(got, "subtitle")
+        assert subs.len() == 3
+        assert subs[0].codec == .Some("ass") && subs[0].is_default
+        assert subs[1].codec == .Some("subrip") && !subs[1].is_default
+        assert subs[2].codec == .Some("webvtt") && subs[2].title == ""
+        for f in outs.files {
+            assert std.sys.Fs.exists(f.path)?
+        }
+        let f0 = t25r_probe(outs.files[0].path)?
+        let f1 = t25r_probe(outs.files[1].path)?
+        let f2 = t25r_probe(outs.files[2].path)?
+        assert of_kind(f0, "subtitle")[0].codec == .Some("ass")
+        assert of_kind(f1, "subtitle")[0].codec == .Some("subrip")
+        assert of_kind(f2, "subtitle")[0].codec == .Some("subrip")
+        let _ = plan0
+    }
+}
+
+test "real fast and exact cut with conversion keep picture and sound in step" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t25r2")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let src = t.join("cut.mkv")?
+        let make: [str] = [
+            T25R_FFMPEG.clone(), "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=black:s=320x180:rate=12:duration=9",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=9",
+            "-map", "0:v", "-map", "1:a",
+            "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-keyint_min", "48",
+            "-sc_threshold", "0", "-pix_fmt", "yuv420p",
+            "-c:a", "flac", "-ac", "2", src.clone(),
+        ]
+        assert t25r_ok(make)
+        let p = t25r_probe(src)?
+        // Fast cut: copied picture starts at the keyframe at 4 s, and with
+        // -noaccurate_seek the converted sound starts there too.
+        let fast_plan = tidy_plan(p, FilmPlan {
+            audio: t25r_aud([AudioDo.Convert]),
+            cut: .Some(Cut { start: "5", end: "8", exact: false }),
+            first_audio: .Some(0),
+        })
+        let outs = film_outs(src, p, fast_plan, TvFormats {}, Saving { folder: t.path(), numbered: false }, { _q => false })
+        let cmd = film_command(T25R_FFMPEG, src, p, fast_plan, outs)
+        let log = as_logged(cmd.view_of())
+        assert log.contains("-noaccurate_seek -ss 5 -to 8 -i")
+        let out = t25r_run(cmd.view_of())?
+        assert out.status is std.sys.Exit.Code { code: 0 }
+        let fast = t25r_probe(outs.film ?? "")?
+        let fv = of_kind(fast, "video")
+        let fa = of_kind(fast, "audio")
+        assert fv.len() == 1 && fv[0].codec == .Some("h264")
+        assert fa.len() == 1 && fa[0].codec == .Some("eac3") && fa[0].channels == .Some(2)
+        let fsec = seconds_of(fast) ?? 0.0
+        assert fsec > 3.7 && fsec < 4.4
+
+        // Exact cut: the picture is encoded and all streams last 3 s.
+        let exact_plan = tidy_plan(p, FilmPlan {
+            audio: t25r_aud([AudioDo.Convert]),
+            cut: .Some(Cut { start: "5", end: "8", exact: true }),
+            first_audio: .Some(0),
+        })
+        let exact_dir = t.join("exact")?
+        std.sys.Fs.make_dir_all(exact_dir)?
+        let outs2 = film_outs(src, p, exact_plan, TvFormats {}, Saving { folder: exact_dir, numbered: false }, { _q => false })
+        let cmd2 = film_command(T25R_FFMPEG, src, p, exact_plan, outs2)
+        let log2 = as_logged(cmd2.view_of())
+        assert log2.contains("-ss 5 -to 8 -i")
+        assert log2.contains("-ss 0 ")
+        let out2 = t25r_run(cmd2.view_of())?
+        assert out2.status is std.sys.Exit.Code { code: 0 }
+        let exact = t25r_probe(outs2.film ?? "")?
+        let ev = of_kind(exact, "video")
+        let ea = of_kind(exact, "audio")
+        assert ev.len() == 1 && ev[0].codec == .Some("hevc") && ev[0].pix_fmt == "yuv420p"
+        assert ea.len() == 1 && ea[0].codec == .Some("eac3")
+        let esec = seconds_of(exact) ?? 0.0
+        assert esec > 2.8 && esec < 3.25
+    }
+}
+
+test "real text burn appears at the right time" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t25r3")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let ass = t.join("mark.ass")?
+        std.sys.write_text(ass, "[Script Info]\nScriptType: v4.00+\nPlayResX: 320\nPlayResY: 180\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,28,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.50,0:00:02.50,Default,,0,0,0,,MARK\n")?
+        let src = t.join("black.mkv")?
+        let make: [str] = [
+            T25R_FFMPEG.clone(), "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=black:s=320x180:rate=24:duration=3",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3",
+            "-i", ass.clone(),
+            "-map", "0:v", "-map", "1:a", "-map", "2:s",
+            "-c:v", "libx264", "-preset", "ultrafast", "-g", "72", "-keyint_min", "72",
+            "-sc_threshold", "0", "-pix_fmt", "yuv420p",
+            "-c:a", "ac3", "-ac", "6", "-b:a", "192k", "-c:s", "ass", src.clone(),
+        ]
+        assert t25r_ok(make)
+        let p = t25r_probe(src)?
+        let plan = tidy_plan(p, FilmPlan {
+            audio: t25r_aud([AudioDo.Keep]),
+            subs: t25r_sub([SubDo.Burn]),
+            first_audio: .Some(0),
+        })
+        let outs = film_outs(src, p, plan, TvFormats {}, Saving { folder: t.path(), numbered: false }, { _q => false })
+        let cmd = film_command(T25R_FFMPEG, src, p, plan, outs)
+        let out = t25r_run(cmd.view_of())?
+        assert out.status is std.sys.Exit.Code { code: 0 }
+        let burn = outs.film ?? ""
+        let got = t25r_probe(burn)?
+        assert of_kind(got, "video")[0].codec == .Some("hevc")
+        assert of_kind(got, "subtitle").len() == 0
+        let early = t25r_lit_count(burn, "0.8", t.join("early.gray")?)?
+        let middle = t25r_lit_count(burn, "2.0", t.join("middle.gray")?)?
+        assert early < 20
+        assert middle > 20
+    }
+}
+
+test "real picture command handles SDR HDR10 one keyframe and past the end" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t25r4")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let sdr = t.join("sdr.mkv")?
+        let make: [str] = [
+            T25R_FFMPEG.clone(), "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=3",
+            "-c:v", "libx264", "-preset", "ultrafast", "-g", "72", "-keyint_min", "72",
+            "-sc_threshold", "0", "-pix_fmt", "yuv420p", sdr.clone(),
+        ]
+        assert t25r_ok(make)
+        let ps = t25r_probe(sdr)?
+        let vs = of_kind(ps, "video")[0].clone()
+        let png1 = t.join("one.png")?
+        let cmd1 = picture_command(T25R_FFMPEG, sdr, png1, vs, 1.0, true)
+        let out1 = t25r_run(cmd1.view_of())?
+        assert out1.status is std.sys.Exit.Code { code: 0 }
+        assert !(std.sys.Fs.exists(png1)?)
+        let png2 = t.join("two.png")?
+        let cmd2 = picture_command(T25R_FFMPEG, sdr, png2, vs, 1.0, false)
+        let out2 = t25r_run(cmd2.view_of())?
+        assert out2.status is std.sys.Exit.Code { code: 0 }
+        let png = std.sys.Fs.read(png2)?
+        assert png.len() > 1000
+        assert png[0] == 0x89 && png[1] == 0x50 && png[2] == 0x4e && png[3] == 0x47
+        let width = (png[16].to_u64() << 24) | (png[17].to_u64() << 16) | (png[18].to_u64() << 8) | png[19].to_u64()
+        let height = (png[20].to_u64() << 24) | (png[21].to_u64() << 16) | (png[22].to_u64() << 8) | png[23].to_u64()
+        assert width == 480 && height == 270
+        // A time past the end still ends with 0 and writes nothing.
+        let png3 = t.join("past.png")?
+        let cmd3 = picture_command(T25R_FFMPEG, sdr, png3, vs, 10.0, true)
+        let out3 = t25r_run(cmd3.view_of())?
+        assert out3.status is std.sys.Exit.Code { code: 0 }
+        assert !(std.sys.Fs.exists(png3)?)
+
+        // HDR10, 10 bit: the HDR mapping chain makes a PNG too.
+        let hdr = t.join("hdr.mkv")?
+        let make_hdr: [str] = [
+            T25R_FFMPEG.clone(), "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=2",
+            "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le",
+            "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+            "-x265-params", "log-level=error", hdr.clone(),
+        ]
+        assert t25r_ok(make_hdr)
+        let ph = t25r_probe(hdr)?
+        let vh = of_kind(ph, "video")[0].clone()
+        let hpng = t.join("hdr.png")?
+        let cmd4 = picture_command(T25R_FFMPEG, hdr, hpng, vh, 0.5, false)
+        let out4 = t25r_run(cmd4.view_of())?
+        assert out4.status is std.sys.Exit.Code { code: 0 }
+        let hp = std.sys.Fs.read(hpng)?
+        assert hp.len() > 1000
+        assert hp[0] == 0x89 && hp[1] == 0x50
+    }
+}
+
+priv fn t25r_marks(path: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let args: [str] = [
+        T25R_FFPROBE.clone(), "-v", "error", "-show_entries",
+        "stream=codec_name:stream_disposition=default,forced,hearing_impaired,comment", "-of", "csv=p=0", path.clone(),
+    ]
+    t25r_run(args)?.stdout.replace("\r", "")
+}
+
+test "real marks stay on converted and copied tracks when another one gets the star" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t25r5")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let srt = t.join("b.srt")?
+        std.sys.write_text(srt, "1\n00:00:00,000 --> 00:00:01,000\nHello\n")?
+        let src = t.join("source.mkv")?
+        let make: [str] = [
+            T25R_FFMPEG.clone(), "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1", "-i", srt.clone(),
+            "-map", "0:a", "-map", "0:a", "-map", "1:s", "-map", "1:s",
+            "-c:a:0", "flac", "-ac:a:0", "1", "-c:a:1", "ac3", "-ac:a:1", "2", "-c:s", "copy",
+            "-disposition:a:0", "default+hearing_impaired", "-disposition:a:1", "comment",
+            "-disposition:s:0", "default", "-disposition:s:1", "forced", src.clone(),
+        ]
+        assert t25r_ok(make)
+        std.test.assert_eq_str("before", t25r_marks(src)?, "flac,1,0,0,1\nac3,0,1,0,0\nsubrip,1,0,0,0\nsubrip,0,0,1,0\n")
+        let p = t25r_probe(src)?
+        // default, commentary, forced, for the deaf
+        let plan = tidy_plan(p, FilmPlan {
+            audio: t25r_aud([AudioDo.Convert, AudioDo.Keep]), first_audio: .Some(1), first_sub: .Some(1),
+        })
+        let outs = film_outs(src, p, plan, TvFormats {}, Saving {}, { _q => false })
+        assert t25r_ok(film_command(T25R_FFMPEG, src, p, plan, outs).view_of())
+        std.test.assert_eq_str("after", t25r_marks(outs.film ?? "")?, "eac3,0,0,0,1\nac3,1,1,0,0\nsubrip,0,0,0,0\nsubrip,1,0,1,0\n")
+        // Mono stays mono.
+        assert of_kind(t25r_probe(outs.film ?? "")?, "audio")[0].channels == .Some(1)
+    }
+}
+
+test "real MP4 keeps its subtitles as SRT, since MKV has no place for its own kind" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t25r6")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let srt = t.join("b.srt")?
+        std.sys.write_text(srt, "1\n00:00:00,000 --> 00:00:01,000\nHello\n")?
+        let src = t.join("source.mp4")?
+        let make: [str] = [
+            T25R_FFMPEG.clone(), "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1", "-i", srt.clone(),
+            "-map", "0:a", "-map", "1:s", "-c:a", "flac", "-strict", "-2", "-c:s", "mov_text", src.clone(),
+        ]
+        assert t25r_ok(make)
+        let p = t25r_probe(src)?
+        let plan = tidy_plan(p, FilmPlan { audio: t25r_aud([AudioDo.Convert]), subs: t25r_sub([SubDo.File]) })
+        let outs = film_outs(src, p, plan, TvFormats {}, Saving {}, { _q => false })
+        assert t25r_ok(film_command(T25R_FFMPEG, src, p, plan, outs).view_of())
+        assert of_kind(t25r_probe(outs.film ?? "")?, "subtitle")[0].codec == .Some("subrip")
+        assert std.sys.Fs.read_text(outs.files[0].path)?.contains("Hello")
+    }
+}

@@ -72,7 +72,7 @@ tests is marked exactly once below: moved + gone + for later = 160.
 | 20 | every namespace event in every busy state leaves a known state and nothing sticks | for T29 — every Event in every Busy and Modal leaves a known state |
 | 21 | golden transcript events give the original final status, log and jobs | for T28 — R11.6 keeps the old log lines; the old transcript event bridge is gone |
 | 22 | a job that writes to another name than prepared shows it | for T29 — the new `WritesTo` event updates a film's outs; T28 decides names taken meanwhile |
-| 23 | convert starts with both groups on ForTv and sends the Combined tab options | for T25 — the starting plan is `tv_plan`; old tabs/actions are gone |
+| 23 | convert starts with both groups on ForTv and sends the Combined tab options | for T25 — the starting plan is `tv_plan`; old tabs/actions are gone; held by `media/film_tests.blood` "film tv_plan starts every film as ForTv with both sound and subtitles" |
 | 24 | every audio action of the convert page sends the original tab's options | gone, because the old audio actions and tabs are removed; their effects are `AudioDo` and `tv_plan` in T25 |
 | 25 | every subtitle action of the convert page sends the original tab's options | gone, because the old subtitle actions and tabs are removed; their effects are `SubDo` and `tv_plan` in T25 |
 | 26 | both groups changed and Extract send the Combined and Subtitle tabs | gone, because the old pages, tabs and actions are removed |
@@ -119,7 +119,7 @@ tests is marked exactly once below: moved + gone + for later = 160.
 | 12 | a small window shortens the details before the console, a large one shows more of everything | gone, because the Details card and console layout are removed; Commands and Log are panels (T33) |
 | 13 | convert page draws both groups, the extract note and the choose-something tip | gone, because the Convert page, its groups and its tip are removed; plans live on the film (T30/T32) |
 | 14 | details mark tracks the TV does not play in words | for T30 — film page/Workbench show T25's words and warnings; T32 uses the same words |
-| 15 | crop page and details leave a cover picture out | for T25 — cover pictures stay out of the film's picture and track plan |
+| 15 | crop page and details leave a cover picture out | for T25 — cover pictures stay out of the film's picture and track plan; held by `media/film_tests.blood` "film a cover picture stays out of the film plan and commands" |
 | 16 | both groups of the Convert page are in sight at the smallest window | gone, because the Convert page's two groups are removed |
 | 17 | one file queue and the first three choices of both Convert groups fit at 700x650 | gone, because the queue and old action choices are removed |
 | 18 | queue rows show full paths and reasons, track notes, and the action buttons send messages | for T31 — cards/lines carry the reason, badge and line; T32's rows do the same |

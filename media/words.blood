@@ -1,48 +1,206 @@
-/// The words a film shows in the list, on its page and in the Workbench.
-/// T24 declares the shape and answers plainly; T25 fills R5's table.
+/// The words a film shows in the list, on its page and in the Workbench (R5).
 namespace media
 
-/// One badge, line, title and body for the film as it stands now.
-pub fn film_words(probe: Probe, plan: FilmPlan, tv: TvFormats, check: Check, by_hand: bool) -> Words {
-    let _ = probe
-    let _ = plan
-    let _ = tv
-    let _ = check
-    let _ = by_hand
-    Words {}
+priv fn language_name(code: str) -> Option<str> {
+    let c = std.text.lower(code.trim())
+    if c.is_empty() || c == "und" { return .None }
+    if c == "eng" || c == "en" { return .Some("English") }
+    if c == "jpn" || c == "ja" { return .Some("Japanese") }
+    if c == "fre" || c == "fra" || c == "fr" { return .Some("French") }
+    if c == "ger" || c == "deu" || c == "de" { return .Some("German") }
+    if c == "spa" || c == "es" { return .Some("Spanish") }
+    if c == "ita" || c == "it" { return .Some("Italian") }
+    if c == "por" || c == "pt" { return .Some("Portuguese") }
+    if c == "chi" || c == "zho" || c == "zh" { return .Some("Chinese") }
+    if c == "kor" || c == "ko" { return .Some("Korean") }
+    if c == "ara" || c == "ar" { return .Some("Arabic") }
+    if c == "hin" || c == "hi" { return .Some("Hindi") }
+    if c == "nld" || c == "dut" || c == "nl" { return .Some("Dutch") }
+    if c == "swe" || c == "sv" { return .Some("Swedish") }
+    if c == "nor" || c == "nb" || c == "nn" || c == "no" { return .Some("Norwegian") }
+    if c == "dan" || c == "da" { return .Some("Danish") }
+    if c == "fin" || c == "fi" { return .Some("Finnish") }
+    if c == "pol" || c == "pl" { return .Some("Polish") }
+    if c == "tur" || c == "tr" { return .Some("Turkish") }
+    if c == "ces" || c == "cze" || c == "cs" { return .Some("Czech") }
+    if c == "ell" || c == "gre" || c == "el" { return .Some("Greek") }
+    if c == "heb" || c == "he" { return .Some("Hebrew") }
+    if c == "tha" || c == "th" { return .Some("Thai") }
+    if c == "vie" || c == "vi" { return .Some("Vietnamese") }
+    if c == "ind" || c == "id" { return .Some("Indonesian") }
+    if c == "ukr" || c == "uk" { return .Some("Ukrainian") }
+    if c == "hun" || c == "hu" { return .Some("Hungarian") }
+    if c == "ron" || c == "rum" || c == "ro" { return .Some("Romanian") }
+    if c == "bul" || c == "bg" { return .Some("Bulgarian") }
+    if c == "hrv" || c == "hr" { return .Some("Croatian") }
+    if c == "srp" || c == "sr" { return .Some("Serbian") }
+    if c == "slk" || c == "slo" || c == "sk" { return .Some("Slovak") }
+    if c == "slv" || c == "sl" { return .Some("Slovenian") }
+    if c == "lit" || c == "lt" { return .Some("Lithuanian") }
+    if c == "lav" || c == "lv" { return .Some("Latvian") }
+    if c == "est" || c == "et" { return .Some("Estonian") }
+    if c == "cat" || c == "ca" { return .Some("Catalan") }
+    if c == "eus" || c == "baq" || c == "eu" { return .Some("Basque") }
+    if c == "glg" || c == "gl" { return .Some("Galician") }
+    if c == "fas" || c == "per" || c == "fa" { return .Some("Persian") }
+    if c == "urd" || c == "ur" { return .Some("Urdu") }
+    if c == "ben" || c == "bn" { return .Some("Bengali") }
+    if c == "tam" || c == "ta" { return .Some("Tamil") }
+    if c == "tel" || c == "te" { return .Some("Telugu") }
+    if c == "mar" || c == "mr" { return .Some("Marathi") }
+    if c == "guj" || c == "gu" { return .Some("Gujarati") }
+    if c == "kan" || c == "kn" { return .Some("Kannada") }
+    if c == "mal" || c == "ml" { return .Some("Malayalam") }
+    if c == "pan" || c == "pun" || c == "pa" { return .Some("Punjabi") }
+    if c == "mya" || c == "bur" || c == "my" { return .Some("Burmese") }
+    if c == "khm" || c == "km" { return .Some("Khmer") }
+    if c == "lao" || c == "lo" { return .Some("Lao") }
+    if c == "mon" || c == "mn" { return .Some("Mongolian") }
+    if c == "tib" || c == "bod" || c == "bo" { return .Some("Tibetan") }
+    if c == "kaz" || c == "kk" { return .Some("Kazakh") }
+    if c == "uzb" || c == "uz" { return .Some("Uzbek") }
+    if c == "aze" || c == "az" { return .Some("Azerbaijani") }
+    if c == "hye" || c == "arm" || c == "hy" { return .Some("Armenian") }
+    if c == "kat" || c == "geo" || c == "ka" { return .Some("Georgian") }
+    if c == "sqi" || c == "alb" || c == "sq" { return .Some("Albanian") }
+    if c == "mkd" || c == "mac" || c == "mk" { return .Some("Macedonian") }
+    if c == "bos" || c == "bs" { return .Some("Bosnian") }
+    if c == "isl" || c == "ice" || c == "is" { return .Some("Icelandic") }
+    if c == "gle" || c == "ga" { return .Some("Irish") }
+    if c == "cym" || c == "wel" || c == "cy" { return .Some("Welsh") }
+    if c == "gla" || c == "gd" { return .Some("Scottish Gaelic") }
+    if c == "afr" || c == "af" { return .Some("Afrikaans") }
+    if c == "swa" || c == "sw" { return .Some("Swahili") }
+    if c == "zul" || c == "zu" { return .Some("Zulu") }
+    if c == "xho" || c == "xh" { return .Some("Xhosa") }
+    if c == "yor" || c == "yo" { return .Some("Yoruba") }
+    if c == "ibo" || c == "ig" { return .Some("Igbo") }
+    if c == "haw" { return .Some("Hawaiian") }
+    if c == "mri" || c == "mao" || c == "mi" { return .Some("Maori") }
+    if c == "tgl" || c == "tl" { return .Some("Tagalog") }
+    if c == "fil" { return .Some("Filipino") }
+    if c == "msa" || c == "may" || c == "ms" { return .Some("Malay") }
+    if c == "amh" || c == "am" { return .Some("Amharic") }
+    if c == "som" || c == "so" { return .Some("Somali") }
+    if c == "hat" || c == "ht" { return .Some("Haitian") }
+    if c == "epo" || c == "eo" { return .Some("Esperanto") }
+    if c == "lat" || c == "la" { return .Some("Latin") }
+    if c == "yid" || c == "yi" { return .Some("Yiddish") }
+    if c == "kur" || c == "ku" { return .Some("Kurdish") }
+    if c == "syr" { return .Some("Syriac") }
+    if c == "div" || c == "dv" { return .Some("Divehi") }
+    if c == "dzo" || c == "dz" { return .Some("Dzongkha") }
+    if c == "tgk" || c == "tg" { return .Some("Tajik") }
+    if c == "tuk" || c == "tk" { return .Some("Turkmen") }
+    if c == "kir" || c == "ky" { return .Some("Kyrgyz") }
+    if c == "sin" || c == "si" { return .Some("Sinhala") }
+    if c == "uig" || c == "ug" { return .Some("Uyghur") }
+    if c == "aym" || c == "ay" { return .Some("Aymara") }
+    if c == "que" || c == "qu" { return .Some("Quechua") }
+    if c == "grn" || c == "gn" { return .Some("Guarani") }
+    if c == "nav" || c == "nv" { return .Some("Navajo") }
+    if c == "kal" || c == "kl" { return .Some("Kalaallisut") }
+    if c == "sme" || c == "se" { return .Some("Northern Sami") }
+    if c == "sco" { return .Some("Scots") }
+    if c == "ast" { return .Some("Asturian") }
+    if c == "fur" { return .Some("Friulian") }
+    if c == "lmo" { return .Some("Lombard") }
+    if c == "nap" { return .Some("Neapolitan") }
+    if c == "scn" { return .Some("Sicilian") }
+    if c == "ven" { return .Some("Venetian") }
+    if c == "wln" || c == "wa" { return .Some("Walloon") }
+    if c == "nds" { return .Some("Low German") }
+    if c == "gsw" { return .Some("Swiss German") }
+    if c == "ltz" || c == "lb" { return .Some("Luxembourgish") }
+    if c == "fao" || c == "fo" { return .Some("Faroese") }
+    if c == "roh" || c == "rm" { return .Some("Romansh") }
+    if c == "yue" { return .Some("Cantonese") }
+    if c == "cmn" { return .Some("Mandarin") }
+    if c == "wuu" { return .Some("Wu") }
+    if c == "nan" { return .Some("Min Nan") }
+    if c == "hak" { return .Some("Hakka") }
+    if c == "mul" { return .Some("Multiple") }
+    .None
 }
 
-/// "HEVC, 4K, HDR10", "18.4 GB, 1:46:12". T24 returns empty pairs until T25 reads codecs and facts.
-pub fn film_facts(probe: Probe) -> (str, str) {
-    let _ = probe
-    ("", "")
+/// "DTS-HD", "DTS:X", "TrueHD Atmos" from ffprobe's profile when it says more than the codec name.
+priv fn codec_word(s: Stream) -> str {
+    let base = codec_label(s.codec)
+    let .Some(codec) = s.codec else { return base }
+    if codec == "dts" {
+        let p = std.text.lower(s.profile)
+        // The profile of DTS:X names both: "DTS-HD MA + DTS:X".
+        if p.contains("dts:x") || p.contains("dts-x") || p.contains("dtsx") { return "DTS:X" }
+        if p.contains("dts-hd") || p.contains("dts hd") { return "DTS-HD" }
+    }
+    if codec == "truehd" {
+        let p = std.text.lower(s.profile)
+        if p.contains("atmos") { return "TrueHD Atmos" }
+    }
+    base
 }
 
-/// "English, signs" for a track; T25 names languages as the window words ask.
+priv fn sub_codec_word(s: Stream) -> str {
+    let .Some(codec) = s.codec else { return "?" }
+    if codec == "ass" { return "ASS" }
+    if codec == "ssa" { return "SSA" }
+    if codec == "subrip" || codec == "srt" { return "SRT" }
+    if codec == "webvtt" { return "WebVTT" }
+    if codec == "mov_text" { return "mov_text" }
+    if codec == "hdmv_pgs_subtitle" { return "PGS" }
+    if codec == "dvd_subtitle" { return "DVD" }
+    if codec == "dvb_subtitle" { return "DVB" }
+    codec_label(s.codec)
+}
+
+priv fn eac3_label(s: Stream) -> str {
+    let ch = made_channels(s)
+    if ch == 1 { return "E-AC-3 1.0" }
+    if ch == 2 { return "E-AC-3 2.0" }
+    "E-AC-3 5.1"
+}
+
+priv fn language_label(s: Stream, i: u64) -> str {
+    let got = language_name(s.language)
+    match got {
+        .Some(name) => name,
+        .None => "Track ${i + 1}",
+    }
+}
+
 pub fn track_name(s: Stream, i: u64) -> str {
-    let _ = s
-    let _ = i
-    ""
+    let base = language_label(s, i)
+    // The codec and the channels stand beside the name.
+    let t = without_source_words(title_of(s))
+    if t.is_empty() { return base }
+    let low = std.text.lower(t)
+    let low_base = std.text.lower(base)
+    if low == low_base { return base }
+    if low == std.text.lower(codec_label(s.codec)) { return base }
+    if low.starts_with("${low_base},") || low.starts_with("${low_base} ") { return t }
+    if low.contains("commentary") || low.contains("comment") { return t }
+    "${base}, ${t}"
 }
 
-/// "DTS-HD 5.1" and the like, from codec, profile and channels.
 pub fn track_codec(s: Stream) -> str {
-    let _ = s
-    ""
+    let word = codec_word(s)
+    if s.kind == "audio" {
+        let layout = layout_of(s)
+        if !layout.is_empty() { return "${word} ${layout}" }
+    }
+    if s.kind == "subtitle" { return sub_codec_word(s) }
+    word
 }
 
-/// The Shelf's word for what a sound track becomes.
 pub fn audio_word(s: Stream, what: AudioDo) -> str {
-    let _ = s
     match what {
         .Keep => "Keep",
-        .Convert => "Convert",
-        .Both => "Keep and add",
+        .Convert => "Convert to ${eac3_label(s)}",
+        .Both => "Keep and add E-AC-3",
         .Remove => "Remove",
     }
 }
 
-/// The Shelf's word for what a subtitle track becomes.
 pub fn sub_word(what: SubDo) -> str {
     match what {
         .Keep => "Keep",
@@ -53,18 +211,15 @@ pub fn sub_word(what: SubDo) -> str {
     }
 }
 
-/// The Workbench's word for what a sound track becomes under "In the new file".
 pub fn audio_word_new(s: Stream, what: AudioDo) -> str {
-    let _ = s
     match what {
         .Keep => "Same",
-        .Convert => "E-AC-3 5.1",
+        .Convert => eac3_label(s),
         .Both => "Both",
         .Remove => "Left out",
     }
 }
 
-/// The Workbench's word for what a subtitle track becomes under "In the new file".
 pub fn sub_word_new(what: SubDo) -> str {
     match what {
         .Keep => "Same",
@@ -73,4 +228,262 @@ pub fn sub_word_new(what: SubDo) -> str {
         .File => "Same + file",
         .Remove => "Left out",
     }
+}
+
+priv fn sentence(text: str) -> str {
+    if text.is_empty() { return "" }
+    let last = text.byte(text.len() - 1)
+    if last == '.' || last == '!' || last == '?' { return text.clone() }
+    "${text}."
+}
+
+/// The first two of `items` as one line with a capital at its start.
+priv fn line_of(items: [str]) -> str {
+    let out = ""
+    for i in 0..std.num.min(items.len(), 2) {
+        if i > 0 { out.push(", ") }
+        out.push(items[i])
+    }
+    if out.is_empty() { return out }
+    "${std.text.upper(out[0..1])}${out[1..out.len()]}"
+}
+
+/// "The English subtitles"; without a language "The subtitles of track 2".
+priv fn these_subs(subs: [Stream], i: u64) -> str {
+    match language_name(subs[i].language) { .Some(name) => "The $name subtitles", .None => "The subtitles of track ${i + 1}" }
+}
+
+priv fn count_audio(plan: FilmPlan, what: AudioDo) -> u64 {
+    let n: u64 = 0
+    for a in plan.audio { if a == what { n += 1 } }
+    n
+}
+
+priv fn count_subs(plan: FilmPlan, what: SubDo) -> u64 {
+    let n: u64 = 0
+    for s in plan.subs { if s == what { n += 1 } }
+    n
+}
+
+/// "0:12:00" for a cut that makes sense.
+priv fn cut_length(plan: FilmPlan) -> Option<str> {
+    let .Some(c) = plan.cut else { return .None }
+    let (.Some(a), .Some(b)) = (parse_time(c.start), parse_time(c.end)) else { return .None }
+    if b > a { .Some(format_seconds(b - a)) } else { .None }
+}
+
+priv fn join_sentences(parts: [str]) -> str {
+    let out = ""
+    for i in 0..parts.len() {
+        if parts[i].is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(parts[i].clone())
+    }
+    out
+}
+
+priv fn plural_count(n: u64, one: str, many: str) -> str {
+    if n == 1 { "1 ${one}" } else { "${n} ${many}" }
+}
+
+pub fn film_words(probe: Probe, plan: FilmPlan, tv: TvFormats, check: Check, by_hand: bool) -> Words {
+    let audio = of_kind(probe, "audio")
+    let subs = of_kind(probe, "subtitle")
+    let work = work_of(probe, plan)
+    // Nothing the app would do helps against a picture the TV does not play.
+    let beyond = work == .Nothing && !by_hand && !check.warning.is_empty()
+    if !check.why.is_empty() || beyond {
+        let why = if beyond { check.warning.clone() } else { check.why.clone() }
+        let body = if beyond { "Only encoding the picture again would help, and the app does not do that by itself." } else { "Nothing is made of this film until that changes." }
+        return Words { badge: "Left out", line: why.clone(), title: why, body }
+    }
+    Words {
+        badge: badge_of(audio, subs, plan, by_hand)
+        line: line_of(line_items(probe, audio, subs, plan, work).view_of())
+        title: if by_hand { "Your own choice" } else { title_for_tv(audio, subs, tv) }
+        body: body_of(probe, audio, subs, plan, work, check, by_hand)
+    }
+}
+
+/// The codecs that are replaced, without doubles.
+priv fn badge_of(audio: [Stream], subs: [Stream], plan: FilmPlan, by_hand: bool) -> str {
+    let replaced = Vec.new<str>()
+    for i in 0..audio.len() {
+        let do = audio_at(plan, i)
+        if do != .Convert && do != .Both { continue }
+        let word = codec_word(audio[i])
+        if !replaced.contains(word) { replaced.push(word) }
+    }
+    for i in 0..subs.len() {
+        if sub_at(plan, i) != .ToSrt { continue }
+        let word = sub_codec_word(subs[i])
+        if !replaced.contains(word) { replaced.push(word) }
+    }
+    match replaced.len() {
+        0 => if by_hand { "Changed" } else { "Plays" },
+        1 => replaced[0].clone(),
+        2 => "${replaced[0]}, ${replaced[1]}",
+        _ => "${replaced[0]}, ${replaced[1]} +${replaced.len() - 2}",
+    }
+}
+
+/// Everything a plan does, the most telling first. Small letters: only the first of a line has a capital.
+priv fn line_items(probe: Probe, audio: [Stream], subs: [Stream], plan: FilmPlan, work: Work) -> Vec<str> {
+    let items = Vec.new<str>()
+    if work == .Nothing { items.push("nothing to do"); return items }
+    if burn_track_of(plan, subs.len()) is .Some(i) { items.push("${language_label(subs[i], i)} subtitles burnt in") }
+    let made = count_audio(plan, .Convert) + count_audio(plan, .Both)
+    if made == 1 {
+        for i in 0..audio.len() {
+            let do = audio_at(plan, i)
+            if do == .Convert || do == .Both { items.push("sound becomes ${eac3_label(audio[i])}") }
+        }
+    } else if made > 1 { items.push("${made} tracks become E-AC-3") }
+    if count_subs(plan, .ToSrt) > 0 { items.push("subtitles become SRT") }
+    if cut_length(plan) is .Some(long) { items.push("cut to $long") }
+    if !plan.picture && of_kind(probe, "video").len() > 0 { items.push("picture left out") }
+    let removed = count_audio(plan, .Remove) + count_subs(plan, .Remove)
+    if removed > 0 { items.push("${plural_count(removed, "track", "tracks")} left out") }
+    let saved = count_subs(plan, .File)
+    if saved > 0 { items.push("${plural_count(saved, "subtitle", "subtitles")} saved") }
+    if new_first_sound(audio, plan) is .Some(name) { items.push("starts with $name") }
+    if new_first_sub(subs, plan) is .Some(name) {
+        items.push(if name.is_empty() { "subtitles off at the start" } else { "$name subtitles on at the start" })
+    }
+    items
+}
+
+/// The sound a player starts with now, when that is another one than before and before is still there.
+priv fn new_first_sound(audio: [Stream], plan: FilmPlan) -> Option<str> {
+    let .Some(i) = plan.first_audio else { return .None }
+    let .Some(old) = own_star(audio, true) else { return .None }
+    if i == old || audio_at(plan, old) == .Remove { return .None }
+    .Some(language_label(audio[i], i))
+}
+
+/// The same for subtitles. Empty when they are off now.
+priv fn new_first_sub(subs: [Stream], plan: FilmPlan) -> Option<str> {
+    let old = own_star(subs, false)
+    if plan.first_sub == old { return .None }
+    if plan.first_sub is .Some(i) { return .Some(language_label(subs[i], i)) }
+    // Taken out or burnt is said already.
+    if old is .Some(o) && (sub_at(plan, o) == .Remove || sub_at(plan, o) == .Burn) { return .None }
+    .Some("")
+}
+
+priv fn title_for_tv(audio: [Stream], subs: [Stream], tv: TvFormats) -> str {
+    let bad: u64 = 0
+    let one: u64 = 0
+    for i in 0..audio.len() {
+        if !tv_plays(audio[i], tv) {
+            if bad == 0 { one = i }
+            bad += 1
+        }
+    }
+    if bad > 1 && bad == audio.len() { return "Your TV can't play any of the sound tracks" }
+    if bad > 1 { return "Your TV can't play $bad of the ${audio.len()} sound tracks" }
+    if bad == 1 { return "Your TV can't play the ${codec_word(audio[one])} sound" }
+    for s in subs {
+        if !tv_plays(s, tv) && tv_makes_srt(s, tv) { return "Your TV can't show the ${sub_codec_word(s)} subtitles" }
+    }
+    "This film plays on your TV"
+}
+
+priv fn body_of(
+    probe: Probe, audio: [Stream], subs: [Stream], plan: FilmPlan, work: Work, check: Check, by_hand: bool,
+) -> str {
+    let parts = Vec.new<str>()
+    let converted = count_audio(plan, .Convert)
+    if converted > 1 { parts.push("$converted sound tracks become E-AC-3.") }
+    for i in 0..audio.len() {
+        match audio_at(plan, i) {
+            // The title has just named the track, but only when it speaks of the TV.
+            .Convert => if converted == 1 {
+                parts.push("${if by_hand { language_label(audio[i], i) } else { "It" }} becomes ${eac3_label(audio[i])}.")
+            },
+            .Both => parts.push("${language_label(audio[i], i)} is also added as ${eac3_label(audio[i])}."),
+            _ => {}
+        }
+    }
+    let to_srt = count_subs(plan, .ToSrt)
+    if to_srt > 1 { parts.push("$to_srt subtitles become SRT.") }
+    for i in 0..subs.len() {
+        match sub_at(plan, i) {
+            .ToSrt => if to_srt == 1 { parts.push("${these_subs(subs, i)} become SRT.") },
+            .Burn => parts.push("${these_subs(subs, i)} are burnt into the picture."),
+            _ => {}
+        }
+    }
+    if cut_length(plan) is .Some(long) { parts.push("It is cut to $long.") }
+    let removed = count_audio(plan, .Remove) + count_subs(plan, .Remove)
+    if removed > 0 { parts.push("${plural_count(removed, "track is", "tracks are")} left out.") }
+    let saved = count_subs(plan, .File)
+    if saved > 0 { parts.push("${plural_count(saved, "subtitle is saved as a file", "subtitles are saved as files")}.") }
+    if new_first_sound(audio, plan) is .Some(name) { parts.push("The sound starts with $name.") }
+    if new_first_sub(subs, plan) is .Some(_) {
+        parts.push(if plan.first_sub is .Some(i) { "${these_subs(subs, i)} are on at the start." } else { "Subtitles are off at the start." })
+    }
+    let videos = of_kind(probe, "video").len()
+    let exact = plan.cut is .Some(c) && c.exact
+    parts.push(if work == .Nothing { "No new file is needed." }
+        else if work == .FilesOnly { "The film itself stays as it is." }
+        else if videos == 0 { "The rest is copied without loss." }
+        else if !plan.picture { "The picture is left out, the rest is copied without loss." }
+        else if plan_has_burn(plan) || exact { "The picture is encoded again, the rest is copied." }
+        else { "The picture and everything else are copied without loss." })
+    if !check.warning.is_empty() { parts.push(sentence(check.warning)) }
+    join_sentences(parts.view_of())
+}
+
+pub fn film_facts(probe: Probe) -> (str, str) {
+    let videos = of_kind(probe, "video")
+    let first = ""
+    if videos.len() > 0 {
+        let v = videos[0]
+        let codec = ""
+        if v.codec is .Some(c) {
+            if c == "hevc" || c == "h265" {
+                codec = "HEVC"
+            } else if c == "h264" {
+                codec = "H.264"
+            } else if c == "mpeg2video" {
+                codec = "MPEG-2"
+            } else {
+                codec = codec_label(v.codec)
+            }
+        } else {
+            codec = codec_label(v.codec)
+        }
+        first = codec
+        if v.width is .Some(w) && v.height is .Some(h) {
+            let size = ""
+            if w >= 7680 || h >= 4320 {
+                size = "8K"
+            } else if w >= 3840 || h >= 2160 {
+                size = "4K"
+            } else if w >= 2560 || h >= 1440 {
+                size = "1440p"
+            } else if w >= 1920 || h >= 1080 {
+                size = "1080p"
+            } else if w >= 1280 || h >= 720 {
+                size = "720p"
+            }
+            if !size.is_empty() { first = "${first}, ${size}" }
+        }
+        if has_dovi(v) {
+            first = "${first}, Dolby Vision"
+        } else if v.color_transfer == "smpte2084" {
+            first = "${first}, HDR10"
+        } else if v.color_transfer == "arib-std-b67" {
+            first = "${first}, HLG"
+        }
+    }
+    let second = ""
+    for part in [human_size(probe.size), format_duration(probe.duration)] {
+        // What the file does not say is not shown.
+        if part == "N/A" { continue }
+        if !second.is_empty() { second.push(", ") }
+        second.push(part)
+    }
+    (first, second)
 }

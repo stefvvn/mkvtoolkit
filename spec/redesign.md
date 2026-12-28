@@ -48,8 +48,10 @@ things; where this text says otherwise, the text counts. The film pictures in th
    gets the sound's star, and the subtitles' star goes. With Both the converted one is meant. All other marks (forced, commentary, for the deaf) stay as they were.
 5. **The cut** has a start, an end, and Fast or Exact (F1). With a burn it is always exact, since the picture is encoded anyway.
 6. **The picture** can be left out (Crop could do that).
-7. `tv_plan(probe, tv)` is F7's repair: tracks the TV does not play become E-AC-3 or SRT, all others are kept; the star stays where the file has its default, or goes to the first sound track.
-8. `tidy_plan` makes any plan hold these rules and the file's number of tracks. Whoever changes a plan calls it.
+7. Moving a star is a change of its own: a film with nothing else to do is made again for it. MP4's text subtitles that are kept become SRT in the new film, and teletext is left behind with a warning:
+   ffmpeg writes neither into an MKV file and would give up on the whole film. Burn is only offered for subtitles ffmpeg knows.
+8. `tv_plan(probe, tv)` is F7's repair: tracks the TV does not play become E-AC-3 or SRT, all others are kept; the star stays where the file has its default, or goes to the first sound track.
+9. `tidy_plan` makes any plan hold these rules and the file's number of tracks. Whoever changes a plan calls it.
 
 ### R2. One plan, one command
 
@@ -75,7 +77,8 @@ things; where this text says otherwise, the text counts. The film pictures in th
 `plan_like(from_probe, from_plan, here_probe, tv)` carries a plan over, by F8's rule for the same track:
 
 1. Each track of the other film gets what its counterpart in the first film has (`find_track(here, from, i)`), if it can be done with its codec; otherwise what `tv_plan` gives it.
-2. A track without a counterpart gets what `tv_plan` gives it; but Remove, when the first film keeps at most one track of that kind. So "only English" means only English there too.
+2. A track without a counterpart gets what `tv_plan` gives it; but Remove, when tracks of that kind were removed from the first film and at most one was kept. So "only English" means only English there too,
+   and a first film without subtitles takes none from the others. If that would leave a film silent, the track most like the star stays, or else all of them, as `tv_plan` has them.
 3. The star goes to the track whose counterpart has it. Quality and "no picture" are carried over. A cut is not.
 
 ### R4. Films on the list
@@ -98,12 +101,13 @@ things; where this text says otherwise, the text counts. The film pictures in th
 | | Text |
 | --- | --- |
 | Badge, on the picture | The codecs that get replaced, without doubles: `DTS-HD`, `FLAC, Opus`, `DTS, Opus +1`. Plays: `Plays`. By hand without such a track: `Changed`. Left out: `Left out` |
-| Line, under the name | At most two of these, in this order, joined by ", ": "English subtitles burnt in" · "Sound becomes E-AC-3 5.1" or "2 tracks become E-AC-3" · "Cut to 0:12:00" · "2 tracks left out" · "1 subtitle saved". Nothing to do: "Nothing to do". Left out: the reason |
+| Line, under the name | At most two of these, in this order, joined by ", ", a capital only at the start: "English subtitles burnt in" · "sound becomes E-AC-3 5.1" or "2 tracks become E-AC-3" · "subtitles become SRT" · "cut to 0:12:00" · "picture left out" · "2 tracks left out" · "1 subtitle saved" · "starts with Japanese" · "English subtitles on at the start". Nothing to do: "Nothing to do". Left out: the reason |
 | Title, on its page | "Your TV can't play the DTS-HD sound" · "Your TV can't play 2 of the 3 sound tracks" · "Your TV can't play any of the sound tracks" · "Your TV can't show the ASS subtitles" · changed by hand: "Your own choice" · "This film plays on your TV" · left out: the reason |
-| Body | One sentence for each thing the plan does ("It becomes E-AC-3 5.1." "English is also added as E-AC-3 5.1." "2 tracks are left out." "English is burnt into the picture." "2 subtitles are saved as files."), then "The picture and everything else are copied without loss." or "The picture is encoded again, the rest is copied." A warning is the last sentence |
+| Body | One sentence for each thing the plan does ("It becomes E-AC-3 5.1.", by hand "English becomes E-AC-3 5.1." "3 sound tracks become E-AC-3." "English is also added as E-AC-3 5.1." "The English subtitles are burnt into the picture." "2 tracks are left out." "2 subtitles are saved as files."), then what happens to the rest: "The picture and everything else are copied without loss." · "The picture is encoded again, the rest is copied." · "The film itself stays as it is." · "No new file is needed." A warning is the last sentence. Left out: one sentence on what that means |
 
-1. Codec names come from `codec_label`, but DTS and TrueHD say more when ffprobe's `profile` does: "DTS-HD", "DTS:X", "TrueHD Atmos". `Stream.profile` is new.
-2. One is "1 track", more are "2 tracks". Languages by their English names; an unknown one is "Track 2".
+1. A film with nothing to do and a warning, such as a picture the TV does not play, is left out, and the warning is its reason.
+2. Codec names come from `codec_label`, but DTS and TrueHD say more when ffprobe's `profile` does: "DTS-HD", "DTS:X", "TrueHD Atmos". `Stream.profile` is new.
+3. One is "1 track", more are "2 tracks". Languages by their English names; an unknown one is "Track 2".
 
 ### R6. Shelf
 

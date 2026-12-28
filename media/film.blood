@@ -1,6 +1,6 @@
-/// The plan of one film: what happens to each of its tracks, and what is cut away. T24 declares the
-/// contract types and harmless stubs; T25 fills the rules of R1, R2 and R3.
-/// Lists named after a kind of track run beside `media.of_kind(probe, kind)`.
+/// The plan of one film: what happens to each of its tracks, what is cut away and
+/// what one ffmpeg run writes. Lists named after a kind of track run beside
+/// `media.of_kind(probe, kind)`.
 namespace media
 
 /// `Both` keeps the track and puts a converted one behind it.
@@ -42,17 +42,168 @@ pub struct Check { pub why: str = "", pub warning: str = "" }
 /// What the window says of a film. `badge` lies on its picture, `line` stands under its name, `title` and `body` on its page.
 pub struct Words { pub badge: str = "", pub line: str = "", pub title: str = "", pub body: str = "" }
 
-/// T24's harmless starting plan: every track stays as it is and nothing is cut.
-pub fn tv_plan(probe: Probe, tv: TvFormats) -> FilmPlan {
-    let _ = probe
-    let _ = tv
-    FilmPlan {}
+priv fn audio_at(plan: FilmPlan, i: u64) -> AudioDo {
+    if i < plan.audio.len() { plan.audio[i] } else { AudioDo.Keep }
 }
 
-/// T24 passes a plan through; T25 enforces R1's rules and the file's track counts.
+priv fn sub_at(plan: FilmPlan, i: u64) -> SubDo {
+    if i < plan.subs.len() { plan.subs[i] } else { SubDo.Keep }
+}
+
+priv fn stream_is_eac3(s: Stream) -> bool {
+    if s.codec is .Some(c) { return std.text.lower(c) == "eac3" }
+    false
+}
+
+priv fn file_ext_of(s: Stream) -> str {
+    let .Some(codec) = s.codec else { return "" }
+    if codec == "ass" || codec == "ssa" { return ".ass" }
+    if codec == "subrip" || codec == "srt" || codec == "webvtt" || codec == "mov_text" || codec == "text" {
+        return ".srt"
+    }
+    if codec == "hdmv_pgs_subtitle" { return ".sup" }
+    if codec == "dvd_subtitle" || codec == "dvb_subtitle" { return ".mks" }
+    ""
+}
+
+priv fn can_save_file(s: Stream) -> bool {
+    !file_ext_of(s).is_empty()
+}
+
+/// MP4's own text subtitles have no place in a Matroska file: ffmpeg gives up on the whole film. Kept ones
+/// become SRT in a new film; the plan still says Keep, so a film that needs nothing is left alone.
+priv fn must_be_srt(s: Stream) -> bool {
+    s.codec is .Some(c) && (c == "mov_text" || c == "text")
+}
+
+/// Neither can these be kept, nor can ffmpeg make SRT of them. They stay behind, with a warning.
+priv fn has_no_place(s: Stream) -> bool {
+    s.codec is .Some(c) && (c == "dvb_teletext" || c == "eia_608")
+}
+
+priv fn can_burn(s: Stream) -> bool { is_text_sub(s) || is_image_sub(s) }
+
+/// Where the file itself lets a player start: its first default track, for sound else the first one.
+priv fn own_star(tracks: [Stream], or_first: bool) -> Option<u64> {
+    for i in 0..tracks.len() {
+        if tracks[i].is_default { return .Some(i) }
+    }
+    if or_first && tracks.len() > 0 { .Some(0) } else { .None }
+}
+
+priv fn plan_has_burn(plan: FilmPlan) -> bool {
+    for i in 0..plan.subs.len() {
+        if plan.subs[i] == .Burn { return true }
+    }
+    false
+}
+
+priv fn burn_track_of(plan: FilmPlan, sub_count: u64) -> Option<u64> {
+    let n = std.num.min(plan.subs.len(), sub_count)
+    for i in 0..n {
+        if plan.subs[i] == .Burn { return .Some(i) }
+    }
+    .None
+}
+
+priv fn tv_audio_do(s: Stream, tv: TvFormats) -> AudioDo {
+    if tv_plays(s, tv) { .Keep } else { .Convert }
+}
+
+priv fn tv_sub_do(s: Stream, tv: TvFormats) -> SubDo {
+    if tv_makes_srt(s, tv) { .ToSrt } else { .Keep }
+}
+
+/// F7's repair: tracks the TV does not play become E-AC-3 or SRT, all others are kept.
+pub fn tv_plan(probe: Probe, tv: TvFormats) -> FilmPlan {
+    let audio = of_kind(probe, "audio")
+    let subs = of_kind(probe, "subtitle")
+    let audio_do = Vec.new<AudioDo>()
+    for i in 0..audio.len() {
+        audio_do.push(tv_audio_do(audio[i], tv))
+    }
+    let sub_do = Vec.new<SubDo>()
+    for i in 0..subs.len() {
+        sub_do.push(tv_sub_do(subs[i], tv))
+    }
+    tidy_plan(probe, FilmPlan {
+        audio: audio_do,
+        subs: sub_do,
+        first_audio: own_star(audio, true),
+        first_sub: own_star(subs, false),
+        picture: true,
+        cut: .None,
+        cq: "15",
+    })
+}
+
+/// Holds R1's rules and matches the file's number of tracks.
 pub fn tidy_plan(probe: Probe, plan: FilmPlan) -> FilmPlan {
-    let _ = probe
-    plan.clone()
+    let audio = of_kind(probe, "audio")
+    let subs = of_kind(probe, "subtitle")
+    let audio_do = Vec.new<AudioDo>()
+    for i in 0..audio.len() {
+        let do = audio_at(plan, i)
+        if stream_is_eac3(audio[i]) && (do == .Convert || do == .Both) {
+            audio_do.push(.Keep)
+        } else {
+            audio_do.push(do)
+        }
+    }
+    let sub_do = Vec.new<SubDo>()
+    let burn_seen = false
+    for i in 0..subs.len() {
+        let do = sub_at(plan, i)
+        let allowed = if do == .ToSrt && !is_text_sub(subs[i]) {
+            false
+        } else if do == .File && !can_save_file(subs[i]) {
+            false
+        } else if do == .Burn && (burn_seen || !can_burn(subs[i])) {
+            false
+        } else {
+            true
+        }
+        let chosen: SubDo = if allowed { do } else { SubDo.Keep }
+        if chosen == .Burn { burn_seen = true }
+        sub_do.push(chosen)
+    }
+    let first_audio: Option<u64> = .None
+    let ok_audio = match plan.first_audio {
+        .Some(idx) => idx < audio_do.len() && audio_do[idx] != .Remove,
+        .None => false,
+    }
+    if ok_audio {
+        first_audio = plan.first_audio
+    } else {
+        for i in 0..audio_do.len() {
+            if audio_do[i] != .Remove { first_audio = .Some(i); break }
+        }
+    }
+    let first_sub: Option<u64> = .None
+    if plan.first_sub is .Some(idx) {
+        if idx < sub_do.len() {
+            let do = sub_do[idx]
+            if do == .Keep || do == .ToSrt || do == .File { first_sub = .Some(idx) }
+        }
+    }
+    let has_burn = plan_has_burn(FilmPlan { subs: sub_do.clone() })
+    let cut: Option<Cut> = match plan.cut {
+        .Some(c) => Option.Some(Cut {
+            start: c.start.clone(),
+            end: c.end.clone(),
+            exact: if has_burn { true } else { c.exact },
+        }),
+        .None => Option.None,
+    }
+    FilmPlan {
+        audio: audio_do,
+        subs: sub_do,
+        first_audio,
+        first_sub,
+        picture: plan.picture,
+        cut,
+        cq: plan.cq.clone(),
+    }
 }
 
 pub fn same_plan(a: FilmPlan, b: FilmPlan) -> bool {
@@ -72,106 +223,641 @@ pub fn same_plan(a: FilmPlan, b: FilmPlan) -> bool {
     }
 }
 
-/// T24 carries nothing over yet; T25 applies F8's rule for matching tracks.
-pub fn plan_like(from: Probe, plan: FilmPlan, here: Probe, tv: TvFormats) -> FilmPlan {
-    let _ = from
-    let _ = here
-    let _ = tv
-    plan.clone()
+priv fn audio_do_allowed(s: Stream, do: AudioDo) -> bool {
+    if (do == .Convert || do == .Both) && stream_is_eac3(s) { return false }
+    true
 }
 
-/// The choices a sound track can offer; T25 leaves out Convert and Both for E-AC-3 already.
+priv fn sub_do_allowed(s: Stream, do: SubDo) -> bool {
+    if do == .ToSrt { return is_text_sub(s) }
+    if do == .File { return can_save_file(s) }
+    if do == .Burn { return can_burn(s) }
+    true
+}
+
+/// What each track here gets from its counterpart in the first film; `None` when it has none.
+priv fn counterparts(from: [Stream], here: [Stream]) -> Vec<Option<u64>> {
+    let out = Vec.new<Option<u64>>()
+    for j in 0..here.len() { out.push(find_track(here, from, .Some(j))) }
+    out
+}
+
+/// "Only English" was meant: some tracks were taken out, and one at most was kept.
+priv fn keeps_one(removed: u64, kept: u64) -> bool { removed > 0 && kept <= 1 }
+
+/// Carries a plan over to another film by F8's matching tracks (R3).
+pub fn plan_like(from: Probe, plan: FilmPlan, here: Probe, tv: TvFormats) -> FilmPlan {
+    let from_audio = of_kind(from, "audio")
+    let from_subs = of_kind(from, "subtitle")
+    let here_audio = of_kind(here, "audio")
+    let here_subs = of_kind(here, "subtitle")
+    let defaults = tv_plan(here, tv)
+    // The one track of this film that is most like the one with the star, or the burnt one.
+    let first_audio = find_track(from_audio, here_audio, plan.first_audio)
+    let first_sub = find_track(from_subs, here_subs, plan.first_sub)
+    let burnt = find_track(from_subs, here_subs, burn_track_of(plan, from_subs.len()))
+
+    let removed: u64 = 0
+    for i in 0..from_audio.len() { if audio_at(plan, i) == .Remove { removed += 1 } }
+    let only_one = keeps_one(removed, from_audio.len() - removed)
+    let twins = counterparts(from_audio, here_audio)
+    let audio = Vec.new<AudioDo>()
+    let stays = false
+    for j in 0..here_audio.len() {
+        let do = if twins[j] is .Some(i) {
+            let same = audio_at(plan, i)
+            if audio_do_allowed(here_audio[j], same) { same } else { defaults.audio[j] }
+        } else if only_one { AudioDo.Remove } else { defaults.audio[j] }
+        if do != .Remove { stays = true }
+        audio.push(do)
+    }
+    // Nobody wants a silent film. The track most like the star stays, or else all as for the TV.
+    if !stays && removed < from_audio.len() {
+        if first_audio is .Some(j) { audio[j] = defaults.audio[j] } else { audio = defaults.audio.clone() }
+    }
+
+    removed = 0
+    for i in 0..from_subs.len() { if sub_at(plan, i) == .Remove { removed += 1 } }
+    let only_one_sub = keeps_one(removed, from_subs.len() - removed)
+    let sub_twins = counterparts(from_subs, here_subs)
+    let subs = Vec.new<SubDo>()
+    for j in 0..here_subs.len() {
+        let do = if sub_twins[j] is .Some(i) {
+            let same = sub_at(plan, i)
+            // Two tracks here may have the burnt one as their counterpart; one of them is meant.
+            if sub_do_allowed(here_subs[j], same) && (same != .Burn || burnt == .Some(j)) { same } else { defaults.subs[j] }
+        } else if only_one_sub { SubDo.Remove } else { defaults.subs[j] }
+        subs.push(do)
+    }
+    tidy_plan(here, FilmPlan {
+        audio, subs, first_audio, first_sub, picture: plan.picture, cut: .None, cq: plan.cq.clone(),
+    })
+}
+
+/// The choices a sound track can offer: Convert and Both only when it is not E-AC-3 already.
 pub fn audio_choices(s: Stream) -> Vec<AudioDo> {
-    let _ = s
     let out = Vec.new<AudioDo>()
     out.push(.Keep)
-    out.push(.Convert)
-    out.push(.Both)
+    if !stream_is_eac3(s) {
+        out.push(.Convert)
+        out.push(.Both)
+    }
     out.push(.Remove)
     out
 }
 
-/// The choices a subtitle track can offer; T25 leaves out File for codecs that cannot be saved.
+/// The choices a subtitle track can offer; File only for codecs that can be saved as a file.
 pub fn sub_choices(s: Stream) -> Vec<SubDo> {
-    let _ = s
     let out = Vec.new<SubDo>()
     out.push(.Keep)
-    out.push(.ToSrt)
-    out.push(.Burn)
-    out.push(.File)
+    if is_text_sub(s) { out.push(.ToSrt) }
+    if can_burn(s) { out.push(.Burn) }
+    if can_save_file(s) { out.push(.File) }
     out.push(.Remove)
     out
 }
 
-/// T24's stub has no track plans yet.
+/// The audio tracks of the film with the plan applied, in source order.
 pub fn film_audio(probe: Probe, plan: FilmPlan) -> Vec<AudioPlan> {
-    let _ = probe
-    let _ = plan
-    Vec.new<AudioPlan>()
+    let audio = of_kind(probe, "audio")
+    let out = Vec.new<AudioPlan>()
+    for i in 0..audio.len() {
+        let s = audio[i]
+        let do = audio_at(plan, i)
+        let star = plan.first_audio == .Some(i)
+        if do == .Keep {
+            out.push(AudioPlan {
+                map: i,
+                eac3: false,
+                is_default: star,
+                language: s.language.clone(),
+                title: title_of(s),
+            })
+        } else if do == .Convert {
+            out.push(AudioPlan {
+                map: i,
+                eac3: true,
+                is_default: star,
+                language: s.language.clone(),
+                title: smart_title(s, "eac3"),
+                channels: made_channels(s),
+            })
+        } else if do == .Both {
+            out.push(AudioPlan {
+                map: i,
+                eac3: false,
+                is_default: false,
+                language: s.language.clone(),
+                title: title_of(s),
+            })
+            out.push(AudioPlan {
+                map: i,
+                eac3: true,
+                is_default: star,
+                language: s.language.clone(),
+                title: smart_title(s, "eac3"),
+                channels: made_channels(s),
+            })
+        }
+    }
+    out
 }
 
-/// T24's stub has no subtitle plans yet.
+/// The subtitle tracks that stay in the film (Keep, ToSrt and File), not Burn or Remove.
 pub fn film_subs(probe: Probe, plan: FilmPlan) -> Vec<SubPlan> {
-    let _ = probe
-    let _ = plan
-    Vec.new<SubPlan>()
+    let subs = of_kind(probe, "subtitle")
+    let out = Vec.new<SubPlan>()
+    for i in 0..subs.len() {
+        let s = subs[i]
+        let do = sub_at(plan, i)
+        if (do == .Keep || do == .ToSrt || do == .File) && !has_no_place(s) {
+            let codec = if do == .ToSrt || must_be_srt(s) { "subrip" } else { "copy" }
+            out.push(SubPlan {
+                map: i,
+                codec: codec.clone(),
+                language: s.language.clone(),
+                title: title_of(s),
+            })
+        }
+    }
+    out
 }
 
-/// T24 keeps the answer harmless until T25 knows what a plan writes.
+priv fn star_moved(probe: Probe, plan: FilmPlan) -> bool {
+    plan.first_audio != own_star(of_kind(probe, "audio"), true) || plan.first_sub != own_star(of_kind(probe, "subtitle"), false)
+}
+
+/// Every track stays as it is.
+priv fn keeps_all(plan: FilmPlan) -> bool {
+    for a in plan.audio { if a != .Keep { return false } }
+    for s in plan.subs { if s != .Keep { return false } }
+    plan.picture
+}
+
 pub fn work_of(probe: Probe, plan: FilmPlan) -> Work {
-    let _ = probe
-    let _ = plan
+    let audio = of_kind(probe, "audio")
+    let subs = of_kind(probe, "subtitle")
+    // Another track to start with is a change too, also when nothing else is.
+    let mut_change = !plan.picture && of_kind(probe, "video").len() > 0 || plan.cut is .Some || star_moved(probe, plan)
+    for i in 0..audio.len() {
+        let do = audio_at(plan, i)
+        if do != .Keep { mut_change = true }
+    }
+    let files = false
+    for i in 0..subs.len() {
+        let do = sub_at(plan, i)
+        if do == .File {
+            files = true
+        } else if do != .Keep {
+            mut_change = true
+        }
+    }
+    if mut_change { return .Film }
+    if files { return .FilesOnly }
     .Nothing
 }
 
-/// T24 names no outputs yet.
+priv fn is_plain_word(text: str) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let plain = b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_'
+        if !plain { return false }
+    }
+    true
+}
+
+priv fn cut_suffix(cut: Cut) -> str {
+    "${cut.start.replace(":", "-")}_${cut.end.replace(":", "-")}"
+}
+
+priv fn film_suffix(probe: Probe, plan: FilmPlan, tv: TvFormats) -> str {
+    let has_burn = plan_has_burn(plan)
+    let has_cut = plan.cut is .Some
+    let tvp = tv_plan(probe, tv)
+    let plan_nocut = FilmPlan {
+        audio: plan.audio.clone(),
+        subs: plan.subs.clone(),
+        first_audio: plan.first_audio,
+        first_sub: plan.first_sub,
+        picture: plan.picture,
+        cut: .None,
+        cq: plan.cq.clone(),
+    }
+    let same_tv = same_plan(plan_nocut, tvp)
+    let cut_part = match plan.cut {
+        .Some(c) => ".crop_${cut_suffix(c)}",
+        .None => "",
+    }
+    if has_burn {
+        return ".burned${cut_part}.mkv"
+    }
+    if has_cut && keeps_all(plan) && !star_moved(probe, plan) {
+        return "${cut_part}.mkv"
+    }
+    if same_tv {
+        return ".tv${cut_part}.mkv"
+    }
+    ".edit${cut_part}.mkv"
+}
+
+/// Names the film and its saved subtitles (R2.3), numbered together when saving says so.
 pub fn film_outs(
     path: str, probe: Probe, plan: FilmPlan, tv: TvFormats, saving: Saving, taken: str -> bool,
 ) -> Outs {
-    let _ = path
-    let _ = probe
-    let _ = plan
-    let _ = tv
-    let _ = saving
-    Outs {}
+    let work = work_of(probe, plan)
+    let names = Vec.new<str>()
+    let film_slot: Option<u64> = .None
+    let file_tracks = Vec.new<u64>()
+    if work == .Film {
+        let suffix = film_suffix(probe, plan, tv)
+        let p = in_folder(saving.folder, beside(path, suffix))
+        film_slot = .Some(names.len())
+        names.push(p)
+    }
+    let subs = of_kind(probe, "subtitle")
+    for i in 0..subs.len() {
+        let s = subs[i]
+        let do = sub_at(plan, i)
+        if do != .File { continue }
+        let ext = file_ext_of(s)
+        if ext.is_empty() { continue }
+        // The language comes from the film. One that is no word must not lead to another folder.
+        let lang_part = if s.language == "und" || s.language.is_empty() || !is_plain_word(s.language) {
+            "track$i"
+        } else {
+            s.language.clone()
+        }
+        let suffix = ".${lang_part}.${i}${ext}"
+        let p = in_folder(saving.folder, beside(path, suffix))
+        file_tracks.push(i)
+        names.push(p)
+    }
+    let final_names = free_outputs(names.view_of(), saving.numbered, taken)
+    let film: Option<str> = match film_slot {
+        .Some(idx) => if idx < final_names.len() { .Some(final_names[idx].clone()) } else { .None },
+        .None => .None,
+    }
+    let files = Vec.new<SubFile>()
+    let start: u64 = if film_slot is .Some(_) { 1 } else { 0 }
+    for k in 0..file_tracks.len() {
+        let idx = start + k
+        if idx < final_names.len() {
+            files.push(SubFile { track: file_tracks[k], path: final_names[idx].clone() })
+        }
+    }
+    Outs { film, files }
 }
 
-/// T24 cannot check a plan yet.
+priv fn warning_text(probe: Probe, plan: FilmPlan, tv: TvFormats) -> str {
+    let videos = of_kind(probe, "video")
+    let subs = of_kind(probe, "subtitle")
+    let audio = of_kind(probe, "audio")
+    let work = work_of(probe, plan)
+    if work == .FilesOnly { return "" }
+    // A film that keeps nothing has no warning that matters.
+    let has_film_content = (plan.picture && videos.len() > 0) ||
+        for i in 0..audio.len() {
+            let do = audio_at(plan, i)
+            if do != .Remove { break true }
+        } else { false } ||
+        for i in 0..subs.len() {
+            let do = sub_at(plan, i)
+            if do == .Keep || do == .ToSrt || do == .File { break true }
+        } else { false }
+    if !has_film_content { return "" }
+
+    let kept = Vec.new<Stream>()
+    if plan.picture {
+        for i in 0..videos.len() { kept.push(videos[i].clone()) }
+    }
+    for i in 0..subs.len() {
+        let s = subs[i]
+        let do = sub_at(plan, i)
+        if has_no_place(s) { continue }
+        if do == .Keep || do == .File {
+            kept.push(s.clone())
+        } else if do == .ToSrt {
+            let converted = s.clone()
+            converted.codec = .Some("subrip")
+            kept.push(converted)
+        }
+    }
+    let filtered = Probe { streams: kept, size: .None, duration: .None }
+    let warns = tv_warnings(filtered, tv, false)
+    let joined = ""
+    for i in 0..warns.len() {
+        if !joined.is_empty() { joined.push("; ") }
+        joined.push(warns[i].clone())
+    }
+    for i in 0..subs.len() {
+        if !has_no_place(subs[i]) || sub_at(plan, i) == .Remove { continue }
+        if !joined.is_empty() { joined.push("; ") }
+        joined.push("The teletext subtitles cannot be kept in an MKV file")
+        break
+    }
+    let encoded = plan.picture && videos.len() > 0 &&
+        (plan_has_burn(plan) || match plan.cut {
+            .Some(c) => c.exact,
+            .None => false,
+        })
+    if encoded && has_dovi(videos[0]) {
+        if !joined.is_empty() { joined.push("; ") }
+        joined.push("Dolby Vision is lost when the picture is encoded")
+    }
+    joined
+}
+
+/// The first reason the film cannot be converted (R2.4), and its warnings.
 pub fn film_check(
     path: str, probe: Probe, plan: FilmPlan, tv: TvFormats, outs: Outs,
     exists: str -> bool, claimed: str -> bool,
 ) -> Check {
+    let videos = of_kind(probe, "video")
+    let audio = of_kind(probe, "audio")
+    let subs = of_kind(probe, "subtitle")
     let _ = path
-    let _ = probe
-    let _ = plan
-    let _ = tv
-    let _ = outs
-    Check {}
+    let why = ""
+    let has_film_content = (plan.picture && videos.len() > 0) ||
+        for i in 0..audio.len() {
+            let do = audio_at(plan, i)
+            if do != .Remove { break true }
+        } else { false } ||
+        for i in 0..subs.len() {
+            let do = sub_at(plan, i)
+            if do == .Keep || do == .ToSrt || do == .File { break true }
+        } else { false }
+    if !has_film_content && outs.files.len() == 0 {
+        why = "Nothing is left of the film"
+    }
+    if why.is_empty() {
+        match plan.cut {
+            .Some(c) => {
+                let start = parse_time(c.start)
+                let end = parse_time(c.end)
+                let in_order = match (start, end) {
+                    (.Some(a), .Some(b)) => b > a,
+                    _ => false,
+                }
+                if !in_order {
+                    why = "The end must be after the start"
+                } else if end is .Some(to) {
+                    if seconds_of(probe) is .Some(length) {
+                        if to > length { why = "The end is past the end of the film" }
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    if why.is_empty() && plan_has_burn(plan) && (!plan.picture || videos.len() == 0) {
+        why = "There is no picture to burn subtitles into"
+    }
+    if why.is_empty() {
+        let all_outs = Vec.new<str>()
+        if outs.film is .Some(f) { all_outs.push(f.clone()) }
+        for i in 0..outs.files.len() { all_outs.push(outs.files[i].path.clone()) }
+        for i in 0..all_outs.len() {
+            if exists(all_outs[i].clone()) {
+                why = "${file_name(all_outs[i].clone())} is already there"
+                break
+            }
+        }
+        if why.is_empty() {
+            for i in 0..all_outs.len() {
+                if claimed(all_outs[i].clone()) {
+                    why = "Another film on the list makes ${file_name(all_outs[i].clone())}"
+                    break
+                }
+            }
+        }
+    }
+    Check { why, warning: warning_text(probe, plan, tv) }
 }
 
-/// T24's stub makes no command yet.
+priv fn append_audio_args(mut cmd: Vec<str>, plan: [AudioPlan]) {
+    for n in 0..plan.len() {
+        let a = plan[n]
+        cmd.push("-map")
+        cmd.push("0:a:${a.map}")
+        cmd.push("-c:a:${n}")
+        if a.eac3 { cmd.push("eac3") } else { cmd.push("copy") }
+        if a.eac3 {
+            cmd.push("-b:a:${n}")
+            cmd.push(eac3_bitrate(a.channels))
+            cmd.push("-ac:a:${n}")
+            cmd.push("${a.channels}")
+        }
+        cmd.push("-disposition:a:${n}")
+        if a.is_default { cmd.push("+default") } else { cmd.push("-default") }
+        if !a.language.is_empty() {
+            cmd.push("-metadata:s:a:${n}")
+            cmd.push("language=${a.language}")
+        }
+        if !a.title.is_empty() {
+            cmd.push("-metadata:s:a:${n}")
+            cmd.push("title=${a.title}")
+        }
+    }
+}
+
+priv fn append_sub_args(mut cmd: Vec<str>, plan: [SubPlan], first_sub: Option<u64>) {
+    for n in 0..plan.len() {
+        let s = plan[n]
+        cmd.push("-map")
+        cmd.push("0:s:${s.map}")
+        cmd.push("-c:s:${n}")
+        cmd.push(s.codec.clone())
+        cmd.push("-disposition:s:${n}")
+        if first_sub == .Some(s.map) { cmd.push("+default") } else { cmd.push("-default") }
+        if !s.language.is_empty() {
+            cmd.push("-metadata:s:s:${n}")
+            cmd.push("language=${s.language}")
+        }
+        if !s.title.is_empty() {
+            cmd.push("-metadata:s:s:${n}")
+            cmd.push("title=${s.title}")
+        }
+    }
+}
+
+priv fn saved_file_codec(s: Stream) -> str {
+    let .Some(codec) = s.codec else { return "copy" }
+    if codec == "ass" || codec == "ssa" { return "copy" }
+    if codec == "hdmv_pgs_subtitle" || codec == "dvd_subtitle" || codec == "dvb_subtitle" {
+        return "copy"
+    }
+    "subrip"
+}
+
+priv fn saved_file_matroska(s: Stream) -> bool {
+    if s.codec is .Some(codec) {
+        return codec == "dvd_subtitle" || codec == "dvb_subtitle"
+    }
+    false
+}
+
+/// The one ffmpeg run of R2: the film and each saved subtitle file.
 pub fn film_command(ffmpeg: str, path: str, probe: Probe, plan: FilmPlan, outs: Outs) -> Vec<str> {
-    let _ = ffmpeg
-    let _ = path
-    let _ = probe
-    let _ = plan
-    let _ = outs
-    Vec.new<str>()
+    let cmd = Vec.new<str>()
+    let videos = of_kind(probe, "video")
+    let subs = of_kind(probe, "subtitle")
+    let audio_plans = film_audio(probe, plan)
+    let sub_plans = film_subs(probe, plan)
+
+    let film_picture = outs.film is .Some && plan.picture && videos.len() > 0
+    let burn_track: Option<u64> = if film_picture { burn_track_of(plan, subs.len()) } else { Option<u64>.None }
+    let burn_active = burn_track is .Some
+    let cut_exact = match plan.cut {
+        .Some(c) => c.exact || burn_active,
+        .None => false,
+    }
+    let has_cut = plan.cut is .Some
+
+    cmd.push(ffmpeg.clone())
+    if plan.cut is .Some(c) {
+        if !cut_exact {
+            cmd.push("-noaccurate_seek")
+        }
+        cmd.push("-ss")
+        cmd.push(c.start.clone())
+        cmd.push("-to")
+        cmd.push(c.end.clone())
+    }
+    cmd.push("-i")
+    cmd.push(path.clone())
+
+    if outs.film is .Some(out_film) {
+        if film_picture {
+            if burn_active {
+                let .Some(track) = burn_track else { return cmd }
+                let video = videos[0]
+                let sub = subs[track]
+                if is_image_sub(sub) {
+                    cmd.push("-filter_complex")
+                    cmd.push(burn_image_filter(track, video))
+                    cmd.push("-map")
+                    cmd.push("[v]")
+                } else {
+                    let base = burn_text_filter(path, track, video)
+                    let chain = if has_cut {
+                        let start_sec = match plan.cut {
+                            .Some(c) => parse_time(c.start) ?? 0.0,
+                            .None => 0.0,
+                        }
+                        let a = std.text.fmt_f64_fixed(start_sec, 3)
+                        "setpts=PTS+${a}/TB,${base},setpts=PTS-${a}/TB"
+                    } else {
+                        base
+                    }
+                    cmd.push("-vf")
+                    cmd.push(chain)
+                    cmd.push("-map")
+                    cmd.push("0:V:0")
+                }
+                cmd.push("-pix_fmt:0")
+                cmd.push(burn_pixel_format(video))
+                let flags = burn_encode_flags_at(0, cq_of(plan.cq), video)
+                for i in 0..flags.len() { cmd.push(flags[i].clone()) }
+            } else if cut_exact {
+                let video = videos[0]
+                cmd.push("-map")
+                cmd.push("0:V:0")
+                cmd.push("-pix_fmt:0")
+                cmd.push(burn_pixel_format(video))
+                let flags = burn_encode_flags_at(0, cq_of(plan.cq), video)
+                for i in 0..flags.len() { cmd.push(flags[i].clone()) }
+            } else {
+                cmd.push("-map")
+                cmd.push("0:V")
+                cmd.push("-c:v")
+                cmd.push("copy")
+            }
+        }
+        cmd.push("-map_metadata")
+        cmd.push("0")
+        cmd.push("-map_chapters")
+        cmd.push("0")
+        append_audio_args(mut cmd, audio_plans.view_of())
+        append_sub_args(mut cmd, sub_plans.view_of(), plan.first_sub)
+        if sub_plans.len() > 0 {
+            cmd.push("-map")
+            cmd.push("0:t?")
+            cmd.push("-c:t")
+            cmd.push("copy")
+        }
+        if cut_exact {
+            cmd.push("-ss")
+            cmd.push("0")
+        }
+        cmd.push(out_film.clone())
+    }
+
+    for i in 0..outs.files.len() {
+        let f = outs.files[i]
+        cmd.push("-map")
+        cmd.push("0:s:${f.track}")
+        if f.track < subs.len() {
+            cmd.push("-c:s")
+            cmd.push(saved_file_codec(subs[f.track]))
+            if saved_file_matroska(subs[f.track]) {
+                cmd.push("-f")
+                cmd.push("matroska")
+            }
+        } else {
+            cmd.push("-c:s")
+            cmd.push("copy")
+        }
+        if cut_exact {
+            cmd.push("-ss")
+            cmd.push("0")
+        }
+        cmd.push(f.path.clone())
+    }
+    cmd
 }
 
-/// T24's estimate is the whole film's length; T25 subtracts what the cut removes.
-pub fn film_seconds(probe: Probe, plan: FilmPlan) -> Option<f64> {
-    let _ = plan
+priv fn planned_seconds(probe: Probe, plan: FilmPlan) -> Option<f64> {
+    if plan.cut is .Some(c) {
+        let start = parse_time(c.start)
+        let end = parse_time(c.end)
+        if start is .Some(a) && end is .Some(b) && b > a {
+            return .Some(b - a)
+        }
+    }
     seconds_of(probe)
 }
 
-/// T24's harmless shape for a film output.
-pub fn expected_film(probe: Probe, plan: FilmPlan, longer_by: f64) -> Expected {
-    let _ = plan
-    Expected { video: 1, audio: 0, subtitle: 0, duration: seconds_of(probe), longer_by }
+/// How long the run lasts, for the percentage.
+pub fn film_seconds(probe: Probe, plan: FilmPlan) -> Option<f64> {
+    planned_seconds(probe, plan)
 }
 
-/// T24's harmless shape for one saved subtitle file.
+/// What the finished film should contain, for F11's check.
+pub fn expected_film(probe: Probe, plan: FilmPlan, longer_by: f64) -> Expected {
+    let videos = of_kind(probe, "video")
+    let audio = film_audio(probe, plan)
+    let subs = film_subs(probe, plan)
+    let encoded_picture = plan_has_burn(plan) || match plan.cut {
+        .Some(c) => c.exact,
+        .None => false,
+    }
+    let video = if !plan.picture {
+        0
+    } else if encoded_picture {
+        if videos.len() > 0 { 1 } else { 0 }
+    } else {
+        videos.len()
+    }
+    Expected {
+        video,
+        audio: audio.len(),
+        subtitle: subs.len(),
+        duration: planned_seconds(probe, plan),
+        longer_by,
+    }
+}
+
+/// One saved subtitle file has one subtitle track and no length of the film's.
 pub fn expected_file() -> Expected {
     Expected { video: 0, audio: 0, subtitle: 1, duration: .None, longer_by: 0.0 }
 }

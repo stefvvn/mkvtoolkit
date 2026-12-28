@@ -1,5 +1,4 @@
 /// One frame of a film for the list, the film's page and the cut strip.
-/// T24 declares the command's place; T25 fills section 4.8's command.
 namespace media
 
 /// The ffmpeg command that writes one 480 x 270 PNG at `at` seconds.
@@ -8,6 +7,9 @@ pub fn picture_command(
 ) -> Vec<str> {
     let args = Vec.new<str>()
     args.push(ffmpeg.clone())
+    args.push("-hide_banner")
+    args.push("-loglevel")
+    args.push("error")
     args.push("-y")
     if keyframes_only {
         args.push("-skip_frame")
@@ -18,9 +20,17 @@ pub fn picture_command(
     args.push("-i")
     args.push(path.clone())
     args.push("-map")
-    args.push("0:${video.index}")
+    args.push("0:V:0")
     args.push("-frames:v")
     args.push("1")
+    // Filled and cropped by the shape it is shown in: a DVD's picture is stored narrower than it is.
+    let filter = "scale='if(gt(dar,16/9),trunc(270*dar/2+0.5)*2,480)':'if(gt(dar,16/9),270,trunc(480/dar/2+0.5)*2)',crop=480:270"
+    if looks_hdr(video) {
+        filter.push(",zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+    }
+    filter.push(",format=rgb24")
+    args.push("-vf")
+    args.push(filter)
     args.push(out.clone())
     args
 }

@@ -1,0 +1,167 @@
+namespace media
+
+// Found in review: what a plan must not lose or leave undone.
+
+priv fn fr_probe(streams: Vec<Stream>) -> Probe { ft_probe(streams, .Some("1000"), .Some("120.0")) }
+
+test "another track to start with is work, a file without a mark is not" {
+    let tv = ft_tv(["ac3"], ["subrip"])
+    let s = Vec.new<Stream>()
+    s.push(ft_video(0, "h264", 1920, 1080, "yuv420p", "bt709"))
+    s.push(ft_audio(1, "ac3", 6, "eng", ""))
+    s.push(ft_audio(2, "ac3", 6, "jpn", ""))
+    s.push(ft_sub(3, "subrip", "eng", ""))
+    let p = fr_probe(s)
+    let plan = tv_plan(p, tv)
+    assert work_of(p, plan) == .Nothing
+    plan.first_audio = .Some(1)
+    assert work_of(p, plan) == .Film
+    let w = film_words(p, plan, tv, Check {}, true)
+    std.test.assert_eq_str("line", w.line, "Starts with Japanese")
+    std.test.assert_eq_str("body", w.body, "The sound starts with Japanese. The picture and everything else are copied without loss.")
+    plan = tv_plan(p, tv)
+    plan.first_sub = .Some(0)
+    assert work_of(p, plan) == .Film
+    std.test.assert_eq_str("sub line", film_words(p, plan, tv, Check {}, true).line, "English subtitles on at the start")
+    // With a cut it is more than a cut, and is named so.
+    plan.cut = .Some(Cut { start: "0:00:01", end: "0:00:05" })
+    let outs = film_outs("C:\\V\\Film.mkv", p, plan, tv, Saving {}, { _q => false })
+    assert outs.film is .Some(f) && f == "C:\\V\\Film.edit.crop_0-00-01_0-00-05.mkv"
+}
+
+test "a cut alone is named as one, also where the TV cannot play a track that was kept by hand" {
+    let tv = ft_tv(["ac3"], ["subrip"])
+    let s = Vec.new<Stream>()
+    s.push(ft_audio(0, "dts", 6, "eng", ""))
+    let p = fr_probe(s)
+    let plan = FilmPlan { audio: ft_aud([AudioDo.Keep]), first_audio: .Some(0), cut: .Some(Cut { start: "1", end: "5" }), cq: "18" }
+    let outs = film_outs("C:\\V\\Film.mkv", p, plan, tv, Saving {}, { _q => false })
+    assert outs.film is .Some(f) && f == "C:\\V\\Film.crop_1_5.mkv"
+}
+
+test "a plan for all films takes nothing away that was not taken out on the first" {
+    let tv = ft_tv(["ac3"], ["subrip"])
+    // The first has one sound track and no subtitles, and nothing was removed from it.
+    let one = Vec.new<Stream>()
+    one.push(ft_audio_def(0, "dts", 6, "eng", ""))
+    let from = fr_probe(one)
+    let plan = tidy_plan(from, FilmPlan { audio: ft_aud([AudioDo.Both]) })
+    let s = Vec.new<Stream>()
+    s.push(ft_audio_def(0, "dts", 6, "eng", ""))
+    s.push(ft_audio(1, "ac3", 6, "jpn", ""))
+    s.push(ft_sub(2, "subrip", "eng", ""))
+    s.push(ft_sub(3, "subrip", "jpn", ""))
+    let got = plan_like(from, plan, fr_probe(s), tv)
+    assert got.audio[0] == .Both && got.audio[1] == .Keep
+    assert got.subs[0] == .Keep && got.subs[1] == .Keep
+}
+
+test "a plan for all films never leaves one silent" {
+    let tv = ft_tv(["ac3"], ["subrip"])
+    let two = Vec.new<Stream>()
+    two.push(ft_audio_def(0, "dts", 6, "eng", ""))
+    two.push(ft_audio(1, "ac3", 6, "eng", ""))
+    let from = fr_probe(two)
+    // Only the DTS track, converted. The other film has only the AC-3 one, whose counterpart was taken out.
+    let plan = tidy_plan(from, FilmPlan { audio: ft_aud([AudioDo.Convert, AudioDo.Remove]), first_audio: .Some(0) })
+    let s = Vec.new<Stream>()
+    s.push(ft_audio(0, "ac3", 6, "eng", ""))
+    assert plan_like(from, plan, fr_probe(s), tv).audio[0] == .Keep
+    // Only English was meant, and this one has none.
+    let j = Vec.new<Stream>()
+    j.push(ft_audio(0, "dts", 6, "jpn", ""))
+    j.push(ft_audio(1, "ac3", 6, "kor", ""))
+    let got = plan_like(from, plan, fr_probe(j), tv)
+    assert got.audio[0] == .Convert && got.audio[1] == .Keep
+    // With one of them there, the others go.
+    let e = Vec.new<Stream>()
+    e.push(ft_audio(0, "ac3", 6, "jpn", ""))
+    e.push(ft_audio(1, "dts", 6, "eng", "Main"))
+    let some = plan_like(from, plan, fr_probe(e), tv)
+    assert some.audio[0] == .Remove && some.audio[1] == .Convert && some.first_audio == .Some(1)
+}
+
+test "one of two like tracks is burnt, and it is the better one" {
+    let tv = ft_tv(["ac3"], ["subrip", "ass"])
+    let a = Vec.new<Stream>()
+    a.push(ft_video(0, "h264", 1920, 1080, "yuv420p", "bt709"))
+    a.push(ft_sub(1, "ass", "eng", "Full"))
+    let from = fr_probe(a)
+    let plan = FilmPlan { subs: ft_subd([SubDo.Burn]) }
+    let b = Vec.new<Stream>()
+    b.push(ft_video(0, "h264", 1920, 1080, "yuv420p", "bt709"))
+    b.push(ft_sub(1, "subrip", "eng", ""))
+    b.push(ft_sub(2, "ass", "eng", "Full"))
+    let got = plan_like(from, plan, fr_probe(b), tv)
+    assert got.subs[0] == .Keep && got.subs[1] == .Burn
+}
+
+test "subtitles that have no place in an MKV file do not stop the film" {
+    let tv = ft_tv(["ac3"], ["subrip"])
+    let s = Vec.new<Stream>()
+    s.push(ft_video(0, "h264", 1920, 1080, "yuv420p", "bt709"))
+    s.push(ft_audio(1, "dts", 6, "eng", ""))
+    s.push(ft_sub(2, "mov_text", "eng", ""))
+    s.push(ft_sub(3, "dvb_teletext", "deu", ""))
+    let p = fr_probe(s)
+    let plan = FilmPlan { audio: ft_aud([AudioDo.Convert]), subs: ft_subd([SubDo.Keep, SubDo.Keep]), first_audio: .Some(0) }
+    let subs = film_subs(p, tidy_plan(p, plan))
+    assert subs.len() == 1 && subs[0].codec == "subrip" && expected_film(p, plan, 0.0).subtitle == 1
+    let outs = film_outs("C:\\V\\a.ts", p, plan, tv, Saving {}, { _q => false })
+    let c = film_check("C:\\V\\a.ts", p, plan, tv, outs, { _q => false }, { _q => false })
+    assert c.why.is_empty() && c.warning.contains("teletext")
+    // Nothing is offered that ffmpeg cannot do.
+    assert !sub_choices(ft_sub(3, "dvb_teletext", "deu", "")).contains(SubDo.Burn)
+    assert tidy_plan(p, FilmPlan { subs: ft_subd([SubDo.Keep, SubDo.Burn]) }).subs[1] == .Keep
+}
+
+test "a language that is no word does not lead a saved file to another folder" {
+    let s = Vec.new<Stream>()
+    s.push(ft_sub(0, "subrip", "..\\..\\x", ""))
+    let p = fr_probe(s)
+    let outs = film_outs("C:\\V\\a.mkv", p, FilmPlan { subs: ft_subd([SubDo.File]) }, ft_tv(["ac3"], ["subrip"]), Saving {}, { _q => false })
+    std.test.assert_eq_str("path", outs.files[0].path, "C:\\V\\a.track0.0.srt")
+}
+
+test "words: several tracks in one sentence, a film beyond repair, and nothing to do" {
+    let tv = ft_tv(["ac3"], ["subrip"])
+    let s = Vec.new<Stream>()
+    s.push(ft_video(0, "h264", 1920, 1080, "yuv420p", "bt709"))
+    s.push(ft_audio_def(1, "dts", 6, "eng", ""))
+    s.push(ft_audio(2, "opus", 2, "eng", "Commentary"))
+    s.push(ft_sub(3, "ass", "eng", ""))
+    let p = fr_probe(s)
+    let w = film_words(p, tv_plan(p, tv), tv, Check {}, false)
+    std.test.assert_eq_str("badge", w.badge, "DTS, Opus +1")
+    std.test.assert_eq_str("line", w.line, "2 tracks become E-AC-3, subtitles become SRT")
+    std.test.assert_eq_str("title", w.title, "Your TV can't play any of the sound tracks")
+    std.test.assert_eq_str("body", w.body,
+        "2 sound tracks become E-AC-3. The English subtitles become SRT. The picture and everything else are copied without loss.")
+    let by_hand = film_words(p, FilmPlan { audio: ft_aud([AudioDo.Convert, AudioDo.Keep]), first_audio: .Some(0) }, tv, Check {}, true)
+    assert by_hand.body.starts_with("English becomes E-AC-3 5.1.")
+
+    let m = Vec.new<Stream>()
+    m.push(ft_video(0, "mpeg2video", 720, 576, "yuv420p", ""))
+    m.push(ft_audio_def(1, "ac3", 6, "eng", ""))
+    let old = fr_probe(m)
+    let plan = tv_plan(old, tv)
+    let check = film_check("C:\\V\\a.mkv", old, plan, tv, Outs {}, { _q => false }, { _q => false })
+    let beyond = film_words(old, plan, tv, check, false)
+    assert beyond.badge == "Left out" && beyond.title.contains("will not play on your TV") && beyond.line == beyond.title
+
+    let g = Vec.new<Stream>()
+    g.push(ft_audio_def(0, "ac3", 6, "eng", ""))
+    let fine = fr_probe(g)
+    let ok = film_words(fine, tv_plan(fine, tv), tv, Check {}, false)
+    assert ok.badge == "Plays" && ok.line == "Nothing to do" && ok.body == "No new file is needed."
+    let (_, sizes) = film_facts(ft_probe(Vec.new<Stream>(), .None, .None))
+    assert sizes.is_empty()
+}
+
+test "names of tracks do not repeat their codec, and DTS:X is told from DTS-HD" {
+    std.test.assert_eq_str("plain", track_name(ft_audio(0, "dts", 8, "eng", "DTS-HD MA 7.1"), 0), "English")
+    std.test.assert_eq_str("words", track_name(ft_audio(0, "dts", 8, "eng", "Surround 7.1"), 0), "English, Surround")
+    let x = ft_audio(0, "dts", 8, "eng", "")
+    x.profile = "DTS-HD MA + DTS:X"
+    assert track_codec(x).starts_with("DTS:X")
+}
