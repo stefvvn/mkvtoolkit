@@ -110,6 +110,9 @@ test "the Updates card shows the right words and tips in every state" {
     let er = update_card_model(failed)
     assert er.status_bad && er.status.starts_with("Could not ") && er.status.contains(": ")
 
+    failed.update.message = "Download cancelled."
+    assert !update_card_model(failed).status_bad
+
     // During a run every update button is off with the same tip.
     let running = up_state()
     running.update.found = .Some(up_release())
@@ -235,6 +238,12 @@ test "check messages, quiet once a day, and interrupted checks made again" {
     assert ask2.len() == 0
     let _ = state_on(mut a, .From { event: .UpdateIs { asked: true, to: .Some(up_release()), why: "" } })
     assert a.update.found is .Some(r) && r.version == "0.1.7"
+    // Found by asking from Settings: the new button is brought into sight.
+    let b = up_state()
+    let _ = state_on(mut b, .OpenSettings)
+    let _ = state_on(mut b, .CheckUpdate)
+    let seen = state_on(mut b, .From { event: .UpdateIs { asked: true, to: .Some(up_release()), why: "" } })
+    assert seen.len() == 1 && seen[0] is .ScrollSettings
     assert a.window_memory.last_update_check == .Some(a.now_secs)
     let _ = state_on(mut a, .CheckUpdate)
     let _ = state_on(mut a, .From { event: .UpdateIs { asked: true, to: Option<Release>.None, why: "You have the latest version." } })

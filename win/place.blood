@@ -157,15 +157,23 @@ pub fn apply_maximised(hwnd: u64) needs { Os } {
 /// Applies the saved rectangle if it still makes sense on this screen; false means keep the default.
 pub fn apply_saved(hwnd: u64, saved: Rect, maximised: bool) -> bool needs { Os, MonitorProc, std.Unsafe } {
     if hwnd == 0 { return false }
-    let raw_dpi = Api.window_dpi(hwnd)
-    let dpi = if raw_dpi < 96u32 { 96u32 } else { raw_dpi }
     let areas = work_areas()
-    let resolved = if areas.len() > 0u64 { resolve_place(saved, areas.view_of(), dpi) } else { Option<Rect>.None }
-    match resolved {
-        .Some(r) => { apply(hwnd, r, maximised); true }
-        .None => {
-            if maximised { let _ = Api.show_window(hwnd, 3) }
-            false
-        }
+    // The window still has the DPI of the screen it was made on, so the saved size is only held against the
+    // least one of all here.
+    let .Some(r) = resolve_place(saved, areas.view_of(), 96) else {
+        if maximised { let _ = Api.show_window(hwnd, 3) }
+        return false
     }
+    apply(hwnd, r, false)
+    // On a screen with another DPI the move itself rescales the window; the saved size is already in that
+    // screen's pixels, so it is set again.
+    apply(hwnd, place_at_dpi(r, areas.view_of(), Api.window_dpi(hwnd)), maximised)
+    true
+}
+
+/// `r` made at least the smallest window at `dpi`, still inside its screen where that is possible.
+priv fn place_at_dpi(r: Rect, areas: [Rect], dpi: u32) -> Rect {
+    let (min_w, min_h) = min_window_size(dpi)
+    let full = Rect { x: r.x, y: r.y, w: std.num.max(r.w, min_w), h: std.num.max(r.h, min_h) }
+    resolve_place(full, areas, dpi) ?? r
 }

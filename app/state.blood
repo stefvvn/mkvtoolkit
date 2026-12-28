@@ -1339,6 +1339,8 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                     if to is .Some(r) {
                         s.update.found = .Some(r)
                         s.update.newest = false
+                        // The new button makes the card longer than what is in sight.
+                        if asked && s.modal is .Settings { out.push(.ScrollSettings) }
                         s.update.message = ""
                         if s.now_secs > 0i64 { s.window_memory.last_update_check = .Some(s.now_secs) }
                     } else if why == "You have the latest version." {

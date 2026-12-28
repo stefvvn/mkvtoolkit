@@ -268,7 +268,8 @@ priv fn review_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
                             let detail = review_detail(j)
                             v.row_at("review_row", r, ui.Box { w: .Fill, h: .Fixed(row_h), gap: 0.0, align: .Center }) { mut v =>
                                 review_cell(mut v, "c0", src, col0, 8.0, true)
-                                review_cell(mut v, "c1", out, col1, 8.0, true)
+                                review_cell(mut v, "c1", j.output, col1, 8.0, false)
+                                if out.len() > 0u64 { tell_tip(mut v, out) }
                                 review_cell(mut v, "c2", detail, col2, 0.0, true)
                             }
                         }

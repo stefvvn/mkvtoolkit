@@ -1396,7 +1396,9 @@ test "queue rows show full paths and reasons, track notes, and the action button
         both_sub: media.SubChoice { action: .Copy, track: Option<u64>.None, burn: Option<u64>.None, cq: "15" },
     })
     assert job_output_text(s.jobs[0]) == "D:\\Out\\日本語のアニメ第01話.fixed.mkv"
-    assert queue_cell(s, 0u64, 2u64) == "D:\\Out\\日本語のアニメ第01話.fixed.mkv"
+    // The cell has the name, the tip the whole path.
+    assert queue_cell(s, 0u64, 2u64) == "日本語のアニメ第01話.fixed.mkv"
+    assert queue_row_tip(s, 0u64).contains("D:\\Out\\日本語のアニメ第01話.fixed.mkv")
     assert queue_cell(s, 1u64, 1u64).contains("track 3")
     assert job_track_note(s, s.jobs[0]) == ""
     let tip = queue_row_tip(s, 1u64)

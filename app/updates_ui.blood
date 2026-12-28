@@ -154,7 +154,8 @@ pub fn update_card_model(s: State) -> UpdateCardModel {
     }
     if s.update.message.len() > 0u64 {
         m.status = s.update.message.clone()
-        m.status_bad = true
+        // Someone who pressed Cancel knows; that is no failure.
+        m.status_bad = !s.update.message.starts_with("Download cancelled")
     } else if s.update.newest {
         m.status = "You have the newest version"
     } else if s.update.checking && !s.update.downloading {
@@ -170,6 +171,14 @@ pub fn updates_card(s: State, mut v: ui.View<Msg>, inner_w: f32) {
     })
 }
 
+priv fn updates_status(m: UpdateCardModel, mut v: ui.View<Msg>, w: f32) {
+    if m.status.len() == 0u64 { return }
+    let ink = if m.status_bad { bad() } else { muted() }
+    let shown = fit_text(mut v, m.status, ui.Font.sized(12.0, ui.FACE_REGULAR), w)
+    v.text_box("updates_status", shown, .Fixed(w), .Hug, v.style(text_style(12.0, ui.FACE_REGULAR, ink)))
+    if shown != m.status { tell_tip(mut v, m.status) }
+}
+
 priv fn updates_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
     let m = update_card_model(s)
     v.col("updates_body", ui.Box { w: .Fixed(card_w), gap: 6.0 }) { mut v =>
@@ -181,6 +190,8 @@ priv fn updates_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
             v.row("updates_check_row", ui.Box { w: .Fixed(card_w), h: .Fixed(app.BUTTON_H), gap: 8.0, align: .Center }) { mut v =>
                 app.wide_button(mut v, "check_update", label, .Glass, bw, .CheckUpdate, m.check_enabled)
                 if m.check_tip.len() > 0u64 { tell_tip(mut v, m.check_tip) }
+                // Beside the button: a line of its own would grow the card below what is in sight.
+                updates_status(m, mut v, std.num.max(card_w - bw - 8.0, 20.0))
             }
         }
         if m.downloading {
@@ -203,13 +214,7 @@ priv fn updates_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
                 if size_shown != m.found_size { tell_tip(mut v, m.found_size) }
             }
         }
-        if m.status.len() > 0u64 {
-            let ink = if m.status_bad { bad() } else { muted() }
-            let shown = fit_text(mut v, m.status, ui.Font.sized(12.0, ui.FACE_REGULAR), card_w)
-            v.text_box("updates_status", shown, .Fixed(card_w), .Hug,
-                v.style(text_style(12.0, ui.FACE_REGULAR, ink)))
-            if shown != m.status { tell_tip(mut v, m.status) }
-        }
+        if !m.show_check { updates_status(m, mut v, card_w) }
         if m.show_releases {
             let label = "Open the releases page"
             let bw = std.num.min(app.button_width(mut v, label), card_w)

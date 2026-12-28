@@ -41,7 +41,7 @@ failed (not for a cancelled or dry run); clicking it brings the window back.
 In Settings, outputs go beside the source by default, or into a chosen folder. If an
 output already exists, the job is skipped or gets the next free number such as
 `Film.fixed (2).mkv`; overwriting is never offered. RESULT, Review, the queue and the
-log show the real output path, and a missing folder is only a warning on Save.
+log show where the output goes, and a missing folder is only a warning on Save.
 
 ## What it needs
 

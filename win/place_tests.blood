@@ -81,3 +81,16 @@ test "another DPI scales the least size in physical pixels" {
     let tiny: [Rect] = [r(0, 0, 900, 800)]
     assert resolve_place(r(0, 0, 1050, 975), tiny, 144).is_none()
 }
+
+test "a window from a screen with a smaller DPI keeps its size there and grows only where it must" {
+    let areas: [Rect] = [r(0, 0, 3840, 2100), r(-1080, 0, 1080, 1920)]
+    // 716 x 733 is a good window at 100 % although the first screen's 150 % would ask for more.
+    let small = r(-1040, 300, 716, 733)
+    assert resolve_place(small, areas, 96) is .Some(v) && v == small
+    assert place_at_dpi(small, areas, 96) == small
+    let grown = place_at_dpi(small, areas, 144)
+    assert grown.w == 1050 && grown.h == 975 && grown.x == -1050 && grown.y == 300
+    // Where the least window does not fit at all, the place stays as it was.
+    let tiny: [Rect] = [r(0, 0, 900, 800)]
+    assert place_at_dpi(r(0, 0, 800, 700), tiny, 144) == r(0, 0, 800, 700)
+}

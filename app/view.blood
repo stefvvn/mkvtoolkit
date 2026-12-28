@@ -307,7 +307,8 @@ priv fn queue_cell(s: State, r: u64, c: u64) -> str {
             if j.tracks.len() == 0u64 { return note }
             return "${j.tracks} · $note"
         }
-        if c == 2u64 { return job_output_text(j) }
+        // Names only: beside a full path the column ends before the name. The tip has the path.
+        if c == 2u64 { return j.output.clone() }
         return job_status_text(j)
     }
     if r < s.files.len() {
@@ -698,8 +699,10 @@ priv fn details_body(s: State, mut v: ui.View<Msg>, inner_w: f32, body_h: f32, s
                 let subs = media.of_kind(p, "subtitle")
                 let fname = if s.files.len() > 0u64 { media.file_name(s.files[0]) } else { "?" }
                 let light0 = "  ${media.human_size(p.size)}  •  ${media.format_duration(p.duration)}"
+                // Nothing else says that the card scrolls.
+                let below = if rows_fit < count { "↓ ${count - rows_fit} more below" } else { "" }
                 let tip0 = if s.files.len() > 0u64 { s.files[0].clone() } else { "" }
-                detail_row(mut v, "d0", "📁", text_ink(), fname, text_ink(), light0, muted(), "", .Text, "", inner_w, tip0)
+                detail_row(mut v, "d0", "📁", text_ink(), fname, text_ink(), light0, muted(), below, .Muted, "", inner_w, tip0)
 
                 let row_n = 1u64
                 if vids.len() > 0u64 {
@@ -731,7 +734,8 @@ priv fn details_body(s: State, mut v: ui.View<Msg>, inner_w: f32, body_h: f32, s
                     let bold = "[${i}] ${codec}"
                     let title = media.title_of(sub)
                     let light = if title.len() > 0u64 { "${sub.language}  «${title}»" } else { sub.language.clone() }
-                    let flag = if media.is_ass(sub) { "Convert to SRT" } else { "" }
+                    // Only where a conversion helps; most TVs show ASS themselves.
+                    let flag = if media.is_ass(sub) && !media.tv_plays(sub, s.options.tv.clone()) { "Convert to SRT" } else { "" }
                     let tv_note = tv_track_note(sub, s.options.tv.clone())
                     detail_row(mut v, "d${row_s + i}", "💬", subtitle(), bold, subtitle(), light, muted(), flag, .Subtitle, tv_note, inner_w, "")
                 }

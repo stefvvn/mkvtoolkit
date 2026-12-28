@@ -602,7 +602,7 @@ names that keyframe in 0.05 s, also in the middle of 480 MB.
 1. In Settings: "Beside the source" (as now) or a folder; "Skip" (as now) or "Add a number": `Film.fixed (2).mkv`, the first that is free.
    **Overwriting is not offered.**
 2. Two files of one run may want the same name in one folder. The second then counts as existing. That is seen when the jobs are prepared.
-3. RESULT, review, list and log show the real path. A folder that is missing or not writable skips the job with a reason.
+3. RESULT and log show the real path; the list and the review show the name, with the path in the tip, because a column cuts the name off a path. A folder that is missing or not writable skips the job with a reason.
 4. `media.outputs` stays pure: folder and `exists` are passed in. The check right before a start stays; with numbers, the next free one is taken.
    D18 holds for the name that was really used.
 - **Accept when** real runs cover both choices, two sources with one name, Extract with several outputs, and a folder that vanished.
