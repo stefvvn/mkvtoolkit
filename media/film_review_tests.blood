@@ -120,7 +120,7 @@ test "a language that is no word does not lead a saved file to another folder" {
     s.push(ft_sub(0, "subrip", "..\\..\\x", ""))
     let p = fr_probe(s)
     let outs = film_outs("C:\\V\\a.mkv", p, FilmPlan { subs: ft_subd([SubDo.File]) }, ft_tv(["ac3"], ["subrip"]), Saving {}, { _q => false })
-    std.test.assert_eq_str("path", outs.files[0].path, "C:\\V\\a.track0.0.srt")
+    std.test.assert_eq_str("path", outs.files[0].path, "C:\\V\\a.track1.srt")
 }
 
 test "words: several tracks in one sentence, a film beyond repair, and nothing to do" {

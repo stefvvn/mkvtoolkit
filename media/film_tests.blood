@@ -203,6 +203,14 @@ test "film choices depend on codecs" {
     let c1 = sub_choices(ass)
     assert c1.len() == 5
     assert c1[0] == .Keep && c1[1] == .ToSrt && c1[2] == .Burn && c1[3] == .File && c1[4] == .Remove
+    // SRT cannot become SRT, and a plan that says so keeps it.
+    for codec in ["subrip", "srt"] {
+        let srt = ft_sub(0, codec, "eng", "")
+        let cs = sub_choices(srt)
+        assert cs.len() == 4 && cs[1] == .Burn
+        let sp = Probe { streams: [srt.clone()], size: .None, duration: .None }
+        assert tidy_plan(sp, FilmPlan { subs: ft_subd([SubDo.ToSrt]) }).subs[0] == .Keep
+    }
     let pgs = ft_sub(0, "hdmv_pgs_subtitle", "eng", "")
     let c2 = sub_choices(pgs)
     assert c2.len() == 4
@@ -359,29 +367,29 @@ test "film names follow R2 and File extensions" {
     let out_edit_cut = film_outs(path, p, edit_cut, tv, saving, { _ => false })
     std.test.assert_eq_str("edit cut name", out_edit_cut.film ?? "", r#"C:\Films\My Film.edit.crop_00-00-05_00-00-12.mkv"#)
 
-    // Files named as Extract named them, with R1.3's extensions.
+    // Files are named by language, with R1.3's extensions.
     let files_plan = tidy_plan(p, FilmPlan {
         subs: ft_subd([SubDo.File, SubDo.File, SubDo.File, SubDo.File, SubDo.File, SubDo.File, SubDo.File, SubDo.File]),
         first_audio: .Some(0),
     })
     let out_files = film_outs(path, p, files_plan, tv, saving, { _ => false })
     assert out_files.files.len() == 8
-    std.test.assert_eq_str("ass file", out_files.files[0].path, r#"C:\Films\My Film.eng.0.ass"#)
-    std.test.assert_eq_str("ssa file", out_files.files[1].path, r#"C:\Films\My Film.jpn.1.ass"#)
-    std.test.assert_eq_str("srt file", out_files.files[2].path, r#"C:\Films\My Film.fra.2.srt"#)
-    std.test.assert_eq_str("vtt file", out_files.files[3].path, r#"C:\Films\My Film.spa.3.srt"#)
-    std.test.assert_eq_str("mov file", out_files.files[4].path, r#"C:\Films\My Film.ger.4.srt"#)
-    std.test.assert_eq_str("pgs file", out_files.files[5].path, r#"C:\Films\My Film.track5.5.sup"#)
-    std.test.assert_eq_str("dvd file", out_files.files[6].path, r#"C:\Films\My Film.ita.6.mks"#)
-    std.test.assert_eq_str("dvb file", out_files.files[7].path, r#"C:\Films\My Film.por.7.mks"#)
+    std.test.assert_eq_str("ass file", out_files.files[0].path, r#"C:\Films\My Film.eng.ass"#)
+    std.test.assert_eq_str("ssa file", out_files.files[1].path, r#"C:\Films\My Film.jpn.ass"#)
+    std.test.assert_eq_str("srt file", out_files.files[2].path, r#"C:\Films\My Film.fra.srt"#)
+    std.test.assert_eq_str("vtt file", out_files.files[3].path, r#"C:\Films\My Film.spa.srt"#)
+    std.test.assert_eq_str("mov file", out_files.files[4].path, r#"C:\Films\My Film.ger.srt"#)
+    std.test.assert_eq_str("pgs file", out_files.files[5].path, r#"C:\Films\My Film.track6.sup"#)
+    std.test.assert_eq_str("dvd file", out_files.files[6].path, r#"C:\Films\My Film.ita.mks"#)
+    std.test.assert_eq_str("dvb file", out_files.files[7].path, r#"C:\Films\My Film.por.mks"#)
     assert out_files.film is .None
     assert out_files.files[0].track == 0 && out_files.files[5].track == 5
 
     // Folder and shared numbering.
     let folder = Saving { folder: r#"D:\Out"#, numbered: true }
-    let out_num = film_outs(path, p, files_plan, tv, folder, { q => q == r#"D:\Out\My Film.eng.0.ass"# })
-    std.test.assert_eq_str("numbered ass", out_num.files[0].path, r#"D:\Out\My Film.eng.0 (2).ass"#)
-    std.test.assert_eq_str("numbered srt", out_num.files[2].path, r#"D:\Out\My Film.fra.2 (2).srt"#)
+    let out_num = film_outs(path, p, files_plan, tv, folder, { q => q == r#"D:\Out\My Film.eng.ass"# })
+    std.test.assert_eq_str("numbered ass", out_num.files[0].path, r#"D:\Out\My Film.eng (2).ass"#)
+    std.test.assert_eq_str("numbered srt", out_num.files[2].path, r#"D:\Out\My Film.fra (2).srt"#)
     let taken_all = Saving { folder: "", numbered: true }
     let cut_plain = tidy_plan(pp, FilmPlan { cut: .Some(Cut { start: "1", end: "2" }) })
     let out_taken = film_outs(r#"C:\Films\Plain.mkv"#, pp, cut_plain, tv, taken_all, { q => q.ends_with(".crop_1_2.mkv") || q.contains(" (2).") })
@@ -661,7 +669,7 @@ test "film film_command builds one run with both star burn cut and saved files" 
     assert joined.contains("-disposition:s:0 +default")
     assert joined.contains("-map 0:t? -c:t copy")
     // Saved French SRT in the same run, with -ss 0 before its path.
-    assert joined.contains("-map 0:s:1 -c:s subrip -ss 0 C:\\Film\\A.fra.1.srt")
+    assert joined.contains("-map 0:s:1 -c:s subrip -ss 0 C:\\Film\\A.fra.srt")
     // Exact cut puts -ss 0 before the film output too.
     assert joined.contains("-ss 0 C:\\Film\\A.burned.crop_00-00-05_00-00-12.mkv")
 
@@ -730,9 +738,9 @@ test "film film_command uses the burn and exact builders and picture-free runs" 
     assert outs3.film is .None && outs3.files.len() == 3
     let cmd3 = film_command("ffmpeg.exe", r#"C:\Film\Many.mkv"#, p3, plan3, outs3)
     let log3 = as_logged(cmd3.view_of())
-    assert log3.contains("-map 0:s:0 -c:s copy C:\\Film\\Many.eng.0.ass")
-    assert log3.contains("-map 0:s:1 -c:s subrip C:\\Film\\Many.jpn.1.srt")
-    assert log3.contains("-map 0:s:2 -c:s copy -f matroska C:\\Film\\Many.fra.2.mks")
+    assert log3.contains("-map 0:s:0 -c:s copy C:\\Film\\Many.eng.ass")
+    assert log3.contains("-map 0:s:1 -c:s subrip C:\\Film\\Many.jpn.srt")
+    assert log3.contains("-map 0:s:2 -c:s copy -f matroska C:\\Film\\Many.fra.mks")
     // Exact cut adds -ss 0 before every saved file.
     let plan3c = tidy_plan(p3, FilmPlan {
         subs: ft_subd([SubDo.File, SubDo.File, SubDo.File]),
@@ -741,8 +749,8 @@ test "film film_command uses the burn and exact builders and picture-free runs" 
     let outs3c = film_outs(r#"C:\Film\Many.mkv"#, p3, plan3c, tv, Saving {}, { _ => false })
     let cmd3c = film_command("ffmpeg.exe", r#"C:\Film\Many.mkv"#, p3, plan3c, outs3c)
     let log3c = as_logged(cmd3c.view_of())
-    assert log3c.contains("-map 0:s:0 -c:s copy -ss 0 C:\\Film\\Many.eng.0.ass")
-    assert log3c.contains("-map 0:s:2 -c:s copy -f matroska -ss 0 C:\\Film\\Many.fra.2.mks")
+    assert log3c.contains("-map 0:s:0 -c:s copy -ss 0 C:\\Film\\Many.eng.ass")
+    assert log3c.contains("-map 0:s:2 -c:s copy -f matroska -ss 0 C:\\Film\\Many.fra.mks")
 
     // Exact cut without burn encodes the picture with the burn's flags; picture off copies no video.
     let exact = tidy_plan(p, FilmPlan {

@@ -57,28 +57,28 @@ test "film command saves every supported subtitle kind and skips unknown or miss
     let outs = film_outs("C:\\Videos\\Plain.mkv", p, plan, TvFormats {}, Saving {}, { _q => false })
     assert outs.film is .None
     assert outs.files.len() == 11
-    std.test.assert_eq_str("ass", outs.files[0].path, "C:\\Videos\\Plain.eng.0.ass")
-    std.test.assert_eq_str("ssa", outs.files[1].path, "C:\\Videos\\Plain.jpn.1.ass")
-    std.test.assert_eq_str("subrip", outs.files[2].path, "C:\\Videos\\Plain.eng.2.srt")
-    std.test.assert_eq_str("srt", outs.files[3].path, "C:\\Videos\\Plain.jpn.3.srt")
-    std.test.assert_eq_str("webvtt", outs.files[4].path, "C:\\Videos\\Plain.eng.4.srt")
-    std.test.assert_eq_str("mov_text", outs.files[5].path, "C:\\Videos\\Plain.eng.5.srt")
-    std.test.assert_eq_str("text", outs.files[6].path, "C:\\Videos\\Plain.eng.6.srt")
-    std.test.assert_eq_str("pgs", outs.files[7].path, "C:\\Videos\\Plain.jpn.7.sup")
-    std.test.assert_eq_str("dvb", outs.files[8].path, "C:\\Videos\\Plain.eng.8.mks")
-    std.test.assert_eq_str("dvd", outs.files[9].path, "C:\\Videos\\Plain.eng.9.mks")
-    std.test.assert_eq_str("und ass", outs.files[10].path, "C:\\Videos\\Plain.track11.11.ass")
+    std.test.assert_eq_str("ass", outs.files[0].path, "C:\\Videos\\Plain.eng.ass")
+    std.test.assert_eq_str("ssa", outs.files[1].path, "C:\\Videos\\Plain.jpn.ass")
+    std.test.assert_eq_str("subrip", outs.files[2].path, "C:\\Videos\\Plain.eng.srt")
+    std.test.assert_eq_str("srt", outs.files[3].path, "C:\\Videos\\Plain.jpn.srt")
+    std.test.assert_eq_str("webvtt", outs.files[4].path, "C:\\Videos\\Plain.eng.2.srt")
+    std.test.assert_eq_str("mov_text", outs.files[5].path, "C:\\Videos\\Plain.eng.3.srt")
+    std.test.assert_eq_str("text", outs.files[6].path, "C:\\Videos\\Plain.eng.4.srt")
+    std.test.assert_eq_str("pgs", outs.files[7].path, "C:\\Videos\\Plain.jpn.sup")
+    std.test.assert_eq_str("dvb", outs.files[8].path, "C:\\Videos\\Plain.eng.mks")
+    std.test.assert_eq_str("dvd", outs.files[9].path, "C:\\Videos\\Plain.eng.2.mks")
+    std.test.assert_eq_str("und ass", outs.files[10].path, "C:\\Videos\\Plain.track12.ass")
     assert outs.files[10].track == 11
 
     let cmd = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", p, plan, outs)
     let log = as_logged(cmd.view_of())
-    assert log.contains("-map 0:s:0 -c:s copy C:\\Videos\\Plain.eng.0.ass")
-    assert log.contains("-map 0:s:1 -c:s copy C:\\Videos\\Plain.jpn.1.ass")
-    assert log.contains("-map 0:s:2 -c:s subrip C:\\Videos\\Plain.eng.2.srt")
-    assert log.contains("-map 0:s:7 -c:s copy C:\\Videos\\Plain.jpn.7.sup")
-    assert log.contains("-map 0:s:8 -c:s copy -f matroska C:\\Videos\\Plain.eng.8.mks")
-    assert log.contains("-map 0:s:9 -c:s copy -f matroska C:\\Videos\\Plain.eng.9.mks")
-    assert log.contains("-map 0:s:11 -c:s copy C:\\Videos\\Plain.track11.11.ass")
+    assert log.contains("-map 0:s:0 -c:s copy C:\\Videos\\Plain.eng.ass")
+    assert log.contains("-map 0:s:1 -c:s copy C:\\Videos\\Plain.jpn.ass")
+    assert log.contains("-map 0:s:2 -c:s subrip C:\\Videos\\Plain.eng.srt")
+    assert log.contains("-map 0:s:7 -c:s copy C:\\Videos\\Plain.jpn.sup")
+    assert log.contains("-map 0:s:8 -c:s copy -f matroska C:\\Videos\\Plain.eng.mks")
+    assert log.contains("-map 0:s:9 -c:s copy -f matroska C:\\Videos\\Plain.eng.2.mks")
+    assert log.contains("-map 0:s:11 -c:s copy C:\\Videos\\Plain.track12.ass")
     assert !log.contains("-map 0:s:10")
 
     // A stream without a codec name offers no File; asking for it keeps it.
@@ -101,14 +101,14 @@ test "film command saves every supported subtitle kind and skips unknown or miss
     assert mplan.subs[0] == .Keep && mplan.subs[1] == .File
     let mouts = film_outs("C:\\V\\m.mkv", mixed, mplan, TvFormats {}, Saving {}, { _q => false })
     assert mouts.files.len() == 1 && mouts.files[0].track == 1
-    std.test.assert_eq_str("kept second", mouts.files[0].path, "C:\\V\\m.jpn.1.srt")
+    std.test.assert_eq_str("kept second", mouts.files[0].path, "C:\\V\\m.jpn.srt")
 
     let mixed_last = cn_probe("mixed_subtitle_codec_last")?
     let lplan = tidy_plan(mixed_last, FilmPlan { subs: [SubDo.File, SubDo.File] })
     assert lplan.subs[0] == .File && lplan.subs[1] == .Keep
     let louts = film_outs("C:\\V\\m.mkv", mixed_last, lplan, TvFormats {}, Saving {}, { _q => false })
     assert louts.files.len() == 1 && louts.files[0].track == 0
-    std.test.assert_eq_str("kept first", louts.files[0].path, "C:\\V\\m.eng.0.ass")
+    std.test.assert_eq_str("kept first", louts.files[0].path, "C:\\V\\m.eng.ass")
 }
 
 test "film command writes mono stereo and surround conversions with bitrates and titles" {
@@ -192,7 +192,7 @@ test "saved files in a folder with a trailing slash keep one separator" {
     let plan = tidy_plan(p, FilmPlan { subs: [SubDo.File] })
     let outs = film_outs("C:\\V\\a.mkv", p, plan, TvFormats {}, Saving { folder: "D:\\Out\\" }, { _q => false })
     assert outs.film is .None && outs.files.len() == 1
-    std.test.assert_eq_str("slash folder file", outs.files[0].path, "D:\\Out\\a.eng.0.ass")
+    std.test.assert_eq_str("slash folder file", outs.files[0].path, "D:\\Out\\a.eng.ass")
 }
 
 test "film check rejects nan and underscored cut times and keeps the typed text in the name" {

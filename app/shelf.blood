@@ -123,7 +123,13 @@ fn shelf_line(f: Film) -> str {
 fn shelf_done_line(f: Film) -> str {
     let name = match f.outs.film {
         .Some(path) => media.file_name(path),
-        .None => if f.outs.files.len() > 0u64 { media.file_name(f.outs.files[0].path) } else { "" },
+        .None => if f.outs.files.len() > 1u64 {
+            "${f.outs.files.len()} files"
+        } else if f.outs.files.len() > 0u64 {
+            media.file_name(f.outs.files[0].path)
+        } else {
+            ""
+        },
     }
     let size = match f.wrote {
         .Some(bytes) => media.human_size(.Some("${bytes}")),

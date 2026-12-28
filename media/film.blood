@@ -154,7 +154,7 @@ pub fn tidy_plan(probe: Probe, plan: FilmPlan) -> FilmPlan {
     let burn_seen = false
     for i in 0..subs.len() {
         let do = sub_at(plan, i)
-        let allowed = if do == .ToSrt && !is_text_sub(subs[i]) {
+        let allowed = if do == .ToSrt && !can_become_srt(subs[i]) {
             false
         } else if do == .File && !can_save_file(subs[i]) {
             false
@@ -228,8 +228,13 @@ priv fn audio_do_allowed(s: Stream, do: AudioDo) -> bool {
     true
 }
 
+/// Text that is not SRT already.
+priv fn can_become_srt(s: Stream) -> bool {
+    is_text_sub(s) && !(s.codec is .Some(c) && (c == "subrip" || c == "srt"))
+}
+
 priv fn sub_do_allowed(s: Stream, do: SubDo) -> bool {
-    if do == .ToSrt { return is_text_sub(s) }
+    if do == .ToSrt { return can_become_srt(s) }
     if do == .File { return can_save_file(s) }
     if do == .Burn { return can_burn(s) }
     true
@@ -310,7 +315,7 @@ pub fn audio_choices(s: Stream) -> Vec<AudioDo> {
 pub fn sub_choices(s: Stream) -> Vec<SubDo> {
     let out = Vec.new<SubDo>()
     out.push(.Keep)
-    if is_text_sub(s) { out.push(.ToSrt) }
+    if can_become_srt(s) { out.push(.ToSrt) }
     if can_burn(s) { out.push(.Burn) }
     if can_save_file(s) { out.push(.File) }
     out.push(.Remove)
@@ -493,6 +498,7 @@ pub fn film_outs(
         names.push(p)
     }
     let subs = of_kind(probe, "subtitle")
+    let used = Vec.new<str>()
     for i in 0..subs.len() {
         let s = subs[i]
         let do = sub_at(plan, i)
@@ -501,11 +507,16 @@ pub fn film_outs(
         if ext.is_empty() { continue }
         // The language comes from the film. One that is no word must not lead to another folder.
         let lang_part = if s.language == "und" || s.language.is_empty() || !is_plain_word(s.language) {
-            "track$i"
+            "track${i + 1}"
         } else {
             s.language.clone()
         }
-        let suffix = ".${lang_part}.${i}${ext}"
+        // Plex reads the language from "Film.eng.srt", so only a second one of that name gets a number.
+        let plain = ".${lang_part}${ext}"
+        let nth: u64 = 1
+        for u in used { if u == plain { nth = nth + 1 } }
+        let suffix = if nth == 1 { plain.clone() } else { ".${lang_part}.${nth}${ext}" }
+        used.push(plain)
         let p = in_folder(saving.folder, beside(path, suffix))
         file_tracks.push(i)
         names.push(p)

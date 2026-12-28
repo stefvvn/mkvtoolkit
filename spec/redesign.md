@@ -40,10 +40,11 @@ things; where this text says otherwise, the text counts. The film pictures in th
 
 1. **Sound**, for each track: Keep, Convert (E-AC-3, D20, D21, F12), Both (the original, then the converted one), Remove.
    Convert and Both are offered for any track that is not E-AC-3 already, not only for DTS, TrueHD, FLAC and Opus.
-2. **Subtitles**, for each track: Keep, ToSrt (text only), Burn, File, Remove. At most one is Burn: choosing it for another sets the first back to Keep. The others stay in
+2. **Subtitles**, for each track: Keep, ToSrt (text that is not SRT already), Burn, File, Remove. At most one is Burn: choosing it for another sets the first back to Keep. The others stay in
    the film when one is burnt; the original dropped them.
 3. **File** saves the track beside the film, and it stays in the film too. ASS and SSA are saved as `.ass`, as they are (the original turned them into SRT); SRT, WebVTT and mov_text as `.srt`;
    PGS as `.sup`; DVD and DVB as `.mks` (D19). Other codecs do not offer File.
+   The name is `Film.eng.srt`, which Plex reads as English; a second one of that name is `Film.eng.2.srt`, one without a language `Film.track1.srt` (the track's number on the page).
 4. **The star** is the track a player starts with, one for sound and at most one for subtitles. Only a track that stays can have it; when its track is removed or burnt, the first one that stays
    gets the sound's star, and the subtitles' star goes. With Both the converted one is meant. All other marks (forced, commentary, for the deaf) stay as they were.
 5. **The cut** has a start, an end, and Fast or Exact (F1). With a burn it is always exact, since the picture is encoded anyway.

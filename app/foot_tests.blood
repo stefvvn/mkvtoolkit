@@ -255,13 +255,13 @@ test "footer keys send their messages by mouse and keyboard and file names are s
     foott_add_files_only(mut files, 1u64, "C:\\Videos\\Sintel.mkv", "6372")
     files.open = .Some(1u64)
     let text = foot_out_text(files)
-    assert text.contains("Sintel.eng.0.srt")
+    assert text.contains("Sintel.eng.srt")
     let bf = FT { s: files }
     foott_redraw(bf, mut scene)
     let name_id = foott_go_key("film_name")
     let nr = foott_rect(scene, name_id)
     assert nr.w > 0.0
-    assert scene.a11y.speak(name_id).contains("Sintel.eng.0.srt")
+    assert scene.a11y.speak(name_id).contains("Sintel.eng.srt")
     // One film on the list: Convert 1 film.
     let one = foott_state()
     foott_add(mut one, 1u64, "C:\\Videos\\Sintel.mkv", true, false, "6372")

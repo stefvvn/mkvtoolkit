@@ -135,7 +135,7 @@ Output names:
 | changed otherwise | `Film.edit.mkv` |
 | only a cut | `Film.crop_<start>_<end>.mkv` (`:` becomes `-`) |
 | any of the first three with a cut | `Film.tv.crop_<start>_<end>.mkv`, etc. |
-| a saved subtitle | `Film.<language or track number>.<track>.<ext>` |
+| a saved subtitle | `Film.eng.srt`, a second English one `Film.eng.2.srt`, one without a language `Film.track1.srt` |
 
 ## What it needs
 
