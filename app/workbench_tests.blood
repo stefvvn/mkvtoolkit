@@ -577,9 +577,10 @@ test "workbench rail is 214 wide at 820 and 260 at 2560, and detail is capped at
     let .Some(rail) = scene.rect_of(wb_rail()) else { assert false; return }
     let .Some(cap) = scene.rect_of(wb_work().child("detail_margin").child("detail_cap")) else { assert false; return }
     assert std.f32.abs(rail.w - 214.0) < 0.1
-    assert std.f32.abs(cap.w - (820.0 - 2.0 * EDGE - 214.0 - EDGE)) < 0.5
-    assert std.f32.abs(cap.x - (EDGE + 214.0 + EDGE)) < 0.5
-    assert std.f32.abs(cap.x + cap.w - (820.0 - EDGE)) < 0.5
+    // The page itself ends at the window's edges; around it is room for the ring of its fields.
+    assert std.f32.abs(cap.w - 2.0 * WB_RING - (820.0 - 2.0 * EDGE - 214.0 - EDGE)) < 0.5
+    assert std.f32.abs(cap.x + WB_RING - (EDGE + 214.0 + EDGE)) < 0.5
+    assert std.f32.abs(cap.x + cap.w - WB_RING - (820.0 - EDGE)) < 0.5
 
     let wide_scene = ui.Scene.open<Msg>(4096, 2560.0, 1300.0)
     wide_scene.prefer(.Instant)
@@ -587,7 +588,7 @@ test "workbench rail is 214 wide at 820 and 260 at 2560, and detail is capped at
     let .Some(wrail) = wide_scene.rect_of(wb_rail()) else { assert false; return }
     let .Some(wcap) = wide_scene.rect_of(wb_work().child("detail_margin").child("detail_cap")) else { assert false; return }
     assert std.f32.abs(wrail.w - 260.0) < 0.1
-    assert std.f32.abs(wcap.w - 1100.0) < 0.1
+    assert std.f32.abs(wcap.w - 2.0 * WB_RING - 1100.0) < 0.1
     // The right side sits at the left of its room.
     let .Some(work) = wide_scene.rect_of(wb_work()) else { assert false; return }
     assert wcap.x > wrail.x && wcap.x - (wrail.x + wrail.w) < 20.0

@@ -6,6 +6,8 @@ priv const WB_PITCH: f32 = 53.0
 priv const WB_DIVIDER_H: f32 = 17.0
 priv const WB_RAIL_PAD_R: f32 = 9.0
 priv const WB_MAX_DETAIL: f32 = 1100.0
+/// Room beside the open film's page for the ring of a field at its edge, which the page would cut.
+priv const WB_RING: f32 = 6.0
 
 priv struct WbWord {
     pub text: str
@@ -514,12 +516,12 @@ pub fn workbench(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
         let detail_w = std.num.min(detail_room, WB_MAX_DETAIL)
         v.col("detail_margin", ui.Box {
             w: .Fill, h: .Fill, align: .Start,
-            pad: ui.Insets { left: EDGE, top: 0.0, right: 0.0, bottom: 0.0 }
+            pad: ui.Insets { left: EDGE - WB_RING, top: 0.0, right: 0.0, bottom: 0.0 }
         }) { mut v =>
-            v.col("detail_cap", ui.Box { w: .Fixed(detail_w), h: .Fill }) { mut v =>
+            v.col("detail_cap", ui.Box { w: .Fixed(detail_w + 2.0 * WB_RING), h: .Fill }) { mut v =>
                 scroll_page(mut v, "film_scroll_${open_film.id}", 0.0, 14.0, |mut v| {
                     wb_detail(s, open_place_at, open_film, detail_w, mut v)
-                })
+                }, WB_RING)
             }
         }
     }
