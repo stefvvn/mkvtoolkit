@@ -136,24 +136,19 @@ test "tv_plays Dolby Vision profile 5 needs dolby_vision" {
     assert tv_plays(v, hevc_only)
 }
 
-test "audio_for Leave copies all and keeps the source default" {
-    let tv = TvFormats { video: [], audio: [], subs: [] }
+test "film audio keeps the source default and the star where it belongs" {
     let streams = Vec.new<Stream>()
     streams.push(t14_audio("dts", 6, "eng", "Main", false))
     streams.push(t14_audio("ac3", 6, "jpn", "Alt", true))
-    let plan = audio_for(streams, AudioChoice { action: .Leave, track: .None }, tv)
-    assert plan.len() == 2
-    assert !plan[0].eac3 && !plan[0].is_default && plan[0].language == "eng" && plan[0].title == "Main"
-    assert !plan[1].eac3 && plan[1].is_default && plan[1].language == "jpn" && plan[1].title == "Alt"
-
-    let no_default = Vec.new<Stream>()
-    no_default.push(t14_audio("dts", 6, "eng", "", false))
-    no_default.push(t14_audio("ac3", 2, "eng", "", false))
-    let plan2 = audio_for(no_default, AudioChoice { action: .Leave, track: .None }, tv)
-    assert !plan2[0].is_default && !plan2[1].is_default
+    let p = Probe { streams }
+    let plan = tidy_plan(p, FilmPlan { audio: [AudioDo.Keep, AudioDo.Keep], first_audio: .Some(1) })
+    let made = film_audio(p, plan)
+    assert made.len() == 2
+    assert !made[0].eac3 && !made[0].is_default && made[0].language == "eng" && made[0].title == "Main"
+    assert !made[1].eac3 && made[1].is_default && made[1].language == "jpn" && made[1].title == "Alt"
 }
 
-test "audio_for ForTv converts what does not play, in order, with default kept" {
+test "film tv_plan converts what does not play, in order, with default kept" {
     let tv = TvFormats {
         video: ["h264"],
         audio: ["aac", "ac3"],
@@ -164,21 +159,24 @@ test "audio_for ForTv converts what does not play, in order, with default kept" 
     streams.push(t14_audio("ac3", 6, "eng", "AC3", false))
     streams.push(t14_audio("flac", 8, "jpn", "DTS-HD MA 7.1", true))
     streams.push(Stream { index: 4, kind: "audio", codec: .Some("pcm_s16le"), channels: .Some(1), language: "fra", title: "PCM 2.0" })
-    let plan = audio_for(streams, AudioChoice { action: .ForTv, track: .None }, tv)
-    let got = t14_plan_show(plan)
+    let p = Probe { streams }
+    let plan = tv_plan(p, tv)
+    let got = t14_plan_show(film_audio(p, plan))
     let want = "0:eac3:0:2:eng:Stereo EAC3 2.0\n1:copy:0:6:eng:AC3\n2:eac3:default:6:jpn:EAC3 5.1\n3:eac3:0:1:fra:EAC3 1.0\n"
-    std.test.assert_eq_str("audio_for ForTv got=$got want=$want", got, want)
+    std.test.assert_eq_str("tv_plan audio got=$got want=$want", got, want)
 
-    // No source default: the first output is the default.
+    // No source default: the first sound track gets the star.
     let no_default = Vec.new<Stream>()
     no_default.push(t14_audio("ac3", 6, "eng", "One", false))
     no_default.push(t14_audio("dts", 6, "eng", "Two", false))
-    let plan2 = audio_for(no_default, AudioChoice { action: .ForTv, track: .None }, tv)
-    assert plan2[0].is_default && !plan2[1].is_default
-    assert !plan2[0].eac3 && plan2[1].eac3
+    let p2 = Probe { streams: no_default }
+    let plan2 = tv_plan(p2, tv)
+    let made2 = film_audio(p2, plan2)
+    assert made2[0].is_default && !made2[1].is_default
+    assert !made2[0].eac3 && made2[1].eac3
 }
 
-test "audio_for ForTv converts other codecs now off at the start" {
+test "film tv_plan converts other codecs now off at the start" {
     let tv = TvFormats {}
     let streams = Vec.new<Stream>()
     streams.push(t14_audio("mp3", 2, "eng", "MP3 Stereo", false))
@@ -186,17 +184,19 @@ test "audio_for ForTv converts other codecs now off at the start" {
     streams.push(t14_audio("mp2", 2, "eng", "MP2 Stereo", false))
     streams.push(t14_audio("pcm_s24le", 2, "eng", "PCM 2.0", false))
     streams.push(t14_audio("aac", 2, "eng", "AAC", false))
-    let plan = audio_for(streams, AudioChoice { action: .ForTv, track: .None }, tv)
-    assert plan.len() == 5
-    assert plan[0].eac3 && plan[1].eac3 && plan[2].eac3 && plan[3].eac3
-    assert !plan[4].eac3
-    assert !plan[0].title.contains("MP3")
-    assert !plan[1].title.contains("Vorbis")
-    assert !plan[2].title.contains("MP2")
-    assert plan[3].title == "EAC3 2.0"
+    let p = Probe { streams }
+    let plan = tv_plan(p, tv)
+    let made = film_audio(p, plan)
+    assert made.len() == 5
+    assert made[0].eac3 && made[1].eac3 && made[2].eac3 && made[3].eac3
+    assert !made[4].eac3
+    assert !made[0].title.contains("MP3")
+    assert !made[1].title.contains("Vorbis")
+    assert !made[2].title.contains("MP2")
+    assert made[3].title == "EAC3 2.0"
 }
 
-test "subs_for ForTv converts text that does not play and copies the rest" {
+test "film tv_plan converts text subtitles that do not play and copies the rest" {
     let tv = TvFormats { video: ["h264"], audio: ["aac"], subs: ["subrip"] }
     let subs = Vec.new<Stream>()
     subs.push(t14_sub("ass", "eng", "Dialogue"))
@@ -205,18 +205,16 @@ test "subs_for ForTv converts text that does not play and copies the rest" {
     subs.push(t14_sub("ssa", "fra", "Signs"))
     let missing = Stream { index: 9, kind: "subtitle", language: "deu", title: "Missing" }
     subs.push(missing)
-    let plan = subs_for(subs, .ForTv, .None, tv)
-    let got = t14_sub_show(plan)
+    let p = Probe { streams: subs }
+    let plan = tv_plan(p, tv)
+    let got = t14_sub_show(film_subs(p, plan))
     let want = "0:subrip:eng:Dialogue\n1:copy:eng:English\n2:copy:jpn:PGS\n3:subrip:fra:Signs\n4:copy:deu:Missing\n"
-    std.test.assert_eq_str("subs_for ForTv got=$got want=$want", got, want)
+    std.test.assert_eq_str("tv_plan subtitles got=$got want=$want", got, want)
 
     let tv2 = TvFormats { video: ["h264"], audio: ["aac"], subs: ["ass", "subrip", "hdmv_pgs_subtitle"] }
-    let plan2 = subs_for(subs, .ForTv, .None, tv2)
-    assert plan2[0].codec == "copy" && plan2[3].codec == "copy"
-
-    // Any other action still goes through plan_subs.
-    let plan3 = subs_for(subs, .AssToSrt, .None, tv)
-    assert plan3[0].codec == "subrip" && plan3[3].codec == "subrip" && plan3[2].codec == "copy"
+    let p2 = Probe { streams: [t14_sub("ass", "eng", "Dialogue"), t14_sub("ssa", "fra", "Signs")] }
+    let plan2 = tv_plan(p2, tv2)
+    assert plan2.subs[0] == .Keep && plan2.subs[1] == .Keep
 }
 
 test "tv_warnings names each kind once and follows F7.3 texts" {

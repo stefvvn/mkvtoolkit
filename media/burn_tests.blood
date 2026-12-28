@@ -11,71 +11,6 @@ priv fn t2_burn_fixture(name: str) -> str fails { std.json.Bad } {
     ""
 }
 
-priv fn t2_burn_count(group: str) -> u64 fails { std.json.Bad } {
-    let src = std.bytes.of_str(GOLDEN_COUNTS)
-    let c = std.json.Cursor.new(src.view_of())
-    let .Some(root) = c.next_doc()? else { return 0 }
-    root.field(group)?.as_u64()?
-}
-
-priv fn t2_burn_args(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
-    let out = Vec.new<str>()
-    let it = c
-    while true {
-        let .Some(e) = it.next_elem()? else { break }
-        out.push(e.as_str()?)
-    }
-    out
-}
-
-priv fn t2_burn_parse_audio(c: std.json.Cursor) -> Vec<AudioPlan> fails { std.json.Bad } {
-    let out = Vec.new<AudioPlan>()
-    let it = c
-    while true {
-        let .Some(e) = it.next_elem()? else { break }
-        let map = e.field("map")?.as_u64()?
-        let codec = e.field("codec")?.as_str()?
-        let def = e.field("default")?.as_bool()?
-        let language = e.field("language")?.as_str()?
-        let title = e.field("title")?.as_str()?
-        let channels: u64 = if e.opt_field("channels")? is .Some(n) { n.as_u64()? } else { 6 }
-        out.push(AudioPlan { map, eac3: codec == "eac3", is_default: def, language, title, channels })
-    }
-    out
-}
-
-priv fn t2_burn_check_args(label: str, got: [str], want: [str]) needs { std.test.Asserts } {
-    std.test.assert_eq_str("$label len got=${got.len()} want=${want.len()}", "${got.len()}", "${want.len()}")
-    if got.len() == want.len() {
-        for i in 0..got.len() {
-            std.test.assert_eq_str("$label[$i] got=${got[i]} want=${want[i]}", got[i], want[i])
-        }
-    }
-}
-
-// D1 repairs change the decode/filter chain (-hwaccel_output_format, -vf or
-// -filter_complex), the pixel format, the HDR bitstream flag (-bsf:v) and the
-// video map, which leaves cover pictures out.
-// Everything else in the old golden command still has to match, so these
-// pairs are removed from both sides before comparing; the new chains, pixel
-// formats and HDR flags are checked by the focused tests below.
-priv fn t10_mask_args(args: [str]) -> Vec<str> {
-    let out = Vec.new<str>()
-    let i: u64 = 0
-    while i < args.len() {
-        let a = args[i]
-        if a == "-hwaccel_output_format" || a == "-vf" || a == "-filter_complex" ||
-           a == "-pix_fmt" || a == "-bsf:v" ||
-           (a == "-map" && i + 1 < args.len() && (args[i + 1] == "0:v" || args[i + 1] == "0:V:0")) {
-            i += 2
-            continue
-        }
-        out.push(a.clone())
-        i += 1
-    }
-    out
-}
-
 priv fn t10_find(args: [str], key: str) -> Option<str> {
     let i: u64 = 0
     while i + 1 < args.len() {
@@ -107,59 +42,21 @@ priv fn t10_video(pix_fmt: str, transfer: str, primaries: str, space: str, w: u6
     }
 }
 
-priv fn t10_sub(codec: str) -> Stream {
-    Stream { index: 0, kind: "subtitle", codec: .Some(codec.clone()) }
+priv fn t10_sub(index: u64, codec: str) -> Stream {
+    Stream { index, kind: "subtitle", codec: .Some(codec.clone()) }
 }
 
-test "golden burn cases all match after D1 repairs" {
-    let src = std.bytes.of_str(GOLDEN_BURN)
-    let c = std.json.Cursor.new(src.view_of())
-    let .Some(root) = c.next_doc()? else { assert false; return }
-    let total: u64 = 0
-    while true {
-        let .Some(elem) = root.next_elem()? else { break }
-        total += 1
-        let name = elem.field("name")?.as_str()?
-        let kind = elem.field("kind")?.as_str()?
-        if kind == "cq" {
-            let text = elem.field("text")?.as_str()?
-            let got = cq_of(text)
-            let want = elem.field("result")?.as_u64()?
-            std.test.assert_eq_str("burn $name cq got=$got want=$want", "${got.to_u64()}", "${want}")
-        } else {
-            let ffmpeg = elem.field("ffmpeg")?.as_str()?
-            let path = elem.field("path")?.as_str()?
-            let out = elem.field("out")?.as_str()?
-            let track = elem.field("track")?.as_u64()?
-            let sub_codec = elem.field("sub_codec")?.as_str()?
-            let video_name = elem.field("video")?.as_str()?
-            let cq_u64 = elem.field("cq")?.as_u64()?
-            let p = parse_probe(t2_burn_fixture(video_name)?)?
-            let videos = of_kind(p, "video")
-            let video = videos[0]
-            let sub = Stream { index: 0, kind: "subtitle", codec: .Some(sub_codec.clone()) }
-            let got = if kind == "combined" {
-                let plan = t2_burn_parse_audio(elem.field("audio_plan")?)?
-                both_burn_command(ffmpeg, path, out, plan, track, sub, video, cq_u64.to_u32())
-            } else {
-                burn_command(ffmpeg, path, out, track, sub, video, cq_u64.to_u32())
-            }
-            let res = elem.field("result")?
-            let want_args = if elem.opt_field("wanted")? is .Some(w) {
-                if w.opt_field("args")? is .Some(ac) {
-                    t2_burn_args(ac)?
-                } else {
-                    t2_burn_args(res.field("args")?)?
-                }
-            } else {
-                t2_burn_args(res.field("args")?)?
-            }
-            let got_masked = t10_mask_args(got)
-            let want_masked = t10_mask_args(want_args)
-            t2_burn_check_args("burn $name D1 args", got_masked, want_masked)
-        }
+priv fn t10_outs(out: str) -> Outs {
+    Outs { film: .Some(out.clone()), files: Vec.new<SubFile>() }
+}
+
+test "cq_of clamps like the original" {
+    for pair in [("0", 0u64), ("51", 51), ("-1", 0), ("52", 51), ("15", 15), ("20", 20),
+                 ("abc", 15), (" 7 ", 7), ("15.5", 15), ("", 15), ("+5", 5), ("007", 7),
+                 ("1_0", 10), ("99999999999999999999", 51)] {
+        let got = cq_of(pair.0).to_u64()
+        std.test.assert_eq_str("cq '${pair.0}'", "$got", "${pair.1}")
     }
-    assert total == t2_burn_count("burn")?
 }
 
 test "burn video format chooses chain and pixel format" {
@@ -182,39 +79,28 @@ test "burn video format chooses chain and pixel format" {
         let want_base = pair.2
         let want_overlay = pair.3
         let video = t10_video(pix, "bt709", "bt709", "bt709", 1920, 1080)
-        let text_cmd = burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\o.mkv", 1, t10_sub("subrip"), video, 20)
-        let vf = t10_find(text_cmd, "-vf") ?? ""
-        let prefix = "format=${want_base},subtitles="
-        assert vf.starts_with(prefix)
+        let vf = burn_text_filter("C:\\Videos\\Plain.mkv", 1, video)
+        assert vf.starts_with("format=${want_base},subtitles=")
         assert vf.ends_with(":si=1")
-        assert (t10_find(text_cmd, "-pix_fmt") ?? "") == want_target
-        assert (t10_find(text_cmd, "-map") ?? "") == "0:V:0"
-        assert !t10_has(text_cmd, "-hwaccel_output_format")
-
-        let image_cmd = burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\o.mkv", 1, t10_sub("hdmv_pgs_subtitle"), video, 20)
+        assert burn_pixel_format(video) == want_target
         let want_graph = "[0:V:0]format=${want_base}[base];[0:s:1]format=bgra,scale=1920:1080[sub];[base][sub]overlay=shortest=1:format=${want_overlay}[v]"
-        assert (t10_find(image_cmd, "-filter_complex") ?? "") == want_graph
-        assert (t10_find(image_cmd, "-pix_fmt") ?? "") == want_target
-        assert (t10_find(image_cmd, "-map") ?? "") == "[v]"
+        std.test.assert_eq_str("image graph $pix", burn_image_filter(1, video), want_graph)
     }
 }
 
 test "burn image filter scales subtitle canvas and tolerates unknown size" {
     let hdr = t10_video("yuv420p10le", "smpte2084", "bt2020", "bt2020nc", 3840, 2160)
-    let cmd = burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\o.mkv", 0, t10_sub("hdmv_pgs_subtitle"), hdr, 20)
     let want = "[0:V:0]format=yuv420p10le[base];[0:s:0]format=bgra,scale=3840:2160[sub];[base][sub]overlay=shortest=1:format=yuv420p10[v]"
-    assert (t10_find(cmd, "-filter_complex") ?? "") == want
+    std.test.assert_eq_str("scaled", burn_image_filter(0, hdr), want)
 
     let unknown = Stream { index: 0, kind: "video", pix_fmt: "yuv420p", color_transfer: "bt709", color_primaries: "bt709", color_space: "bt709" }
-    let cmd2 = burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\o.mkv", 2, t10_sub("dvd_subtitle"), unknown, 20)
     let want2 = "[0:V:0]format=yuv420p[base];[0:s:2]format=bgra[sub];[base][sub]overlay=shortest=1:format=yuv420[v]"
-    assert (t10_find(cmd2, "-filter_complex") ?? "") == want2
+    std.test.assert_eq_str("unknown size", burn_image_filter(2, unknown), want2)
 }
 
 priv fn t10_assert_escape(label: str, path: str, want: str) needs { std.test.Asserts } {
     let video = t10_video("yuv420p", "bt709", "bt709", "bt709", 1920, 1080)
-    let cmd = burn_command("ffmpeg.exe", path, "C:\\Videos\\o.mkv", 2, t10_sub("subrip"), video, 20)
-    let got = t10_find(cmd, "-vf") ?? ""
+    let got = burn_text_filter(path, 2, video)
     std.test.assert_eq_str(label, got, "format=yuv420p,subtitles=${want}:si=2")
 }
 
@@ -233,93 +119,112 @@ test "burn commands leave out covers and fonts" {
     let video = t10_video("yuv420p", "bt709", "bt709", "bt709", 1920, 1080)
     for codec in ["ass", "hdmv_pgs_subtitle"] {
         let image = codec == "hdmv_pgs_subtitle"
-        let cmd = burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\o.mkv", 0, t10_sub(codec), video, 20)
+        let streams = Vec.new<Stream>()
+        streams.push(video.clone())
+        streams.push(t10_sub(1, codec))
+        let p = Probe { streams, size: .None, duration: .Some("60.0") }
+        let plan = tidy_plan(p, FilmPlan { subs: [SubDo.Burn] })
+        let cmd = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", p, plan, t10_outs("C:\\Videos\\o.mkv"))
         if image {
+            assert t10_has(cmd, "-filter_complex")
             assert (t10_find(cmd, "-map") ?? "") == "[v]"
-            assert (t10_find(cmd, "-filter_complex") ?? "").starts_with("[0:V:0]")
         } else {
+            assert (t10_find(cmd, "-vf") ?? "").starts_with("format=yuv420p,subtitles=")
             assert (t10_find(cmd, "-map") ?? "") == "0:V:0"
         }
         assert !t10_has(cmd, "-c:t")
         assert !t10_has(cmd, "0:t?")
-        let plan = Vec.new<AudioPlan>()
-        let combined = both_burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\o.mkv",
-            plan.view_of(), 0, t10_sub(codec), video, 20)
-        if image {
-            assert (t10_find(combined, "-map") ?? "") == "[v]"
-            assert (t10_find(combined, "-filter_complex") ?? "").starts_with("[0:V:0]")
-        } else {
-            assert (t10_find(combined, "-map") ?? "") == "0:V:0"
-        }
-        assert !t10_has(combined, "-c:t")
-        assert !t10_has(combined, "0:t?")
     }
 }
 
 test "burn subtitle filter index tracks subtitle streams" {
     let video = t10_video("yuv420p10le", "smpte2084", "bt2020", "bt2020nc", 1920, 1080)
-    let text_cmd = burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\o.mkv", 3, t10_sub("subrip"), video, 20)
-    assert (t10_find(text_cmd, "-vf") ?? "").ends_with(":si=3")
-    let image_cmd = burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\o.mkv", 1, t10_sub("hdmv_pgs_subtitle"), video, 20)
-    assert (t10_find(image_cmd, "-filter_complex") ?? "").contains("[0:s:1]")
+    assert burn_text_filter("C:\\Videos\\Plain.mkv", 3, video).ends_with(":si=3")
+    assert burn_image_filter(1, video).contains("[0:s:1]")
+
+    let streams = Vec.new<Stream>()
+    streams.push(video)
+    streams.push(t10_sub(1, "subrip"))
+    streams.push(t10_sub(2, "ass"))
+    let p = Probe { streams, size: .None, duration: .Some("60.0") }
+    let plan = tidy_plan(p, FilmPlan { subs: [SubDo.Keep, SubDo.Burn] })
+    let cmd = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", p, plan, t10_outs("C:\\Videos\\o.mkv"))
+    assert (t10_find(cmd, "-vf") ?? "").ends_with(":si=1")
+    assert as_logged(cmd.view_of()).contains("-map 0:s:0")
 }
 
 test "burn HDR flags carry colour tags without unsupported mastering options" {
     let p = parse_probe(t2_burn_fixture("hdr10_mastering")?)?
     let video = of_kind(p, "video")[0]
-    let cmd = burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\o.mkv", 0, t10_sub("ass"), video, 20)
-    assert (t10_find(cmd, "-color_trc") ?? "") == "smpte2084"
-    assert (t10_find(cmd, "-color_primaries") ?? "") == "bt2020"
-    assert (t10_find(cmd, "-colorspace") ?? "") == "bt2020nc"
-    assert (t10_find(cmd, "-forced-idr") ?? "") == "1"
-    assert (t10_find(cmd, "-aud") ?? "") == "1"
-    let bsf = t10_find(cmd, "-bsf:v") ?? ""
+    let cmd = burn_encode_flags_at(0, 20, video)
+    assert (t10_find(cmd, "-color_trc:0") ?? "") == "smpte2084"
+    assert (t10_find(cmd, "-color_primaries:0") ?? "") == "bt2020"
+    assert (t10_find(cmd, "-colorspace:0") ?? "") == "bt2020nc"
+    assert (t10_find(cmd, "-forced-idr:0") ?? "") == "1"
+    assert (t10_find(cmd, "-aud:0") ?? "") == "1"
+    let bsf = t10_find(cmd, "-bsf:0") ?? ""
     assert bsf == "hevc_metadata=transfer_characteristics=16:colour_primaries=9:matrix_coefficients=9"
     assert !bsf.contains("master_display")
     assert !bsf.contains("max_cll")
 
     let p2 = parse_probe(t2_burn_fixture("hdr_hlg")?)?
     let hlg = of_kind(p2, "video")[0]
-    let cmd2 = burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\o.mkv", 0, t10_sub("subrip"), hlg, 20)
-    assert (t10_find(cmd2, "-color_trc") ?? "") == "arib-std-b67"
-    assert (t10_find(cmd2, "-color_primaries") ?? "") == "bt2020"
-    assert (t10_find(cmd2, "-colorspace") ?? "") == "bt2020nc"
-    assert !t10_has(cmd2, "-forced-idr")
-    assert !t10_has(cmd2, "-aud")
-    assert !t10_has(cmd2, "-bsf:v")
+    let cmd2 = burn_encode_flags_at(0, 20, hlg)
+    assert (t10_find(cmd2, "-color_trc:0") ?? "") == "arib-std-b67"
+    assert (t10_find(cmd2, "-color_primaries:0") ?? "") == "bt2020"
+    assert (t10_find(cmd2, "-colorspace:0") ?? "") == "bt2020nc"
+    assert !t10_has(cmd2, "-forced-idr:0")
+    assert !t10_has(cmd2, "-aud:0")
+    assert !t10_has(cmd2, "-bsf:0")
 
     let p3 = parse_probe(t2_burn_fixture("hdr_partial_values")?)?
     let partial = of_kind(p3, "video")[0]
-    let cmd3 = burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\o.mkv", 0, t10_sub("ass"), partial, 20)
-    assert (t10_find(cmd3, "-color_primaries") ?? "") == "bt709"
-    assert (t10_find(cmd3, "-bsf:v") ?? "") == "hevc_metadata=transfer_characteristics=16:matrix_coefficients=9"
+    let cmd3 = burn_encode_flags_at(0, 20, partial)
+    assert (t10_find(cmd3, "-color_primaries:0") ?? "") == "bt709"
+    assert (t10_find(cmd3, "-bsf:0") ?? "") == "hevc_metadata=transfer_characteristics=16:matrix_coefficients=9"
 
     let p4 = parse_probe(t2_burn_fixture("hdr_unknown_values")?)?
     let unknown = of_kind(p4, "video")[0]
-    let cmd4 = burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\o.mkv", 0, t10_sub("ass"), unknown, 20)
-    assert !t10_has(cmd4, "-color_trc")
-    assert !t10_has(cmd4, "-color_primaries")
-    assert !t10_has(cmd4, "-colorspace")
-    assert !t10_has(cmd4, "-forced-idr")
-    assert !t10_has(cmd4, "-bsf:v")
+    let cmd4 = burn_encode_flags_at(0, 20, unknown)
+    assert !t10_has(cmd4, "-color_trc:0")
+    assert !t10_has(cmd4, "-color_primaries:0")
+    assert !t10_has(cmd4, "-colorspace:0")
+    assert !t10_has(cmd4, "-forced-idr:0")
+    assert !t10_has(cmd4, "-bsf:0")
+
+    // At a later output position every flag names that position.
+    let cmd5 = burn_encode_flags_at(2, 17, video)
+    assert (t10_find(cmd5, "-c:2") ?? "") == "hevc_nvenc"
+    assert (t10_find(cmd5, "-cq:2") ?? "") == "17"
+    assert t10_has(cmd5, "-bsf:2")
+    assert !t10_has(cmd5, "-bsf:v:2")
 }
 
 test "burn and both_burn share the subtitle chain" {
     let video = t10_video("yuv420p10le", "smpte2084", "bt2020", "bt2020nc", 3840, 2160)
-    let plan = Vec.new<AudioPlan>()
-    let sub_t = t10_sub("ass")
-    let a = burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\a.mkv", 0, sub_t, video, 17)
-    let b = both_burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\b.mkv", plan, 0, sub_t, video, 17)
+    let streams_t = Vec.new<Stream>()
+    streams_t.push(video.clone())
+    streams_t.push(Stream { index: 1, kind: "audio", codec: .Some("ac3"), channels: .Some(6), language: "eng" })
+    streams_t.push(t10_sub(2, "ass"))
+    let p = Probe { streams: streams_t.clone(), size: .None, duration: .Some("60.0") }
+    let subtitle_only = tidy_plan(p, FilmPlan { audio: [AudioDo.Remove], subs: [SubDo.Burn], cq: "17" })
+    let a = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", p, subtitle_only, t10_outs("C:\\Videos\\a.mkv"))
+    let with_audio = tidy_plan(p, FilmPlan { audio: [AudioDo.Keep], subs: [SubDo.Burn], cq: "17" })
+    let b = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", p, with_audio, t10_outs("C:\\Videos\\b.mkv"))
     assert (t10_find(a, "-vf") ?? "") == (t10_find(b, "-vf") ?? "")
-    assert (t10_find(a, "-pix_fmt") ?? "") == (t10_find(b, "-pix_fmt") ?? "")
-    assert (t10_find(a, "-bsf:v") ?? "") == (t10_find(b, "-bsf:v") ?? "")
-    assert (t10_find(a, "-cq") ?? "") == "17"
-    assert (t10_find(b, "-cq") ?? "") == "17"
+    assert (t10_find(a, "-pix_fmt:0") ?? "") == (t10_find(b, "-pix_fmt:0") ?? "")
+    assert (t10_find(a, "-bsf:0") ?? "") == (t10_find(b, "-bsf:0") ?? "")
+    assert (t10_find(a, "-cq:0") ?? "") == "17"
+    assert (t10_find(b, "-cq:0") ?? "") == "17"
+    assert !as_logged(a.view_of()).contains("-map 0:a:0")
+    assert as_logged(b.view_of()).contains("-map 0:a:0 -c:a:0 copy")
 
-    let sub_i = t10_sub("hdmv_pgs_subtitle")
-    let plan2 = Vec.new<AudioPlan>()
-    let c = burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\c.mkv", 0, sub_i, video, 20)
-    let d = both_burn_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", "C:\\Videos\\d.mkv", plan2, 0, sub_i, video, 20)
-    assert (t10_find(c, "-filter_complex") ?? "") == (t10_find(d, "-filter_complex") ?? "")
-    assert (t10_find(c, "-pix_fmt") ?? "") == (t10_find(d, "-pix_fmt") ?? "")
+    let streams_i = Vec.new<Stream>()
+    streams_i.push(video.clone())
+    streams_i.push(t10_sub(1, "hdmv_pgs_subtitle"))
+    let pi = Probe { streams: streams_i, size: .None, duration: .Some("60.0") }
+    let pi_plan = tidy_plan(pi, FilmPlan { subs: [SubDo.Burn], cq: "20" })
+    let c = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", pi, pi_plan, t10_outs("C:\\Videos\\c.mkv"))
+    assert (t10_find(c, "-filter_complex") ?? "").starts_with("[0:V:0]format=")
+    assert (t10_find(c, "-pix_fmt:0") ?? "") == "p010le"
 }

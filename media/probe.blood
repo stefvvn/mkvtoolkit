@@ -209,11 +209,6 @@ pub fn is_convertible(stream: Stream) -> bool {
     codec == "truehd" || codec == "flac" || codec == "opus"
 }
 
-pub fn is_ass(stream: Stream) -> bool {
-    let codec = codec_text(stream)
-    codec == "ass" || codec == "ssa"
-}
-
 pub fn is_text_sub(stream: Stream) -> bool {
     let codec = codec_text(stream)
     codec == "ass" || codec == "ssa" || codec == "subrip" || codec == "srt" ||

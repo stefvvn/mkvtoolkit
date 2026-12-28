@@ -1,5 +1,12 @@
 namespace media
 
+priv fn t6_jobs_count(group: str) -> u64 fails { std.json.Bad } {
+    let src = std.bytes.of_str(GOLDEN_COUNTS)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { return 0 }
+    root.field(group)?.as_u64()?
+}
+
 priv fn t6_argv_parse_strings(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
     let out = Vec.new<str>()
     let it = c

@@ -1,0 +1,221 @@
+namespace media
+
+// Cases taken over from the old command and burn golden groups and the old
+// window tests: the new single-run command must hold every one of them.
+
+priv fn cn_fixture(name: str) -> str fails { std.json.Bad } {
+    let src = std.bytes.of_str(GOLDEN_PROBES)
+    let c = std.json.Cursor.new(src.view_of())
+    let .Some(root) = c.next_doc()? else { return "" }
+    while true {
+        let .Some(elem) = root.next_elem()? else { break }
+        if elem.field("name")?.as_str()? == name { return elem.field("json")?.as_str()? }
+    }
+    ""
+}
+
+priv fn cn_probe(name: str) -> Probe fails { std.json.Bad, BadProbe } {
+    parse_probe(cn_fixture(name)?)?
+}
+
+priv fn cn_sub(index: u64, codec: str, lang: str, title: str) -> Stream {
+    Stream {
+        index, kind: "subtitle", codec: .Some(codec.clone()), language: lang.clone(), title: title.clone(),
+    }
+}
+
+priv fn cn_audio(index: u64, codec: str, ch: u64, lang: str, title: str) -> Stream {
+    Stream {
+        index, kind: "audio", codec: .Some(codec.clone()), channels: .Some(ch), language: lang.clone(), title: title.clone(),
+    }
+}
+
+priv fn cn_audio_def(index: u64, codec: str, ch: u64, lang: str, title: str) -> Stream {
+    let s = cn_audio(index, codec, ch, lang, title)
+    s.is_default = true
+    s
+}
+
+priv fn cn_video(index: u64) -> Stream {
+    Stream {
+        index, kind: "video", codec: .Some("h264"), width: .Some(1920), height: .Some(1080),
+        pix_fmt: "yuv420p", color_transfer: "bt709", color_primaries: "bt709", color_space: "bt709",
+    }
+}
+
+priv fn cn_has(args: [str], text: str) -> bool {
+    for a in args { if a == text { return true } }
+    false
+}
+
+test "film command saves every supported subtitle kind and skips unknown or missing codecs" {
+    let p = cn_probe("subtitle_codecs")?
+    let subs = of_kind(p, "subtitle")
+    let dos = Vec.new<SubDo>()
+    for i in 0..subs.len() { dos.push(.File) }
+    let plan = tidy_plan(p, FilmPlan { subs: dos })
+    let outs = film_outs("C:\\Videos\\Plain.mkv", p, plan, TvFormats {}, Saving {}, { _q => false })
+    assert outs.film is .None
+    assert outs.files.len() == 11
+    std.test.assert_eq_str("ass", outs.files[0].path, "C:\\Videos\\Plain.eng.0.ass")
+    std.test.assert_eq_str("ssa", outs.files[1].path, "C:\\Videos\\Plain.jpn.1.ass")
+    std.test.assert_eq_str("subrip", outs.files[2].path, "C:\\Videos\\Plain.eng.2.srt")
+    std.test.assert_eq_str("srt", outs.files[3].path, "C:\\Videos\\Plain.jpn.3.srt")
+    std.test.assert_eq_str("webvtt", outs.files[4].path, "C:\\Videos\\Plain.eng.4.srt")
+    std.test.assert_eq_str("mov_text", outs.files[5].path, "C:\\Videos\\Plain.eng.5.srt")
+    std.test.assert_eq_str("text", outs.files[6].path, "C:\\Videos\\Plain.eng.6.srt")
+    std.test.assert_eq_str("pgs", outs.files[7].path, "C:\\Videos\\Plain.jpn.7.sup")
+    std.test.assert_eq_str("dvb", outs.files[8].path, "C:\\Videos\\Plain.eng.8.mks")
+    std.test.assert_eq_str("dvd", outs.files[9].path, "C:\\Videos\\Plain.eng.9.mks")
+    std.test.assert_eq_str("und ass", outs.files[10].path, "C:\\Videos\\Plain.track11.11.ass")
+    assert outs.files[10].track == 11
+
+    let cmd = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", p, plan, outs)
+    let log = as_logged(cmd.view_of())
+    assert log.contains("-map 0:s:0 -c:s copy C:\\Videos\\Plain.eng.0.ass")
+    assert log.contains("-map 0:s:1 -c:s copy C:\\Videos\\Plain.jpn.1.ass")
+    assert log.contains("-map 0:s:2 -c:s subrip C:\\Videos\\Plain.eng.2.srt")
+    assert log.contains("-map 0:s:7 -c:s copy C:\\Videos\\Plain.jpn.7.sup")
+    assert log.contains("-map 0:s:8 -c:s copy -f matroska C:\\Videos\\Plain.eng.8.mks")
+    assert log.contains("-map 0:s:9 -c:s copy -f matroska C:\\Videos\\Plain.eng.9.mks")
+    assert log.contains("-map 0:s:11 -c:s copy C:\\Videos\\Plain.track11.11.ass")
+    assert !log.contains("-map 0:s:10")
+
+    // A stream without a codec name offers no File; asking for it keeps it.
+    for name in ["missing_codec", "null_codec"] {
+        let q = cn_probe(name)?
+        let qsubs = of_kind(q, "subtitle")
+        assert qsubs.len() == 1
+        assert qsubs[0].codec is .None
+        let choices = sub_choices(qsubs[0])
+        assert choices.len() == 2 && choices[0] == .Keep && choices[1] == .Remove
+        let qplan = tidy_plan(q, FilmPlan { subs: [SubDo.File] })
+        assert qplan.subs[0] == .Keep
+        let qouts = film_outs("C:\\V\\m.mkv", q, qplan, TvFormats {}, Saving {}, { _q => false })
+        assert qouts.film is .None && qouts.files.len() == 0
+    }
+
+    // A missing codec before or after a good one keeps the good one's track number.
+    let mixed = cn_probe("mixed_subtitle_codec")?
+    let mplan = tidy_plan(mixed, FilmPlan { subs: [SubDo.File, SubDo.File] })
+    assert mplan.subs[0] == .Keep && mplan.subs[1] == .File
+    let mouts = film_outs("C:\\V\\m.mkv", mixed, mplan, TvFormats {}, Saving {}, { _q => false })
+    assert mouts.files.len() == 1 && mouts.files[0].track == 1
+    std.test.assert_eq_str("kept second", mouts.files[0].path, "C:\\V\\m.jpn.1.srt")
+
+    let mixed_last = cn_probe("mixed_subtitle_codec_last")?
+    let lplan = tidy_plan(mixed_last, FilmPlan { subs: [SubDo.File, SubDo.File] })
+    assert lplan.subs[0] == .File && lplan.subs[1] == .Keep
+    let louts = film_outs("C:\\V\\m.mkv", mixed_last, lplan, TvFormats {}, Saving {}, { _q => false })
+    assert louts.files.len() == 1 && louts.files[0].track == 0
+    std.test.assert_eq_str("kept first", louts.files[0].path, "C:\\V\\m.eng.0.ass")
+}
+
+test "film command writes mono stereo and surround conversions with bitrates and titles" {
+    let streams = Vec.new<Stream>()
+    streams.push(cn_video(0))
+    streams.push(cn_audio(1, "flac", 1, "eng", ""))
+    streams.push(cn_audio(2, "flac", 2, "jpn", "Stereo"))
+    streams.push(cn_audio_def(3, "truehd", 8, "eng", "TrueHD Atmos"))
+    let p = Probe { streams, size: .None, duration: .Some("60.0") }
+    let plan = tidy_plan(p, FilmPlan {
+        audio: [AudioDo.Convert, AudioDo.Convert, AudioDo.Convert],
+        first_audio: .Some(2), cut: .Some(Cut { start: "0", end: "10", exact: false }),
+    })
+    let outs = Outs { film: .Some("C:\\V\\o.mkv"), files: Vec.new<SubFile>() }
+    let cmd = film_command("ffmpeg.exe", "C:\\V\\in.mkv", p, plan, outs)
+    let log = as_logged(cmd.view_of())
+    assert log.contains("-noaccurate_seek -ss 0 -to 10 -i C:\\V\\in.mkv")
+    assert log.contains("-map 0:a:0 -c:a:0 eac3 -b:a:0 128k -ac:a:0 1 -disposition:a:0 -default -metadata:s:a:0 language=eng -metadata:s:a:0 title=EAC3 1.0")
+    assert log.contains("-map 0:a:1 -c:a:1 eac3 -b:a:1 256k -ac:a:1 2 -disposition:a:1 -default -metadata:s:a:1 language=jpn -metadata:s:a:1 title=Stereo EAC3 2.0")
+    assert log.contains("-map 0:a:2 -c:a:2 eac3 -b:a:2 640k -ac:a:2 6 -disposition:a:2 +default -metadata:s:a:2 language=eng -metadata:s:a:2 title=EAC3 5.1")
+    assert log.contains("-map 0:V -c:v copy")
+    assert !log.contains("-ss 0 C:\\V\\o.mkv")
+}
+
+test "film command keeps special paths titles and fonts as arguments" {
+    let streams = Vec.new<Stream>()
+    streams.push(cn_video(0))
+    streams.push(cn_audio_def(1, "dts", 6, "jpn", "He said \"hi\" $$HOME «テスト»"))
+    streams.push(cn_sub(2, "ass", "eng", "  «日本語» $$x  "))
+    streams.push(Stream {
+        index: 3, kind: "attachment", codec: .Some("ttf"), language: "eng", title: "Arial",
+    })
+    let p = Probe { streams, size: .None, duration: .Some("60.0") }
+    let path = r#"C:\Videos\It's a [Test], Part; 1.mkv"#
+    let out = r#"C:\Videos\Out ] [ ' , ;.mkv"#
+    let plan = tidy_plan(p, FilmPlan { audio: [AudioDo.Keep], subs: [SubDo.Keep], first_audio: .Some(0) })
+    let cmd = film_command("E:\\DoVi Scripts\\tools\\ffmpeg.exe", path, p, plan, Outs { film: .Some(out.clone()), files: Vec.new<SubFile>() })
+    assert cn_has(cmd, path)
+    assert cn_has(cmd, out)
+    let log = as_logged(cmd.view_of())
+    assert log.contains("-metadata:s:a:0 language=jpn")
+    assert log.contains("-metadata:s:a:0 title=He said \"hi\" $$HOME «テスト»")
+    assert log.contains("-metadata:s:s:0 language=eng")
+    assert log.contains("-metadata:s:s:0 title=«日本語» $$x")
+    assert log.contains("-map 0:t? -c:t copy")
+    let quoted = as_copied(cmd.view_of())
+    assert quoted.starts_with("\"E:\\DoVi Scripts\\tools\\ffmpeg.exe\"")
+    assert quoted.contains("\"C:\\Videos\\It's a [Test], Part; 1.mkv\"")
+    assert quoted.contains("\"C:\\Videos\\Out ] [ ' , ;.mkv\"")
+
+    // Removing all subtitles maps no fonts.
+    let no_subs = tidy_plan(p, FilmPlan { audio: [AudioDo.Keep], subs: [SubDo.Remove], first_audio: .Some(0) })
+    let cmd2 = film_command("ffmpeg.exe", path, p, no_subs, Outs { film: .Some(out.clone()), files: Vec.new<SubFile>() })
+    let log2 = as_logged(cmd2.view_of())
+    assert !log2.contains("0:t?") && !log2.contains("-c:t")
+}
+
+test "missing codec names are shown as question mark and planned safely" {
+    for name in ["missing_codec", "null_codec"] {
+        let p = cn_probe(name)?
+        let auds = of_kind(p, "audio")
+        let subs = of_kind(p, "subtitle")
+        assert auds.len() == 1 && subs.len() == 1
+        std.test.assert_eq_str("codec label $name", codec_label(auds[0].codec), "?")
+        let plan = tv_plan(p, TvFormats {})
+        // A track with no codec is not E-AC-3, so ForTv converts it; the subtitle stays copied.
+        assert plan.audio[0] == .Convert && plan.subs[0] == .Keep
+        let made = film_audio(p, plan)
+        assert made.len() == 1 && made[0].eac3 && made[0].is_default
+        let outs = film_outs("C:\\V\\m.mkv", p, plan, TvFormats {}, Saving {}, { _q => false })
+        let cmd = film_command("ffmpeg.exe", "C:\\V\\m.mkv", p, plan, outs)
+        let log = as_logged(cmd.view_of())
+        assert log.contains("-c:a:0 eac3")
+        assert log.contains("-c:s:0 copy")
+        assert log.contains("-metadata:s:s:0 language=eng")
+    }
+}
+
+test "saved files in a folder with a trailing slash keep one separator" {
+    let p = cn_probe("subtitle_ass_only")?
+    let plan = tidy_plan(p, FilmPlan { subs: [SubDo.File] })
+    let outs = film_outs("C:\\V\\a.mkv", p, plan, TvFormats {}, Saving { folder: "D:\\Out\\" }, { _q => false })
+    assert outs.film is .None && outs.files.len() == 1
+    std.test.assert_eq_str("slash folder file", outs.files[0].path, "D:\\Out\\a.eng.0.ass")
+}
+
+test "film check rejects nan and underscored cut times and keeps the typed text in the name" {
+    let streams = Vec.new<Stream>()
+    streams.push(cn_video(0))
+    streams.push(cn_audio_def(1, "ac3", 6, "eng", ""))
+    let p = Probe { streams, size: .None, duration: .Some("60.0") }
+    let tv = TvFormats {}
+    let saving = Saving {}
+    for bad in ["nan", "inf", "-inf", "1_0", "abc", ""] {
+        for cut in [Cut { start: bad.clone(), end: "0:00:30" }, Cut { start: "0:00:05", end: bad.clone() }] {
+            let plan = tidy_plan(p, FilmPlan { cut: .Some(cut.clone()) })
+            let outs = film_outs("C:\\V\\Film.mkv", p, plan, tv, saving, { _q => false })
+            let c = film_check("C:\\V\\Film.mkv", p, plan, tv, outs, { _q => false }, { _q => false })
+            std.test.assert_eq_str("cut '${bad}' reason", c.why, "The end must be after the start")
+        }
+    }
+    let good = tidy_plan(p, FilmPlan { cut: .Some(Cut { start: "0:00:05", end: "0:00:10" }) })
+    let good_outs = film_outs("C:\\V\\Film.mkv", p, good, tv, saving, { _q => false })
+    let gc = film_check("C:\\V\\Film.mkv", p, good, tv, good_outs, { _q => false }, { _q => false })
+    assert gc.why.is_empty()
+    std.test.assert_eq_str("good crop name", good_outs.film ?? "", "C:\\V\\Film.crop_0-00-05_0-00-10.mkv")
+    let typed = tidy_plan(p, FilmPlan { cut: .Some(Cut { start: "1_0", end: "0:00:20" }) })
+    let tout = film_outs("C:\\V\\Film.mkv", p, typed, tv, saving, { _q => false })
+    std.test.assert_eq_str("typed crop name", tout.film ?? "", "C:\\V\\Film.crop_1_0_0-00-20.mkv")
+}

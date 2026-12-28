@@ -1,61 +1,156 @@
 # MKV Toolkit
 
-MKV Toolkit fixes audio tracks and cuts or trims Matroska (`.mkv`) files without
-re-encoding the video. It can also convert, extract and burn subtitles, and it has
-a command line for audio conversion and cropping.
+MKV Toolkit makes a Matroska (`.mkv`) film play on a TV that cannot play its
+sound. It converts the sound tracks that do not play to E-AC-3, keeps or
+converts the subtitles, and can cut the film. The picture is copied without
+loss unless you burn a subtitle into it or ask for an exact cut, which encodes
+the picture again. The original file is never changed: the toolkit always writes
+new files and never overwrites one that is already there.
 
-With no arguments it opens a window where you choose files, set what to do, review
-the jobs and run them. With arguments it works in the terminal.
+![The Shelf layout with films in groups](docs/shelf.png)
 
-The window has two pages. **Convert** starts both groups on **Make it play on my TV**:
-the audio and subtitles your TV cannot play become E-AC-3 and SRT, the rest stay as
-they are. You can also leave a group as it is, or choose one of the audio or subtitle
-actions the original had. **Extract** writes separate subtitle files, so the audio
-group is greyed out. **Crop** cuts a time range without re-encoding the video. The
-details card marks each track your TV does not play.
+With no arguments the program opens a window. With arguments it works in the
+terminal as a command line (see below).
 
-In **Crop**, **Fast, starts at a keyframe** copies the streams and may begin a
-little before the chosen start; under the times it says where the cut really
-starts and offers **Start there**, and the timeline marks that place. **Exact,
-encodes the video again** re-encodes the film video with HEVC NVENC (with its own
-CQ field and HDR10 mastering data put back afterwards) so the cut begins at the
-wanted time. It is available only when a video track is kept.
+## The two layouts
 
-In **Burn** settings, **Preview** shows one frame with the chosen subtitle on it
-before the long encode. Earlier and Later step to the neighbouring subtitles,
-closing cancels the look, and HDR films are shown in SDR colours with a note
-that says so.
+Both layouts show the same films and the same plans. Change the layout in
+**Settings**, in the first card, **Layout**. The choice is remembered at once.
 
-**Browse Files**, dropping video files or folders, and **Add** gather any number of
-files. The first is probed, and at most 2000 files are added at a time. The queue shows
-from the first file on: each row can be removed with its ✕, **Clear** empties the list,
-**Retry** checks and runs only the failed, cancelled or never-run files again, and
-**Open folder** shows the selected or last completed output in Explorer. These controls
-are off while a check or run is in progress.
+- **Shelf** shows films as cards with a picture, badge, length, name and a short
+  line. A card's ✕ takes the film off the list and leaves the file alone. Press a
+  card to open the film's page: picture, title, what will happen, the cut strip,
+  and the sound and subtitle tracks side by side.
+- **Workbench** shows the films in a list on the left and the selected film's
+  table on the right: what is in the film, what will be in the new file, the
+  cut strip, and the switch between **For my TV** and **My own**.
 
-While a run proceeds the progress reads the job count, percentage, time left and speed,
-and the taskbar button shows the same progress. When a run ends while the window is
-not in front, the button flashes and a notification says how many files completed and
-failed (not for a cancelled or dry run); clicking it brings the window back.
+![One film on its page in the Shelf layout](docs/film.png)
 
-In Settings, outputs go beside the source by default, or into a chosen folder. If an
-output already exists, the job is skipped or gets the next free number such as
-`Film.fixed (2).mkv`; overwriting is never offered. RESULT, Review, the queue and the
-log show where the output goes, and a missing folder is only a warning on Save.
+![One film in the Workbench layout](docs/workbench.png)
+
+## Films and their plans
+
+Press **+ Add films** or drop files and folders onto the window. A right click on a
+film opens its menu. Up to 2000 films
+can be added at once. Films are grouped in this order:
+
+- **Needs converting**: changed by hand, or something can be done and nothing
+  stops it.
+- **Already plays on your TV**: nothing to do and no warning.
+- **Left out**: unreadable, cannot be repaired, or something such as an existing
+  output gets in the way. The card says why.
+- **Reading**: not read yet.
+
+Every film starts with a plan of its own for **my TV**: tracks your TV cannot play
+become E-AC-3 or SRT; everything else stays as it is. You can change any track.
+
+### Sound tracks
+
+For each sound track you can choose:
+
+- **Keep**: copy the track as it is.
+- **Convert to E-AC-3**: make an E-AC-3 track. Mono stays mono at 128 kbps,
+  stereo stays stereo at 256 kbps, and everything else becomes 5.1 at 640 kbps.
+- **Keep and add E-AC-3** (Both): keep the original and add the converted track.
+- **Remove**: leave the track out.
+
+A track that is already E-AC-3 is only offered Keep or Remove. The ★ marks the
+track a player starts with. There is one ★ for sound and at most one for
+subtitles; moving a ★ is a change of its own. With Both, the converted track
+gets the sound's ★.
+
+### Subtitles
+
+For each subtitle track you can choose:
+
+- **Keep**: copy the subtitle as it is.
+- **Convert to SRT**: for text subtitles.
+- **Burn into the picture**: at most one subtitle can be burnt into a film. The
+  picture is encoded again, and the other subtitles stay in the film unless you
+  remove them. While Burn is chosen, **Preview** shows one frame with the
+  subtitle on it; **Earlier** and **Later** step to the neighbouring subtitles.
+  HDR films are shown in SDR in the preview, with a note. Burning needs a
+  picture and works for text and image subtitles ffmpeg knows.
+- **Keep and save as a file**: saves the subtitle beside the film (or in the
+  chosen folder) and keeps it in the film too. ASS and SSA are saved as `.ass`
+  as they are; SRT, WebVTT and mov_text as `.srt`; PGS as `.sup`; DVD and DVB as
+  `.mks`. Other codecs do not offer this.
+- **Remove**: leave the track out.
+
+### Cutting and the picture
+
+The cut strip has two grips and fields for the start and end. Drag a grip or
+type a time; **Whole film** clears the cut. There are two kinds of cut:
+
+- **Fast** copies the streams and starts at the keyframe before the chosen
+  start, so it may begin a little earlier. The strip's second line says where it
+  really starts and offers **Start there**.
+- **Exact** encodes the picture again so the film starts at the wanted time. It
+  has its own quality field (CQ, default 15), keeps HDR10 mastering data where
+  ffmpeg drops it by using `mkvpropedit` when available, and warns when Dolby
+  Vision data would be lost.
+
+A burnt subtitle always makes the cut exact, since the picture is encoded
+anyway. The film's menu has **Leave the picture out** for a film without picture;
+that can be useful for a sound-only or subtitle-only file.
+
+### Using one choice for other films
+
+**Use for all films** in the footer carries the open film's choices to the other
+films on the list. Tracks are matched by language, title, codec and channels, not
+just by their number. A choice that cannot be done with another film's codec
+falls back to what **my TV** gives that track. A cut is not carried over; every
+film keeps its own.
+
+## Converting
+
+The go key in the footer says **Convert 3 films**, or **Convert this film** on a
+film's page, or **Save the subtitles** when only subtitle files will be saved.
+Press it to start; there is no review step, since every card already says what
+will happen. During a run the films show **Waiting**, **Running** and progress,
+then **Done** or **Failed** (with the reason). **Cancel** stops the run and
+deletes partial outputs. A failed film can simply be converted again.
+
+One worker converts and updates; a second worker gathers, reads films, takes
+pictures, finds keyframes and makes the burn preview, so adding, reading and
+looking at films keeps working during a run. **More** (⋯ in the bar) has **Show
+the commands**, **Show the log** and **Take all films off the list**. A command
+never overwrites a file that is already there: the output is skipped or gets the
+next free number, depending on the setting in **Settings**.
+
+## Where files go
+
+The footer's where-key chooses **Beside each film** (the default), the chosen
+folder, or **Choose a folder…**. The choice is remembered. In **Settings**, **If
+the new file is there already** chooses **Skip** or **Add a number**; overwriting
+is never offered.
+
+Output names:
+
+| Plan | Name |
+| --- | --- |
+| made as my TV needs it | `Film.tv.mkv` |
+| with a burnt subtitle | `Film.burned.mkv` |
+| changed otherwise | `Film.edit.mkv` |
+| only a cut | `Film.crop_<start>_<end>.mkv` (`:` becomes `-`) |
+| any of the first three with a cut | `Film.tv.crop_<start>_<end>.mkv`, etc. |
+| a saved subtitle | `Film.<language or track number>.<track>.<ext>` |
 
 ## What it needs
 
-- **FFmpeg and FFprobe.** Audio conversion, cropping, subtitle work and probing use
-  them. Burning subtitles encodes video with HEVC NVENC, so it needs an NVIDIA GPU
-  supported by your FFmpeg build. A plain FFmpeg build works for everything else.
-- **MKVToolNix** (optional). After burning a subtitle into an HDR10 file, `mkvpropedit`
-  writes back mastering and light-level data that FFmpeg drops. It is looked for
-  beside FFmpeg, in a `mkvtoolnix` folder beside it, and in the default MKVToolNix
-  install folder. Without it, the log says the data was lost.
+- **FFmpeg and FFprobe** for probing, sound conversion, cutting, subtitles and
+  pictures. Burning subtitles and an exact cut encode the picture with HEVC
+  NVENC, so they need an NVIDIA GPU supported by your FFmpeg build. A plain
+  FFmpeg build works for everything else.
+- **MKVToolNix** (optional): after burning a subtitle into an HDR10 film,
+  `mkvpropedit` writes back mastering and light-level data that FFmpeg drops. It
+  is looked for beside FFmpeg, in a `mkvtoolnix` folder beside it, and in the
+  default MKVToolNix install folder. Without it, the log says the data was lost.
 - **Windows 10 or 11** (x64).
 
-FFmpeg is not bundled. Set its path (and FFprobe's) in Settings, or write them in
-`.mkvtoolkit_config.json` beside the program:
+FFmpeg is not bundled. Set its path and FFprobe's in **Settings**, or write them
+in `.mkvtoolkit_config.json`:
 
 ```json
 {
@@ -64,13 +159,78 @@ FFmpeg is not bundled. Set its path (and FFprobe's) in Settings, or write them i
 }
 ```
 
-For a plain copy the file is read from the program's own folder, not the current
-folder; an installed copy reads it from `%APPDATA%\MKV Toolkit\`. A missing or
-unreadable file falls back to the defaults shown in Settings.
+A plain copy reads `.mkvtoolkit_config.json` beside `mkvtoolkit.exe` (not in the
+current folder); an installed copy keeps it in
+`%APPDATA%\MKV Toolkit\.mkvtoolkit_config.json`, so an update does not replace
+it. Missing or unreadable values fall back to the defaults shown in Settings.
+On a new computer with no settings, `ffmpeg.exe` and `ffprobe.exe` are looked for
+on `PATH`, and Settings opens so you can choose them.
 
-## Building
+## Settings
 
-Requirements: Blood 0.0.21, Clang 16+ with the Windows SDK, and Python 3.
+**Settings** (⚙ in the bar) holds:
+
+- **Layout**: Shelf or Workbench.
+- **TV formats**: tick what your TV plays. Video: H.264, HEVC, AV1, VP9,
+  MPEG-2, Dolby Vision. Audio: AAC, AC-3, MP3, DTS, TrueHD, FLAC, Opus, PCM (all `pcm_*`),
+  Vorbis; E-AC-3 is always on because that is what the app makes. Subtitles:
+  SRT, ASS/SSA, PGS, DVD. The starting set is for an LG C5 with the Plex
+  client; anything not ticked is treated as unsupported. Changes to the TV
+  formats give every film a new plan unless you changed that film by hand.
+- **Output**: whether a taken name is skipped or gets a number, and the folder
+  choice is in the footer.
+- **Paths**: FFmpeg and FFprobe, with Browse and Verify checks.
+- **Updates**: the version, check and update controls.
+
+The file also remembers the window's place, size and maximised state, and the
+layout. Files on the list, chosen tracks, times and CQ are not remembered.
+Values that are missing or damaged fall back on their own; a saved place that is
+too small or on no screen is not used. A file written by version 0.1.0 is still
+read.
+
+## Updates
+
+The version is shown in Settings under Updates. An installed copy checks GitHub
+once a calendar day for the release feed at
+`https://github.com/stefvvn/mkvtoolkit/releases/latest/download/releases.win.json`;
+a plain copy does not check by itself. A newer version is offered in the bar and
+in Settings. **Check for updates** asks at once and says when there is nothing
+newer or why the check failed. Nothing is downloaded until **Update to …** is
+clicked; then the full package is fetched from the GitHub release, its size and
+SHA-256 are checked, and `Update.exe` installs it and starts the program again.
+Updates are off during a run. Requests use HTTPS and carry only the user agent
+`MKV-Toolkit`; they send nothing about your files or computer.
+
+## Command line
+
+```text
+mkvtoolkit audio <mkv> [-n|--dry-run]
+mkvtoolkit crop <mkv> <start> <end> [-n|--dry-run]
+```
+
+`audio` lists the sound tracks, asks which action to take (1–6, or 0 to exit),
+and converts or rearranges them to `.fixed.mkv` beside the source. Action 5 asks
+which track to keep. If there is nothing it can convert, it says so and exits 0.
+
+`crop` cuts the range from `start` to `end` into
+`<name>.crop_<start>_<end>.mkv` beside the source, replacing `:` with `-` in the
+name. `-n` / `--dry-run` prints the FFmpeg command without running it.
+
+An output that already exists is never overwritten. That, a missing file, an
+invalid choice and a failed FFmpeg exit 1; wrong usage exits 2. Output is UTF-8.
+Use `-h` or `--help` on the program or either command.
+
+## Installing and uninstalling
+
+Run `MKVToolkit-Setup.exe`. It installs for the current user without
+administrator rights, adds a Start menu entry, and keeps settings in
+`%APPDATA%\MKV Toolkit`. The installer is unsigned, so Windows SmartScreen may
+warn. A plain `mkvtoolkit.exe` also works from any folder. Uninstalling removes
+the program and its settings folder, and nothing else.
+
+## Building from source
+
+Requirements: Blood 0.0.21, Clang 16 or newer with the Windows SDK, and Python 3.
 
 ```sh
 blood check --all-errors
@@ -81,95 +241,44 @@ python tools/icon.py
 python tools/finish.py out/mkvtoolkit.exe "MKV Toolkit" "0.1.0"
 ```
 
-`tools/check.sh` runs the checks, lint, tests, release build, `finish.py` and a
-quick `--help` check of the finished program. `tools/icon.py` regenerates
-`tools/mkvtoolkit.ico` from the palette of `app/skin.blood`.
+`bash tools/check.sh` runs the checks, lint, all tests, the release build,
+`finish.py` and a quick `--help` check of the finished program.
+`python tools/icon.py` regenerates `tools/mkvtoolkit.ico` and
+`app/icon_data.blood`; `python tools/fill.py` regenerates the fill texture.
+`python tools/samples.py <folder>` makes nine small sample MKVs for tests, and
+`python tools/shots.py --out <folder>` draws the gallery and window pictures.
+`python tools/golden.py --write` regenerates the golden test data from
+`reference/mkvtoolkit.py`.
 
 ## Releases
 
-Publishing a release is the owner's decision. The program reads the list of packages from the
-latest GitHub release of `stefvvn/mkvtoolkit`:
-
-```text
-https://github.com/stefvvn/mkvtoolkit/releases/latest/download/releases.win.json
-```
-
-To make one, from a clean `main` that passes `bash tools/check.sh`, pick the next version and run:
+Publishing a release is the owner's decision. The program reads the release feed
+from GitHub at `stefvvn/mkvtoolkit`. To make one, from a clean branch that passes
+`bash tools/check.sh`, pick the next version, set `APP_VERSION` in
+`app/update.blood` to it, and run:
 
 ```sh
 bash tools/pack.sh 0.1.0 dist/0.1.0
 ```
 
-The script builds and finishes `app`, copies `vcruntime140.dll` from the Visual Studio
-redistributable, and runs Velopack's `vpk` (from `PATH`, or from the NuGet cache through `dotnet
-tool exec`). `dist/0.1.0/release` then holds the three files that are published:
+The script builds and finishes `app`, copies `vcruntime140.dll` from the Visual
+Studio redistributable, and runs Velopack's `vpk` (from `PATH`, or from the NuGet
+cache through `dotnet tool exec`). `dist/0.1.0/release` then holds:
 
-- `MKVToolkit-Setup.exe`, the installer (per user, no administrator rights, Start menu entry)
+- `MKVToolkit-Setup.exe`, the installer (per user, no administrator rights,
+  Start menu entry)
 - `MKVToolkit-0.1.0-full.nupkg`, the package for an installed copy
 - `releases.win.json`, the feed the app reads
 
-Builds are unsigned, so SmartScreen warns. FFmpeg is not packed. A plain `mkvtoolkit.exe` still
-works from any folder. Publishing means tagging the commit `v0.1.0`, creating a draft GitHub
-release with those three files and the note "This update is unsigned.", and publishing it as the
-latest release. Nothing in this repository publishes, tags or uploads by itself.
+Builds are unsigned, so SmartScreen warns. FFmpeg is not packed. Publishing means
+tagging the commit `v0.1.0`, creating a draft GitHub release with those three
+files and the note "This update is unsigned.", and publishing it as the latest
+release. Nothing in this repository publishes, tags or uploads by itself.
+Velopack starts the program with `--veloapp-…` around an install; those
+arguments end the program at once with code 0.
 
-An installed copy lives in the Velopack folder and keeps its settings in
-`%APPDATA%\MKV Toolkit\.mkvtoolkit_config.json`, so an update does not replace them. A copy that
-was not installed keeps `.mkvtoolkit_config.json` beside the exe. Uninstalling removes the program
-and the `%APPDATA%\MKV Toolkit` folder, and nothing else. Velopack starts the program with
-`--veloapp-…` around an install; those arguments end the program at once with code 0.
+## Licences
 
-## Command line
-
-```text
-mkvtoolkit audio <mkv> [-n|--dry-run]
-mkvtoolkit crop <mkv> <start> <end> [-n|--dry-run]
-```
-
-`audio` lists the audio tracks, asks which action to take (1–6, or 0 to exit), and
-converts or rearranges them to `.fixed.mkv` beside the source. Action 5 asks which
-track to keep. If there is nothing it can convert, it says so and exits 0.
-
-`crop` cuts the range from `start` to `end` into
-`<name>.crop_<start>_<end>.mkv` beside the source, replacing `:` with `-` in the
-name. `-n` / `--dry-run` prints the FFmpeg command without running it.
-
-An output that already exists is never overwritten. That, a missing file, an invalid
-choice and a failed FFmpeg exit 1; wrong usage exits 2. Output is UTF-8.
-Use `-h` or `--help` on the program or either command.
-
-## Where the settings are
-
-A plain copy keeps `.mkvtoolkit_config.json` beside `mkvtoolkit.exe`; an installed
-copy keeps it in `%APPDATA%\MKV Toolkit\.mkvtoolkit_config.json`, so an update does
-not replace it. The file holds the FFmpeg and FFprobe paths, under `tv` the video,
-audio and subtitle formats your TV plays, under `output` the output folder and
-whether taken names get a number, and under `window` what the window remembers: the
-page, the audio and subtitle actions, the burn CQ, the crop kind and CQ, the details
-and console state, and the window's size, place and maximised state, with the time
-of the last update check. Files, chosen tracks, times and Dry Run are never
-remembered. Every value that is missing or damaged falls back on its own; a saved
-place that is too small or on no screen is not used. It is written when the window
-closes and by Save & Apply; Reset to Defaults leaves the saved place alone, and
-typed paths that were not saved are not written on closing. Programs found on the
-PATH on a new computer are used but not saved until Save & Apply.
-
-The window's Settings panel edits and saves that file: tick what your TV can play
-(E-AC-3 is always on because that is what the app makes). Unknown or damaged `tv`
-and `output` values fall back on their own (the TV formats to the starting set, an
-LG C5 with the Plex client). A file written by the original is still read, and the
-original ignores the `tv`, `output` and `window` keys. The command line reads the
-same file. The program never writes anywhere else.
-
-## Updates
-
-The version appears in Settings under Updates. At the start an installed copy asks
-GitHub once a calendar day for
-`https://github.com/stefvvn/mkvtoolkit/releases/latest/download/releases.win.json`;
-a plain copy does not ask by itself. A newer version is offered as a small button in
-the header and in Settings. **Check for updates** asks for that same list at once and
-says when there is nothing newer or why the check failed. Nothing is downloaded until
-**Update to …** is clicked; then the full package is fetched from the GitHub release,
-its size and SHA-256 are checked, and `Update.exe` applies it and starts the program
-again. During a run the update buttons are off. The requests carry only the user
-agent `MKV-Toolkit`, use HTTPS, and send nothing about your files or computer.
+Parts of this program are adapted from Phial (formerly Vial) under the MIT
+licence; the notices are in [LICENSE-THIRD-PARTY.md](LICENSE-THIRD-PARTY.md).
+FFmpeg and MKVToolNix are not bundled and are used under their own licences.

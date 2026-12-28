@@ -32,6 +32,7 @@ priv fn t16_hdr_video() -> Stream {
     Stream {
         index: 0,
         kind: "video",
+        codec: .Some("hevc"),
         pix_fmt: "yuv420p10le",
         color_transfer: "smpte2084",
         color_primaries: "bt2020",
@@ -43,6 +44,7 @@ priv fn t16_sdr_video() -> Stream {
     Stream {
         index: 0,
         kind: "video",
+        codec: .Some("hevc"),
         pix_fmt: "yuv420p",
         color_transfer: "bt709",
         color_primaries: "bt709",
@@ -50,25 +52,34 @@ priv fn t16_sdr_video() -> Stream {
     }
 }
 
-test "exact crop uses the burn's encode flags and copies everything else" {
+priv fn t16_probe(streams: Vec<Stream>) -> Probe {
+    Probe { streams: streams.clone(), size: .None, duration: .Some("60.0") }
+}
+
+priv fn t16_out() -> Outs {
+    Outs { film: .Some("C:\\Videos\\exact.mkv"), files: Vec.new<SubFile>() }
+}
+
+test "exact cut uses the burn's encode flags and copies everything else" {
     let video = t16_hdr_video()
-    let cmd = exact_crop_command(
-        "ffmpeg.exe",
-        "C:\\Videos\\Plain.mkv",
-        "C:\\Videos\\exact.mkv",
-        "00:00:07",
-        "00:00:12",
-        [0, 1, 2],
-        video,
-        17,
-    )
+    let streams = Vec.new<Stream>()
+    streams.push(video.clone())
+    streams.push(Stream { index: 1, kind: "audio", codec: .Some("ac3"), channels: .Some(6), language: "eng" })
+    streams.push(Stream { index: 2, kind: "subtitle", codec: .Some("subrip"), language: "eng" })
+    let p = t16_probe(streams)
+    let plan = tidy_plan(p, FilmPlan {
+        audio: [AudioDo.Keep], subs: [SubDo.Keep], first_audio: .Some(0),
+        cut: .Some(Cut { start: "00:00:07", end: "00:00:12", exact: true }), cq: "17",
+    })
+    let cmd = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", p, plan, t16_out())
     assert cmd[0] == "ffmpeg.exe"
     std.test.assert_eq_str("input start", t16_find(cmd, "-ss") ?? "", "00:00:07")
     std.test.assert_eq_str("input end", t16_find(cmd, "-to") ?? "", "00:00:12")
     std.test.assert_eq_str("input path", t16_find(cmd, "-i") ?? "", "C:\\Videos\\Plain.mkv")
     std.test.assert_eq_str("output start trim", t16_find_last(cmd, "-ss") ?? "", "0")
     std.test.assert_eq_str("output", cmd[cmd.len() - 1], "C:\\Videos\\exact.mkv")
-    std.test.assert_eq_str("copy default", t16_find(cmd, "-c") ?? "", "copy")
+    assert !t16_has(cmd, "-c")
+    std.test.assert_eq_str("video map", t16_find(cmd, "-map") ?? "", "0:V:0")
     std.test.assert_eq_str("encoder", t16_find(cmd, "-c:0") ?? "", "hevc_nvenc")
     assert !t16_has(cmd, "-c:v")
     std.test.assert_eq_str("cq", t16_find(cmd, "-cq:0") ?? "", "17")
@@ -83,6 +94,8 @@ test "exact crop uses the burn's encode flags and copies everything else" {
         "hevc_metadata=transfer_characteristics=16:colour_primaries=9:matrix_coefficients=9",
     )
     assert t16_has(cmd, "-forced-idr:0") && t16_has(cmd, "-aud:0")
+    std.test.assert_eq_str("audio copy", t16_find(cmd, "-c:a:0") ?? "", "copy")
+    std.test.assert_eq_str("subtitle copy", t16_find(cmd, "-c:s:0") ?? "", "copy")
     // The flags are the burn's list, not a second copy.
     let flags = burn_encode_flags_at(0, 17, video)
     let at: u64 = 1000
@@ -97,34 +110,34 @@ test "exact crop uses the burn's encode flags and copies everything else" {
     }
 }
 
-test "exact crop encodes only the film stream and leaves a cover picture copied" {
-    // Stream order: cover first, film second, audio third.
-    let cover = Stream { index: 0, kind: "video", codec: .Some("png") }
-    let film = Stream { index: 1, kind: "video", pix_fmt: "yuv420p", color_transfer: "bt709", color_primaries: "bt709", color_space: "bt709" }
-    let after_cover = exact_crop_command("ffmpeg.exe", "in.mkv", "out.mkv", "0", "5", [0, 1, 2], film, 20)
-    std.test.assert_eq_str("film at output 1", t16_find(after_cover, "-c:1") ?? "", "hevc_nvenc")
-    assert !t16_has(after_cover, "-c:0") && !t16_has(after_cover, "-c:v")
-
-    // Cover listed before the film: the film is output stream 1.
-    let before_cover = exact_crop_command("ffmpeg.exe", "in.mkv", "out.mkv", "0", "5", [0, 1, 2], film, 20)
-    std.test.assert_eq_str("same when cover before", t16_find(before_cover, "-c:1") ?? "", "hevc_nvenc")
-    assert before_cover.len() == after_cover.len()
-
-    // With no stream list, -map 0 keeps input order, so the output position is video.index.
-    let all = exact_crop_command("ffmpeg.exe", "in.mkv", "out.mkv", "0", "5", [], film, 20)
-    std.test.assert_eq_str("all map", t16_find(all, "-map") ?? "", "0")
-    std.test.assert_eq_str("film at its input index", t16_find(all, "-c:1") ?? "", "hevc_nvenc")
-
-    // A reordered stream list puts the film at output position 2, not its input index 1.
-    let reordered = exact_crop_command("ffmpeg.exe", "in.mkv", "out.mkv", "0", "5", [2, 0, 1], film, 20)
-    std.test.assert_eq_str("film at output position", t16_find(reordered, "-c:2") ?? "", "hevc_nvenc")
-    assert !t16_has(reordered, "-c:1")
-    let _ = cover
+test "exact cut encodes only the film stream and leaves a cover picture copied" {
+    let cover = Stream { index: 0, kind: "cover", codec: .Some("png") }
+    let film = t16_hdr_video()
+    film.index = 1
+    let streams = Vec.new<Stream>()
+    streams.push(cover)
+    streams.push(film)
+    streams.push(Stream { index: 2, kind: "audio", codec: .Some("ac3"), channels: .Some(6), language: "eng" })
+    let p = t16_probe(streams)
+    let plan = tidy_plan(p, FilmPlan {
+        audio: [AudioDo.Keep], cut: .Some(Cut { start: "0", end: "5", exact: true }), cq: "20",
+    })
+    let cmd = film_command("ffmpeg.exe", "in.mkv", p, plan, t16_out())
+    // 0:V:0 takes the film and leaves the attached picture out; the film is output stream 0.
+    std.test.assert_eq_str("video map", t16_find(cmd, "-map") ?? "", "0:V:0")
+    std.test.assert_eq_str("film output position", t16_find(cmd, "-c:0") ?? "", "hevc_nvenc")
+    assert !t16_has(cmd, "-c:1") && !t16_has(cmd, "-c:v")
+    assert expected_film(p, plan, 0.0).video == 1
 }
 
-test "exact crop 8 bit SDR uses the burn's yuv420p format and no HDR flags" {
-    let video = t16_sdr_video()
-    let cmd = exact_crop_command("ffmpeg.exe", "in.mkv", "out.mkv", "0", "5", [0], video, 20)
+test "exact cut 8 bit SDR uses the burn's yuv420p format and no HDR flags" {
+    let streams = Vec.new<Stream>()
+    streams.push(t16_sdr_video())
+    let p = t16_probe(streams)
+    let plan = tidy_plan(p, FilmPlan {
+        cut: .Some(Cut { start: "0", end: "5", exact: true }), cq: "20",
+    })
+    let cmd = film_command("ffmpeg.exe", "in.mkv", p, plan, t16_out())
     std.test.assert_eq_str("pix", t16_find(cmd, "-pix_fmt:0") ?? "", "yuv420p")
     std.test.assert_eq_str("encode cq", t16_find(cmd, "-cq:0") ?? "", "20")
     assert !t16_has(cmd, "-bsf:0")
@@ -133,23 +146,43 @@ test "exact crop 8 bit SDR uses the burn's yuv420p format and no HDR flags" {
     std.test.assert_eq_str("transfer tag", t16_find(cmd, "-color_trc:0") ?? "", "bt709")
 }
 
-test "exact crop maps only the chosen streams" {
-    let cmd = exact_crop_command("ffmpeg.exe", "in.mkv", "out.mkv", "0", "5", [2, 4], t16_sdr_video(), 15)
-    let i: u64 = 0
+test "exact cut maps only the chosen streams" {
+    let streams = Vec.new<Stream>()
+    streams.push(t16_sdr_video())
+    streams.push(Stream { index: 1, kind: "audio", codec: .Some("ac3"), language: "eng" })
+    streams.push(Stream { index: 2, kind: "subtitle", codec: .Some("subrip"), language: "eng" })
+    let p = t16_probe(streams)
+    let plan = tidy_plan(p, FilmPlan {
+        audio: [AudioDo.Remove], subs: [SubDo.Remove],
+        cut: .Some(Cut { start: "0", end: "5", exact: true }), cq: "15",
+    })
+    let cmd = film_command("ffmpeg.exe", "in.mkv", p, plan, t16_out())
     let maps = Vec.new<str>()
+    let i: u64 = 0
     while i + 1 < cmd.len() {
         if cmd[i] == "-map" { maps.push(cmd[i + 1].clone()) }
         i += 1
     }
-    assert maps.len() == 2
-    std.test.assert_eq_str("first map", maps[0], "0:2")
-    std.test.assert_eq_str("second map", maps[1], "0:4")
+    assert maps.len() == 1
+    std.test.assert_eq_str("only video map", maps[0], "0:V:0")
+    assert !t16_has(cmd, "-c:a:0") && !t16_has(cmd, "-c:s:0")
+    assert !t16_has(cmd, "-c:t")
 }
 
-test "exact crop filters the film's own stream when it is not the first" {
-    // "-bsf:v:1" would name the second video stream, not the second stream.
-    let cmd = exact_crop_command("ffmpeg.exe", "in.mkv", "out.mkv", "0", "5", [1, 0], t16_hdr_video(), 15)
-    assert t16_has(cmd, "-bsf:1") && t16_has(cmd, "-c:1") && !t16_has(cmd, "-bsf:v:1")
+test "exact cut filters the film's own stream even when another video comes first" {
+    let cover = Stream { index: 0, kind: "cover", codec: .Some("png") }
+    let film = t16_hdr_video()
+    film.index = 1
+    let streams = Vec.new<Stream>()
+    streams.push(cover)
+    streams.push(film)
+    let p = t16_probe(streams)
+    let plan = tidy_plan(p, FilmPlan {
+        cut: .Some(Cut { start: "0", end: "5", exact: true }), cq: "15",
+    })
+    let cmd = film_command("ffmpeg.exe", "in.mkv", p, plan, t16_out())
+    // ":0" is the stream position, not the attached picture's index.
+    assert t16_has(cmd, "-bsf:0") && t16_has(cmd, "-c:0") && !t16_has(cmd, "-bsf:1")
 }
 
 test "keyframe parse and time helpers follow ffmpeg's start offset" {

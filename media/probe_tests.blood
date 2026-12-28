@@ -211,14 +211,13 @@ test "probe predicates and helpers" {
     assert !same_track(a, a2, .Some(3))
     assert !same_track(a, a2, .None)
     let s = of_kind(p, "subtitle")
-    assert is_ass(s[0])
     assert is_text_sub(s[0])
     assert !is_image_sub(s[0])
     assert has_dovi(of_kind(p, "video")[0]) == false
 
     let psub = parse_probe(t2_probe_find("subtitle_codecs")?)?
     let subs = of_kind(psub, "subtitle")
-    assert is_ass(subs[0])
+    assert is_text_sub(subs[0])
     assert is_text_sub(subs[2])
     assert !is_text_sub(subs[7])
     assert is_image_sub(subs[7])

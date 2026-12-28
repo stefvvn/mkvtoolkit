@@ -87,10 +87,6 @@ priv fn escape_subtitle_path(path: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-priv fn is_image_codec(codec: str) -> bool {
-    codec == "hdmv_pgs_subtitle" || codec == "dvb_subtitle" || codec == "dvd_subtitle"
-}
-
 /// Shared with the preview so its picture uses the burn's own filter chain.
 pub fn burn_text_filter(path: str, track: u64, video: Stream) -> str {
     let pix = burn_pix(video)
@@ -116,25 +112,6 @@ pub fn burn_image_filter(track: u64, video: Stream) -> str {
     "[0:V:0]format=${base}[base];[0:s:${track}]${sub_chain}[sub];[base][sub]overlay=shortest=1:format=${overlay}[v]"
 }
 
-// Both builders add the same decode/filter/upload part here.
-priv fn append_burn_filter(mut cmd: Vec<str>, path: str, track: u64, sub_codec: str, video: Stream) {
-    let pix = burn_pix(video)
-    if is_image_codec(sub_codec) {
-        cmd.push("-filter_complex")
-        cmd.push(burn_image_filter(track, video))
-        cmd.push("-map")
-        cmd.push("[v]")
-    } else {
-        cmd.push("-vf")
-        cmd.push(burn_text_filter(path, track, video))
-        cmd.push("-map")
-        // `V` leaves cover pictures out: `0:v` would encode them as a second video track.
-        cmd.push("0:V:0")
-    }
-    cmd.push("-pix_fmt")
-    cmd.push(pix.target)
-}
-
 /// The target pixel format for NVENC, from the same rule the burn filters use.
 pub fn burn_pixel_format(video: Stream) -> str {
     let pix = burn_pix(video)
@@ -146,12 +123,6 @@ pub fn burn_encode_flags_at(position: u64, cq: u32, video: Stream) -> Vec<str> {
     let cmd = Vec.new<str>()
     append_encode_flags_at(mut cmd, position, cq, video)
     cmd
-}
-
-priv fn append_encode_flags(mut cmd: Vec<str>, cq: u32, video: Stream) {
-    cmd.push("-c:v")
-    cmd.push("hevc_nvenc")
-    append_encode_options(mut cmd, "", cq, video)
 }
 
 priv fn append_encode_flags_at(mut cmd: Vec<str>, position: u64, cq: u32, video: Stream) {
@@ -217,50 +188,4 @@ priv fn parse_nvenc_hdr(video: Stream, suffix: str) -> (Vec<str>, Vec<str>) {
         }
     }
     (nvenc_flags, color_flags)
-}
-
-// -hwaccel cuda requests NVDEC where the codec is supported but leaves frames
-// in normal memory: a hardware-frame chain breaks both the CPU subtitle filters
-// and the automatic software fallback (10-bit H.264, 4:2:2/4:4:4, 12-bit).
-priv fn burn_head(ffmpeg: str, path: str) -> Vec<str> {
-    let cmd = Vec.new<str>()
-    cmd.push(ffmpeg.clone())
-    cmd.push("-hwaccel")
-    cmd.push("cuda")
-    cmd.push("-i")
-    cmd.push(path.clone())
-    cmd
-}
-
-pub fn burn_command(ffmpeg: str, path: str, out: str, track: u64, sub: Stream, video: Stream, cq: u32) -> Vec<str> {
-    let sub_codec = codec_text(sub)
-    let cmd = burn_head(ffmpeg, path)
-    append_burn_filter(mut cmd, path, track, sub_codec, video)
-    append_encode_flags(mut cmd, cq, video)
-    cmd.push("-map")
-    cmd.push("0:a")
-    cmd.push("-c:a")
-    cmd.push("copy")
-    cmd.push("-sn")
-    cmd.push("-map_metadata")
-    cmd.push("0")
-    cmd.push("-map_chapters")
-    cmd.push("0")
-    cmd.push(out.clone())
-    cmd
-}
-
-pub fn both_burn_command(ffmpeg: str, path: str, out: str, plan: [AudioPlan], track: u64, sub: Stream, video: Stream, cq: u32) -> Vec<str> {
-    let sub_codec = codec_text(sub)
-    let cmd = burn_head(ffmpeg, path)
-    append_burn_filter(mut cmd, path, track, sub_codec, video)
-    append_encode_flags(mut cmd, cq, video)
-    push_audio_args(mut cmd, plan)
-    cmd.push("-sn")
-    cmd.push("-map_metadata")
-    cmd.push("0")
-    cmd.push("-map_chapters")
-    cmd.push("0")
-    cmd.push(out.clone())
-    cmd
 }

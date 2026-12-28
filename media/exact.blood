@@ -1,6 +1,6 @@
 namespace media
 
-// F1: where ffmpeg's fast copy cut really starts, and the exact re-encoding alternative.
+// F1: where ffmpeg's fast copy cut really starts; the exact cut itself is in film_command.
 
 priv fn parse_finite_text(text: str) -> Option<f64> {
     let t = text.trim()
@@ -42,69 +42,4 @@ pub fn parse_keyframe_packet(csv: str) -> Option<f64> {
         if got is .Some(v) { return .Some(v) }
     }
     .None
-}
-
-/// F1: a frame-accurate crop that re-encodes only the video with the burn's NVENC settings.
-pub fn exact_crop_command(
-    ffmpeg: str,
-    path: str,
-    out: str,
-    start: str,
-    end: str,
-    streams: [u64],
-    video: Stream,
-    cq: u32,
-) -> Vec<str> {
-    let cmd = Vec.new<str>()
-    cmd.push(ffmpeg.clone())
-    cmd.push("-ss")
-    cmd.push(start.clone())
-    cmd.push("-to")
-    cmd.push(end.clone())
-    cmd.push("-i")
-    cmd.push(path.clone())
-    if streams.len() == 0 {
-        cmd.push("-map")
-        cmd.push("0")
-    } else {
-        for s in streams {
-            cmd.push("-map")
-            cmd.push("0:${s}")
-        }
-    }
-    // Copy everything by default, then override only the chosen film video with
-    // the burn's encoder. A cover picture is another video stream and must stay copied.
-    cmd.push("-c")
-    cmd.push("copy")
-    let video_pos: Option<u64> = if streams.len() == 0 {
-        .Some(video.index)
-    } else {
-        let found: Option<u64> = .None
-        let i: u64 = 0
-        while i < streams.len() {
-            if streams[i] == video.index { found = .Some(i) }
-            i += 1
-        }
-        found
-    }
-    if video_pos is .Some(pos) {
-        cmd.push("-pix_fmt:${pos}")
-        cmd.push(burn_pixel_format(video))
-        let flags = burn_encode_flags_at(pos, cq, video)
-        for i in 0..flags.len() {
-            cmd.push(flags[i].clone())
-        }
-    }
-    cmd.push("-map_metadata")
-    cmd.push("0")
-    cmd.push("-map_chapters")
-    cmd.push("0")
-    // An input -ss seeks to the keyframe before the time. With copied streams the
-    // extra segment stays and the timestamps are relative to that keyframe. An
-    // output -ss 0 trims the extra segment and rebases video, audio and subtitles
-    // together, so they start at the wanted time in step.
-    cmd.push("-ss")
-    cmd.push("0")
-    cmd.push(out.clone())
-    cmd
 }

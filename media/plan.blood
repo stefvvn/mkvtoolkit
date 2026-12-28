@@ -1,6 +1,6 @@
 namespace media
 
-// M2 and M3: what happens to the audio and subtitle streams of one file.
+// M2: what the command line's audio actions do to the audio streams of one file.
 
 /// F12: E-AC-3 bitrate that fits the channels of the new track.
 pub fn eac3_bitrate(channels: u64) -> str {
@@ -86,39 +86,6 @@ pub fn plan_audio(audio: [Stream], choice: AudioChoice) -> Vec<AudioPlan> {
                 if is_add_default { first_eac3 = false }
             }
         }
-    }
-    plan
-}
-
-pub fn plan_subs(subs: [Stream], action: SubAction, track: Option<u64>) -> Vec<SubPlan> {
-    let plan = Vec.new<SubPlan>()
-    if action == .RemoveAll { return plan }
-    for i in 0..subs.len() {
-        let s = subs[i]
-        if action == .KeepOne {
-            if track is .Some(sel) && i == sel {
-                plan.push(SubPlan {
-                    map: i,
-                    codec: "copy",
-                    language: s.language.clone(),
-                    title: title_of(s),
-                })
-            }
-            continue
-        }
-        let target = if action == .AssToSrt {
-            if is_ass(s) { "subrip" } else { "copy" }
-        } else if action == .TextToSrt {
-            if is_text_sub(s) { "subrip" } else { "copy" }
-        } else {
-            "copy"
-        }
-        plan.push(SubPlan {
-            map: i,
-            codec: target.clone(),
-            language: s.language.clone(),
-            title: title_of(s),
-        })
     }
     plan
 }

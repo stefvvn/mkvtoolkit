@@ -155,7 +155,7 @@ fn settings_output_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
         tell_tip(mut v, "Skip a file when its output already exists")
         app.radio_row(mut v, "out-numbered", "Add a number", s.form.numbered,
             .PickNumbered { numbered: true }, true, num_w)
-        tell_tip(mut v, "Add the first free number, as in Film.fixed (2).mkv")
+        tell_tip(mut v, "Add the first free number, as in Film.tv (2).mkv")
     }
 }
 

@@ -103,10 +103,13 @@ priv fn fpg_probe_many() -> media.Probe {
 priv fn fpg_film(
     id: u64, path: str, probe: media.Probe, plan: media.FilmPlan, stage: app.Stage,
 ) -> app.Film {
+    let tv = media.TvFormats {}
+    let outs = media.film_outs(path.clone(), probe.clone(), plan.clone(), tv.clone(), media.Saving {}, { _p => false })
     let check = media.Check {}
-    let words = media.film_words(probe, plan, media.TvFormats {}, check, false)
+    let words = media.film_words(probe, plan, tv, check, false)
+    let group: app.Group = if media.work_of(probe, plan) == .Nothing { .Plays } else { .Convert }
     app.Film {
-        id, path: path.clone(), stage, probe: .Some(probe.clone()), plan: plan.clone(), words, check
+        id, path: path.clone(), stage, group, probe: .Some(probe.clone()), plan: plan.clone(), outs, words, check
     }
 }
 

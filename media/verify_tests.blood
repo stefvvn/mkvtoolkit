@@ -40,40 +40,6 @@ priv fn verify_cover_probe(duration: Option<str>, videos: u64, covers: u64, audi
     Probe { streams, size: .None, duration: duration.clone() }
 }
 
-test "verify expected shapes from plans and sources" {
-    let source = verify_probe(.Some("600.0"), 1, 3, 2)
-    let audio = Vec.new<AudioPlan>()
-    audio.push(AudioPlan { map: 0, eac3: true, is_default: true, language: "eng", title: "x" })
-    let subs = of_kind(source, "subtitle")
-    let a = expected_audio(source, audio.view_of(), subs.view_of())
-    assert a.video == 1 && a.audio == 1 && a.subtitle == 2
-    assert a.duration is .Some(v) && std.f64.abs(v - 600.0) < 1.0e-9
-
-    let sub_plan = Vec.new<SubPlan>()
-    sub_plan.push(SubPlan { map: 0, codec: "subrip", language: "eng", title: "x" })
-    let burn = expected_subtitles(source, sub_plan.view_of(), .Burn)
-    assert burn.video == 1 && burn.audio == 3 && burn.subtitle == 0
-    let remove = expected_subtitles(source, sub_plan.view_of(), .RemoveAll)
-    assert remove.subtitle == 0 && remove.audio == 3
-    let convert = expected_subtitles(source, sub_plan.view_of(), .AssToSrt)
-    assert convert.subtitle == 1 && convert.video == 1
-
-    let copy = expected_combined(source, audio.view_of(), .Copy, sub_plan.view_of())
-    assert copy.audio == 1 && copy.subtitle == 2 && copy.video == 1
-    let both_burn = expected_combined(source, audio.view_of(), .Burn, sub_plan.view_of())
-    assert both_burn.video == 1 && both_burn.audio == 1 && both_burn.subtitle == 0
-
-    let extract = expected_extract()
-    assert extract.video == 0 && extract.audio == 0 && extract.subtitle == 1
-    assert extract.duration is .None
-
-    let kept: [u64] = [0, 1, 3, 4]
-    let cropped = expected_crop(source, kept, .Some(120.0), 1.5)
-    assert cropped.video == 1 && cropped.audio == 2 && cropped.subtitle == 1
-    assert cropped.duration is .Some(v) && std.f64.abs(v - 120.0) < 1.0e-9
-    assert std.f64.abs(cropped.longer_by - 1.5) < 1.0e-9
-}
-
 test "verify passes good outputs and fails short, missing or wrong-track ones with its text" {
     let good_expect = Expected { video: 1, audio: 2, subtitle: 1, duration: .Some(3725.0) }
     let good = verify(good_expect, verify_probe(.Some("3725.0"), 1, 2, 1))
@@ -118,26 +84,38 @@ test "verify passes good outputs and fails short, missing or wrong-track ones wi
     assert !verify(good_expect, verify_probe(.None, 1, 2, 1)).ok
 }
 
-test "expected video tracks leave cover pictures out" {
+test "expected film shapes leave cover pictures out" {
     let source = verify_cover_probe(.Some("600.0"), 1, 1, 2, 1)
-    let audio = Vec.new<AudioPlan>()
-    audio.push(AudioPlan { map: 0, eac3: true, is_default: true, language: "eng", title: "x" })
-    let subs = of_kind(source, "subtitle")
-    let a = expected_audio(source, audio.view_of(), subs.view_of())
-    assert a.video == 1 && a.audio == 1 && a.subtitle == 1
-
-    let sub_plan = Vec.new<SubPlan>()
-    sub_plan.push(SubPlan { map: 0, codec: "subrip", language: "eng", title: "x" })
-    assert expected_subtitles(source, sub_plan.view_of(), .AssToSrt).video == 1
-    assert expected_subtitles(source, sub_plan.view_of(), .Burn).video == 1
-    assert expected_combined(source, audio.view_of(), .AssToSrt, sub_plan.view_of()).video == 1
-    assert expected_combined(source, audio.view_of(), .Copy, sub_plan.view_of()).video == 1
-
-    // The cover is stream 1; even if listed, it contributes no video track.
-    let kept: [u64] = [0, 1, 2, 3, 4]
-    let crop = expected_crop(source, kept, .Some(120.0), 0.0)
-    assert crop.video == 1 && crop.audio == 2 && crop.subtitle == 1
-
+    let streams = Vec.new<Stream>()
+    streams.push(Stream { index: 0, kind: "video" })
+    streams.push(Stream { index: 1, kind: "cover", codec: .Some("png") })
+    streams.push(Stream { index: 2, kind: "audio" })
+    streams.push(Stream { index: 3, kind: "audio" })
+    streams.push(Stream { index: 4, kind: "subtitle" })
+    let plan = FilmPlan { audio: [AudioDo.Keep, AudioDo.Remove], subs: [SubDo.Keep] }
+    let exp = expected_film(Probe { streams, size: .None, duration: .Some("600.0") }, plan, 0.0)
+    assert exp.video == 1 && exp.audio == 1 && exp.subtitle == 1
+    assert exp.duration == .Some(600.0)
+    let cover = verify_cover_probe(.Some("600.0"), 1, 1, 2, 1)
+    let with_cover = FilmPlan { audio: [AudioDo.Keep, AudioDo.Remove], subs: [SubDo.Keep] }
+    let exp_cover = expected_film(cover, with_cover, 1.5)
+    assert exp_cover.video == 1 && exp_cover.audio == 1 && exp_cover.subtitle == 1
+    assert exp_cover.longer_by == 1.5
+    let burn_streams = Vec.new<Stream>()
+    burn_streams.push(Stream { index: 0, kind: "video" })
+    burn_streams.push(Stream { index: 1, kind: "cover", codec: .Some("png") })
+    burn_streams.push(Stream { index: 2, kind: "audio" })
+    burn_streams.push(Stream { index: 3, kind: "subtitle", codec: .Some("subrip") })
+    let burn_probe = Probe { streams: burn_streams, size: .None, duration: .Some("600.0") }
+    let burn_plan = tidy_plan(Probe { streams: burn_probe.streams.clone(), size: .None, duration: .Some("600.0") },
+        FilmPlan { audio: [AudioDo.Convert, AudioDo.Remove], subs: [SubDo.Burn] })
+    let burn_exp = expected_film(burn_probe, burn_plan, 0.0)
+    assert burn_exp.video == 1 && burn_exp.audio == 1 && burn_exp.subtitle == 0
+    let no_pic = expected_film(Probe { streams: source.streams.clone(), size: .None, duration: .Some("600.0") },
+        FilmPlan { audio: [AudioDo.Keep, AudioDo.Remove], subs: [SubDo.Keep], picture: false }, 0.0)
+    assert no_pic.video == 0 && no_pic.audio == 1 && no_pic.subtitle == 1
+    let file_exp = expected_file()
+    assert file_exp.video == 0 && file_exp.audio == 0 && file_exp.subtitle == 1 && file_exp.duration is .None
     let expect = Expected { video: 1, audio: 1, subtitle: 1, duration: .Some(600.0) }
     assert verify(expect, verify_cover_probe(.Some("600.0"), 1, 1, 1, 1)).ok
     assert !verify(expect, verify_cover_probe(.Some("600.0"), 0, 1, 1, 1)).ok

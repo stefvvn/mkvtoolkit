@@ -1,15 +1,7 @@
 namespace media
 
-/// The tabs of the original. The window has pages (F13); `settled` says which tab a page amounts to.
-@derive(Copy, Eq) pub enum Tab { Audio, Crop, Subtitle, Combined }
-@derive(Copy, Eq) pub enum Page { Convert, Crop }
-
-/// "1" to "7" in the original, in that order. `Leave` copies every track. `ForTv` converts exactly those that
-/// the TV does not play (F7).
-@derive(Copy, Eq) pub enum AudioAction { Add, Replace, AddDefault, Strip, KeepOne, OnlyConverted, ConvertOne, Leave, ForTv }
-
-/// The Subtitle tab has no Copy, the Combined tab no Extract.
-@derive(Copy, Eq) pub enum SubAction { Copy, AssToSrt, TextToSrt, Extract, KeepOne, Burn, RemoveAll, ForTv }
+/// The command line's audio choices, "1" to "7" in the original's order.
+@derive(Copy, Eq) pub enum AudioAction { Add, Replace, AddDefault, Strip, KeepOne, OnlyConverted, ConvertOne }
 
 /// What the TV plays, by ffprobe's codec names; "pcm" stands for every `pcm_*` and "dolby_vision" for its profile 5. "eac3" need not be
 /// there. What is missing does not play. At the start it is what an LG C5 plays with the Plex client PlxNative.
@@ -56,43 +48,3 @@ pub struct AudioPlan {
 pub struct SubPlan { pub map: u64, pub codec: str, pub language: str, pub title: str }
 
 @derive(Copy) pub struct AudioChoice { pub action: AudioAction = .Add, pub track: Option<u64> = .None }
-/// `cq` is what was typed; `media.cq_of` makes the number of it.
-pub struct SubChoice { pub action: SubAction, pub track: Option<u64> = .None, pub burn: Option<u64> = .None, pub cq: str = "15" }
-
-/// Everything the window can choose. A run gets a copy, so later clicks do not change it.
-pub struct Options {
-    pub tab: Tab = .Audio
-    pub dry: bool = false
-    pub audio: AudioChoice = AudioChoice {}
-    pub sub: SubChoice = SubChoice { action: .AssToSrt }
-    pub both_audio: AudioChoice = AudioChoice {}
-    pub both_sub: SubChoice = SubChoice { action: .Copy }
-    pub crop_start: str = ""
-    pub crop_end: str = ""
-    /// Indexes in the file (`Stream.index`) that are kept.
-    pub crop_streams: Vec<u64> = []
-    /// F1: encodes the video again, so that the cut starts at the wanted time. `crop_cq` is what was typed.
-    pub crop_exact: bool = false
-    pub crop_cq: str = "15"
-    pub page: Page = .Convert
-    pub tv: TvFormats = TvFormats {}
-    /// F4: where outputs go; "" is beside the source. `numbered`: "Film.fixed (2).mkv" when the name is taken, otherwise the job is skipped.
-    pub folder: str = ""
-    pub numbered: bool = false
-}
-
-@derive(Copy, Eq) pub enum JobState { Selected, NotInCrop, Ready, Running, Previewed, Completed, Skipped, Failed, Cancelled }
-
-pub struct Job {
-    pub path: str
-    pub state: JobState = .Selected
-    pub reason: str = ""
-    pub warning: str = ""
-    pub tracks: str = ""
-    pub output: str = ""
-    /// F8: the chosen track's number in this file, once the job was checked. `None` when none was chosen.
-    pub audio_track: Option<u64> = .None
-    pub sub_track: Option<u64> = .None
-    /// The outputs with their folders; `output` has only their names.
-    pub outs: Vec<str> = []
-}

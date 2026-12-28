@@ -1,7 +1,6 @@
 namespace media
 
-/// One subtitle extraction command and the file it writes.
-pub struct Extract { pub args: Vec<str>, pub out: str }
+// M4: the command line's audio and crop commands, logging and Windows quoting.
 
 priv fn push_audio_args(mut cmd: Vec<str>, plan: [AudioPlan]) {
     for out_idx in 0..plan.len() {
@@ -25,24 +24,6 @@ priv fn push_audio_args(mut cmd: Vec<str>, plan: [AudioPlan]) {
         if !a.title.is_empty() {
             cmd.push("-metadata:s:a:${out_idx}")
             cmd.push("title=${a.title}")
-        }
-    }
-}
-
-priv fn push_sub_args(mut cmd: Vec<str>, plan: [SubPlan]) {
-    for out_idx in 0..plan.len() {
-        let s = plan[out_idx]
-        cmd.push("-map")
-        cmd.push("0:s:${s.map}")
-        cmd.push("-c:s:${out_idx}")
-        cmd.push(s.codec.clone())
-        if !s.language.is_empty() {
-            cmd.push("-metadata:s:s:${out_idx}")
-            cmd.push("language=${s.language}")
-        }
-        if !s.title.is_empty() {
-            cmd.push("-metadata:s:s:${out_idx}")
-            cmd.push("title=${s.title}")
         }
     }
 }
@@ -78,121 +59,6 @@ pub fn audio_command(ffmpeg: str, path: str, out: str, plan: [AudioPlan], has_su
     if has_subs { push_fonts(mut cmd) }
     cmd.push(out.clone())
     cmd
-}
-
-pub fn both_command(ffmpeg: str, path: str, out: str, plan: [AudioPlan], subs: Option<[SubPlan]>) -> Vec<str> {
-    let cmd = Vec.new<str>()
-    cmd.push(ffmpeg.clone())
-    cmd.push("-i")
-    cmd.push(path.clone())
-    cmd.push("-map")
-    cmd.push("0:V")
-    cmd.push("-c:v")
-    cmd.push("copy")
-    cmd.push("-map_metadata")
-    cmd.push("0")
-    cmd.push("-map_chapters")
-    cmd.push("0")
-    push_audio_args(mut cmd, plan)
-    let maps_subs = false
-    if subs is .Some(sub_plan) {
-        push_sub_args(mut cmd, sub_plan)
-        if sub_plan.len() > 0 { maps_subs = true }
-    } else {
-        cmd.push("-map")
-        cmd.push("0:s?")
-        cmd.push("-c:s")
-        cmd.push("copy")
-        maps_subs = true
-    }
-    if maps_subs { push_fonts(mut cmd) }
-    cmd.push(out.clone())
-    cmd
-}
-
-pub fn subs_command(ffmpeg: str, path: str, out: str, plan: [SubPlan]) -> Vec<str> {
-    let cmd = Vec.new<str>()
-    cmd.push(ffmpeg.clone())
-    cmd.push("-i")
-    cmd.push(path.clone())
-    cmd.push("-map")
-    cmd.push("0:V")
-    cmd.push("-c:v")
-    cmd.push("copy")
-    cmd.push("-map")
-    cmd.push("0:a")
-    cmd.push("-c:a")
-    cmd.push("copy")
-    cmd.push("-map_metadata")
-    cmd.push("0")
-    cmd.push("-map_chapters")
-    cmd.push("0")
-    push_sub_args(mut cmd, plan)
-    if plan.len() > 0 { push_fonts(mut cmd) }
-    cmd.push(out.clone())
-    cmd
-}
-
-pub fn no_subs_command(ffmpeg: str, path: str, out: str) -> Vec<str> {
-    let cmd = Vec.new<str>()
-    cmd.push(ffmpeg.clone())
-    cmd.push("-i")
-    cmd.push(path.clone())
-    cmd.push("-map")
-    cmd.push("0:V")
-    cmd.push("-c:v")
-    cmd.push("copy")
-    cmd.push("-map")
-    cmd.push("0:a")
-    cmd.push("-c:a")
-    cmd.push("copy")
-    cmd.push("-map_metadata")
-    cmd.push("0")
-    cmd.push("-map_chapters")
-    cmd.push("0")
-    cmd.push(out.clone())
-    cmd
-}
-
-pub fn extract_commands(ffmpeg: str, path: str, subs: [Stream]) -> Vec<Extract> {
-    let commands = Vec.new<Extract>()
-    for i in 0..subs.len() {
-        let s = subs[i]
-        let codec_opt = s.codec
-        if codec_opt is .None { continue }
-        let .Some(codec) = codec_opt else { continue }
-        // ffmpeg cannot write a raw DVD/DVB subtitle stream on its own; wrap it in Matroska.
-        let is_pgs = codec == "hdmv_pgs_subtitle"
-        let is_matroska = codec == "dvb_subtitle" || codec == "dvd_subtitle"
-        let ext = if is_pgs {
-            ".sup"
-        } else if is_matroska {
-            ".mks"
-        } else if codec == "ass" || codec == "ssa" || codec == "subrip" || codec == "srt" ||
-                  codec == "webvtt" || codec == "mov_text" || codec == "text" {
-            ".srt"
-        } else {
-            ".$codec"
-        }
-        let out_codec = if ext == ".srt" { "subrip" } else { "copy" }
-        let lang_part = if s.language == "und" { "track$i" } else { s.language.clone() }
-        let out_file = beside(path, ".${lang_part}.${i}${ext}")
-        let args = Vec.new<str>()
-        args.push(ffmpeg.clone())
-        args.push("-i")
-        args.push(path.clone())
-        args.push("-map")
-        args.push("0:s:$i")
-        args.push("-c:s")
-        args.push(out_codec)
-        if is_matroska {
-            args.push("-f")
-            args.push("matroska")
-        }
-        args.push(out_file.clone())
-        commands.push(Extract { args, out: out_file })
-    }
-    commands
 }
 
 pub fn crop_command(ffmpeg: str, path: str, out: str, start: str, end: str, streams: [u64]) -> Vec<str> {
