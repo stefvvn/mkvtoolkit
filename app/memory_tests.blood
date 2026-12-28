@@ -340,6 +340,40 @@ test "a fresh window with missing programs opens Settings at the first Browse" {
     }
 }
 
+test "a config of 0.1.0 is read with everything that still means something and old keys are not written again" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t27oldcfg")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join(".mkvtoolkit_config.json")?
+        std.sys.write_text(path,
+            r#"{"ffmpeg":"C:\\Old\\ffmpeg.exe","ffprobe":"C:\\Old\\ffprobe.exe","tv":{"video":["hevc"],"audio":["ac3"],"subs":["subrip"]},"output":{"folder":"D:\\Old Out","numbered":true},"window":{"page":"crop","audio_action":"replace","subtitle_action":"burn","burn_cq":"18","crop_exact":true,"crop_cq":"20","details_open":true,"details_many":false,"console_open":true,"x":40,"y":30,"width":900,"height":720,"maximised":true,"last_update_check":1700000000}}"#)?
+        let cfg = load_config(path)
+        assert cfg.ffmpeg == "C:\\Old\\ffmpeg.exe" && cfg.ffprobe == "C:\\Old\\ffprobe.exe"
+        let tv = load_tv(path)
+        assert tv.video.len() == 1u64 && tv.video[0] == "hevc"
+        assert tv.audio.len() == 1u64 && tv.audio[0] == "ac3"
+        assert tv.subs.len() == 1u64 && tv.subs[0] == "subrip"
+        let out = load_output(path)
+        assert out.folder == "D:\\Old Out" && out.numbered
+        let mem = load_window(path)
+        assert mem.layout == .Shelf
+        assert mem.place is .Some(r) && r.x == 40 && r.y == 30 && r.w == 900 && r.h == 720
+        assert mem.maximised && mem.last_update_check == .Some(1_700_000_000i64)
+
+        // Saving writes the new window shape and keeps output.folder where it is.
+        save_settings_with_window(path, cfg, tv, out, mem)
+        let text = std.sys.Fs.read_text(path)?
+        for old in ["\"page\"", "\"audio_action\"", "\"subtitle_action\"", "\"burn_cq\"", "\"crop_exact\"", "\"crop_cq\"", "\"details_open\"", "\"details_many\"", "\"console_open\""] {
+            assert !text.contains(old)
+        }
+        assert text.contains("\"layout\": \"shelf\"")
+        assert text.contains("\"output\": {") && text.contains("\"folder\": \"D:\\\\Old Out\"")
+        let back = load_window(path)
+        assert mt_place_eq(back.place, mem.place)
+        assert back.maximised && back.last_update_check == .Some(1_700_000_000i64)
+    }
+}
+
 test "quiet check runs at most once a calendar day for an installed copy" {
     let day = 86_400i64
     let start = 1_780_000_000i64

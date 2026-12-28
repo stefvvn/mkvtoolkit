@@ -66,7 +66,7 @@ tests is marked exactly once below: moved + gone + for later = 160.
 | 14 | CQ text edits reach the options and leave the run copy alone | for T29 — the CQ field of a film's plan is carried in its Order without changing a run |
 | 15 | typed times move handles but stay as typed; dragged handles write HH:MM:SS | for T29 — R8 cut fields and grips update each other; T30 draws the cut strip |
 | 16 | crop streams, dry run, scrolling and summary timing | gone, because crop stream checkboxes, Dry Run and RESULT are removed; leaving tracks out is part of the plan (R1) |
-| 17 | copy command and log, flash timers and modal toggles | for T33 — "Show the commands" and "Show the log" with Copy log and the bar's `said`; T27 keeps the timers |
+| 17 | copy command and log, flash timers and modal toggles | for T33 — "Show the commands" and "Show the log" with Copy log and the bar's `said`; T27 keeps the timers (test: "later timers wait together and due ones go") |
 | 18 | settings follow the original buttons, save and verify, and save affects the next ask | moved to `settings_tests.blood` ("settings follow the original buttons, save and verify, and save reaches the config") |
 | 19 | tips wait 450 ms, hush on a press, and reset on another control | for T29 — State's tip hushing with the new Msg; the pure 450 ms rules stay in `tips_tests.blood` |
 | 20 | every namespace event in every busy state leaves a known state and nothing sticks | for T29 — every Event in every Busy and Modal leaves a known state |
@@ -81,9 +81,9 @@ tests is marked exactly once below: moved + gone + for later = 160.
 | 29 | gathered files replace or extend the list, and why goes to the status | for T29 — R4 always adds films and puts the reason in `said`; gathering stays tested in `gather_tests.blood` |
 | 30 | removing files keeps the selection and probes the new first, clearing resets the start state | for T29 — R4 taking films off and taking all off, keeping the open film and scroll where possible |
 | 31 | retry checks only failed rows from the whole list and maps the subset run back to its rows | gone, because Retry and the review/queue rows are removed; a failed film can simply be converted again (R11.3) |
-| 32 | pace reads as minutes, hours and less than a minute, and resets per job and at the end | for T28 — R10.2 pace reading from ffmpeg's speed/time; T27 and T33 show it |
+| 32 | pace reads as minutes, hours and less than a minute, and resets per job and at the end | for T28 — R10.2 pace reading from ffmpeg's speed/time; T27 and T33 show it (T27 delivery test: "events from both desks reach the state") |
 | 33 | output folder settings edit, save, warn about a missing folder, and reset | moved to `settings_tests.blood` ("layout, folder and numbering are remembered and saved with the settings") |
-| 34 | taskbar and notification effects follow a run, and open folder picks a completed output | for T27 — taskbar, notification and Show in folder wiring; T33 has the menu entry |
+| 34 | taskbar and notification effects follow a run, and open folder picks a completed output | for T27 — taskbar, notification and Show in folder wiring; T33 has the menu entry (test: "taskbar, notification and Show in folder wiring") |
 
 ## app/audit_tests.blood (11)
 
@@ -139,9 +139,9 @@ tests is marked exactly once below: moved + gone + for later = 160.
 | 3 | F3 preview opens, steps earlier and later, and drops answers for another file or track | moved to `preview_state_tests.blood` ("preview opens, steps earlier and later, and drops answers for another film") |
 | 4 | F3 NoPreview shows in the panel, closing cancels a look, and stale pictures are deleted | moved to `preview_state_tests.blood` ("NoPreview shows in the panel, closing ends a look, and stale pictures are deleted") |
 | 5 | F1 exact crop runs the NVENC command, keeps mastering data after success, and checks without keyframe lead | for T28 — running an exact cut, keeping mastering data and checking without keyframe lead; builders stay in `media/exact_tests.blood` |
-| 6 | F1 keyframe timer replaces an older wait while other timers stay | for T27 — Later timers replace an older keyframe wait and keep the others |
-| 7 | F3 preview files are deleted whether decoding works or fails | for T27 — main's LoadPreview deletes its temporary file on success and failure |
-| 8 | F3 closing the program deletes a preview picture still waiting in the outbox | for T27 — shutdown deletes preview files left in the worker's outbox |
+| 6 | F1 keyframe timer replaces an older wait while other timers stay | for T27 — Later timers replace an older keyframe wait and keep the others (test: "F1 keyframe timer replaces an older wait while other timers stay") |
+| 7 | F3 preview files are deleted whether decoding works or fails | for T27 — main's LoadPreview deletes its temporary file on success and failure (test: "F3 preview files are deleted whether decoding works or fails") |
+| 8 | F3 closing the program deletes a preview picture still waiting in the outbox | for T27 — shutdown deletes preview files left in the worker's outbox (test: "F3 closing the program deletes a preview picture still waiting in the outbox") |
 | 9 | F3 a preview that was closed sends no answer and leaves no file | for T28 — the worker's closed-preview drop and R4.2 LookEnded handling |
 
 ## app/enabled_tests.blood (2)
@@ -193,7 +193,7 @@ Seven tests remain in `app/main_tests.blood` (with the new Effects and Busy/Flas
 | 5 | later timers wait together and due ones go | moved to `main_tests.blood` (same name; Later timers) |
 | 6 | wait time is 33 ms while busy, long while idle, sooner for timers and tips | moved to `main_tests.blood` (same name; loop wait and tip timing) |
 | 7 | every effect becomes the action main carries out | moved to `main_tests.blood` (same name; Effect-to-Action mapping, new Effects included) |
-| 8 | hidden window runs a dry run, a real audio job, a cancel and a close | moved to `main_tests.blood` as "hidden window starts, reads a small file and closes without a run" (starts hidden, reads a real small file through work, closes; old run parts are R11 in T27/T28) |
+| 8 | hidden window runs a dry run, a real audio job, a cancel and a close | moved to `main_tests.blood` as "hidden window starts, reads a small file and closes without a run" (starts hidden, reads a real small file through work, closes; old run parts are R11 in T27/T28) (T27 close tests: "hidden window starts, reads a small file and closes without a run", "closing for an update closes the hidden window and both desks stop") |
 
 ## app/memory_tests.blood (10)
 

@@ -151,3 +151,25 @@ test "two drops collect in order and take_dropped empties the collection" {
         let _ = Api.destroy_window(hwnd)
     } }
 }
+
+test "back comes from a mouse's side button and from a keyboard's key, once, and nothing else is taken for it" {
+    provide { std.Unsafe } { provide { Os, WindowProc, OldProc } {
+        let hwnd = test_window()
+        assert hwnd != 0
+        watch_window(hwnd)
+        assert !take_back(hwnd)
+        // WM_XBUTTONUP of the first side button, with Ctrl held.
+        assert Api.send_message(hwnd, 0x20c, 1 << 16 | 8, 0) == 1
+        assert take_back(hwnd) && !take_back(hwnd)
+        // The second one means "forward".
+        let _ = Api.send_message(hwnd, 0x20c, 2 << 16, 0)
+        assert !take_back(hwnd)
+        // WM_APPCOMMAND, from a key and from a mouse; 2 is "forward".
+        assert Api.send_message(hwnd, 0x319, hwnd, 1 << 16) == 1
+        assert take_back(hwnd)
+        assert Api.send_message(hwnd, 0x319, hwnd, 0x8001 << 16) == 1
+        assert take_back(hwnd)
+        assert !is_back(0x319, hwnd, 2 << 16) && !is_back(0x20b, 1 << 16, 0)
+        let _ = Api.destroy_window(hwnd)
+    } }
+}

@@ -301,6 +301,8 @@ pub enum Msg {
     HeaderIcon { id: ui.ImageId }
     FillPicture { id: ui.ImageId }
     FilmPictureIs { id: u64, at: f64, image: ui.ImageId }
+    /// Freed to make room for one in sight; it may be asked for again.
+    FilmPictureGone { id: u64, image: ui.ImageId }
     FlashOver { flash: Flash }
     Tell { tip: Option<Tip> }
     Top { key: win.TopKey }

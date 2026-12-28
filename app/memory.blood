@@ -339,11 +339,10 @@ pub fn window_memory_of(s: State) -> WindowMemory {
 /// F5: written when the window closes; programs found on PATH stay unsaved until Save & Apply.
 pub fn save_on_close(s: State) needs { std.sys.Fs } {
     let mem = window_memory_of(s)
+    let output = media.Saving { folder: s.saving.folder.clone(), numbered: s.saving.numbered }
     if s.config_programs_unsaved {
-        save_window_only(s.config_path, mem)
+        save_window_without_programs(s.config_path, s.tv, output, mem)
     } else {
-        save_settings_with_window(
-            s.config_path, s.config, s.tv.clone(),
-            media.Saving { folder: s.saving.folder.clone(), numbered: s.saving.numbered }, mem)
+        save_settings_with_window(s.config_path, s.config, s.tv, output, mem)
     }
 }

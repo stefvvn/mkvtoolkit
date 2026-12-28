@@ -157,6 +157,10 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
             s.maximised = maximised
         }
         .HeaderIcon { id } => s.icon = id,
+        .FillPicture { id } => s.fill = id,
+        .FilmPictureGone { id, image } => {
+            if film_of(s, id) is .Some(f) && s.films[f].picture.image == image { s.films[f].picture = FilmPicture {} }
+        }
         .RememberWindow { place, maximised } => {
             s.window_memory.place = .Some(place)
             s.window_memory.maximised = maximised

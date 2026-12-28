@@ -34,15 +34,21 @@ pub fn save_settings_with_window(
     save_settings_opt(path, cfg, tv, output, .Some(window.clone()))
 }
 
-priv fn save_settings_opt(
-    path: str, cfg: Config, tv: media.TvFormats, output: media.Saving, window: Option<WindowMemory>,
+/// R12.3: writes the TV formats, the output folder and the window at once, without the program
+/// paths: programs found on PATH stay unsaved until Save (F6.5).
+pub fn save_window_without_programs(
+    path: str, tv: media.TvFormats, output: media.Saving, window: WindowMemory,
 ) needs { std.sys.Fs } {
-    let out = ""
-    out.push("{\r\n  \"ffmpeg\": ")
-    push_json_string(mut out, cfg.ffmpeg)
-    out.push(",\r\n  \"ffprobe\": ")
-    push_json_string(mut out, cfg.ffprobe)
-    out.push(",\r\n  \"tv\": {\r\n    \"video\": ")
+    let out = "{\r\n  "
+    push_tv_and_output(mut out, tv, output)
+    out.push(",\r\n  ")
+    append_window_json(mut out, window)
+    out.push("\r\n}")
+    write_settings_text(path, out)
+}
+
+priv fn push_tv_and_output(mut out: str, tv: media.TvFormats, output: media.Saving) {
+    out.push("\"tv\": {\r\n    \"video\": ")
     push_str_array(mut out, tv.video.view_of())
     out.push(",\r\n    \"audio\": ")
     push_str_array(mut out, tv.audio.view_of())
@@ -53,6 +59,18 @@ priv fn save_settings_opt(
     out.push(",\r\n    \"numbered\": ")
     out.push(if output.numbered { "true" } else { "false" })
     out.push("\r\n  }")
+}
+
+priv fn save_settings_opt(
+    path: str, cfg: Config, tv: media.TvFormats, output: media.Saving, window: Option<WindowMemory>,
+) needs { std.sys.Fs } {
+    let out = ""
+    out.push("{\r\n  \"ffmpeg\": ")
+    push_json_string(mut out, cfg.ffmpeg)
+    out.push(",\r\n  \"ffprobe\": ")
+    push_json_string(mut out, cfg.ffprobe)
+    out.push(",\r\n  ")
+    push_tv_and_output(mut out, tv, output)
     if window is .Some(w) {
         out.push(",\r\n  ")
         append_window_json(mut out, w)

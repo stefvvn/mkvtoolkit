@@ -6,6 +6,57 @@ namespace app
 @derive(Copy, Eq)
 pub struct LaterTimer { pub due_ns: u64, pub flash: Flash }
 
+/// R4.2: one worker converts, gathers and updates; the other reads, looks and previews.
+pub struct Desks { pub work: Desk, pub look: Desk }
+
+pub fn Desks.new() -> Desks needs { std.sys.Env } {
+    Desks { work: Desk.new(), look: Desk.new() }
+}
+
+priv fn ask_is_look(ask: Ask) -> bool {
+    ask is .Read { .. } | .Picture { .. } | .Keyframe { .. } | .Preview { .. }
+}
+
+/// `Tell` goes to the worker that answers this kind of `Ask`.
+pub fn Desks.tell(d: Desks, move ask: Ask) {
+    if ask_is_look(ask) {
+        d.look.add(ask)
+    } else {
+        d.work.add(ask)
+    }
+}
+
+pub fn Desks.kill_run(d: Desks) { d.work.kill() }
+pub fn Desks.kill_look(d: Desks) { d.look.kill() }
+
+pub fn Desks.at_work(d: Desks) -> bool { d.work.at_work() || d.look.at_work() }
+
+pub fn Desks.take(d: Desks) -> Vec<Event> {
+    let out = Vec.new<Event>()
+    let work_events = d.work.take()
+    for e in move work_events { out.push(e) }
+    let look_events = d.look.take()
+    for e in move look_events { out.push(e) }
+    out
+}
+
+pub fn Desks.quit_all(d: Desks) {
+    d.work.quit()
+    d.look.quit()
+}
+
+pub fn Desks.close(move d: Desks) {
+    let Desks { work, look } = move d
+    work.close()
+    look.close()
+}
+
+@derive(Copy)
+priv struct FilmPictureImage { id: u64, at: f64, image: ui.ImageId }
+
+/// At most this many film pictures are kept in the window (R4, T27).
+priv const MAX_FILM_PICTURES: u64 = 100u64
+
 /// The effect turned into what the program does about it. `Later` already carries its deadline.
 priv enum Action {
     PickFiles
@@ -39,10 +90,14 @@ struct App {
     dirty: bool
     /// The window, once there is one; the toolkit's own handle is not Windows'.
     window: u64
-    /// The toolkit host that holds the preview picture and the header icon.
+    /// The toolkit host that holds the preview picture, the header icon, the fill and film pictures.
     host: u64 = 0u64
     preview_image: ui.ImageId = ui.ImageId.none()
     top_image: ui.ImageId = ui.ImageId.none()
+    fill_image: ui.ImageId = ui.ImageId.none()
+    film_pictures: Vec<FilmPictureImage>
+    /// The `Seen` last sent to the state, so an unchanged draw says nothing.
+    told_seen: Seen = Seen {}
     /// The header's free places, packed for the window property between turns.
     header_free: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
     visible: bool
@@ -214,18 +269,60 @@ priv fn preview_delete(path: str) needs { std.sys.Fs } {
     }
 }
 
-/// A preview picture that arrived while the window was closing is only a temporary file to delete.
-priv fn drop_preview_events(d: Desk) needs { std.sys.Fs } {
-    for e in desk_take(d) {
-        if e is .PreviewIs { image, .. } { preview_delete(image) }
+/// A preview or film picture that arrived while the window was closing is only a temporary file to delete.
+priv fn drop_preview_events(d: Desks) needs { std.sys.Fs } {
+    for e in d.take() {
+        match e {
+            .PreviewIs { image, .. } => preview_delete(image),
+            .PictureIs { image, .. } => preview_delete(image),
+            _ => {}
+        }
     }
 }
 
+priv fn drop_pending_picture_files(mut a: App) needs { std.sys.Fs } {
+    for e in std.mem.take(mut a.effects) {
+        match e {
+            .LoadFilmPicture { path, .. } => preview_delete(path),
+            .LoadPreview { path } => preview_delete(path),
+            .DropFile { path } => preview_delete(path),
+            _ => {}
+        }
+    }
+}
+
+/// Frees one of the images this window uploaded; false when it did not know the image.
+fn App.release_known(mut a: App, image: ui.ImageId) -> bool needs { ui.WindowHost } {
+    if image.is_none() { return false }
+    let known = false
+    if image == a.preview_image {
+        a.preview_image = ui.ImageId.none()
+        known = true
+    }
+    if image == a.top_image {
+        a.top_image = ui.ImageId.none()
+        known = true
+    }
+    if image == a.fill_image {
+        a.fill_image = ui.ImageId.none()
+        known = true
+    }
+    if a.film_pictures.len() > 0u64 {
+        let kept = Vec.new<FilmPictureImage>()
+        for i in 0..a.film_pictures.len() {
+            let p = a.film_pictures[i]
+            if p.image == image { known = true } else { kept.push(p) }
+        }
+        if known { a.film_pictures = kept }
+    }
+    if known && a.host != 0u64 {
+        let _ = ui.WindowHost.release_image(a.host, image.raw.to_u64())
+    }
+    known
+}
+
 fn App.release_image(mut a: App, image: ui.ImageId) needs { ui.WindowHost } {
-    if image.is_none() || a.host == 0u64 { return }
-    if image == a.preview_image { a.preview_image = ui.ImageId.none() }
-    if image == a.top_image { a.top_image = ui.ImageId.none() }
-    let _ = ui.WindowHost.release_image(a.host, image.raw.to_u64())
+    let _ = a.release_known(image)
 }
 
 fn App.release_preview_image(mut a: App) needs { ui.WindowHost } {
@@ -240,48 +337,190 @@ fn App.release_preview_image(mut a: App) needs { ui.WindowHost } {
 
 fn App.release_top_image(mut a: App) needs { ui.WindowHost } {
     if !a.top_image.is_none() {
-        if a.host != 0u64 {
-            let _ = ui.WindowHost.release_image(a.host, a.top_image.raw.to_u64())
-        }
+        let old = a.top_image
         a.top_image = ui.ImageId.none()
+        if a.host != 0u64 {
+            let _ = ui.WindowHost.release_image(a.host, old.raw.to_u64())
+        }
     }
 }
 
-/// Reads and decodes the temporary preview PNG, deletes it whatever happens, then hands the picture over.
-fn App.load_preview(mut a: App, path: str) needs { std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+fn App.release_fill_image(mut a: App) needs { ui.WindowHost } {
+    if !a.fill_image.is_none() {
+        let old = a.fill_image
+        a.fill_image = ui.ImageId.none()
+        if a.host != 0u64 {
+            let _ = ui.WindowHost.release_image(a.host, old.raw.to_u64())
+        }
+    }
+}
+
+fn App.release_film_pictures(mut a: App) needs { ui.WindowHost } {
+    while a.film_pictures.len() > 0u64 {
+        let image = a.film_pictures[0].image
+        let _ = a.release_known(image)
+    }
+}
+
+fn App.release_all_images(mut a: App) needs { ui.WindowHost } {
+    a.release_preview_image()
+    a.release_top_image()
+    a.release_fill_image()
+    a.release_film_pictures()
+}
+
+/// Reads and decodes a PNG and deletes the temporary file whatever happens.
+priv fn read_picture(path: str) -> Option<image.Image> needs { std.sys.Fs } {
     let got: Option<Vec<u8>> = try {
         .Some(std.sys.Fs.read(path)?)
     } catch {
         std.sys.IoError { .. } => Option<Vec<u8>>.None
     }
     preview_delete(path)
-    a.release_preview_image()
-    let .Some(data) = got else {
-        a.hear(.PreviewBad { why: "Could not read the preview picture." })
-        return
-    }
+    let .Some(data) = got else { return .None }
     let decoded: Option<image.Image> = try {
         .Some(image.decode(data.view_of(), image.Caps {})?)
     } catch {
         image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => Option<image.Image>.None
     }
+    decoded
+}
+
+fn App.upload_picture(mut a: App, picture: image.Image) -> ui.ImageId needs { ui.WindowHost } {
+    if a.host == 0u64 { return ui.ImageId.none() }
+    let raw = ui.WindowHost.image(
+        a.host, 0u64, picture.pixels.view_of(), picture.w.to_u64(), picture.h.to_u64())
+    ui.ImageId { raw: raw.to_u32() }
+}
+
+/// Reads and decodes the temporary preview PNG, deletes it whatever happens, then hands the picture over.
+fn App.load_preview(mut a: App, path: str) needs { std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    let decoded = read_picture(path)
+    a.release_preview_image()
     let .Some(picture) = decoded else {
         a.hear(.PreviewBad { why: "Could not read the preview picture." })
         return
     }
-    if a.host == 0u64 {
-        a.hear(.PreviewBad { why: "Could not show the preview." })
-        return
-    }
-    let id = ui.ImageId {
-        raw: ui.WindowHost.image(a.host, 0u64, picture.pixels.view_of(), picture.w.to_u64(), picture.h.to_u64()).to_u32()
-    }
+    let id = a.upload_picture(picture)
     if id.is_none() {
         a.hear(.PreviewBad { why: "Could not show the preview." })
         return
     }
     a.preview_image = id
     a.hear(.PreviewPicture { id, w: picture.w, h: picture.h })
+}
+
+/// The fill texture is loaded once, as soon as there is a host to hold it.
+fn App.load_fill_picture(mut a: App) needs { std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    if !a.fill_image.is_none() || a.host == 0u64 { return }
+    let .Some(data) = fill_png() else { return }
+    let decoded: Option<image.Image> = try {
+        .Some(image.decode(data.view_of(), image.Caps {})?)
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => Option<image.Image>.None
+    }
+    let .Some(picture) = decoded else { return }
+    let id = a.upload_picture(picture)
+    if id.is_none() { return }
+    a.fill_image = id
+    a.hear(.FillPicture { id })
+}
+
+priv fn shown_position(s: State, id: u64) -> Option<u64> {
+    let order = order_of(s)
+    for pos in 0..order.len() {
+        let place = order[pos]
+        if place < s.films.len() && s.films[place].id == id { return .Some(pos) }
+    }
+    .None
+}
+
+fn App.farthest_picture(a: App) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_dist = 0u64
+    let seen = a.s.seen.clone()
+    for i in 0..a.film_pictures.len() {
+        let id = a.film_pictures[i].id
+        let dist = match shown_position(a.s, id) {
+            .Some(pos) => {
+                if pos < seen.first {
+                    seen.first - pos
+                } else if pos >= seen.end {
+                    pos - seen.end + 1u64
+                } else {
+                    0u64
+                }
+            }
+            .None => u64.MAX,
+        }
+        match best {
+            .None => { best = .Some(i); best_dist = dist }
+            .Some(_) => if dist > best_dist { best = .Some(i); best_dist = dist }
+        }
+    }
+    best
+}
+
+/// Frees the picture farthest outside the films in sight; the state may ask for it again later.
+fn App.free_film_picture(mut a: App, at: u64) needs { std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    let pic = a.film_pictures[at]
+    let kept = Vec.new<FilmPictureImage>()
+    for i in 0..a.film_pictures.len() {
+        if i != at { kept.push(a.film_pictures[i]) }
+    }
+    a.film_pictures = kept
+    if !pic.image.is_none() && a.host != 0u64 {
+        let _ = ui.WindowHost.release_image(a.host, pic.image.raw.to_u64())
+    }
+    a.hear(.FilmPictureGone { id: pic.id, image: pic.image })
+}
+
+fn App.make_room_for_film_picture(mut a: App) needs { std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    while a.film_pictures.len() >= MAX_FILM_PICTURES {
+        let .Some(at) = a.farthest_picture() else { break }
+        a.free_film_picture(at)
+    }
+}
+
+/// Frees pictures of films that left the list or whose film now shows another picture.
+fn App.sweep_film_pictures(mut a: App) needs { ui.WindowHost } {
+    let stale = Vec.new<ui.ImageId>()
+    for i in 0..a.film_pictures.len() {
+        let p = a.film_pictures[i]
+        let gone = match film_of(a.s, p.id) {
+            .None => true,
+            .Some(at) => {
+                let current = a.s.films[at].picture.image
+                !current.is_none() && current != p.image
+            }
+        }
+        if gone { stale.push(p.image) }
+    }
+    for image in stale { let _ = a.release_known(image) }
+}
+
+/// Reads one film's temporary PNG, deletes it whether decoding works or not, and hands it to the state.
+fn App.load_film_picture(mut a: App, id: u64, at: f64, path: str) needs { std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    let decoded = read_picture(path)
+    if film_of(a.s, id) is .None { return }
+    let .Some(picture) = decoded else {
+        a.hear(.FilmPictureIs { id, at, image: ui.ImageId.none() })
+        return
+    }
+    a.make_room_for_film_picture()
+    let image = a.upload_picture(picture)
+    if image.is_none() {
+        a.hear(.FilmPictureIs { id, at, image: ui.ImageId.none() })
+        return
+    }
+    if film_of(a.s, id) is .None {
+        if a.host != 0u64 {
+            let _ = ui.WindowHost.release_image(a.host, image.raw.to_u64())
+        }
+        return
+    }
+    a.film_pictures.push(FilmPictureImage { id, at, image })
+    a.hear(.FilmPictureIs { id, at, image })
 }
 
 fn App.hear(mut a: App, move msg: Msg) needs { std.sys.Fs, std.sys.Clock } {
@@ -347,12 +586,15 @@ fn App.close_services(mut a: App) needs { win.Os, std.Unsafe } {
 
 /// Writes the remembered layout and folder, and the current settings, at once.
 fn App.save_window_now(mut a: App) needs { std.sys.Fs } {
-    save_settings_with_window(
-        a.s.config_path, a.s.config, a.s.tv.clone(), a.s.saving.clone(), window_memory_of(a.s))
+    if a.s.config_programs_unsaved {
+        save_window_without_programs(a.s.config_path, a.s.tv, a.s.saving, window_memory_of(a.s))
+    } else {
+        save_settings_with_window(a.s.config_path, a.s.config, a.s.tv, a.s.saving, window_memory_of(a.s))
+    }
 }
 
 /// Does what the messages asked for. A choice in a dialog is heard like a message; an empty one is none.
-fn App.carry_out(mut a: App, d: Desk) needs { win.Os, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+fn App.carry_out(mut a: App, d: Desks) needs { win.Os, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     while a.effects.len() > 0u64 {
         for e in std.mem.take(mut a.effects) {
             match action_of(e.clone(), std.sys.Clock.now()) {
@@ -368,16 +610,16 @@ fn App.carry_out(mut a: App, d: Desk) needs { win.Os, win.NotifyProc, std.Unsafe
                     let picked = win.pick_folder(a.window, folder_title())
                     if picked is .Some(path) { a.hear(.ChosenFolder { path }) }
                 }
-                .Tell { ask } => d.add(ask),
-                .Kill => d.kill(),
-                .KillLook => d.kill(),
+                .Tell { ask } => d.tell(ask),
+                .Kill => d.kill_run(),
+                .KillLook => d.kill_look(),
                 .Top { key } => win.press_top(a.window, key),
                 .Copy { text } => { let _ = win.copy_text(text) }
                 .OpenFolder { path } => { let _ = win.show_in_explorer(path) }
                 .Taskbar { progress } => a.show_taskbar(progress),
                 .RunEnded { completed, failed } => a.flash_and_notify(completed, failed),
                 .Later { due_ns, flash } => push_timer(mut a.timers, due_ns, flash),
-                .LoadFilmPicture { .. } => {}
+                .LoadFilmPicture { id, at, path } => a.load_film_picture(id, at, path),
                 .ReleaseImage { image } => a.release_image(image),
                 .LoadPreview { path } => a.load_preview(path),
                 .DropFile { path } => preview_delete(path),
@@ -390,8 +632,12 @@ fn App.carry_out(mut a: App, d: Desk) needs { win.Os, win.NotifyProc, std.Unsafe
     }
 }
 
+fn App.pointer_back(mut a: App, pressed: bool) needs { std.sys.Fs, std.sys.Clock } {
+    if pressed { a.hear(.Back) }
+}
+
 /// One look after the toolkit's turn: drops, messages, the worker's events, flashes and tips.
-priv fn App.look(mut a: App, d: Desk) needs { win.Os, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+fn App.look(mut a: App, d: Desks) needs { win.Os, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     a.carry_out(d)
     if a.notifier is .Some(n) {
         if n.take_clicked() {
@@ -414,6 +660,11 @@ priv fn App.look(mut a: App, d: Desk) needs { win.Os, win.NotifyProc, std.Unsafe
         a.hear(.Dropped { paths: dropped })
         a.carry_out(d)
     }
+    if a.window != 0u64 {
+        let pressed = win.take_back(a.window)
+        a.pointer_back(pressed)
+        if pressed { a.carry_out(d) }
+    }
     for m in std.mem.take(mut a.messages) {
         a.hear(m.clone())
         a.carry_out(d)
@@ -422,6 +673,7 @@ priv fn App.look(mut a: App, d: Desk) needs { win.Os, win.NotifyProc, std.Unsafe
         a.hear(.From { event: e.clone() })
         a.carry_out(d)
     }
+    a.sweep_film_pictures()
     a.look_at_clock(std.sys.Clock.now())
     a.carry_out(d)
     if a.s.update.ready && !a.closing_for_update && a.window != 0u64 {
@@ -457,6 +709,7 @@ priv fn App.take_window(mut a: App) needs { win.Os, win.MonitorProc, win.WindowP
         a.top_image = icon
         a.hear(.HeaderIcon { id: icon })
     }
+    a.load_fill_picture()
     let mem = a.s.window_memory
     match mem.place {
         .Some(saved) => { let _ = win.apply_saved(a.window, saved, mem.maximised) }
@@ -496,6 +749,7 @@ priv fn new_app_for(
         effects: Vec.new<Effect>(),
         dirty: false,
         window: 0u64,
+        film_pictures: Vec.new<FilmPictureImage>(),
         visible: if hide_first { false } else { visible },
         reveal_after_place: hide_first,
         want_focus_browse: startup.open_settings,
@@ -518,24 +772,38 @@ priv fn App.sync_window(mut a: App) needs { win.Os, std.sys.Fs, std.sys.Clock } 
     }
 }
 
-/// How far a page scrolls so that a card on it is seen: whole, or from its top when it is too tall.
-pub fn card_scroll(page: ui.Rect, card: ui.Rect) -> f32 {
-    let below = card.y + card.h - (page.y + page.h)
-    if below <= 0.0 { return 0.0 }
-    std.num.clamp(card.y - page.y, 0.0, below)
+priv fn same_seen(x: Seen, y: Seen) -> bool {
+    if x.first != y.first || x.end != y.end || x.most != y.most { return false }
+    match (x.free, y.free) {
+        (.None, .None) => true,
+        (.Some(a), .Some(b)) => a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3],
+        _ => false,
+    }
+}
+
+/// After a whole draw: only an answer that changed is sent, so an idle draw cannot wake itself.
+fn App.note_seen(mut a: App, move seen: Seen) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if same_seen(a.told_seen.clone(), seen.clone()) { return false }
+    a.told_seen = seen.clone()
+    a.hear(.Saw { seen })
+    true
 }
 
 /// One turn of the window. False when it was closed.
-priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desk) -> bool needs { win.Os, win.MonitorProc, win.WindowProc, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desks) -> bool needs { win.Os, win.MonitorProc, win.WindowProc, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     a.sync_window()
     let busy_now = if a.s.busy != .Idle || d.at_work() { Busy.Running } else { Busy.Idle }
     // No rest before the window was found and may show itself: the start would last two seconds longer.
     r.set_idle_wait_ms(if a.window == 0u64 { 0u64 } else { wait_ms(busy_now, a.timers.view_of(), a.s.hint, std.sys.Clock.now()) })
+    let drawn = Seen {}
+    let has_drawn = false
     let on = r.next(mut a,
         { a, mut sh => sh.window_with(ui.app.MAIN, TITLE, window_spec(a.visible)) },
         { _, a, mut v => {
             let got = app.draw_seen(a.s, mut v)
             a.header_free.set(win.pack_free(got.free))
+            drawn = got
+            has_drawn = true
         } },
         // At once, not after the turn: the toolkit builds the next key's change on the text as it stands, and
         // throws it away when that is stale. What the message asks for still waits for `look`.
@@ -544,6 +812,10 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desk) -> boo
     a.host = r.window_handle(ui.app.MAIN)
     a.take_window()
     a.sync_window()
+    if has_drawn {
+        let got = move drawn
+        let _ = a.note_seen(got)
+    }
     a.look(d)
     a.note_place()
     if a.window != 0u64 {
@@ -587,12 +859,10 @@ pub fn finish_session(package: Option<str>, save: | | -> (), apply: |str| -> ())
     }
 }
 
-/// The window's loop: looks at the worker and its timers between turns of the toolkit, as Phial's main does.
-priv fn window_loop(d: Desk, program: str, cfg_path: str, startup: ProgramStartup) needs { win.Os, win.MonitorProc, win.WindowProc, win.NotifyProc, Tick, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Process, ui.WindowHost } {
-    let r = ui.app.Runner.open<ui.app.Main, Msg>()
-    r.font(ui.FACE_MONO, "Consolas")
-    let a = new_app_for(program, cfg_path, true, startup)
-    a.messages.push(.QuietCheck)
+/// The window's turn loop, ending both workers as soon as the window is gone.
+priv fn loop_window(
+    mut r: ui.app.Runner<ui.app.Main, Msg>, move a: App, d: Desks,
+) -> App needs { win.Os, win.MonitorProc, win.WindowProc, win.NotifyProc, Tick, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     while turn(mut r, mut a, d) {
         if win.loop_waits(a.window) {
             let (r_, a_) = let_drag(move r, move a, d)
@@ -600,14 +870,26 @@ priv fn window_loop(d: Desk, program: str, cfg_path: str, startup: ProgramStartu
             a = move a_
         }
     }
-    a.release_preview_image()
-    a.release_top_image()
-    let package = if a.s.update.ready && a.s.update.package.len() > 0u64 {
-        Option<str>.Some(a.s.update.package.clone())
-    } else { Option<str>.None }
+    // The window is gone; both workers end before anything else, also for an update.
+    d.quit_all()
+    a.release_all_images()
+    drop_pending_picture_files(mut a)
     r.close()
     a.close_services()
-    finish_session(package, { => save_on_close(a.s) }, { path => apply_update(path) })
+    a
+}
+
+/// The window's loop: looks at the workers and its timers between turns of the toolkit, as Phial's main does.
+priv fn window_loop(
+    d: Desks, program: str, cfg_path: str, startup: ProgramStartup,
+) -> State needs { win.Os, win.MonitorProc, win.WindowProc, win.NotifyProc, Tick, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    r.font(ui.FACE_MONO, "Consolas")
+    let a = new_app_for(program, cfg_path, true, startup)
+    a.messages.push(.QuietCheck)
+    let ended = loop_window(mut r, move a, d)
+    let App { s, .. } = move ended
+    s
 }
 
 priv fn program_config_path(program: str) -> str needs { std.sys.Env, std.sys.Fs } {
@@ -623,13 +905,18 @@ priv fn window_main() needs { win.Os, win.MonitorProc, win.WindowProc, win.Notif
     let defaults_exist = disk_exists(DEFAULT_FFMPEG) && disk_exists(DEFAULT_FFPROBE)
     let path_env = std.sys.Env.var_non_empty("PATH") ?? ""
     let startup = startup_programs(has_programs, loaded, defaults_exist, path_env, { p => disk_exists(p) })
-    let d = Desk.new()
-    scope(max_concurrency = 4) {
-        let worker = fork { work(d) }
-        window_loop(d, program, cfg_path, startup)
-        d.quit()
-        worker.join_ok()
+    let d = Desks.new()
+    scope(max_concurrency = 6) {
+        let work_worker = fork { work(d.work) }
+        let look_worker = fork { work(d.look) }
+        let s = window_loop(d, program, cfg_path, startup)
+        work_worker.join_ok()
+        look_worker.join_ok()
         drop_preview_events(d)
+        let package = if s.update.ready && s.update.package.len() > 0u64 {
+            Option<str>.Some(s.update.package.clone())
+        } else { Option<str>.None }
+        finish_session(package, { => save_on_close(s) }, { path => apply_update(path) })
     }
     d.close()
 }

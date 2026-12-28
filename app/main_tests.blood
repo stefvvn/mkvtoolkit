@@ -234,7 +234,7 @@ priv fn ht_run_ffmpeg(parts: [str], out: str) -> bool needs { std.sys.Process } 
     outcome is .Done
 }
 
-priv fn hidden_read_close(d: Desk, cfg: Config, cfg_path: str, sample: str) -> u8
+priv fn hidden_read_close(d: Desks, cfg: Config, cfg_path: str, sample: str) -> u8
     needs { win.Os, win.MonitorProc, win.WindowProc, win.NotifyProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     let a = new_app(cfg, cfg_path, false)
@@ -266,6 +266,349 @@ priv fn hidden_read_close(d: Desk, cfg: Config, cfg_path: str, sample: str) -> u
     0u8
 }
 
+priv fn mt_write_png(path: str) -> bool needs { std.sys.Fs } {
+    let v = Vec.new<u8>()
+    for b in ICON_24 { v.push(b) }
+    try {
+        std.sys.Fs.write(path, v)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn mt_write_text(path: str, text: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.write_text(path, text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn mt_has_film_picture(a: App, id: u64) -> bool {
+    for i in 0..a.film_pictures.len() {
+        if a.film_pictures[i].id == id { return true }
+    }
+    false
+}
+
+test "Tell goes to the desk for its Ask and Kill ends only its work" {
+    provide { std.sys.Host } {
+        let d = Desks.new()
+        let cfg = Config { ffmpeg: "f.exe", ffprobe: "p.exe" }
+        let probe = media.Probe { streams: [] }
+        d.tell(.Gather { paths: Vec.new<str>(), mine: Vec.new<str>() })
+        d.tell(.Convert { films: Vec.new<Order>(), saving: media.Saving {}, config: cfg.clone() })
+        d.tell(.CheckUpdate { asked: false })
+        d.tell(.Update { to: Release { version: "1", file: "f", size: 1u64, sha256: "s" } })
+        assert d.work.state.with({ i => i.asks.len() }) == 4u64
+        assert d.look.state.with({ i => i.asks.len() }) == 0u64
+        d.tell(.Read { id: 1u64, path: "C:\\V\\a.mkv", config: cfg.clone() })
+        d.tell(.Picture { id: 1u64, path: "C:\\V\\a.mkv", at: 1.0, probe: probe.clone(), config: cfg.clone() })
+        d.tell(.Keyframe { id: 1u64, path: "C:\\V\\a.mkv", at: 1.0, config: cfg.clone() })
+        d.tell(.Preview {
+            path: "C:\\V\\a.mkv", probe: probe.clone(), track: 0u64, from: .None, seek: .Here, config: cfg.clone()
+        })
+        assert d.look.state.with({ i => i.asks.len() }) == 4u64
+        assert d.work.state.with({ i => i.asks.len() }) == 4u64
+        assert d.at_work()
+        d.kill_run()
+        assert d.work.state.with({ i => i.kill_upto }) == 4u64
+        assert d.look.state.with({ i => i.kill_upto }) == 0u64
+        d.kill_look()
+        assert d.look.state.with({ i => i.kill_upto }) == 4u64
+        d.quit_all()
+        assert d.work.state.with({ i => i.quit }) && d.look.state.with({ i => i.quit })
+        d.close()
+    }
+}
+
+test "events from both desks reach the state" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, win.MonitorProc, win.WindowProc, win.NotifyProc, std.sys.Host, ui.WindowHost } {
+        let t = std.r#test.TempDir.with_prefix("t27desks")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cfg_path = t.join(".mkvtoolkit_config.json")?
+        let cfg = Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }
+        let a = new_app(cfg, cfg_path, false)
+        let d = Desks.new()
+        send(d.work.outbox, .Log { text: "from work\n" })
+        send(d.look.outbox, .Log { text: "from look\n" })
+        assert d.at_work()
+        a.look(d)
+        assert !d.at_work()
+        let saw_work = a.s.log.contains("from work")
+        let saw_look = a.s.log.contains("from look")
+        assert saw_work && saw_look
+        a.s.log = Vec.new<str>()
+        a.dirty = false
+        send(d.look.outbox, .Pace { id: 1u64, left: .Some(12.0), speed: .Some(3.4) })
+        a.look(d)
+        assert a.dirty
+        d.close()
+    } }
+}
+
+test "F1 keyframe timer replaces an older wait while other timers stay" {
+    let timers = Vec.new<LaterTimer>()
+    push_timer(mut timers, 100u64, .Keyframe)
+    push_timer(mut timers, 200u64, .Keyframe)
+    assert timers.len() == 1u64 && timers[0].due_ns == 200u64 && timers[0].flash == .Keyframe
+    push_timer(mut timers, 300u64, .Said)
+    push_timer(mut timers, 250u64, .Keyframe)
+    assert timers.len() == 2u64
+    assert timers[0].flash == .Said && timers[0].due_ns == 300u64
+    assert timers[1].flash == .Keyframe && timers[1].due_ns == 250u64
+}
+
+test "F3 preview files are deleted whether decoding works or fails" {
+    provide { ui.WindowHost } { provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t27preview")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let good = t.join("good_preview.png")?
+        let bad = t.join("bad_preview.png")?
+        assert mt_write_png(good)
+        assert mt_write_text(bad, "junk")
+        let cfg = Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" }
+        let a = new_app(cfg, t.join(".mkvtoolkit_config.json")?, false)
+        a.s.modal = .Preview
+        a.s.preview = PreviewState { path: "C:\\V\\Film.mkv", track: 0u64, pending: true, have: true }
+        a.load_preview(good)
+        assert !ht_file_exists(good)
+        assert !a.s.preview.pending && a.s.preview.why.len() > 0u64
+        a.s.preview.pending = true
+        a.s.preview.have = true
+        a.load_preview(bad)
+        assert !ht_file_exists(bad)
+        assert !a.s.preview.pending && a.s.preview.why == "Could not read the preview picture."
+    } }
+}
+
+test "F3 closing the program deletes a preview picture still waiting in the outbox" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t27outbox")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let preview = t.join("outbox_preview.png")?
+        let picture = t.join("outbox_picture.png")?
+        assert mt_write_text(preview, "x")
+        assert mt_write_text(picture, "y")
+        let d = Desks.new()
+        send(d.look.outbox, .PreviewIs { image: preview.clone(), at: 1.0, mapped: false, first: false, last: false })
+        send(d.work.outbox, .PictureIs { id: 1u64, at: 1.0, image: picture.clone() })
+        drop_preview_events(d)
+        assert !ht_file_exists(preview) && !ht_file_exists(picture)
+        d.close()
+    }
+}
+
+test "film pictures load, stay under 100, free far ones and 300 come and go" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, win.MonitorProc, win.WindowProc, win.NotifyProc, std.sys.Host, ui.WindowHost } {
+        let t = std.r#test.TempDir.with_prefix("t27pics")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cfg_path = t.join(".mkvtoolkit_config.json")?
+        let p = t.join("pic.png")?
+        let cfg = Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        let a = new_app(cfg, cfg_path, false)
+        let d = Desks.new()
+        assert turn(mut r, mut a, d)
+        assert a.window != 0u64
+        // An idle look does not dirty the window.
+        a.dirty = false
+        a.look(d)
+        assert !a.dirty
+
+        a.s.films.push(Film { id: 900u64, path: "C:\\V\\Film.mkv" })
+        for i in 0..300u64 {
+            assert mt_write_png(p)
+            a.dirty = false
+            a.load_film_picture(900u64, i.to_f64(), p)
+            assert a.dirty
+            assert !ht_file_exists(p)
+            assert a.film_pictures.len() == 1u64
+            let img = a.film_pictures[0].image
+            assert !img.is_none()
+            a.release_image(img)
+            assert a.film_pictures.len() == 0u64
+        }
+
+        a.s.films = Vec.new<Film>()
+        for k in 0..121u64 {
+            a.s.films.push(Film { id: 2000u64 + k, path: "C:\\V\\f${k}.mkv" })
+        }
+        a.s.seen = Seen { free: .None, first: 0u64, end: 10u64, most: 0.0 }
+        for k in 0..100u64 {
+            assert mt_write_png(p)
+            a.load_film_picture(2000u64 + k, 1.0, p)
+        }
+        assert a.film_pictures.len() == 100u64
+        let img2099 = a.film_pictures[99u64].image
+        a.s.films[99u64].picture = FilmPicture { image: img2099, at: 1.0, asked: true, never: true }
+        assert mt_write_png(p)
+        a.load_film_picture(2100u64, 1.0, p)
+        assert a.film_pictures.len() == 100u64
+        assert !mt_has_film_picture(a, 2099u64) && mt_has_film_picture(a, 2000u64)
+        assert a.s.films[99u64].picture.image.is_none()
+        assert !a.s.films[99u64].picture.asked && !a.s.films[99u64].picture.never
+
+        // A film that leaves the list loses its picture.
+        let kept = Vec.new<Film>()
+        for i in 0..a.s.films.len() {
+            if i != 50u64 { kept.push(a.s.films[i].clone()) }
+        }
+        a.s.films = kept
+        a.sweep_film_pictures()
+        assert a.film_pictures.len() == 99u64
+        // A film gone before its picture arrives keeps nothing; a broken PNG keeps nothing.
+        assert mt_write_png(p)
+        a.load_film_picture(9999u64, 0.0, p)
+        assert !ht_file_exists(p) && a.film_pictures.len() == 99u64
+        assert mt_write_text(p, "not a png")
+        a.dirty = false
+        a.load_film_picture(2000u64, 2.0, p)
+        assert a.dirty && !ht_file_exists(p) && a.film_pictures.len() == 99u64
+
+        a.release_all_images()
+        assert a.film_pictures.len() == 0u64 && a.fill_image.is_none()
+        r.close()
+        d.close()
+    } }
+}
+
+test "SaveWindow writes the layout and folder at once without saving unsaved programs" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, win.MonitorProc, win.WindowProc, win.NotifyProc, std.sys.Host, ui.WindowHost } {
+        let t = std.r#test.TempDir.with_prefix("t27save")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("sub\\.mkvtoolkit_config.json")?
+        let cfg = Config { ffmpeg: "found.exe", ffprobe: "foundp.exe" }
+        let a = new_app(cfg, path, false)
+        a.s.config_programs_unsaved = true
+        let d = Desks.new()
+        a.hear(.PickLayout { layout: .Workbench })
+        a.carry_out(d)
+        assert load_window(path).layout == .Workbench
+        assert !config_has_programs(path)
+        a.hear(.ChosenFolder { path: "D:\\Out" })
+        a.carry_out(d)
+        assert load_output(path).folder == "D:\\Out"
+        assert load_window(path).layout == .Workbench
+        assert !config_has_programs(path)
+        d.close()
+    } }
+}
+
+test "taskbar, notification and Show in folder wiring" {
+    let now = 5_000_000_000u64
+    match action_of(.Taskbar { progress: .Value { done: 2u64, total: 4u64 } }, now) {
+        .Taskbar { progress } => assert progress is .Value { done: 2u64, total: 4u64 },
+        _ => assert false,
+    }
+    match action_of(.RunEnded { completed: 2u64, failed: 1u64 }, now) {
+        .RunEnded { completed, failed } => assert completed == 2u64 && failed == 1u64,
+        _ => assert false,
+    }
+    match action_of(.OpenFolder { path: "C:\\Out\\a.mkv" }, now) {
+        .OpenFolder { path } => assert path == "C:\\Out\\a.mkv",
+        _ => assert false,
+    }
+    assert run_notice_text(2u64, 1u64) == "2 completed, 1 failed"
+    assert taskbar_win_progress(.Error) is win.TaskProgress.Error
+    assert should_notify(true, 10u64, false) && !should_notify(true, 10u64, true)
+}
+
+test "hidden window starts quickly and loads the fill picture" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, win.MonitorProc, win.WindowProc, win.NotifyProc, std.sys.Host, ui.WindowHost } {
+        let t = std.r#test.TempDir.with_prefix("t27start")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cfg_path = t.join(".mkvtoolkit_config.json")?
+        let cfg = Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        let a = new_app(cfg, cfg_path, false)
+        let d = Desks.new()
+        let start = std.sys.Clock.now()
+        assert turn(mut r, mut a, d)
+        let elapsed_ms = (std.sys.Clock.now() - start) / 1_000_000u64
+        assert a.window != 0u64
+        // Far above the 0.3 s it takes: other work on the computer must not fail this.
+        assert elapsed_ms < 5000u64
+        assert !a.s.fill.is_none() && !a.fill_image.is_none()
+        a.release_all_images()
+        r.close()
+        d.close()
+    } }
+}
+
+test "an idle window does not draw or dirty itself" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, win.MonitorProc, win.WindowProc, win.NotifyProc, std.sys.Host, ui.WindowHost } {
+        let t = std.r#test.TempDir.with_prefix("t27idle")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cfg_path = t.join(".mkvtoolkit_config.json")?
+        let cfg = Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }
+        let a = new_app(cfg, cfg_path, false)
+        let d = Desks.new()
+        a.dirty = false
+        a.look(d)
+        assert !a.dirty
+        let same = a.s.seen.clone()
+        assert !a.note_seen(same)
+        assert !a.dirty
+        let none: [LaterTimer] = []
+        let now = std.sys.Clock.now()
+        assert wait_ms(.Idle, none, a.s.hint, now) == 60_000u64
+        d.close()
+    } }
+}
+
+test "Saw goes to the state only when the draw changed and the mouse back sends Back" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t27saw")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cfg_path = t.join(".mkvtoolkit_config.json")?
+        let cfg = Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }
+        let a = new_app(cfg, cfg_path, false)
+        let first = Seen { free: .Some([1.0, 2.0, 3.0, 4.0]), first: 0u64, end: 5u64, most: 10.0 }
+        a.dirty = false
+        assert a.note_seen(first.clone())
+        assert a.s.seen.end == 5u64 && a.s.seen.most == 10.0 && a.dirty
+        a.dirty = false
+        assert !a.note_seen(first.clone())
+        assert !a.dirty
+        let second = Seen { free: .Some([1.0, 2.0, 3.0, 4.0]), first: 0u64, end: 6u64, most: 10.0 }
+        assert a.note_seen(second)
+        assert a.dirty && a.s.seen.end == 6u64
+        a.dirty = false
+        a.pointer_back(false)
+        assert !a.dirty
+        a.pointer_back(true)
+        assert a.dirty
+    }
+}
+
+test "closing for an update closes the hidden window and both desks stop" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, win.MonitorProc, win.WindowProc, win.NotifyProc, Tick, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+        let t = std.r#test.TempDir.with_prefix("t27updateclose")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cfg_path = t.join(".mkvtoolkit_config.json")?
+        let cfg = Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }
+        let d = Desks.new()
+        let good = false
+        scope(max_concurrency = 6) {
+            let work_worker = fork { work(d.work) }
+            let look_worker = fork { work(d.look) }
+            let r = ui.app.Runner.open<ui.app.Main, Msg>()
+            let a = new_app(cfg, cfg_path, false)
+            a.s.update.ready = true
+            a.s.update.package = ""
+            let ended = loop_window(mut r, move a, d)
+            good = ended.closing_for_update && ended.s.update.ready
+            work_worker.join_ok()
+            look_worker.join_ok()
+        }
+        d.close()
+        assert good
+    } }
+}
+
 test "hidden window starts, reads a small file and closes without a run" {
     provide { std.Unsafe } { provide { win.Api, win.Call, win.MonitorProc, win.WindowProc, win.NotifyProc, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
         let t = std.r#test.TempDir.with_prefix("t24hidden")?
@@ -279,13 +622,15 @@ test "hidden window starts, reads a small file and closes without a run" {
         assert made
         let cfg = Config { ffmpeg: DEFAULT_FFMPEG.clone(), ffprobe: DEFAULT_FFPROBE.clone() }
         let cfg_path = t.join(".mkvtoolkit_config.json")?
-        let d = Desk.new()
+        let d = Desks.new()
         let code = 99u8
-        scope(max_concurrency = 4) {
-            let worker = fork { work(d) }
+        scope(max_concurrency = 6) {
+            let work_worker = fork { work(d.work) }
+            let look_worker = fork { work(d.look) }
             code = hidden_read_close(d, cfg, cfg_path, sample.clone())
-            d.quit()
-            worker.join_ok()
+            d.quit_all()
+            work_worker.join_ok()
+            look_worker.join_ok()
         }
         d.close()
         assert code == 0u8

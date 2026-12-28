@@ -5,6 +5,8 @@ namespace win
 priv const WM_NCDESTROY: u32 = 0x82
 priv const WM_MOUSEWHEEL: u32 = 0x20a
 priv const WM_DROPFILES: u32 = 0x233
+priv const WM_XBUTTONUP: u32 = 0x20c
+priv const WM_APPCOMMAND: u32 = 0x319
 /// The toolkit's own wake message; a drop posts it so the loop returns without polling.
 priv const WAKE: u32 = 0x8001
 priv const FASTER: i32 = 4
@@ -12,6 +14,7 @@ priv const FASTER: i32 = 4
 /// NUL-terminated UTF-16 names for the window properties that survive calls without a global.
 priv const WNDPROC: [u16; 14] = [77, 107, 118, 87, 105, 110, 100, 111, 119, 80, 114, 111, 99, 0]
 priv const DROPS: [u16; 13] = [77, 107, 118, 68, 114, 111, 112, 83, 116, 97, 116, 101, 0]
+priv const BACK: [u16; 8] = [77, 107, 118, 66, 97, 99, 107, 0]
 /// The critical section occupies the first 40 bytes of the drop state; the list head is at 48.
 priv const STATE_BYTES: u64 = 64
 priv const STATE_HEAD: u64 = 48
@@ -86,10 +89,27 @@ priv fn answer(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { Os, std.Unsaf
         if old != 0 { return Api.call_window_proc(old, hwnd, msg, turned, l) }
         return Api.def_window_proc(hwnd, msg, turned, l)
     }
+    if is_back(msg, w, l) {
+        let _ = Api.set_prop(hwnd, BACK, 1)
+        let _ = Api.post_message(hwnd, WAKE, 0, 0)
+        // Both are answered with 1 by who used them; otherwise Windows makes a command of the button.
+        return 1
+    }
     if hold_loop(hwnd, msg, w, l) { return 0 }
     if top_proc(old, hwnd, msg, w, l) is .Some(answer) { return answer }
     if old != 0 { Api.call_window_proc(old, hwnd, msg, w, l) } else { Api.def_window_proc(hwnd, msg, w, l) }
 }
+
+/// The side button of a mouse that means "back", let go; or a keyboard's key for it, which only comes as a
+/// command. A side button outside the window's inside ends as that command too.
+priv fn is_back(msg: u32, w: u64, l: u64) -> bool {
+    if msg == WM_XBUTTONUP { return w >> 16 & 0xffff == 1 }
+    // The upper four bits say where it comes from.
+    msg == WM_APPCOMMAND && l >> 16 & 0x0fff == 1
+}
+
+/// Whether "back" was pressed since the last call. The toolkit does not know of it.
+pub fn take_back(hwnd: u64) -> bool needs { Os } { hwnd != 0 && Api.remove_prop(hwnd, BACK) != 0 }
 
 priv fn collect_drop(hwnd: u64, drop: u64) needs { Os, std.Unsafe } {
     let state = Api.get_prop(hwnd, DROPS)
@@ -122,6 +142,7 @@ priv fn collect_drop(hwnd: u64, drop: u64) needs { Os, std.Unsafe } {
 
 priv fn finish_window(hwnd: u64, w: u64, l: u64) -> u64 needs { Os, std.Unsafe } {
     let _ = Api.remove_prop(hwnd, WAITS)
+    let _ = Api.remove_prop(hwnd, BACK)
     let old = Api.remove_prop(hwnd, WNDPROC)
     let state = Api.remove_prop(hwnd, DROPS)
     if state != 0 {

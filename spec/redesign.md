@@ -353,6 +353,8 @@ Everyone: `SPEC.md` section 6. Each task brings its tests. A view task also adds
 **Needs** T25. **Owns** `app/{state,enabled}.blood` and their tests.
 1. R4, R3's "Use for all films", R8's fields and grips, R9's menus, R10's words, R11's stages, R12.1. Works through T24's list for this task.
 2. After each change the films it touched get new `outs`, `check`, `words` and `group`; whether a file exists is only asked for names that changed.
+3. Film pictures: `PictureIs` gives `LoadFilmPicture` when the film still wants it, else `DropFile`; `FilmPictureIs` puts the picture in and gives `ReleaseImage` for the one before; an image of none
+   and `NoPicture` set `never`. `main` keeps at most 100 and says `FilmPictureGone` for one it freed (done). `Saw` asks for what came into sight.
 - **Accept when** each numbered point has a test, every `Event` in every `Busy` and `Modal` leaves a known state, no order of answers makes `looking` stick, and with 2000 films a changed track is done within 20 ms and dropping them never blocks for more than 50 ms.
 
 ### T30. One film (`app/film.blood`, `app/film_parts.blood`)

@@ -6,7 +6,8 @@ namespace app
 struct Turn {
     r: ui.app.Runner<ui.app.Main, Msg>
     a: App
-    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>
+    work_out: std.sync.Shared<std.sync.Mutex<Vec<Event>>>
+    look_out: std.sync.Shared<std.sync.Mutex<Vec<Event>>>
     w: f32
     h: f32
 }
@@ -26,11 +27,13 @@ pub shareable extern service Tick {
 
 /// Hands Windows what waits, and comes back when its loop has ended.
 priv fn let_drag(
-    move r: ui.app.Runner<ui.app.Main, Msg>, move a: App, d: Desk,
+    move r: ui.app.Runner<ui.app.Main, Msg>, move a: App, d: Desks,
 ) -> (ui.app.Runner<ui.app.Main, Msg>, App) needs { win.Os, Tick, std.Unsafe } {
     let window = a.window
     let (w, h) = win.points(window)
-    let whole = Turn { r: move r, a: move a, outbox: d.outbox.share(), w, h }
+    let whole = Turn {
+        r: move r, a: move a, work_out: d.work.outbox.share(), look_out: d.look.outbox.share(), w, h
+    }
     let back = match move std.hot.try_box_new(move whole) {
         .Ok(turn) => {
             win.run_waiting(window, turn, Tick.address().raw())
@@ -39,15 +42,18 @@ priv fn let_drag(
         // No memory for it. The window stays where it is, and the program goes on.
         .Err(same) => { win.run_waiting(window, 0, 0); move same }
     }
-    let Turn { r: r_, a: a_, outbox, .. } = move back
-    outbox.release_mutex()
+    let Turn { r: r_, a: a_, work_out, look_out, .. } = move back
+    work_out.release_mutex()
+    look_out.release_mutex()
     (move r_, move a_)
 }
 
 /// A turn that asks Windows for no input, which belongs to its own loop now.
 fn Turn.go_on(mut t: Turn) needs { win.Os, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
-    let events = t.outbox.with_mutex { mut events => std.mem.take(mut events) }
-    for e in events { t.a.hear(.From { event: e.clone() }) }
+    let work_events = t.work_out.with_mutex { mut events => std.mem.take(mut events) }
+    for e in work_events { t.a.hear(.From { event: e.clone() }) }
+    let look_events = t.look_out.with_mutex { mut events => std.mem.take(mut events) }
+    for e in look_events { t.a.hear(.From { event: e.clone() }) }
     t.a.look_at_clock(std.sys.Clock.now())
     let (w, h) = win.points(t.a.window)
     // A minimized window has no inside.
@@ -66,6 +72,7 @@ fn Turn.go_on(mut t: Turn) needs { win.Os, std.sys.Fs, std.sys.Clock, ui.WindowH
             let one = move one_
             let got = app.draw_seen(t.a.s, mut one.session.scene.draft)
             t.a.header_free.set(win.pack_free(got.free))
+            let _ = t.a.note_seen(got)
             t.r.restore_slot(slot, move one)
         }
         next = t.r.after_step_draw()
