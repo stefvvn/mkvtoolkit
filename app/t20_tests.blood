@@ -406,8 +406,9 @@ test "F1 keyframe timer replaces an older wait while other timers stay" {
 
 test "F3 preview files are deleted whether decoding works or fails" {
     provide { ui.WindowHost } { provide { std.sys.Host } {
-        let dir = "E:\\mkvtoolkit-test\\t20\\unit"
-        std.sys.Fs.make_dir_all(dir)?
+        let t = std.r#test.TempDir.with_prefix("preview")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
         let good = "${dir}\\t20_good_preview.png"
         let bad = "${dir}\\t20_bad_preview.png"
         let _ = std.sys.Fs.write(good.clone(), t20_png_bytes())?
@@ -427,14 +428,14 @@ test "F3 preview files are deleted whether decoding works or fails" {
         a.load_preview(bad.clone())
         assert !t20_path_exists(bad)
         assert !a.s.preview.pending && a.s.preview.why == "Could not read the preview picture."
-        let _ = dir
     } }
 }
 
 test "F3 closing the program deletes a preview picture still waiting in the outbox" {
     provide { std.sys.Host } {
-        let dir = "E:\\mkvtoolkit-test\\t20\\unit"
-        std.sys.Fs.make_dir_all(dir)?
+        let t = std.r#test.TempDir.with_prefix("preview")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
         let file = "${dir}\\t20_outbox_preview.png"
         let junk = Vec.new<u8>()
         junk.push(1u8)
