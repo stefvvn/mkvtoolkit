@@ -45,6 +45,10 @@ pub fn draw_seen(s: State, mut v: ui.View<Msg>) -> Seen {
             }
             foot(s, mut v, win_w)
         }
+        // A menu and a panel take the key for themselves.
+        if s.layout == .Shelf && s.open is .Some(_) && s.menu is .Closed && s.modal is .Closed {
+            v.key(.Escape, ui.Mods {}, .Back)
+        }
         menu_layer(s, mut v)
         if !(s.modal is .Closed) { panel(s, mut v, win_w, win_h) }
         window_keys(s, mut v)

@@ -475,18 +475,17 @@ test "cancel after the child already exited keeps ffmpeg's outcome" {
         let script = t.join("quick.py")?
         std.sys.write_text(script, "import sys\nsys.stderr.write('done\\n')\n")?
         let args: [str] = [PYTHON_T4.clone(), script.clone()]
-        let started = std.perf.now_ns()
-        // Hold the line callback until the child is certainly gone, while cancellation
-        // has already become true: the child's own exit code must still be the outcome.
-        let deadline = started + 150_000_000
+        // The child ends right after its line. Holding that line for a while makes sure it is gone when
+        // the cancel is seen, however long it took to start: its own exit code must still be the outcome.
+        let line_at: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
         let outcome = run_command_impl(args, Option<f64>.None, 0, { _line => {
-            while std.perf.now_ns() - started < 200_000_000 {
+            if line_at.get() == 0u64 { line_at.set(std.perf.now_ns()) }
+            while std.perf.now_ns() - line_at.get() < 500_000_000 {
                 let _ = std.perf.now_ns()
             }
-        } }, { _j, _p => () }, { => std.perf.now_ns() >= deadline }, test_ffmpeg_time)
-        let elapsed = std.perf.now_ns() - started
+        } }, { _j, _p => () }, { => line_at.get() != 0u64 }, test_ffmpeg_time)
         assert outcome is .Done
-        assert elapsed >= 200_000_000
+        assert line_at.get() != 0u64
     }
 }
 

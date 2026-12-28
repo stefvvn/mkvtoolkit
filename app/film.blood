@@ -224,6 +224,12 @@ pub fn film_page(s: State, f: u64, mut v: ui.View<Msg>, w: f32, h: f32) {
                     }) { mut v =>
                         if stage == .Failed {
                             film_failed_row(mut v, why, info_w)
+                        } else if stage == .Done {
+                            let done = "Done: ${shelf_done_line(s.films[f])}"
+                            let font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
+                            let done_fit = fit_text(mut v, done, font, info_w)
+                            v.text("done", done_fit, v.style(text_style(12.0, ui.FACE_MEDIUM, gold())))
+                            if done_fit != done { tell_tip(mut v, done) }
                         }
                     }
                 }

@@ -475,3 +475,33 @@ test "a right click closes an open menu, on its rows and beside them, and choose
         assert board.shut_n == 2u64 && board.other_n == 0u64
     }
 }
+
+priv fn mn_backs(b: MN) -> u64 {
+    let n: u64 = 0
+    for m in b.said { if m is .Back { n += 1u64 } }
+    n
+}
+
+test "Escape leaves a film's page, also from a field, but not under a menu or a panel" {
+    let b = MN { s: mn_state() }
+    mn_add(mut b.s, 1u64, "C:\\V\\a.mkv")
+    b.s.open = .Some(1u64)
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    mn_redraw(b, mut scene)
+    scene.input_with(mut b, .Key { key: .Escape }, mn_draw, mn_hear)
+    assert mn_backs(b) == 1u64
+    // With the keyboard in one of the page's controls.
+    for _ in 0..12u64 { scene.input_with(mut b, .Key { key: .Tab }, mn_draw, mn_hear) }
+    scene.input_with(mut b, .Key { key: .Escape }, mn_draw, mn_hear)
+    assert mn_backs(b) == 2u64
+    b.s.menu = .More { at: [300.0, 10.0, 40.0, 30.0] }
+    mn_redraw(b, mut scene)
+    scene.input_with(mut b, .Key { key: .Escape }, mn_draw, mn_hear)
+    assert mn_backs(b) == 2u64
+    b.s.menu = .Closed
+    b.s.modal = .Log
+    mn_redraw(b, mut scene)
+    scene.input_with(mut b, .Key { key: .Escape }, mn_draw, mn_hear)
+    assert mn_backs(b) == 2u64
+}

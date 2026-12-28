@@ -339,7 +339,7 @@ pub fn handle_open(mut s: State, id: u64) {
 pub fn handle_back(mut s: State) {
     if !(s.menu is .Closed) {
         s.menu = .Closed
-    } else if s.layout == .Shelf {
+    } else if s.layout == .Shelf && s.modal is .Closed {
         s.open = .None
     }
 }

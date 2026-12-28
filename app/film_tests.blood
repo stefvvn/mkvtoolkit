@@ -417,6 +417,14 @@ test "a failed film shows its reason and Show the log, and a running film shows 
     scene.input_with(mut failed, .Key { key: .Enter }, ft_draw, ft_hear)
     assert ft_last(failed) == "open-log"
 
+    // Done: the new file and its size stand in the same line.
+    let done = FTBoard { s: ft_cut_state("00:00:10", "00:00:50", false) }
+    done.s.films[0].stage = .Done
+    done.s.films[0].wrote = .Some(2_000_000u64)
+    ft_redraw(done, mut scene)
+    let slot = content.child("top").child("info").child("failed_slot")
+    assert scene.rect_of(slot.child("done")).is_some() && scene.rect_of(slot.child("failed_row")).is_none()
+
     // Running: the picture carries the tube with its percentage, and the page is unchanged.
     let running = FTBoard { s: ft_cut_state("00:00:10", "00:00:50", false) }
     running.s.keyframe = KeyframeState { id: 1u64, at: 10.0, starts: .Some(8.0) }

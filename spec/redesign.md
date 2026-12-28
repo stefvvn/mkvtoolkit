@@ -159,7 +159,7 @@ One menu at a time, in a sheet beside what was pressed, inside the window. Arrow
 ### R11. Running
 
 1. The films of "Needs converting" that are Ready or Failed go to the worker in the list's order. Each becomes Waiting, Running, then Done or Failed. A film in a run cannot be changed or taken off: "Not while it is being converted".
-2. Running: a tube over the foot of the picture fills, with the percentage. Workbench: along the row's foot, 3 pt. Waiting: badge "Waiting". Done: badge "Done" in gold, line "Sintel.tv.mkv, 17.9 GB". Failed: badge "Failed" in red, line with the reason; the film's page has a key "Show the log".
+2. Running: a tube over the foot of the picture fills, with the percentage. Workbench: along the row's foot, 3 pt. Waiting: badge "Waiting". Done: badge "Done" in gold, line "Sintel.tv.mkv, 17.9 GB". Failed: badge "Failed" in red, line with the reason; the film's page has a key "Show the log". A Done film's page says "Done: Sintel.tv.mkv, 17.9 GB" there.
 3. Cancel: the film at work and the waiting ones are Ready again, `why` "Cancelled". D18 holds. A failed film can simply be converted again. A Done film is not converted
    again until something is changed on it, which makes it Ready.
 4. The worker reads each film again first. Other tracks than planned for: Failed, "The film was changed since it was read".
