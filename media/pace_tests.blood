@@ -16,6 +16,11 @@ test "pace reads speed numbers and rejects N/A, zero, negative and missing ones"
     assert parse_speed("speed=nanx") is .None
     assert parse_speed("speed=infx") is .None
     assert parse_speed("no speed here") is .None
+    assert parse_speed("speed=1.25e+02x") is .Some(v) && pace_near(v, 125.0)
+    assert parse_speed("speed=5E-1x") is .Some(v) && pace_near(v, 0.5)
+    assert parse_speed("speed=1e2x") is .Some(v) && pace_near(v, 100.0)
+    assert parse_speed("speed=1e999x") is .None
+    assert parse_speed("speed=1e+x") is .None
 }
 
 test "pace says nothing in the first three seconds, without a length, or without a real speed" {

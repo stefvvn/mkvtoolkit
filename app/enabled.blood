@@ -103,35 +103,35 @@ fn plan_length(f: Film) -> Option<f64> {
 
 pub fn run_share(s: State) -> f32 {
     if s.run.len() == 0u64 { return 0.0 }
+    // Give films of unknown length the mean duration, without looking up each film twice.
     let known_sum = 0.0
     let known_n = 0u64
+    let known_done = 0.0
+    let unknown_n = 0u64
+    let unknown_done = 0.0
     for id in s.run {
-        if film_of(s, id) is .Some(pos) {
-            match plan_length(s.films[pos]) {
-                .Some(v) => {
-                    known_sum += v
-                    known_n += 1u64
-                }
-                .None => {}
+        let .Some(pos) = film_of(s, id) else { continue }
+        let fraction = match s.films[pos].stage {
+            .Done => 1.0,
+            .Failed => 1.0,
+            .Running => std.num.clamp(s.films[pos].percent, 0.0, 100.0) / 100.0,
+            _ => 0.0,
+        }
+        match plan_length(s.films[pos]) {
+            .Some(len) => {
+                known_sum += len
+                known_n += 1u64
+                known_done += len * fraction
+            }
+            .None => {
+                unknown_n += 1u64
+                unknown_done += fraction
             }
         }
     }
     let average = if known_n > 0u64 { known_sum / known_n.to_f64() } else { 1.0 }
-    let total = 0.0
-    let done = 0.0
-    for id in s.run {
-        if film_of(s, id) is .None { continue }
-        let .Some(pos) = film_of(s, id) else { continue }
-        let f = s.films[pos]
-        let len = match plan_length(f) { .Some(v) => v, .None => average }
-        total += len
-        if f.stage == .Done || f.stage == .Failed {
-            done += len
-        } else if f.stage == .Running {
-            let pct = std.num.clamp(f.percent, 0.0, 100.0)
-            done += len * pct / 100.0
-        }
-    }
+    let total = known_sum + average * unknown_n.to_f64()
+    let done = known_done + average * unknown_done
     if total <= 0.0 { return 0.0 }
     let share = std.num.clamp(done / total, 0.0, 1.0)
     share.to_f32()

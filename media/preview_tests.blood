@@ -71,6 +71,13 @@ test "PGS clear packets are ends, not subtitle starts" {
     assert scan.durations[0] == 0.0
 }
 
+test "PGS hex dump ignores hex letters in the ASCII column" {
+    let json = r#"{"packets":[{"pts_time":"1.000000","size":"32","data":"\n00000000: 1500 0661 6263 6430 3116 0013 0000 0000  ...abcd01.......\n00000010: 0000 0000 0000 0100 0000 0000 0000 0000  ................\n"}],"format":{"start_time":"0.000000"}}"#
+    let scan = parse_subtitle_packets(json, true)?
+    assert scan.times.len() == 1
+    assert scan.times[0] == 1.0
+}
+
 test "preview offset takes the middle of short subtitles and 0.2 s otherwise" {
     assert preview_offset(0.0) == 0.2
     assert preview_offset(1.0) == 0.2

@@ -56,6 +56,10 @@ pub fn tv_plays(s: Stream, tv: TvFormats) -> bool {
         if codec == "ass" || codec == "ssa" {
             return tv_has(tv.subs, "ass") || tv_has(tv.subs, "ssa")
         }
+        // "srt" is the same subtitle format as ffmpeg's "subrip".
+        if codec == "subrip" || codec == "srt" {
+            return tv_has(tv.subs, "subrip") || tv_has(tv.subs, "srt")
+        }
         return tv_has(tv.subs, codec)
     }
     if s.kind == "video" {
@@ -69,7 +73,12 @@ pub fn tv_plays(s: Stream, tv: TvFormats) -> bool {
 
 /// Whether ForTv makes SRT out of `s`. SRT itself stays, also when the TV is not said to play it.
 pub fn tv_makes_srt(s: Stream, tv: TvFormats) -> bool {
-    let is_srt = if s.codec is .Some(c) { std.text.lower(c) == "subrip" } else { false }
+    let is_srt = if s.codec is .Some(c) {
+        let low = std.text.lower(c)
+        low == "subrip" || low == "srt"
+    } else {
+        false
+    }
     is_text_sub(s) && !is_srt && !tv_plays(s, tv)
 }
 

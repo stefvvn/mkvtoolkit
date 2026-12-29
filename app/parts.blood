@@ -1,18 +1,19 @@
-/// The composite parts of the window: check rows, tabs, cards, flags, progress, a virtual table,
-/// a wrapping console and a scrolling page. They take their text, state and messages from outside
-/// and know nothing of the app's `State` or `Msg`; the only app types they use are the colours in
+/// The composite parts of the window: check rows, cards, a wrapping console and a scrolling page,
+/// plus the redesign controls. They take their text, state and messages from outside and know
+/// nothing of the app's `State` or `Msg`; the only app types they use are the colours in
 /// `app.skin` and the UI types of `pkg/ui`.
 namespace app
 
 // ---- Check row --------------------------------------------------------------------------------
 
 /// A checkbox line: a square mark, `label`, and a click target over the whole row. Click, Space
-/// or Enter sends `msg`; Tab reaches it; when `enabled` is false it is off, dimmed and sends
+/// or Enter sends `msg`; Tab reaches it; when disabled it is off, dimmed and sends
 /// nothing. `max_w` bounds the row in points (0 means the window's width).
 pub fn check_row<M>(
     mut v: ui.View<M>, key: str, label: str, checked: bool, move msg: M,
-    enabled: bool = true, max_w: f32 = 0.0,
+    availability: Availability = .Enabled, max_w: f32 = 0.0,
 ) {
+    let enabled = availability == .Enabled
     let t = look()
     let room = if max_w > 0.0 { max_w } else { std.num.max(v.width() - 16.0, 40.0) }
     let box_size: f32 = 16.0
@@ -65,79 +66,7 @@ pub fn check_row<M>(
     }
 }
 
-// ---- Tabs -------------------------------------------------------------------------------------
-
-pub const TAB_BAR_H: f32 = 34.0
-
-/// One tab: its test key and the words it shows.
-pub struct TabEntry { pub key: str, pub label: str }
-
-/// A strip of tabs, each an equal share of `width`. The one at `picked` is filled with the blue
-/// gradient and white words. Click, Space or Enter on a tab sends `choose(i)`; Left and Right on
-/// a focused tab send the previous or next tab; Tab reaches each tab; when `enabled` is false
-/// the strip is off and sends nothing. Every label is fitted, ending in "…" when long.
-pub fn tab_bar<M>(
-    mut v: ui.View<M>, key: str, width: f32, tabs: [TabEntry], picked: u64,
-    choose: |u64| -> M, enabled: bool = true,
-) {
-    let n = tabs.len()
-    let w = std.num.max(width, 24.0)
-    let track = v.style(ui.Style { pad: ui.Insets.all(3.0), ..groove(10.0) })
-    let inner_w = std.num.max(w - 6.0, 12.0)
-    let gap: f32 = 2.0
-    let each = if n == 0 { 0.0 } else { std.num.max((inner_w - gap * (n - 1).to_f32()) / n.to_f32(), 8.0) }
-    let font = ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
-    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(TAB_BAR_H), gap, style: track }) { mut v =>
-        for i in 0..n {
-            let on = i == picked
-            let fitted = fit_text(mut v, tabs[i].label, font, std.num.max(each - 14.0, 0.0))
-            v.stack(tabs[i].key, ui.Box { w: .Fixed(each), h: .Fill }) { mut v =>
-                if enabled && on {
-                    v.decorative()
-                    v.rect("gradient", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, gradient: .Some(fill_gradient()) }) })
-                    v.rect("scrim", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, gradient: .Some(fill_scrim()) }) })
-                    let hit_id = v.scope_id().child("hit")
-                    let hit = v.style(ui.Style {
-                        font: ui.Font.sized(0.0, 0u8), radius: 7.0, bg: .Some(ui.Color.clear())
-                        hover_bg: .Some(rgb(0xffffff, 0.10)), pressed_bg: .Some(rgb(0x02040d, 0.35))
-                        focus_for: hit_id
-                    })
-                    v.button_box("hit", tabs[i].label, .Fill, .Fill, hit, choose(i))
-                } else if enabled {
-                    let hit_id = v.scope_id().child("hit")
-                    let hit = v.style(ui.Style {
-                        font: ui.Font.sized(0.0, 0u8), radius: 7.0, bg: .Some(ui.Color.clear())
-                        hover_bg: .Some(row_hover()), pressed_bg: .Some(key_pressed())
-                        focus_for: hit_id
-                    })
-                    v.button_box("hit", tabs[i].label, .Fill, .Fill, hit, choose(i))
-                } else {
-                    if on {
-                        v.rect("off_sel", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, bg: .Some(rgb(0x24324f, 1.0)), border_w: 1.0, border: .Some(rgb(0x3a4a6b, 1.0)) }) })
-                    } else {
-                        v.rect("off", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()) }) })
-                    }
-                    v.describe(ui.DISABLED, tabs[i].label)
-                }
-                if enabled {
-                    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
-                    if n > 0 {
-                        // From the open tab, not from this one: the focus stays here when the choice moves on.
-                        v.on_key(.Left, ui.Mods {}, choose((picked + n - 1u64) % n))
-                        v.on_key(.Right, ui.Mods {}, choose((picked + 1u64) % n))
-                    }
-                }
-                v.col("words", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    v.decorative()
-                    let c = if !enabled { muted() } else if on { rgb(0xffffff, 1.0) } else { muted() }
-                    v.text("label", fitted, v.style(ui.Style { font, color: .Some(c) }))
-                }
-            }
-        }
-    }
-}
-
-// ---- Card, flag, progress ---------------------------------------------------------------------
+// ---- Card -------------------------------------------------------------------------------------
 
 pub const CARD_PAD: f32 = 12.0
 pub const CARD_GAP: f32 = 8.0
@@ -158,229 +87,6 @@ pub fn card<M>(
             style: v.style(glass(12.0))
         }) { mut v => body(mut v) }
     }
-}
-
-pub const FLAG_H: f32 = 20.0
-
-/// A small coloured label, for "HDR", "EAC3 candidate", "Convert to SRT" and the like. It is
-/// non-interactive. `max_w` bounds it (0 means no bound beyond the window); long text ends in "…".
-pub fn flag<M>(mut v: ui.View<M>, key: str, text: str, meaning: Ink, max_w: f32 = 0.0) {
-    let font = ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
-    let natural = v.measure_text(text, font) + 14.0
-    let room = if max_w > 0.0 { max_w } else { std.num.max(v.width() - 16.0, 28.0) }
-    let w = std.num.max(std.num.min(natural, room), 14.0)
-    let fitted = fit_text(mut v, text, font, std.num.max(w - 14.0, 0.0))
-    let c = ink(meaning)
-    v.col(key, ui.Box {
-        w: .Fixed(w), h: .Fixed(FLAG_H), align: .Center, justify: .Center,
-        style: v.style(ui.Style {
-            radius: 6.0, bg: .Some(badge_bg()), border_w: 1.0, border: .Some(c.with_alpha(0.55))
-        })
-    }) { mut v =>
-        v.text("text", fitted, v.style(ui.Style { font, color: .Some(c) }))
-    }
-}
-
-@derive(Copy, Eq) pub enum ProgressTone { Blue, Green, Red }
-
-pub const PROGRESS_H: f32 = 10.0
-
-/// A progress track `width` wide, filled from the left by `fraction` (clamped 0 to 1) in blue,
-/// green or red. Nothing moves by itself. A zero fraction is an empty track.
-pub fn progress<M>(mut v: ui.View<M>, key: str, width: f32, fraction: f32, tone: ProgressTone) {
-    let w = std.num.max(width, 10.0)
-    let fill_w = std.num.clamp(fraction, 0.0, 1.0) * (w - 2.0)
-    let grad = match tone {
-        .Blue => ui.Gradient { from: rgb(0x4c7dff, 1.0), to: rgb(0x163894, 1.0), vertical: true }
-        .Green => ui.Gradient { from: rgb(0x7ed6a5, 1.0), to: rgb(0x2f7a55, 1.0), vertical: true }
-        .Red => ui.Gradient { from: rgb(0xff8078, 1.0), to: rgb(0x9e2b27, 1.0), vertical: true }
-    }
-    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(PROGRESS_H) }) { mut v =>
-        v.rect("track", ui.Box { h: .Fill, style: v.style(groove(5.0)) })
-        if fill_w > 0.5 {
-            v.row("fill_row", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.all(1.0) }) { mut v =>
-                v.decorative()
-                v.rect("fill", ui.Box { w: .Fixed(std.num.max(fill_w, 1.0)), h: .Fill, style: v.style(ui.Style { radius: 4.0, gradient: .Some(grad) }) })
-            }
-        }
-    }
-}
-
-// ---- Table ------------------------------------------------------------------------------------
-
-pub const TABLE_ROW_H: f32 = 26.0
-pub const TABLE_HEADER_H: f32 = 24.0
-pub const TABLE_PAD: f32 = 6.0
-
-/// One table column: its heading and its share of the table width.
-pub struct TableCol { pub title: str, pub weight: f32 = 1.0 }
-
-/// What `table` laid out: the rows on show and how far the list can scroll. The caller keeps
-/// `scroll` between draws and clamps it with `table_scroll`.
-@derive(Copy) pub struct TableSeen {
-    pub first: u64 = 0, pub end: u64 = 0, pub most: f32 = 0.0, pub tall: f32 = 0.0
-}
-
-/// Where the visible rows begin and end for a table `height` tall, with `rows` rows of
-/// `TABLE_ROW_H` below its `TABLE_HEADER_H` header.
-pub fn table_seen(rows: u64, height: f32, scroll: f32) -> TableSeen {
-    let tall = std.num.max(height - TABLE_HEADER_H, 0.0)
-    let content = rows.to_f32() * TABLE_ROW_H
-    let most = std.num.max(content - tall, 0.0)
-    let off = std.num.clamp(scroll, 0.0, most)
-    let first = if TABLE_ROW_H > 0.0 { (off / TABLE_ROW_H).to_u64() } else { 0u64 }
-    if first > rows { first = rows }
-    let top_off = off - first.to_f32() * TABLE_ROW_H
-    let end = first
-    let y = 0.0 - top_off
-    while end < rows && y < tall - 0.001 {
-        end += 1u64
-        y += TABLE_ROW_H
-    }
-    TableSeen { first, end, most, tall }
-}
-
-/// A wheel or key scroll by `delta`: stopped at the ends.
-pub fn table_scroll(scroll: f32, delta: f32, most: f32) -> f32 {
-    std.num.clamp(scroll + delta, 0.0, std.num.max(most, 0.0))
-}
-
-/// A virtual table: a fixed header from `columns`, then only rows `first..end` drawn. A cell's
-/// text is fitted to its column and ends in "…". `ink_of(row)` colours the row; `picked` gives
-/// the picked row its selected ground. Click, Space or Enter picks a row (`on_pick(row)`); Up and
-/// Down move the pick, Home and End jump to the ends; Tab reaches the table and its visible rows;
-/// a wheel over the table sends `on_wheel(dy, most)`, how far and what `table_scroll` needs beside
-/// it, when that returns a message. `enabled` false is off
-/// and sends nothing. The column weights divide `width`.
-pub fn table<M>(
-    mut v: ui.View<M>, bar_key: str, width: f32, height: f32, columns: [TableCol], rows: u64,
-    cell: |u64, u64| -> str, ink_of: |u64| -> Ink, picked: Option<u64>, scroll: f32,
-    on_pick: |u64| -> M, on_wheel: |f32, f32| -> Option<M>, enabled: bool = true,
-) -> TableSeen {
-    let w = std.num.max(width, 60.0)
-    let h = std.num.max(height, TABLE_HEADER_H + TABLE_ROW_H)
-    let seen = table_seen(rows, h, scroll)
-    let cols = columns.len()
-    let total_w: f32 = 0.0
-    for c in columns { total_w += std.num.max(c.weight, 0.0) }
-    let widths: Vec<f32> = []
-    for c in columns {
-        let share = if total_w > 0.0 { std.num.max(c.weight, 0.0) / total_w } else if cols > 0 { 1.0 / cols.to_f32() } else { 0.0 }
-        widths.push(w * share)
-    }
-    let font = ui.Font.sized(12.0, ui.FACE_REGULAR)
-    let head_font = ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
-    let off = std.num.clamp(scroll, 0.0, seen.most)
-    let top_off = off - seen.first.to_f32() * TABLE_ROW_H
-    let outer = v.style(ui.Style {
-        radius: 8.0, bg: .Some(card_bg()), border_w: 1.0, border: .Some(rgb(0x223055, 1.0)), clip_children: true
-    })
-    v.stack(bar_key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: outer }) { mut v =>
-        v.col("inner", ui.Box { h: .Fill, w: .Fill }) { mut v =>
-            v.row("header", ui.Box {
-                h: .Fixed(TABLE_HEADER_H), w: .Fill, align: .Center,
-                pad: ui.Insets { left: TABLE_PAD, top: 0.0, right: TABLE_PAD, bottom: 0.0 }
-            }) { mut v =>
-                for c in 0..cols {
-                    let col_w = widths[c]
-                    let gap_r: f32 = if c + 1u64 < cols { 8.0 } else { 0.0 }
-                    let fitted = fit_text(mut v, columns[c].title, head_font, std.num.max(col_w - gap_r, 0.0))
-                    v.row_ix(c, ui.Box {
-                        w: .Fixed(col_w), h: .Fill, align: .Center,
-                        pad: ui.Insets { left: 0.0, top: 0.0, right: gap_r, bottom: 0.0 }
-                    }) { mut v =>
-                        v.text("h", fitted, v.style(text_style(11.0, ui.FACE_SEMIBOLD, muted())))
-                    }
-                }
-            }
-            if seen.end > seen.first {
-                v.list("rows", ui.Box { w: .Fill, h: .Fill }, ui.ListAt {
-                    first: seen.first, end: seen.end, anchor: seen.first, top: 0.0 - top_off, sticky: .None, count: rows
-                }) { mut v =>
-                    for r in seen.first..seen.end {
-                        let row_ink = if enabled { ink_of(r) } else { Ink.Muted }
-                        let is_picked = picked is .Some(p) && p == r
-                        v.row_at("row", r, ui.Box { h: .Fixed(TABLE_ROW_H), w: .Fill }) { mut v =>
-                            v.stack("fill", ui.Box { h: .Fill, w: .Fill }) { mut v =>
-                                if enabled {
-                                    let hit_id = v.scope_id().child("hit")
-                                    let hit = v.style(ui.Style {
-                                        font: ui.Font.sized(0.0, 0u8), radius: 4.0
-                                        bg: .Some(if is_picked { picked_bg() } else { ui.Color.clear() })
-                                        hover_bg: .Some(if is_picked { picked_bg() } else { row_hover() })
-                                        pressed_bg: .Some(key_pressed())
-                                        focus_for: hit_id
-                                    })
-                                    let first_cell = if cols > 0 { cell(r, 0u64) } else { "Row ${r + 1u64}" }
-                                    v.button_box("hit", first_cell, .Fill, .Fill, hit, on_pick(r))
-                                    let flags: u8 = ui.SELECTABLE | (if is_picked { ui.SELECTED } else { 0u8 })
-                                    v.describe(flags, "")
-                                    let from = picked ?? r
-                                    if from > 0u64 { v.on_key(.Up, ui.Mods {}, on_pick(from - 1u64)) }
-                                    if from + 1u64 < rows { v.on_key(.Down, ui.Mods {}, on_pick(from + 1u64)) }
-                                    v.on_key(.Home, ui.Mods {}, on_pick(0u64))
-                                    v.on_key(.End, ui.Mods {}, on_pick(rows - 1u64))
-                                } else {
-                                    v.rect("off", ui.Box { h: .Fill, style: v.style(ui.Style {
-                                        radius: 4.0, bg: .Some(if is_picked { picked_bg() } else { ui.Color.clear() })
-                                    }) })
-                                    let flags: u8 = ui.DISABLED | ui.SELECTABLE | (if is_picked { ui.SELECTED } else { 0u8 })
-                                    v.describe(flags, "")
-                                }
-                                v.row("cells", ui.Box {
-                                    h: .Fill, align: .Center, w: .Fill,
-                                    pad: ui.Insets { left: TABLE_PAD, top: 0.0, right: TABLE_PAD, bottom: 0.0 }
-                                }) { mut v =>
-                                    v.decorative()
-                                    for c in 0..cols {
-                                        let col_w = widths[c]
-                                        let gap_r: f32 = if c + 1u64 < cols { 8.0 } else { 0.0 }
-                                        let raw = cell(r, c)
-                                        let fitted = fit_text(mut v, raw, font, std.num.max(col_w - gap_r, 0.0))
-                                        v.row_ix(c, ui.Box {
-                                            w: .Fixed(col_w), h: .Fill, align: .Center,
-                                            pad: ui.Insets { left: 0.0, top: 0.0, right: gap_r, bottom: 0.0 }
-                                        }) { mut v =>
-                                            v.text("t", fitted, v.style(text_style(12.0, ui.FACE_REGULAR, ink(if enabled { row_ink } else { Ink.Muted }))))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if enabled {
-        let first_row = seen.first
-        let has_rows = rows > 0u64
-        v.on_input({ move e => match e.kind {
-            .Wheel { dy, .. } => match on_wheel(dy, seen.most) {
-                .Some(m) => .Send(m)
-                .None => .Take
-            }
-            .Key { key, .. } => match key {
-                .Down => if has_rows {
-                    let target = match picked { .Some(p) => std.num.min(p + 1u64, rows - 1u64), .None => first_row }
-                    .Send(on_pick(target))
-                } else { .Pass }
-                .Up => if has_rows {
-                    let target = match picked { .Some(p) => if p > 0u64 { p - 1u64 } else { 0u64 }, .None => first_row }
-                    .Send(on_pick(target))
-                } else { .Pass }
-                .Home => if has_rows { .Send(on_pick(0u64)) } else { .Pass }
-                .End => if has_rows { .Send(on_pick(rows - 1u64)) } else { .Pass }
-                .Space | .Enter => if has_rows {
-                    let target = match picked { .Some(p) => p, .None => first_row }
-                    .Send(on_pick(std.num.clamp(target, 0u64, rows - 1u64)))
-                } else { .Pass }
-                _ => .Pass
-            }
-            _ => .Pass
-        } })
-    }
-    seen
 }
 
 // ---- Console ----------------------------------------------------------------------------------
@@ -686,6 +392,25 @@ priv fn label_veil<M>(mut v: ui.View<M>, width: f32, height: f32) {
     }
 }
 
+/// The filled part of a vessel or running tube: texture or gradient, with a bright edge while
+/// it is still growing.
+priv fn vessel_fill<M>(
+    mut v: ui.View<M>, fill_w: f32, inner_h: f32, amount: f32, image: ui.ImageId,
+) {
+    v.row("fill_row", ui.Box {
+        h: .Fill, w: .Fill, align: .Center, pad: ui.Insets.all(1.0)
+    }) { mut v =>
+        v.decorative()
+        fill(mut v, "fill", std.num.max(fill_w, 1.0), inner_h, 0.0, image)
+        if amount < 1.0 {
+            v.rect("edge", ui.Box {
+                w: .Fixed(2.0), h: .Fill,
+                style: v.style(ui.Style { bg: .Some(rgb(FILL_LINE_HEX, 0.9)) })
+            })
+        }
+    }
+}
+
 /// A vessel for the go key and running tubes: the track is dark and the part up to `share`
 /// fills with the texture and its veil. The label sits above both, centred. `radius` is 8 unless
 /// a running tube inside a card asks for 6.
@@ -708,20 +433,7 @@ pub fn vessel<M>(
             border_w: 1.0, border: .Some(rgb(0x6b83b8, 0.85))
         })
     }) { mut v =>
-        if fill_w > 0.5 {
-            v.row("fill_row", ui.Box {
-                h: .Fill, w: .Fill, align: .Center, pad: ui.Insets.all(1.0)
-            }) { mut v =>
-                v.decorative()
-                fill(mut v, "fill", std.num.max(fill_w, 1.0), inner_h, 0.0, image)
-                if amount < 1.0 {
-                    v.rect("edge", ui.Box {
-                        w: .Fixed(2.0), h: .Fill,
-                        style: v.style(ui.Style { bg: .Some(rgb(FILL_LINE_HEX, 0.9)) })
-                    })
-                }
-            }
-        }
+        if fill_w > 0.5 { vessel_fill(mut v, fill_w, inner_h, amount, image) }
         let font = ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center)
         let fitted = fit_text(mut v, label, font, std.num.max(rw - 20.0, 0.0))
         if fitted.len() > 0 {
@@ -786,20 +498,7 @@ pub fn vessel_button<M>(
                 gradient: .Some(ui.Gradient { from: rgb(0x1a2542, 1.0), to: rgb(0x121a30, 1.0), vertical: true })
             })
         }) { mut v =>
-            if fill_w > 0.5 {
-                v.row("fill_row", ui.Box {
-                    h: .Fill, w: .Fill, align: .Center, pad: ui.Insets.all(1.0)
-                }) { mut v =>
-                    v.decorative()
-                    fill(mut v, "fill", std.num.max(fill_w, 1.0), inner_h, 0.0, image)
-                    if amount < 1.0 {
-                        v.rect("edge", ui.Box {
-                            w: .Fixed(2.0), h: .Fill,
-                            style: v.style(ui.Style { bg: .Some(rgb(FILL_LINE_HEX, 0.9)) })
-                        })
-                    }
-                }
-            }
+            if fill_w > 0.5 { vessel_fill(mut v, fill_w, inner_h, amount, image) }
         }
         let hit_id = v.scope_id().child("hit")
         let font = ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center)
@@ -1006,34 +705,6 @@ priv fn menu_row_face<M: std.Clone>(
     }
 }
 
-/// One menu sheet drawn in place, without the overlay, for the gallery's state page. It uses
-/// the same row drawing as `menu`; `look` forces a state on the row at `look_row`.
-pub fn menu_preview<M: std.Clone>(
-    mut v: ui.View<M>, key: str, width: f32, rows: [MenuRow<M>], look: Look, look_row: u64 = 0u64,
-) {
-    let n = rows.len()
-    let lines: u64 = 0u64
-    for i in 0..n {
-        if rows[i].line_before { lines += 1u64 }
-    }
-    let height = 10.0 + n.to_f32() * 32.0 + lines.to_f32() * 9.0
-    v.col(key, ui.Box {
-        w: .Fixed(width), h: .Fixed(height),
-        style: v.style(ui.Style {
-            pad: ui.Insets.all(5.0), radius: 10.0, bg: .Some(rgb(MENU_HEX, 1.0)),
-            border_w: 1.0, border: .Some(rgb(0xe0c284, 0.40)),
-            shadow_blur: 24.0, shadow_dy: 10.0, shadow_alpha: 0.65,
-            opacity: if look == .Off { 0.55 } else { 1.0 }
-        })
-    }) { mut v =>
-        edge(mut v, width)
-        for i in 0..n {
-            menu_row_face(mut v, rows[i].key, rows[i].label, rows[i].on, rows[i].danger,
-                rows[i].line_before, i, width, false, look, i == look_row, rows[i].msg.clone())
-        }
-    }
-}
-
 /// The sheet menu. Rows show a gold tick for the current choice, gold words, danger words and a
 /// hairline before rows that ask for one. Up and Down send `mark(row)` for the row they reach;
 /// Enter picks the row at `cursor`; Escape or a press elsewhere sends `close`. A `cursor` past the
@@ -1226,18 +897,26 @@ priv fn tile_tag<M>(mut v: ui.View<M>, key: str, text: str, meaning: Ink, badge:
     }
 }
 
-priv fn tile_film_sign<M>(mut v: ui.View<M>) {
+priv fn film_pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
+
+/// The card, page and rail use the same film strip at different sizes.
+@derive(Copy) priv struct StripSize {
+    w: f32, h: f32, x: f32, y: f32, ix: f32, iy: f32, stroke: f32,
+}
+
+priv fn film_sign<M>(mut v: ui.View<M>, size: StripSize) {
+    let StripSize { w, h, x, y, ix, iy, stroke } = size
     let ink = muted().with_alpha(0.55)
-    v.canvas_static("sign", ui.Size { w: 28.0, h: 22.0 }) { mut c =>
-        let st = ui.canvas.StrokeStyle { ink, width: 1.5 }
-        c.line(ui.canvas.Pt { x: 2.0, y: 3.0 }, ui.canvas.Pt { x: 26.0, y: 3.0 }, st)
-        c.line(ui.canvas.Pt { x: 26.0, y: 3.0 }, ui.canvas.Pt { x: 26.0, y: 19.0 }, st)
-        c.line(ui.canvas.Pt { x: 26.0, y: 19.0 }, ui.canvas.Pt { x: 2.0, y: 19.0 }, st)
-        c.line(ui.canvas.Pt { x: 2.0, y: 19.0 }, ui.canvas.Pt { x: 2.0, y: 3.0 }, st)
-        c.line(ui.canvas.Pt { x: 2.0, y: 7.0 }, ui.canvas.Pt { x: 26.0, y: 7.0 }, st)
-        c.line(ui.canvas.Pt { x: 2.0, y: 15.0 }, ui.canvas.Pt { x: 26.0, y: 15.0 }, st)
-        c.line(ui.canvas.Pt { x: 9.0, y: 7.0 }, ui.canvas.Pt { x: 9.0, y: 15.0 }, st)
-        c.line(ui.canvas.Pt { x: 19.0, y: 7.0 }, ui.canvas.Pt { x: 19.0, y: 15.0 }, st)
+    v.canvas_static("sign", ui.Size { w, h }) { mut c =>
+        let st = ui.canvas.StrokeStyle { ink, width: stroke }
+        c.line(film_pt(x, y), film_pt(w - x, y), st)
+        c.line(film_pt(w - x, y), film_pt(w - x, h - y), st)
+        c.line(film_pt(w - x, h - y), film_pt(x, h - y), st)
+        c.line(film_pt(x, h - y), film_pt(x, y), st)
+        c.line(film_pt(x, iy), film_pt(w - x, iy), st)
+        c.line(film_pt(x, h - iy), film_pt(w - x, h - iy), st)
+        c.line(film_pt(ix, iy), film_pt(ix, h - iy), st)
+        c.line(film_pt(w - ix, iy), film_pt(w - ix, h - iy), st)
     }
 }
 
@@ -1258,13 +937,13 @@ pub fn picture_tile<M>(
             v.image("picture", ui.Size { w: rw, h: rh }, face.image)
         } else if !face.waiting {
             v.col("empty", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center }) { mut v =>
-                tile_film_sign(mut v)
+                film_sign(mut v, StripSize { w: 28.0, h: 22.0, x: 2.0, y: 3.0, ix: 9.0, iy: 7.0, stroke: 1.5 })
             }
         }
         let has_badge = face.badge.len() > 0u64
         let has_length = face.length.len() > 0u64
         if face.share is .Some(s) {
-            tile_tube(mut v, rw, rh, s, fill_image)
+            tile_tube(mut v, rw, s, fill_image)
         } else if has_badge || has_length {
             v.row("tags", ui.Box {
                 h: .Fill, w: .Fill, align: .End, gap: 6.0,
@@ -1293,8 +972,7 @@ pub fn picture_tile<M>(
 /// stay out of its way (the caller leaves them out while a share is set), and the percentage
 /// stands to the right of the fill edge while there is room, otherwise to its left, never
 /// crossed by the edge line.
-priv fn tile_tube<M>(mut v: ui.View<M>, w: f32, h: f32, share: f32, image: ui.ImageId) {
-    let _ = h
+priv fn tile_tube<M>(mut v: ui.View<M>, w: f32, share: f32, image: ui.ImageId) {
     let tube_h: f32 = 22.0
     let amount = std.num.clamp(share, 0.0, 1.0)
     v.col("tube_place", ui.Box {
@@ -1324,20 +1002,7 @@ priv fn tile_tube<M>(mut v: ui.View<M>, w: f32, h: f32, share: f32, image: ui.Im
                 border_w: 1.0, border: .Some(rgb(0x6b83b8, 1.0))
             })
         }) { mut v =>
-            if amount > 0.0 {
-                v.row("fill_row", ui.Box {
-                    h: .Fill, w: .Fill, align: .Center, pad: ui.Insets.all(1.0)
-                }) { mut v =>
-                    v.decorative()
-                    fill(mut v, "fill", std.num.max(fill_w, 1.0), tube_h - 2.0, 0.0, image)
-                    if amount < 1.0 {
-                        v.rect("edge", ui.Box {
-                            w: .Fixed(2.0), h: .Fill,
-                            style: v.style(ui.Style { bg: .Some(rgb(FILL_LINE_HEX, 0.9)) })
-                        })
-                    }
-                }
-            }
+            if amount > 0.0 { vessel_fill(mut v, fill_w, tube_h - 2.0, amount, image) }
             let plate_left = std.num.max(label_x - 2.0, 1.0)
             let plate_w = lw + 4.0 + 2.0 * VEIL_FADE
             v.row("plate_row", ui.Box { h: .Fill, w: .Fill, align: .Center }) { mut v =>

@@ -22,23 +22,10 @@ priv fn gather_join(base: str, child: str) -> str {
     if slash { "${base}/${child}" } else { "${base}\\${child}" }
 }
 
-priv fn gather_folder_prefix(path: str) -> str {
-    let i = path.len()
-    while i > 0 {
-        let b = path.byte(i - 1)
-        if b == '\\' || b == '/' {
-            let head: view str = path[0..i]
-            return head.to_owned()
-        }
-        i -= 1
-    }
-    ""
-}
-
 priv fn gather_file_name(path: str) -> str { media.file_name(path) }
 
 priv fn gather_folder_key(path: str) -> str {
-    std.text.lower(gather_folder_prefix(path)).replace("/", "\\")
+    std.text.lower(folder_prefix(path)).replace("/", "\\")
 }
 
 priv fn gather_path_key(path: str) -> str {
@@ -168,14 +155,35 @@ priv fn gather_strip_number(stem: str) -> str {
     part.to_owned()
 }
 
-/// The source stem of an app output such as "Film.fixed (2).mkv", or None when the name is
-/// not one of the app's own outputs. The answer is lowercase; only names ending in .mkv count.
-priv fn gather_output_source(name: str) -> Option<str> {
-    let low = std.text.lower(name)
-    if !low.ends_with(".mkv") { return .None }
-    let stem_part: view str = low[0..low.len() - 4]
-    let stem = gather_strip_number(stem_part.to_owned())
-    let suffixes = [".av.burned", ".subsfix", ".nosubs", ".burned", ".fixed", ".av", ".tv"]
+priv fn gather_crop_at(stem: str, at: u64) -> bool {
+    if at + 6 > stem.len() { return false }
+    stem.byte(at) == '.' && stem.byte(at + 1) == 'c' && stem.byte(at + 2) == 'r' &&
+        stem.byte(at + 3) == 'o' && stem.byte(at + 4) == 'p' && stem.byte(at + 5) == '_'
+}
+
+/// The part before a trailing `.crop_<start>_<end>` marker, or none when the marker is not a
+/// crop output. A real name with `.crop_` in the middle is left alone.
+priv fn gather_crop_base(stem: str) -> Option<str> {
+    let last: Option<u64> = .None
+    let i: u64 = 0
+    while i + 6 <= stem.len() {
+        if gather_crop_at(stem, i) { last = .Some(i) }
+        i += 1
+    }
+    let .Some(pos) = last else { return .None }
+    if pos == 0 { return .None }
+    let rest_start = pos + 6
+    if rest_start >= stem.len() { return .None }
+    let rest: view str = stem[rest_start..stem.len()]
+    if !rest.contains("_") { return .None }
+    let base: view str = stem[0..pos]
+    .Some(base.to_owned())
+}
+
+/// Removes one output marker. Repeating this would turn a real `Film.tv` source's output into
+/// `Film`, so only one marker is removed.
+priv fn gather_strip_suffix(stem: str) -> Option<str> {
+    let suffixes = [".av.burned", ".subsfix", ".nosubs", ".burned", ".edit", ".fixed", ".av", ".tv"]
     for suffix in suffixes {
         if stem.ends_with(suffix) {
             let keep = stem.len() - suffix.len()
@@ -184,14 +192,28 @@ priv fn gather_output_source(name: str) -> Option<str> {
             return .Some(base.to_owned())
         }
     }
-    let crop = try { stem.find(".crop_")? } catch { std.NotFound { .. } => { return .None } }
-    if crop == 0 { return .None }
-    let rest_len = stem.len() - (crop + 6)
-    if rest_len == 0 { return .None }
-    let rest: view str = stem[crop + 6..stem.len()]
-    if !rest.contains("_") { return .None }
-    let base: view str = stem[0..crop]
-    .Some(base.to_owned())
+    .None
+}
+
+/// Source stems an app output could belong to: "Film.edit (2).mkv" gives "film",
+/// "Film.tv.crop_1_2.mkv" gives "film.tv" (a cut of a real source with that name) and
+/// "film" (a compound output), and "Film.av.burned.mkv" gives "film". Empty when the name
+/// is not one of the app's own outputs. Answers are lowercase; only .mkv names count.
+priv fn gather_output_bases(name: str) -> Vec<str> {
+    let bases = Vec.new<str>()
+    let low = std.text.lower(name)
+    if !low.ends_with(".mkv") { return bases }
+    let stem_part: view str = low[0..low.len() - 4]
+    let stem = gather_strip_number(stem_part.to_owned())
+    if gather_strip_suffix(stem) is .Some(base) {
+        bases.push(base)
+        return bases
+    }
+    if gather_crop_base(stem) is .Some(crop_base) {
+        bases.push(crop_base.clone())
+        if gather_strip_suffix(crop_base) is .Some(base) { bases.push(base) }
+    }
+    bases
 }
 
 priv fn gather_add_candidate(
@@ -209,7 +231,6 @@ priv fn gather_add_candidate(
         if direct { found[idx].direct = true }
         return
     }
-    if found.len() >= GATHER_LIMIT + 1 { return }
     let idx = found.len()
     index_of.insert(key, idx)
     found.push(GatherFound { path: path.clone(), direct })
@@ -254,8 +275,10 @@ priv fn gather_drain(
     mut index_of: Map<str, u64>,
     mine: Map<str, bool>,
     mut visited: Map<str, bool>,
-) needs { std.sys.Fs } {
-    while stack.len() > 0 && found.len() < GATHER_LIMIT + 1 {
+    is_cancelled: () -> bool,
+) -> bool needs { std.sys.Fs } {
+    while stack.len() > 0 {
+        if is_cancelled() { return true }
         let task_opt: Option<GatherTask> = try { .Some(stack.pop()?) } catch { std.NotFound { .. } => Option<GatherTask>.None }
         let .Some(task) = task_opt else { break }
         if !task.is_dir {
@@ -271,18 +294,21 @@ priv fn gather_drain(
         if visited.contains(key) { continue }
         visited.insert(key, true)
         let children = gather_children(task.path)
+        if is_cancelled() { return true }
         // Push in reverse so the first child is popped first.
         let n = children.len()
         let k: u64 = 0
         while k < n {
+            if is_cancelled() { return true }
             let item = try { children.pop()? } catch { std.NotFound { .. } => break }
             stack.push(move item)
             k += 1
         }
     }
+    false
 }
 
-fn gather(paths: [str], mine: [str]) -> Event needs { std.sys.Fs } {
+fn gather(paths: [str], mine: [str], is_cancelled: () -> bool) -> Event needs { std.sys.Fs } {
     let found = Vec.new<GatherFound>()
     let index_of = Map.new<str, u64>()
     let mine_keys = Map.new<str, bool>()
@@ -293,8 +319,10 @@ fn gather(paths: [str], mine: [str]) -> Event needs { std.sys.Fs } {
     let stack = Vec.new<GatherTask>()
     let had_folder = false
 
+    let cancelled = is_cancelled()
     let ri: u64 = 0
-    while ri < paths.len() {
+    while ri < paths.len() && !cancelled {
+        if is_cancelled() { cancelled = true; break }
         let root = paths[ri].clone()
         let kind_opt = gather_kind(root)
         let .Some(kind) = kind_opt else {
@@ -307,8 +335,14 @@ fn gather(paths: [str], mine: [str]) -> Event needs { std.sys.Fs } {
         } else if kind == .File {
             stack.push(GatherTask { path: root, direct: true, is_dir: false })
         }
-        gather_drain(mut stack, mut found, mut index_of, mine_keys, mut visited)
+        if gather_drain(mut stack, mut found, mut index_of, mine_keys, mut visited, is_cancelled) {
+            cancelled = true
+            break
+        }
         ri += 1
+    }
+    if cancelled || is_cancelled() {
+        return .Gathered { files: Vec.new<str>(), why: "" }
     }
 
     // Build the set of source stems so an output in a folder can be matched to its source.
@@ -321,23 +355,24 @@ fn gather(paths: [str], mine: [str]) -> Event needs { std.sys.Fs } {
     }
 
     let files = Vec.new<str>()
-    let truncated = false
-    for f in found {
+    let truncated = for f in found {
+        if is_cancelled() { return .Gathered { files: Vec.new<str>(), why: "" } }
         let keep = if f.direct {
             true
-        } else if gather_output_source(gather_file_name(f.path)) is .Some(base) {
-            let key = "${gather_folder_key(f.path)}|${base}"
-            !sources.contains(key)
         } else {
-            true
+            let folder_key = gather_folder_key(f.path)
+            let own = false
+            for base in gather_output_bases(gather_file_name(f.path)) {
+                if sources.contains("${folder_key}|${base}") { own = true }
+            }
+            !own
         }
         if !keep { continue }
         if files.len() >= GATHER_LIMIT {
-            truncated = true
-            break
+            break true
         }
         files.push(f.path.clone())
-    }
+    } else { false }
     let listed = for p in paths {
         if mine_keys.contains(gather_path_key(p)) { break true }
     } else { false }
@@ -353,7 +388,7 @@ fn gather(paths: [str], mine: [str]) -> Event needs { std.sys.Fs } {
         } else {
             "No new video files were found."
         }
-    } else if truncated || found.len() > GATHER_LIMIT {
+    } else if truncated {
         "More than 2000 files were found; only the first 2000 were added."
     } else {
         ""

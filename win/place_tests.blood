@@ -9,6 +9,19 @@ test "minimum window size follows the DPI" {
     assert min_window_size(48) == (700, 650)
 }
 
+test "workspace placement becomes screen placement where the taskbar shifts it" {
+    provide { std.Unsafe } { provide { Os } {
+        let saved = r(100, 80, 820, 780)
+        assert from_workspace(saved, (0, 40)) == r(100, 120, 820, 780)
+        assert from_workspace(saved, (52, 0)) == r(152, 80, 820, 780)
+        // A screen left of the primary and a top taskbar both shift the rectangle.
+        let left = r(-1200, 50, 900, 700)
+        assert from_workspace(left, (0, 40)) == r(-1200, 90, 900, 700)
+        let (ox, oy) = workspace_offset([100, 80, 920, 860])
+        assert ox >= 0 && oy >= 0
+    } }
+}
+
 test "a saved rectangle is kept when it lies on a screen and fits the minimum" {
     let areas: [Rect] = [r(0, 0, 1920, 1040)]
     let want = r(100, 80, 820, 780)

@@ -16,21 +16,12 @@ pub fn can_preview_track(s: State, track: u64) -> bool {
     track < media.of_kind(probe, "subtitle").len()
 }
 
-fn remove_file(path: str) needs { std.sys.Fs } {
-    let _ = try {
-        std.sys.Fs.remove(path)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false
-    }
-}
-
 pub fn preview_open(mut s: State, track: u64) {
     if !(s.modal is .Closed) || !can_preview_track(s, track) { return }
     let .Some(f) = open_place(s) else { return }
     s.modal = .Preview
     s.preview = PreviewState {
-        id: s.films[f].id, path: s.films[f].path.clone(), track, pending: true, asking: true,
+        id: s.films[f].id, track, pending: true, asking: true,
     }
 }
 
@@ -48,7 +39,7 @@ pub fn preview_earlier(mut s: State) { preview_continue(mut s, .Earlier) }
 pub fn preview_later(mut s: State) { preview_continue(mut s, .Later) }
 
 /// A picture answer for the open, waiting preview is loaded; a stale one is deleted here.
-pub fn preview_is(
+priv fn preview_is(
     mut s: State, image: str, at: f64, mapped: bool, first: bool, last: bool, mut out: Vec<Effect>,
 ) needs { std.sys.Fs } {
     if take_answer(mut s, .Preview) && s.modal is .Preview && s.preview.asking {
@@ -99,8 +90,7 @@ pub fn preview_bad(mut s: State, why: str) {
 pub fn preview_close(mut s: State, mut out: Vec<Effect>) {
     if !s.preview.image.is_none() { out.push(.ReleaseImage { image: s.preview.image }) }
     s.preview = PreviewState {}
-    s.modal = s.modal_next.clone()
-    s.modal_next = .Closed
+    s.modal = .Closed
 }
 
 fn pv_two(n: u64) -> str { if n < 10u64 { "0${n}" } else { "${n}" } }

@@ -627,6 +627,59 @@ test "cut_strip keeps its rows and presses fields, modes, whole film, note and q
     assert nt_same_rect(qcut, qnocut)
 }
 
+test "cut_strip turns Fast off when a burn forces an exact cut" {
+    let probe = nt_probe()
+    let plan = media.tv_plan(probe, media.TvFormats {})
+    plan.cut = .Some(media.Cut { start: "00:00:10", end: "00:00:50", exact: false })
+    plan.subs[0] = .Burn
+    let tidy = media.tidy_plan(probe, plan)
+    match tidy.cut {
+        .Some(c) => assert c.exact,
+        .None => assert false,
+    }
+    let b = NTBoard { s: nt_state_with(probe, tidy), w: 672.0 }
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 640.0)
+    scene.prefer(.Instant)
+    nt_cut_redraw(b, mut scene)
+    let strip = ui.key("root").child("cut_strip")
+    let mode = strip.child("extra_row").child("mode_place").child("cut_mode")
+    let fast = mode.child("cut-fast")
+    let exact = mode.child("cut-exact")
+    assert scene.rect_of(fast) is .Some(_)
+    assert scene.rect_of(fast.child("hit")).is_none()
+    assert scene.rect_of(fast.child("off")).is_some()
+    assert scene.rect_of(exact.child("hit")) is .Some(_)
+    let (fx, fy) = nt_center(scene, fast)
+    b.msgs.clear()
+    nt_cut_press(mut b, mut scene, fx, fy)
+    assert !nt_has_said(b, "pick-cut:fast")
+    scene.input_with(mut b, .Move { x: fx, y: fy }, nt_cut_draw, nt_hear)
+    assert nt_has_said(b, "tip:Burnt-in subtitles need the picture encoded, so the cut is exact")
+}
+
+test "film names and done lines are shared with consistent edge cases" {
+    assert film_short_name("C:\\Films\\A.B.mkv") == "A.B"
+    assert film_short_name("C:\\Films\\.hidden") == ".hidden"
+    assert film_short_name("C:\\Films\\..x") == "..x"
+    assert film_short_name("C:\\Films\\Name.") == "Name"
+    assert film_short_name("C:\\Films\\Name") == "Name"
+    assert top_film_name("C:\\Films\\..x") == "..x"
+    let s = nt_state()
+    let f = s.films[0].clone()
+    f.words.line = "fallback line"
+    f.outs = media.Outs { film: .Some("C:\\V\\A.tv.mkv"), files: [] }
+    f.wrote = .Some(1024u64)
+    assert film_done_line(f) == "A.tv.mkv, 1.0 KB"
+    f.outs = media.Outs { film: .None, files: [media.SubFile { track: 0u64, path: "C:\\V\\A.eng.srt" }] }
+    f.wrote = .Some(617u64)
+    assert film_done_line(f) == "A.eng.srt, 617.0 B"
+    f.outs.files.push(media.SubFile { track: 1u64, path: "C:\\V\\A.jpn.srt" })
+    assert film_done_line(f) == "2 files, 617.0 B"
+    f.outs = media.Outs { film: .None, files: [] }
+    f.wrote = .None
+    assert film_done_line(f) == "fallback line"
+}
+
 test "the keyframe note reads Really starts at ... with its tenths and has a full tip when cut short" {
     let probe = nt_probe()
     let plan = media.tv_plan(probe, media.TvFormats {})

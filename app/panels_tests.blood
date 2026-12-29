@@ -93,7 +93,7 @@ priv fn pb_press(mut b: PB, mut scene: ui.Scene<Msg>, id: ui.Id, want: str) -> b
     true
 }
 
-test "Settings, preview and alert panels send their messages and stay in the window" {
+test "Settings and preview panels send their messages and stay in the window" {
     let scene = ui.Scene.open<Msg>(4096, 820.0, 1200.0)
     scene.prefer(.Instant)
 
@@ -133,7 +133,7 @@ test "Settings, preview and alert panels send their messages and stay in the win
     let pv = pb_state()
     pv.modal = .Preview
     pv.preview = PreviewState {
-        path: "C:\\V\\Film.mkv", track: 2u64, pending: false, have: true, at: 12.5,
+        id: 1u64, track: 2u64, pending: false, have: true, at: 12.5,
         mapped: false, first: false, last: false
     }
     let pb = PB { s: pv }
@@ -142,13 +142,6 @@ test "Settings, preview and alert panels send their messages and stay in the win
     assert pb_press(mut pb, mut scene, pm.child("preview_panel").child("preview_buttons").child("preview-earlier"), "preview-earlier")
     assert pb_press(mut pb, mut scene, pm.child("preview_panel").child("preview_buttons").child("preview-later"), "preview-later")
 
-    // Alert.
-    let al = pb_state()
-    al.modal = .Alert { title: "Probe Error", text: "Could not read file:\nBad probe data" }
-    let ab = PB { s: al }
-    pb_redraw(ab, mut scene)
-    let am = ui.key("root").child("question").child("place").child("panel").child("modal")
-    assert pb_press(mut ab, mut scene, am.child("alert_buttons").child("alert_ok"), "close-modal")
 }
 
 priv fn pb_same_rect(a: ui.Rect, b: ui.Rect) -> bool {
@@ -166,10 +159,10 @@ priv fn pb_cmd_probe() -> media.Probe {
 
 priv fn pb_cmd_film(id: u64, path: str, tv: media.TvFormats, saving: media.Saving) -> Film {
     let probe = pb_cmd_probe()
-    let plan = media.tv_plan(probe.clone(), tv.clone())
+    let plan = media.tv_plan(probe, tv)
     let outs = media.film_outs(path.clone(), probe.clone(), plan.clone(), tv.clone(), saving, { _p => false })
     let check = media.film_check(path.clone(), probe.clone(), plan.clone(), tv.clone(), outs.clone(), { _p => false }, { _p => false })
-    let words = media.film_words(probe.clone(), plan.clone(), tv.clone(), check.clone(), false)
+    let words = media.film_words(probe, plan, tv, check, false)
     Film { id, path: path.clone(), stage: .Ready, group: .Convert, probe: .Some(probe.clone()), plan, outs, check, words }
 }
 
@@ -180,8 +173,8 @@ priv fn pb_cmd_state() -> State {
     }
     let tv = s.tv.clone()
     let saving = s.saving.clone()
-    s.films.push(pb_cmd_film(1u64, "C:\\Videos\\Sintel.mkv", tv.clone(), saving.clone()))
-    s.films.push(pb_cmd_film(2u64, "C:\\Videos\\Tears of Steel.mkv", tv.clone(), saving.clone()))
+    s.films.push(pb_cmd_film(1u64, "C:\\Videos\\Sintel.mkv", tv, saving))
+    s.films.push(pb_cmd_film(2u64, "C:\\Videos\\Tears of Steel.mkv", tv, saving))
     s.films.push(pb_cmd_film(3u64, "C:\\Videos\\Cosmos Laundromat.mkv", tv, saving))
     s.next_id = 4u64
     s
@@ -368,12 +361,9 @@ test "panels stay below the bar and inside 700 by 650, and Settings scrolls its 
     let settings = pb_state()
     settings.modal = .Settings
     variants.push(settings)
-    let alert = pb_state()
-    alert.modal = .Alert { title: "Probe Error", text: "Could not read file:\nBad probe data" }
-    variants.push(alert)
     let preview = pb_state()
     preview.modal = .Preview
-    preview.preview = PreviewState { path: "C:\\V\\Film.mkv", track: 2u64, pending: false, have: true, at: 12.5 }
+    preview.preview = PreviewState { id: 1u64, track: 2u64, pending: false, have: true, at: 12.5 }
     variants.push(preview)
     let commands = pb_cmd_state()
     commands.modal = .Commands

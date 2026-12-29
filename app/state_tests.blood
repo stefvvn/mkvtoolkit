@@ -81,7 +81,6 @@ priv fn st29_tell(e: [Effect], tag: str) -> bool {
             .LoadPreview { .. } => "load-preview"
             .DropFile { .. } => "drop-file"
             .OpenUrl { .. } => "open-url"
-            .FocusBrowse => "focus-browse"
             .ScrollSettings => "scroll-settings"
             .SaveWindow => "save-window"
         }
@@ -586,13 +585,13 @@ test "menus carry their rectangle, close on a choice and close when their film g
         st29_read(mut s, 1u64, st29_probe(true, .Some("60.0"), true))
         let rect: [f32; 4] = [10.0, 20.0, 30.0, 40.0]
         let _ = state_on(mut s, .OpenMenu { menu: .OfFilm { id: 1u64, at: rect } })
-        assert match s.menu.clone() { .OfFilm { id, at } => id == 1u64 && at[0] == 10.0 && at[3] == 40.0, _ => false }
+        assert match s.menu { .OfFilm { id, at } => id == 1u64 && at[0] == 10.0 && at[3] == 40.0, _ => false }
         // A choice closes it.
         let _ = state_on(mut s, .DoAudio { id: 1u64, track: 0u64, what: .Both })
         assert s.menu is .Closed
         // A track menu opens for a real track only.
         let _ = state_on(mut s, .OpenMenu { menu: .Track { id: 1u64, sub: false, track: 0u64, at: rect } })
-        assert match s.menu.clone() { .Track { track, .. } => track == 0u64, _ => false }
+        assert match s.menu { .Track { track, .. } => track == 0u64, _ => false }
         let _ = state_on(mut s, .OpenMenu { menu: .Track { id: 1u64, sub: false, track: 9u64, at: rect } })
         assert s.menu is .Closed
         let _ = state_on(mut s, .OpenMenu { menu: .Where { at: rect } })
@@ -706,7 +705,6 @@ test "all Events in every Busy and Modal leave a known state" {
         let modals = [
             Modal.Closed,
             Modal.Settings,
-            Modal.Alert { title: "T", text: "X" },
             Modal.Preview,
             Modal.Commands,
             Modal.Log,
@@ -715,7 +713,7 @@ test "all Events in every Busy and Modal leave a known state" {
             for m in modals {
                 let s = st29_state()
                 s.busy = b
-                s.modal = m.clone()
+                s.modal = m
                 let p = st29_probe(true, .Some("60.0"), true)
                 let plan = media.tv_plan(p, s.tv)
                 s.films.push(Film {
@@ -726,7 +724,7 @@ test "all Events in every Busy and Modal leave a known state" {
                 s.open = .Some(1u64)
                 s.range.total = 60.0
                 s.range.end = 60.0
-                s.preview = PreviewState { path: "C:\\V\\a.mkv", track: 0u64, pending: s.modal is .Preview }
+                s.preview = PreviewState { id: 1u64, track: 0u64, pending: s.modal is .Preview }
                 if b != .Idle {
                     let rr = Vec.new<u64>()
                     rr.push(1u64)
@@ -1148,5 +1146,54 @@ test "Show in folder shows the film itself until its new file is there" {
             }
             assert shown == if made { "C:\\Windows\\explorer.exe" } else { "C:\\Windows\\notepad.exe" }
         }
+    }
+}
+
+test "bulk burn keeps the other cut exact and a repeated plan preserves failure" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        st29_two(mut s)
+        let _ = state_on(mut s, .Open { id: 2u64 })
+        let _ = state_on(mut s, .EditStart { change: st29_type("00:00:10", 8u64) })
+        let _ = state_on(mut s, .Back)
+        let _ = state_on(mut s, .Open { id: 1u64 })
+        let _ = state_on(mut s, .DoSub { id: 1u64, track: 0u64, what: .Burn })
+        let _ = state_on(mut s, .UseForAll)
+        assert s.films[1].plan.subs[0] == .Burn
+        assert s.films[1].plan.cut is .Some(c) && c.exact && c.start == "00:00:10"
+        s.films[1].stage = .Failed
+        s.films[1].why = "disk full"
+        let _ = state_on(mut s, .UseForAll)
+        assert s.films[1].stage == .Failed && s.films[1].why == "disk full"
+        assert s.said == "The other films need no change"
+    }
+}
+
+test "list scroll survives layout changes and follows smaller bounds" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        s.list_scroll = 950.0
+        let _ = state_on(mut s, .Saw { seen: Seen { most: 60.0 } })
+        assert s.list_scroll == 60.0
+        let _ = state_on(mut s, .ScrollList { dy: -20.0 })
+        assert s.list_scroll == 40.0
+        let _ = state_on(mut s, .PickLayout { layout: .Workbench })
+        assert s.list_scroll == 40.0
+        let _ = state_on(mut s, .Saw { seen: Seen { most: 25.0 } })
+        assert s.list_scroll == 25.0
+        let _ = state_on(mut s, .PickLayout { layout: .Shelf })
+        assert s.list_scroll == 25.0
+        let _ = state_on(mut s, .Saw { seen: Seen { most: 0.0 } })
+        assert s.list_scroll == 0.0
+    }
+}
+
+test "a blocked convert leaves an update download alone" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        s.update.downloading = true
+        s.modal = .Settings
+        let effects = state_on(mut s, .ConvertAll)
+        assert !st29_tell(effects.view_of(), "kill") && !s.update.stopping
     }
 }

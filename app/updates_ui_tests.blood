@@ -72,16 +72,8 @@ priv fn up_saw_100(h: std.sync.Shared<std.sync.Mutex<Vec<Event>>>) -> bool {
     }
 }
 
-priv fn up_note(h: std.sync.Shared<std.sync.Mutex<Vec<str>>>, text: str) {
-    h.with_mutex { mut v => v.push(text.clone()) }
-}
-
-priv fn up_notes(h: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> Vec<str> {
-    h.with_mutex { v => v.clone() }
-}
-
 priv fn up_has(e: [Effect], tag: str) -> bool {
-    for x in e { if up_effect_tag(x.clone()) == tag { return true } }
+    for x in e { if up_effect_tag(x) == tag { return true } }
     false
 }
 
@@ -155,7 +147,6 @@ test "the effects main carries out cover the update and window actions" {
     let now = 0u64
     let url = action_of(.OpenUrl { url: "https://example.test/releases" }, now)
     assert url is .OpenUrl { url: "https://example.test/releases" }
-    assert action_of(.FocusBrowse, now) is .FocusBrowse
     assert action_of(.ScrollSettings, now) is .ScrollSettings
     assert action_of(.SaveWindow, now) is .SaveWindow
 }
@@ -193,6 +184,22 @@ test "update messages open the releases page, the header opens Settings, and a r
         assert state_on(mut r, .OpenReleases).len() == 0
         assert !r.update.checking && !r.update.downloading
     }
+}
+
+test "the first Settings Browse focus id is the button's own focus target" {
+    let t = up_state()
+    t.update.installed = false
+    t.update.version = "0.1.0"
+    open_settings(mut t)
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 900.0)
+    scene.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(t, mut sh, ui.OutlineText {}, { _, mut v => draw(t, mut v) })
+    let browse = ui.key("root").child("question").child("place").child("panel").child("modal")
+        .child("settings_cards").child("settings_paths").child("frame").child("ffmpeg_row").child("browse_exe")
+    assert settings_first_browse_id() == browse.child("hit")
+    assert scene.rect_of(settings_first_browse_id()) is .Some(_)
+    assert scene.a11y.speak(settings_first_browse_id()).contains("Browse")
 }
 
 test "Settings draws the Updates card last and the header shows the update button" {
@@ -310,18 +317,6 @@ test "download messages, cancel, ready package and the save-before-apply handoff
         assert ready.len() == 0
         assert s.update.ready && !s.update.downloading
         assert s.update.package == "MKVToolkit-0.1.7-full.nupkg"
-
-        // The window closes and saves before the updater starts.
-        let order = std.sync.Shared.new_mutex(Vec.new<str>())
-        defer order.release_mutex()
-        finish_session(.Some("C:\\pkg.nupkg"), { => up_note(order, "save") }, { p => up_note(order, "apply ${p}") })
-        let got_order = up_notes(order)
-        assert got_order.len() == 2 && got_order[0] == "save" && got_order[1] == "apply C:\\pkg.nupkg"
-        let plain_order = std.sync.Shared.new_mutex(Vec.new<str>())
-        defer plain_order.release_mutex()
-        finish_session(Option<str>.None, { => up_note(plain_order, "save") }, { _p => up_note(plain_order, "apply") })
-        let got_plain = up_notes(plain_order)
-        assert got_plain.len() == 1 && got_plain[0] == "save"
     }
 }
 
@@ -359,24 +354,24 @@ test "fetch update rejects too short, wrong hash and cancel, and accepts a check
         let short = fetch_update_core(release.clone(), { e => up_record(short_tells, e) }, { => false }, .Some(root.clone()),
             { _url, path, _on_bytes, _killed => up_fake_download(path, "hell") })
         assert short is .UpdateFailed { why } && why == "The downloaded update was damaged and has been deleted."
-        assert !up_exists(dest.clone())
+        assert !up_exists(dest)
 
         let wrong = fetch_update_core(release.clone(), { _e => () }, { => false }, .Some(root.clone()),
             { _url, path, _on_bytes, _killed => up_fake_download(path, "world") })
         assert wrong is .UpdateFailed { why } && why == "The downloaded update was damaged and has been deleted."
-        assert !up_exists(dest.clone())
+        assert !up_exists(dest)
 
         let cancelled = fetch_update_core(release.clone(), { _e => () }, { => true }, .Some(root.clone()),
             { _url, path, _on_bytes, _killed => up_fake_fail(path, "hello") })
         assert cancelled is .UpdateFailed { why } && why == "The update was cancelled."
-        assert !up_exists(dest.clone())
+        assert !up_exists(dest)
 
         let ok_tells = std.sync.Shared.new_mutex(Vec.new<Event>())
         defer ok_tells.release_mutex()
         let ok = fetch_update_core(release.clone(), { e => up_record(ok_tells, e) }, { => false }, .Some(root.clone()),
             { _url, path, _on_bytes, _killed => up_fake_download(path, "hello") })
         assert ok is .UpdateReady
-        assert up_exists(dest.clone())
+        assert up_exists(dest)
         assert std.sys.Fs.read_text(dest)? == "hello"
         assert up_saw_100(ok_tells)
     }

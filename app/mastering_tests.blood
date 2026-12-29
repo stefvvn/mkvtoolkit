@@ -175,27 +175,67 @@ test "mastering decision for image writes both and prefers header values" {
     t12_writes(args6, "chromaticity-coordinates-red-x", "0.200000000000", "text frame replaces broken header")
 }
 
-test "mastering folder search follows the three fixed places" {
+test "mastering folder search follows the fixed places and PATH" {
     let ffmpeg = r#"E:\DoVi Scripts\tools\ffmpeg.exe"#
-    let folders = mkvpropedit_folders(ffmpeg, .Some("C:\\Program Files"))
+    let folders = mkvpropedit_folders(ffmpeg, MkvPlaces { program_files: .Some("C:\\Program Files") })
     assert folders.len() == 3
     std.test.assert_eq_str("beside ffmpeg", folders[0], "E:\\DoVi Scripts\\tools\\")
     std.test.assert_eq_str("mkvtoolnix beside", folders[1], "E:\\DoVi Scripts\\tools\\mkvtoolnix")
     std.test.assert_eq_str("program files", folders[2], "C:\\Program Files\\MKVToolNix")
 
-    let no_pf = mkvpropedit_folders("C:\\Tools\\ffmpeg.exe", .None)
+    let no_pf = mkvpropedit_folders("C:\\Tools\\ffmpeg.exe", MkvPlaces {})
     assert no_pf.len() == 2
     std.test.assert_eq_str("plain beside", no_pf[0], "C:\\Tools\\")
     std.test.assert_eq_str("plain mkvtoolnix", no_pf[1], "C:\\Tools\\mkvtoolnix")
 
-    let blank_pf = mkvpropedit_folders("C:\\Tools\\ffmpeg.exe", .Some("   "))
+    let blank_pf = mkvpropedit_folders("C:\\Tools\\ffmpeg.exe", MkvPlaces { program_files: .Some("   ") })
     assert blank_pf.len() == 2
 
-    let trailing = mkvpropedit_folders("C:\\Tools\\ffmpeg.exe", .Some("D:\\Apps\\"))
+    let trailing = mkvpropedit_folders("C:\\Tools\\ffmpeg.exe", MkvPlaces { program_files: .Some("D:\\Apps\\") })
     std.test.assert_eq_str("trailing program files", trailing[2], "D:\\Apps\\MKVToolNix")
 
-    let relative = mkvpropedit_folders("ffmpeg.exe", .None)
+    let relative = mkvpropedit_folders("ffmpeg.exe", MkvPlaces {})
     assert relative.len() == 0
+
+    let x86 = mkvpropedit_folders("C:\\Tools\\ffmpeg.exe", MkvPlaces {
+        program_files: .Some("C:\\Program Files"),
+        program_files_x86: .Some("C:\\Program Files (x86)"),
+    })
+    assert x86.len() == 4
+    std.test.assert_eq_str("program files x86", x86[3], "C:\\Program Files (x86)\\MKVToolNix")
+
+    let path_folders = mkvpropedit_folders("C:\\Tools\\ffmpeg.exe", MkvPlaces {
+        path: .Some("\"C:\\One\"; ;D:\\Two Dir;\"E:\\Quoted Path\";c:\\tools"),
+    })
+    assert path_folders.len() == 5
+    std.test.assert_eq_str("path first", path_folders[2], "C:\\One")
+    std.test.assert_eq_str("path second", path_folders[3], "D:\\Two Dir")
+    std.test.assert_eq_str("path quoted", path_folders[4], "E:\\Quoted Path")
+}
+
+test "mastering keep cancellation stops before probing or editing" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t12cancel")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let out = t.join("out.mkv")?
+        let source = t.join("source.mkv")?
+        std.sys.write_text(out, "sentinel")?
+        std.sys.write_text(source, "source-sentinel")?
+        let cfg = Config {
+            ffmpeg: r#"E:\DoVi Scripts\tools\ffmpeg.exe"#,
+            ffprobe: t.join("missing-ffprobe.exe")?,
+        }
+        let folders = [join_path(t.path(), "no-such-tool-folder")]
+        let pq_image = t12_stream("smpte2084", [t12_mastering("13250/50000")])
+        let canceled = keep_mastering_in(cfg, source, out, pq_image, true, folders, { => true })
+        assert canceled is .None
+        let no_probe = read_frame_side_data(cfg.ffprobe, source, { => true })
+        assert no_probe.len() == 0
+        let no_edit = write_mastering(out, [t12_mastering("13250/50000"), t12_light("1000", "400")], folders, { => true })
+        assert no_edit is .None
+        std.test.assert_eq_str("out unchanged", std.sys.Fs.read_text(out)?, "sentinel")
+        std.test.assert_eq_str("source unchanged", std.sys.Fs.read_text(source)?, "source-sentinel")
+    }
 }
 
 test "mastering tool search picks the first folder that holds mkvpropedit" {
@@ -237,7 +277,7 @@ test "mastering keep changes nothing without a finished output or a reason" {
         let data = [t12_mastering("13250/50000"), t12_light("1000", "400")]
         let pq_image = t12_stream("smpte2084", data.clone())
 
-        let missing = keep_mastering_in(cfg, source, out, pq_image, true, folders)
+        let missing = keep_mastering_in(cfg, source, out, pq_image, true, folders, { => false })
         assert missing is .None
         assert !(std.sys.Fs.exists(out)?)
 
@@ -245,24 +285,24 @@ test "mastering keep changes nothing without a finished output or a reason" {
         std.sys.write_text(source, "source-sentinel")?
 
         let hlg = t12_stream("arib-std-b67", data.clone())
-        assert keep_mastering_in(cfg, source, out, hlg, true, folders) is .None
+        assert keep_mastering_in(cfg, source, out, hlg, true, folders, { => false }) is .None
         let sdr = t12_stream("bt709", data.clone())
-        assert keep_mastering_in(cfg, source, out, sdr, true, folders) is .None
+        assert keep_mastering_in(cfg, source, out, sdr, true, folders, { => false }) is .None
 
         let pq_text = t12_stream("smpte2084", data.clone())
-        assert keep_mastering_in(cfg, source, out, pq_text, false, folders) is .None
+        assert keep_mastering_in(cfg, source, out, pq_text, false, folders, { => false }) is .None
 
         let no_data = t12_stream("smpte2084", [])
-        assert keep_mastering_in(cfg, source, out, no_data, true, folders) is .None
-        assert keep_mastering_in(cfg, source, out, no_data, false, folders) is .None
+        assert keep_mastering_in(cfg, source, out, no_data, true, folders, { => false }) is .None
+        assert keep_mastering_in(cfg, source, out, no_data, false, folders, { => false }) is .None
 
         let header_master_only = t12_stream("smpte2084", [t12_mastering("13250/50000")])
-        assert keep_mastering_in(cfg, source, out, header_master_only, false, folders) is .None
+        assert keep_mastering_in(cfg, source, out, header_master_only, false, folders, { => false }) is .None
 
         std.test.assert_eq_str("out unchanged so far", std.sys.Fs.read_text(out)?, "sentinel")
         std.test.assert_eq_str("source unchanged so far", std.sys.Fs.read_text(source)?, "source-sentinel")
 
-        let warned = keep_mastering_in(cfg, source, out, pq_image, true, folders)
+        let warned = keep_mastering_in(cfg, source, out, pq_image, true, folders, { => false })
         let .Some(line) = warned else { assert false; return }
         std.test.assert_eq_str(
             "missing tool line",
@@ -302,13 +342,85 @@ test "mastering keep reports a real mkvpropedit error and leaves both files alon
         }
         let video = t12_stream("smpte2084", [t12_mastering("13250/50000"), t12_light("1000", "400")])
         let folders = [r#"E:\DoVi Scripts\tools\mkvtoolnix"#]
-        let result = keep_mastering_in(cfg, source, out, video, true, folders)
+        let result = keep_mastering_in(cfg, source, out, video, true, folders, { => false })
         let .Some(line) = result else { assert false; return }
         assert line.starts_with("⚠ HDR10 mastering data was lost: ")
         assert line.ends_with("\n")
         assert !line.contains("was not found")
         assert line.contains("Error:")
         std.test.assert_eq_str("out unchanged", std.sys.Fs.read_text(out)?, "not a matroska file")
+        std.test.assert_eq_str("source unchanged", std.sys.Fs.read_text(source)?, "source-sentinel")
+    }
+}
+
+test "mastering keep cancels a blocked frame probe" {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("t12probe")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        let script = join_path(dir, "pipe.py")
+        std.sys.write_text(script, WK_PIPE_SCRIPT)?
+        let pipe = "\\\\.\\pipe\\mkvtoolkit_t12_${std.perf.now_ns()}"
+        let ready = join_path(dir, "ready")
+        let connected = join_path(dir, "connected")
+        let stop = join_path(dir, "stop")
+        let out = join_path(dir, "out.mkv")
+        std.sys.write_text(out, "sentinel")?
+        let cfg = Config {
+            ffmpeg: r#"E:\DoVi Scripts\tools\ffmpeg.exe"#,
+            ffprobe: r#"E:\DoVi Scripts\tools\ffprobe.exe"#,
+        }
+        let video = t12_stream("smpte2084", [t12_mastering("13250/50000")])
+        let folders = [join_path(dir, "no-tool-folder")]
+        let elapsed: u64 = 0
+        scope(max_concurrency = 2) {
+            let srv = fork { wk_run_python_quiet(script, pipe.clone(), ready.clone(), connected.clone(), stop.clone()) }
+            assert wk_file_is(ready, true, 600)
+            let start = std.perf.now_ns()
+            let deadline = start + 2_000_000_000
+            let got = keep_mastering_in(cfg, pipe, out.clone(), video, true, folders, { => std.perf.now_ns() >= deadline })
+            elapsed = std.perf.now_ns() - start
+            let _ = wk_write_file(stop, "")
+            srv.join_ok()
+            assert got is .None
+        }
+        assert std.sys.Fs.exists(connected)?
+        assert elapsed < 4_000_000_000
+        std.test.assert_eq_str("out unchanged", std.sys.Fs.read_text(out)?, "sentinel")
+    }
+}
+
+test "cancelling lets an in-place mkvpropedit edit finish" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t12edit")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let tool = join_path(t.path().clone(), "tool")
+        std.sys.Fs.make_dir_all(tool)?
+        let py_dir = r#"C:\Users\Stefan\AppData\Local\Python\pythoncore-3.14-64"#
+        let _ = std.sys.Fs.copy_file("${py_dir}\\python.exe", join_path(tool, "mkvpropedit.exe"))?
+        for name in ["python3.dll", "python314.dll", "vcruntime140.dll", "vcruntime140_1.dll"] {
+            let _ = std.sys.Fs.copy_file("${py_dir}\\${name}", join_path(tool, name))?
+        }
+        std.sys.write_text(join_path(tool, "python314._pth"), "${py_dir}\\Lib\r\n${py_dir}\\DLLs")?
+        let out = join_path(t.path().clone(), "out.mkv")
+        let script = "import pathlib, sys, time\npathlib.Path(sys.argv[0] + '.started').write_text('yes')\ntime.sleep(0.3)\npathlib.Path(sys.argv[0] + '.finished').write_text('yes')\n"
+        std.sys.write_text(out, script)?
+        let source = join_path(t.path().clone(), "source.mkv")
+        std.sys.write_text(source, "source-sentinel")?
+        let cfg = Config {
+            ffmpeg: r#"E:\DoVi Scripts\tools\ffmpeg.exe"#,
+            ffprobe: r#"E:\DoVi Scripts\tools\ffprobe.exe"#,
+        }
+        let video = t12_stream("smpte2084", [t12_mastering("13250/50000"), t12_light("1000", "400")])
+        let folders = [tool]
+        let start = std.perf.now_ns()
+        let started = "${out}.started"
+        let result = keep_mastering_in(cfg, source, out.clone(), video, true, folders, { => disk_exists(started) })
+        let elapsed = std.perf.now_ns() - start
+        assert result is .None
+        assert disk_exists(started) && disk_exists("${out}.finished")
+        assert elapsed < 4_000_000_000
+        std.test.assert_eq_str("out unchanged", std.sys.Fs.read_text(out)?, script)
         std.test.assert_eq_str("source unchanged", std.sys.Fs.read_text(source)?, "source-sentinel")
     }
 }

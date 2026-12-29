@@ -162,14 +162,6 @@ priv fn crop_out_for(mkv: str, start: str, end: str) -> str {
     media.beside(mkv, ".crop_${safe_start}_${safe_end}.mkv")
 }
 
-priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
-    let got: Result<bool, std.sys.IoError> = try { std.sys.Fs.exists(path)? }
-    match got {
-        .Ok(v) => v,
-        .Err(_) => false,
-    }
-}
-
 /// Runs ffmpeg as the command line did: every stderr line through `print`, then a final blank
 /// line from the extra newline. False when it did not go well; the one error line is written here.
 /// ffmpeg gets no input here, so it could not ask about an output that exists: it would keep it and
@@ -186,7 +178,7 @@ priv fn run_cli_ffmpeg(args: [str], out: str, dry: bool) -> bool needs { std.sys
         { _job, _pct => () },
         { => false },
         media.ffmpeg_time)
-    if outcome is .Failed { .. } | .Cancelled { live_remove(out) }
+    if outcome is .Failed { .. } | .Cancelled { remove_file(out) }
     match outcome {
         .Done => true,
         .Failed { code } => { fail_line("FFmpeg failed with exit code $code"); false }
@@ -195,16 +187,12 @@ priv fn run_cli_ffmpeg(args: [str], out: str, dry: bool) -> bool needs { std.sys
     }
 }
 
-priv fn load_cli_config(config_path: str) -> Config needs { std.sys.Fs } {
-    load_config(config_path)
-}
-
-priv fn cli_audio(mkv: str, dry_run: bool, config_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
-    if !file_exists(mkv) {
+priv fn cli_audio(mkv: str, dry_run: bool, config_path: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    if !disk_exists(mkv) {
         py_print("❌ File not found")
         return 1
     }
-    let cfg = load_cli_config(config_path)
+    let cfg = configured_tools(load_settings_file(config_path)).config
     let json = try { app.probe_file(cfg.ffprobe, mkv, { => false })? } catch {
         ProbeError { why } => { fail_line(why); return 1 }
     }
@@ -257,12 +245,12 @@ priv fn cli_audio(mkv: str, dry_run: bool, config_path: str) -> u8 needs { std.s
     0
 }
 
-priv fn cli_crop(mkv: str, start: str, end: str, dry_run: bool, config_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
-    if !file_exists(mkv) {
+priv fn cli_crop(mkv: str, start: str, end: str, dry_run: bool, config_path: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    if !disk_exists(mkv) {
         py_print("❌ File not found")
         return 1
     }
-    let cfg = load_cli_config(config_path)
+    let cfg = configured_tools(load_settings_file(config_path)).config
     let out = crop_out_for(mkv, start, end)
     let streams = Vec<u64>.new()
     let cmd = media.crop_command(cfg.ffmpeg, mkv, out, start, end, streams.view_of())
@@ -277,7 +265,7 @@ priv fn cli_crop(mkv: str, start: str, end: str, dry_run: bool, config_path: str
 
 /// Runs one command line whose arguments (without the program name) are `args`. `config_path`
 /// is the settings file beside the program.
-pub fn cli_main(args: [str], config_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+pub fn cli_main(args: [str], config_path: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let cli = media.parse_args(args)
     match cli {
         .Window => 0,

@@ -1,18 +1,28 @@
 namespace app
 
+/// Where Windows keeps its program folders and the process search path. `Desk.new` reads them
+/// once; tests pass them directly to keep the lookup deterministic.
+priv struct MkvPlaces {
+    program_files: Option<str> = .None,
+    program_files_x86: Option<str> = .None,
+    path: Option<str> = .None,
+}
+
 /// Puts HDR10 mastering and light level data back into a burned file when the
-/// burn could not carry it. Some is the one log line saying it was lost. `program_files` is the
-/// folder of that name, where MKVToolNix may be; the worker cannot ask for it itself.
+/// burn could not carry it. Some is the one log line saying it was lost. `places` holds
+/// the standard program folders and PATH where MKVToolNix may be; the worker cannot ask
+/// for them itself.
 priv fn keep_mastering(
     config: Config,
-    program_files: Option<str>,
+    places: MkvPlaces,
     path: str,
     out: str,
     video: media.Stream,
     image: bool,
+    is_cancelled: () -> bool,
 ) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
-    let folders = mkvpropedit_folders(config.ffmpeg, program_files)
-    keep_mastering_in(config, path, out, video, image, folders.view_of())
+    let folders = mkvpropedit_folders(config.ffmpeg, places)
+    keep_mastering_in(config, path, out, video, image, folders.view_of(), is_cancelled)
 }
 
 priv fn keep_mastering_in(
@@ -22,17 +32,21 @@ priv fn keep_mastering_in(
     video: media.Stream,
     image: bool,
     folders: [str],
+    is_cancelled: () -> bool,
 ) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    if is_cancelled() { return .None }
     let exists = try { std.sys.Fs.exists(out)? } catch { std.sys.IoError { .. } => false }
     if !exists { return .None }
     if video.color_transfer != "smpte2084" { return .None }
 
     let frame = Vec<media.SideData>.new()
     if needs_frame(video) {
-        frame = read_frame_side_data(config.ffprobe, path)
+        frame = read_frame_side_data(config.ffprobe, path, is_cancelled)
+        if is_cancelled() { return .None }
     }
     let .Some(data) = mastering_to_write(video, image, frame.view_of()) else { return .None }
-    write_mastering(out, data.view_of(), folders)
+    if is_cancelled() { return .None }
+    write_mastering(out, data.view_of(), folders, is_cancelled)
 }
 
 /// A PQ source with one kind in the header may still carry the other kind in
@@ -71,7 +85,12 @@ priv fn mastering_to_write(
     .Some(out)
 }
 
-priv fn read_frame_side_data(ffprobe: str, path: str) -> Vec<media.SideData> needs { std.sys.Process } {
+priv fn read_frame_side_data(
+    ffprobe: str,
+    path: str,
+    is_cancelled: () -> bool,
+) -> Vec<media.SideData> needs { std.sys.Process } {
+    if is_cancelled() { return Vec.new() }
     let args: [str] = [
         ffprobe.clone(),
         "-v",
@@ -85,7 +104,7 @@ priv fn read_frame_side_data(ffprobe: str, path: str) -> Vec<media.SideData> nee
         "%+#1",
         path.clone(),
     ]
-    match capture_command(args, { => false }) {
+    match capture_command(args, is_cancelled) {
         .Done { out, code, .. } => {
             if code != 0 { return Vec.new() }
             let parsed: Result<Vec<media.SideData>, media.BadProbe> = try { media.frame_data(out)? }
@@ -99,16 +118,26 @@ priv fn read_frame_side_data(ffprobe: str, path: str) -> Vec<media.SideData> nee
     }
 }
 
-priv fn write_mastering(target: str, data: [media.SideData], folders: [str]) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+priv fn write_mastering(
+    target: str,
+    data: [media.SideData],
+    folders: [str],
+    is_cancelled: () -> bool,
+) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    if is_cancelled() { return .None }
     if !media.has_mastering_data(data) && !media.has_light_data(data) { return .None }
     let found = find_mkvpropedit(folders)
     let .Some(mkvpropedit) = found else {
+        if is_cancelled() { return .None }
         return .Some(failure_line("MKVToolNix (mkvpropedit.exe) was not found."))
     }
+    if is_cancelled() { return .None }
     let command = media.mastering_command(mkvpropedit, target, data)
     let .Some(args) = command else { return .None }
+    // T12: mkvpropedit writes in place. Finish the edit before honouring cancellation.
     match capture_command(args, { => false }) {
         .Done { out, err, code } => {
+            if is_cancelled() { return .None }
             if code == 0 || code == 1 { return .None }
             .Some(failure_line(error_reason(out, err, code)))
         }
@@ -117,20 +146,65 @@ priv fn write_mastering(target: str, data: [media.SideData], folders: [str]) -> 
     }
 }
 
-/// Searches beside ffmpeg, in mkvtoolnix\ beside ffmpeg, then in Program Files.
-priv fn mkvpropedit_folders(ffmpeg: str, program_files: Option<str>) -> Vec<str> {
+/// Searches beside ffmpeg, in mkvtoolnix\ beside ffmpeg, then in Program Files, Program Files
+/// (x86) and the PATH folders.
+priv fn mkvpropedit_folders(ffmpeg: str, places: MkvPlaces) -> Vec<str> {
     let folders = Vec<str>.new()
-    let dir = folder_of(ffmpeg)
+    let dir = folder_prefix(ffmpeg)
     // Without a folder the search would take whatever lies in the current one.
     if !dir.is_empty() {
-        folders.push(dir.clone())
-        folders.push(join_path(dir, "mkvtoolnix"))
+        add_mkv_folder(mut folders, dir)
+        add_mkv_folder(mut folders, join_path(dir, "mkvtoolnix"))
     }
-    if program_files is .Some(pf) {
-        let root = pf.trim()
-        if !root.is_empty() { folders.push(join_path(root, "MKVToolNix")) }
+    match places.program_files.clone() {
+        .Some(pf) => {
+            if !pf.trim().is_empty() { add_mkv_folder(mut folders, join_path(pf.trim(), "MKVToolNix")) }
+        }
+        .None => {}
+    }
+    match places.program_files_x86.clone() {
+        .Some(pf) => {
+            if !pf.trim().is_empty() { add_mkv_folder(mut folders, join_path(pf.trim(), "MKVToolNix")) }
+        }
+        .None => {}
+    }
+    match places.path.clone() {
+        .Some(raw) => {
+            for part in raw.split(";") {
+                let text = part.trim()
+                if text.len() >= 2 && text.byte(0) == '"' && text.byte(text.len() - 1) == '"' {
+                    let inner: view str = text[1..text.len() - 1]
+                    add_mkv_folder(mut folders, inner.to_owned())
+                } else {
+                    add_mkv_folder(mut folders, text)
+                }
+            }
+        }
+        .None => {}
     }
     folders
+}
+
+priv fn add_mkv_folder(mut folders: Vec<str>, folder: str) {
+    let text = folder.trim()
+    if text.is_empty() { return }
+    let key = mkv_folder_key(text)
+    for f in folders {
+        if mkv_folder_key(f) == key { return }
+    }
+    folders.push(text.clone())
+}
+
+priv fn mkv_folder_key(folder: str) -> str {
+    let low = std.text.lower(folder.trim())
+    if low.len() > 0 {
+        let last = low.byte(low.len() - 1)
+        if last == '\\' || last == '/' {
+            let body: view str = low[0..low.len() - 1]
+            return body.to_owned()
+        }
+    }
+    low
 }
 
 priv fn find_mkvpropedit(folders: [str]) -> Option<str> needs { std.sys.Fs } {
@@ -144,27 +218,6 @@ priv fn find_mkvpropedit(folders: [str]) -> Option<str> needs { std.sys.Fs } {
         if exists { return .Some(candidate) }
     }
     .None
-}
-
-priv fn folder_of(path: str) -> str {
-    let n = path.len()
-    let i = n
-    while i > 0 {
-        let b = path.byte(i - 1)
-        if b == '\\' || b == '/' {
-            let part: view str = path[0..i]
-            return part.to_owned()
-        }
-        i -= 1
-    }
-    ""
-}
-
-priv fn join_path(base: str, child: str) -> str {
-    if base.is_empty() { return child.clone() }
-    let last = base.byte(base.len() - 1)
-    if last == '\\' || last == '/' { return "${base}${child}" }
-    "${base}\\${child}"
 }
 
 priv fn failure_line(reason: str) -> str {

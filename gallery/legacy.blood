@@ -1,0 +1,495 @@
+/// Controls from the old 0.1.0 gallery that the app no longer uses. They are kept here only
+/// so the parts gallery and its headless tests still show the old pieces.
+namespace gallery
+
+// ---- Tabs -------------------------------------------------------------------------------------
+
+pub const TAB_BAR_H: f32 = 34.0
+
+pub struct TabEntry { pub key: str, pub label: str }
+
+pub fn tab_bar<M>(
+    mut v: ui.View<M>, key: str, width: f32, tabs: [TabEntry], picked: u64,
+    choose: |u64| -> M, enabled: bool = true,
+) {
+    let n = tabs.len()
+    let w = std.num.max(width, 24.0)
+    let track = v.style(ui.Style { pad: ui.Insets.all(3.0), ..app.groove(10.0) })
+    let inner_w = std.num.max(w - 6.0, 12.0)
+    let gap: f32 = 2.0
+    let each = if n == 0 { 0.0 } else { std.num.max((inner_w - gap * (n - 1).to_f32()) / n.to_f32(), 8.0) }
+    let font = ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(TAB_BAR_H), gap, style: track }) { mut v =>
+        for i in 0..n {
+            let on = i == picked
+            let fitted = app.fit_text(mut v, tabs[i].label, font, std.num.max(each - 14.0, 0.0))
+            v.stack(tabs[i].key, ui.Box { w: .Fixed(each), h: .Fill }) { mut v =>
+                if enabled && on {
+                    v.decorative()
+                    v.rect("gradient", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, gradient: .Some(app.fill_gradient()) }) })
+                    v.rect("scrim", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, gradient: .Some(app.fill_scrim()) }) })
+                    let hit_id = v.scope_id().child("hit")
+                    let hit = v.style(ui.Style {
+                        font: ui.Font.sized(0.0, 0u8), radius: 7.0, bg: .Some(ui.Color.clear())
+                        hover_bg: .Some(app.rgb(0xffffff, 0.10)), pressed_bg: .Some(app.rgb(0x02040d, 0.35))
+                        focus_for: hit_id
+                    })
+                    v.button_box("hit", tabs[i].label, .Fill, .Fill, hit, choose(i))
+                } else if enabled {
+                    let hit_id = v.scope_id().child("hit")
+                    let hit = v.style(ui.Style {
+                        font: ui.Font.sized(0.0, 0u8), radius: 7.0, bg: .Some(ui.Color.clear())
+                        hover_bg: .Some(app.row_hover()), pressed_bg: .Some(app.key_pressed())
+                        focus_for: hit_id
+                    })
+                    v.button_box("hit", tabs[i].label, .Fill, .Fill, hit, choose(i))
+                } else {
+                    if on {
+                        v.rect("off_sel", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, bg: .Some(app.rgb(0x24324f, 1.0)), border_w: 1.0, border: .Some(app.rgb(0x3a4a6b, 1.0)) }) })
+                    } else {
+                        v.rect("off", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()) }) })
+                    }
+                    v.describe(ui.DISABLED, tabs[i].label)
+                }
+                if enabled {
+                    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                    if n > 0 {
+                        // From the open tab, not from this one: the focus stays here when the choice moves on.
+                        v.on_key(.Left, ui.Mods {}, choose((picked + n - 1u64) % n))
+                        v.on_key(.Right, ui.Mods {}, choose((picked + 1u64) % n))
+                    }
+                }
+                v.col("words", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    let c = if !enabled { app.muted() } else if on { app.rgb(0xffffff, 1.0) } else { app.muted() }
+                    v.text("label", fitted, v.style(ui.Style { font, color: .Some(c) }))
+                }
+            }
+        }
+    }
+}
+
+// ---- Flag and progress ------------------------------------------------------------------------
+
+pub const FLAG_H: f32 = 20.0
+
+pub fn flag<M>(mut v: ui.View<M>, key: str, text: str, meaning: app.Ink, max_w: f32 = 0.0) {
+    let font = ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+    let natural = v.measure_text(text, font) + 14.0
+    let room = if max_w > 0.0 { max_w } else { std.num.max(v.width() - 16.0, 28.0) }
+    let w = std.num.max(std.num.min(natural, room), 14.0)
+    let fitted = app.fit_text(mut v, text, font, std.num.max(w - 14.0, 0.0))
+    let c = app.ink(meaning)
+    v.col(key, ui.Box {
+        w: .Fixed(w), h: .Fixed(FLAG_H), align: .Center, justify: .Center,
+        style: v.style(ui.Style {
+            radius: 6.0, bg: .Some(app.badge_bg()), border_w: 1.0, border: .Some(c.with_alpha(0.55))
+        })
+    }) { mut v =>
+        v.text("text", fitted, v.style(ui.Style { font, color: .Some(c) }))
+    }
+}
+
+@derive(Copy, Eq) pub enum ProgressTone { Blue, Green, Red }
+
+pub const PROGRESS_H: f32 = 10.0
+
+pub fn progress<M>(mut v: ui.View<M>, key: str, width: f32, fraction: f32, tone: ProgressTone) {
+    let w = std.num.max(width, 10.0)
+    let fill_w = std.num.clamp(fraction, 0.0, 1.0) * (w - 2.0)
+    let grad = match tone {
+        .Blue => ui.Gradient { from: app.rgb(0x4c7dff, 1.0), to: app.rgb(0x163894, 1.0), vertical: true }
+        .Green => ui.Gradient { from: app.rgb(0x7ed6a5, 1.0), to: app.rgb(0x2f7a55, 1.0), vertical: true }
+        .Red => ui.Gradient { from: app.rgb(0xff8078, 1.0), to: app.rgb(0x9e2b27, 1.0), vertical: true }
+    }
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(PROGRESS_H) }) { mut v =>
+        v.rect("track", ui.Box { h: .Fill, style: v.style(app.groove(5.0)) })
+        if fill_w > 0.5 {
+            v.row("fill_row", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.all(1.0) }) { mut v =>
+                v.decorative()
+                v.rect("fill", ui.Box { w: .Fixed(std.num.max(fill_w, 1.0)), h: .Fill, style: v.style(ui.Style { radius: 4.0, gradient: .Some(grad) }) })
+            }
+        }
+    }
+}
+
+// ---- Virtual table ----------------------------------------------------------------------------
+
+pub const TABLE_ROW_H: f32 = 26.0
+pub const TABLE_HEADER_H: f32 = 24.0
+pub const TABLE_PAD: f32 = 6.0
+
+pub struct TableCol { pub title: str, pub weight: f32 = 1.0 }
+
+@derive(Copy) pub struct TableSeen {
+    pub first: u64 = 0, pub end: u64 = 0, pub most: f32 = 0.0, pub tall: f32 = 0.0
+}
+
+pub fn table_seen(rows: u64, height: f32, scroll: f32) -> TableSeen {
+    let tall = std.num.max(height - TABLE_HEADER_H, 0.0)
+    let content = rows.to_f32() * TABLE_ROW_H
+    let most = std.num.max(content - tall, 0.0)
+    let off = std.num.clamp(scroll, 0.0, most)
+    let first = if TABLE_ROW_H > 0.0 { (off / TABLE_ROW_H).to_u64() } else { 0u64 }
+    if first > rows { first = rows }
+    let top_off = off - first.to_f32() * TABLE_ROW_H
+    let end = first
+    let y = 0.0 - top_off
+    while end < rows && y < tall - 0.001 {
+        end += 1u64
+        y += TABLE_ROW_H
+    }
+    TableSeen { first, end, most, tall }
+}
+
+pub fn table_scroll(scroll: f32, delta: f32, most: f32) -> f32 {
+    std.num.clamp(scroll + delta, 0.0, std.num.max(most, 0.0))
+}
+
+pub fn table<M>(
+    mut v: ui.View<M>, bar_key: str, width: f32, height: f32, columns: [TableCol], rows: u64,
+    cell: |u64, u64| -> str, ink_of: |u64| -> app.Ink, picked: Option<u64>, scroll: f32,
+    on_pick: |u64| -> M, on_wheel: |f32, f32| -> Option<M>, enabled: bool = true,
+) -> TableSeen {
+    let w = std.num.max(width, 60.0)
+    let h = std.num.max(height, TABLE_HEADER_H + TABLE_ROW_H)
+    let seen = table_seen(rows, h, scroll)
+    let cols = columns.len()
+    let total_w: f32 = 0.0
+    for c in columns { total_w += std.num.max(c.weight, 0.0) }
+    let widths: Vec<f32> = []
+    for c in columns {
+        let share = if total_w > 0.0 { std.num.max(c.weight, 0.0) / total_w } else if cols > 0 { 1.0 / cols.to_f32() } else { 0.0 }
+        widths.push(w * share)
+    }
+    let font = ui.Font.sized(12.0, ui.FACE_REGULAR)
+    let head_font = ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+    let off = std.num.clamp(scroll, 0.0, seen.most)
+    let top_off = off - seen.first.to_f32() * TABLE_ROW_H
+    let outer = v.style(ui.Style {
+        radius: 8.0, bg: .Some(app.card_bg()), border_w: 1.0, border: .Some(app.rgb(0x223055, 1.0)), clip_children: true
+    })
+    v.stack(bar_key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: outer }) { mut v =>
+        v.col("inner", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+            v.row("header", ui.Box {
+                h: .Fixed(TABLE_HEADER_H), w: .Fill, align: .Center,
+                pad: ui.Insets { left: TABLE_PAD, top: 0.0, right: TABLE_PAD, bottom: 0.0 }
+            }) { mut v =>
+                for c in 0..cols {
+                    let col_w = widths[c]
+                    let gap_r: f32 = if c + 1u64 < cols { 8.0 } else { 0.0 }
+                    let fitted = app.fit_text(mut v, columns[c].title, head_font, std.num.max(col_w - gap_r, 0.0))
+                    v.row_ix(c, ui.Box {
+                        w: .Fixed(col_w), h: .Fill, align: .Center,
+                        pad: ui.Insets { left: 0.0, top: 0.0, right: gap_r, bottom: 0.0 }
+                    }) { mut v =>
+                        v.text("h", fitted, v.style(app.text_style(11.0, ui.FACE_SEMIBOLD, app.muted())))
+                    }
+                }
+            }
+            if seen.end > seen.first {
+                v.list("rows", ui.Box { w: .Fill, h: .Fill }, ui.ListAt {
+                    first: seen.first, end: seen.end, anchor: seen.first, top: 0.0 - top_off, sticky: .None, count: rows
+                }) { mut v =>
+                    for r in seen.first..seen.end {
+                        let row_ink = if enabled { ink_of(r) } else { app.Ink.Muted }
+                        let is_picked = picked is .Some(p) && p == r
+                        v.row_at("row", r, ui.Box { h: .Fixed(TABLE_ROW_H), w: .Fill }) { mut v =>
+                            v.stack("fill", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+                                if enabled {
+                                    let hit_id = v.scope_id().child("hit")
+                                    let hit = v.style(ui.Style {
+                                        font: ui.Font.sized(0.0, 0u8), radius: 4.0
+                                        bg: .Some(if is_picked { app.picked_bg() } else { ui.Color.clear() })
+                                        hover_bg: .Some(if is_picked { app.picked_bg() } else { app.row_hover() })
+                                        pressed_bg: .Some(app.key_pressed())
+                                        focus_for: hit_id
+                                    })
+                                    let first_cell = if cols > 0 { cell(r, 0u64) } else { "Row ${r + 1u64}" }
+                                    v.button_box("hit", first_cell, .Fill, .Fill, hit, on_pick(r))
+                                    let flags: u8 = ui.SELECTABLE | (if is_picked { ui.SELECTED } else { 0u8 })
+                                    v.describe(flags, "")
+                                    let from = picked ?? r
+                                    if from > 0u64 { v.on_key(.Up, ui.Mods {}, on_pick(from - 1u64)) }
+                                    if from + 1u64 < rows { v.on_key(.Down, ui.Mods {}, on_pick(from + 1u64)) }
+                                    v.on_key(.Home, ui.Mods {}, on_pick(0u64))
+                                    v.on_key(.End, ui.Mods {}, on_pick(rows - 1u64))
+                                } else {
+                                    v.rect("off", ui.Box { h: .Fill, style: v.style(ui.Style {
+                                        radius: 4.0, bg: .Some(if is_picked { app.picked_bg() } else { ui.Color.clear() })
+                                    }) })
+                                    let flags: u8 = ui.DISABLED | ui.SELECTABLE | (if is_picked { ui.SELECTED } else { 0u8 })
+                                    v.describe(flags, "")
+                                }
+                                v.row("cells", ui.Box {
+                                    h: .Fill, align: .Center, w: .Fill,
+                                    pad: ui.Insets { left: TABLE_PAD, top: 0.0, right: TABLE_PAD, bottom: 0.0 }
+                                }) { mut v =>
+                                    v.decorative()
+                                    for c in 0..cols {
+                                        let col_w = widths[c]
+                                        let gap_r: f32 = if c + 1u64 < cols { 8.0 } else { 0.0 }
+                                        let raw = cell(r, c)
+                                        let fitted = app.fit_text(mut v, raw, font, std.num.max(col_w - gap_r, 0.0))
+                                        v.row_ix(c, ui.Box {
+                                            w: .Fixed(col_w), h: .Fill, align: .Center,
+                                            pad: ui.Insets { left: 0.0, top: 0.0, right: gap_r, bottom: 0.0 }
+                                        }) { mut v =>
+                                            v.text("t", fitted, v.style(app.text_style(12.0, ui.FACE_REGULAR, app.ink(if enabled { row_ink } else { app.Ink.Muted }))))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if enabled {
+        let first_row = seen.first
+        let has_rows = rows > 0u64
+        v.on_input({ move e => match e.kind {
+            .Wheel { dy, .. } => match on_wheel(dy, seen.most) {
+                .Some(m) => .Send(m)
+                .None => .Take
+            }
+            .Key { key, .. } => match key {
+                .Down => if has_rows {
+                    let target = match picked { .Some(p) => std.num.min(p + 1u64, rows - 1u64), .None => first_row }
+                    .Send(on_pick(target))
+                } else { .Pass }
+                .Up => if has_rows {
+                    let target = match picked { .Some(p) => if p > 0u64 { p - 1u64 } else { 0u64 }, .None => first_row }
+                    .Send(on_pick(target))
+                } else { .Pass }
+                .Home => if has_rows { .Send(on_pick(0u64)) } else { .Pass }
+                .End => if has_rows { .Send(on_pick(rows - 1u64)) } else { .Pass }
+                .Space | .Enter => if has_rows {
+                    let target = match picked { .Some(p) => p, .None => first_row }
+                    .Send(on_pick(std.num.clamp(target, 0u64, rows - 1u64)))
+                } else { .Pass }
+                _ => .Pass
+            }
+            _ => .Pass
+        } })
+    }
+    seen
+}
+
+// ---- Chips ------------------------------------------------------------------------------------
+
+pub const CHIP_H: f32 = 26.0
+
+pub fn chips<M>(
+    mut v: ui.View<M>, key: str, labels: [str], pick: u64, choose: |u64| -> M,
+    enabled: bool = true, max_w: f32 = 0.0,
+) {
+    let font = ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
+    let t = app.look()
+    let n = labels.len()
+    let pad: f32 = 3.0
+    let gap: f32 = 2.0
+    let room = std.num.max(if max_w > 0.0 { max_w } else { v.width() - 16.0 }, 24.0)
+    let natural_total: f32 = if n == 0 { 0.0 } else {
+        let sum: f32 = 0.0
+        for label in labels { sum += std.num.max(v.measure_text(label, font) + 20.0, 20.0) }
+        sum
+    }
+    let avail = std.num.max(room - 2.0 * pad - gap * (if n > 1 { n - 1u64 } else { 0u64 }).to_f32(), 12.0)
+    let scale = if natural_total > avail && natural_total > 0.0 { avail / natural_total } else { 1.0 }
+    let track_w = std.num.min(natural_total, avail) + gap * (if n > 1 { n - 1u64 } else { 0u64 }).to_f32() + 2.0 * pad
+    v.row(key, ui.Box { w: .Fixed(track_w), h: .Fixed(CHIP_H + 6.0), gap, style: v.style(ui.Style { pad: ui.Insets.all(pad), ..app.groove(10.0) }) }) { mut v =>
+        for i in 0..n {
+            let on = i == pick
+            let natural = std.num.max(v.measure_text(labels[i], font) + 20.0, 20.0)
+            let w = std.num.max(natural * scale, 8.0)
+            let fitted = app.fit_text(mut v, labels[i], font, std.num.max(w - 14.0, 0.0))
+            v.stack("${key}-${i}", ui.Box { w: .Fixed(w), h: .Fixed(CHIP_H) }) { mut v =>
+                let hit_id = v.scope_id().child("hit")
+                if !enabled {
+                    if on {
+                        v.rect("off_sel", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, bg: .Some(app.rgb(0x24324f, 1.0)), border_w: 1.0, border: .Some(app.rgb(0x3a4a6b, 1.0)) }) })
+                    } else {
+                        v.rect("off", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()) }) })
+                    }
+                } else if on {
+                    v.decorative()
+                    v.rect("gradient", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, gradient: .Some(app.fill_gradient()) }) })
+                    v.rect("scrim", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, gradient: .Some(app.fill_scrim()) }) })
+                    let hit = v.style(ui.Style {
+                        font: ui.Font.sized(0.0, 0u8), radius: 7.0, bg: .Some(ui.Color.clear())
+                        hover_bg: .Some(app.rgb(0xffffff, 0.10)), pressed_bg: .Some(app.rgb(0x02040d, 0.35))
+                        focus_for: hit_id
+                    })
+                    v.button_box("hit", labels[i], .Fill, .Fill, hit, choose(i))
+                } else {
+                    let hit = v.style(ui.Style {
+                        font: ui.Font.sized(0.0, 0u8), radius: 7.0, bg: .Some(ui.Color.clear())
+                        hover_bg: .Some(app.row_hover()), pressed_bg: .Some(app.key_pressed())
+                        color: .Some(t.muted), hover_color: .Some(app.rgb(0xffffff, 1.0))
+                        focus_for: hit_id
+                    })
+                    v.button_box("hit", labels[i], .Fill, .Fill, hit, choose(i))
+                }
+                if !enabled { v.describe(ui.DISABLED, labels[i]) }
+                v.col("words", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    let c = if !enabled { app.muted() } else if on { app.rgb(0xffffff, 1.0) } else { t.muted }
+                    v.text("label", fitted, v.style(ui.Style { font, color: .Some(c) }))
+                }
+            }
+        }
+    }
+}
+
+// ---- Legacy buttons ---------------------------------------------------------------------------
+
+@derive(Copy, Eq) pub enum LegacyKind { Glass, Blood, Lit, Danger }
+
+pub fn legacy_wide_button<M>(
+    mut v: ui.View<M>, key: str, label: str, kind: LegacyKind, width: f32, move msg: M,
+    enabled: bool = true,
+) {
+    let w = std.num.max(width, 24.0)
+    let t = app.look()
+    let font = ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
+    let fitted = app.fit_text(mut v, label, font, std.num.max(w - 20.0, 0.0))
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(app.BUTTON_H) }) { mut v =>
+        if !enabled {
+            let face = v.style(ui.Style {
+                radius: 8.0, bg: .Some(app.surface()), border_w: 1.0, border: .Some(app.rgb(0x223055, 1.0))
+            })
+            v.rect("off", ui.Box { h: .Fill, style: face })
+            v.describe(ui.DISABLED, label)
+        } else if kind == .Blood {
+            v.stack("ground", ui.Box { h: .Fill }) { mut v =>
+                v.decorative()
+                v.rect("gradient", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 8.0, gradient: .Some(app.fill_gradient()), border_w: 1.0, border: .Some(app.rgb(0x9ec4ff, 0.55)) }) })
+                v.rect("scrim", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 8.0, gradient: .Some(app.fill_scrim()) }) })
+            }
+            let hit_id = v.scope_id().child("hit")
+            let hit = v.style(ui.Style {
+                font: ui.Font.sized(0.0, 0u8), radius: 8.0, bg: .Some(ui.Color.clear())
+                hover_bg: .Some(app.rgb(0xffffff, 0.10)), pressed_bg: .Some(app.rgb(0x02040d, 0.35))
+                focus_for: hit_id
+            })
+            v.button_box("hit", label, .Fill, .Fill, hit, move msg)
+        } else {
+            let base = if kind == .Lit {
+                let s = app.key_glass(8.0)
+                s.bg = .Some(app.rgb(0x182a57, 1.0))
+                s.hover_bg = .Some(app.rgb(0x213a75, 1.0))
+                s.pressed_bg = .Some(app.rgb(0x101d3d, 1.0))
+                s.border = .Some(app.rgb(0x6b9aff, 0.7))
+                s.hover_border = .Some(app.rgb(0x9ec4ff, 0.85))
+                s
+            } else { app.key_glass(8.0) }
+            let ink_color = if kind == .Danger { app.bad() } else { t.text }
+            let hit_id = v.scope_id().child("hit")
+            let hit = v.style(ui.Style {
+                font: ui.Font.sized(0.0, 0u8), color: .Some(ink_color), hover_color: .Some(app.rgb(0xffffff, 1.0))
+                focus_for: hit_id
+                ..base
+            })
+            v.button_box("hit", label, .Fill, .Fill, hit, move msg)
+            if kind == .Lit {
+                v.col("lit", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.0 } }) { mut v =>
+                    v.decorative()
+                    v.rect("line", ui.Box { w: .Fixed(14.0), h: .Fixed(2.0), style: v.style(ui.Style { radius: 1.0, bg: .Some(app.rgb(0x6b9aff, 1.0)) }) })
+                }
+            }
+        }
+        v.col("words", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            let c = if !enabled { app.muted() } else if kind == .Blood { app.rgb(0xffffff, 1.0) } else if kind == .Danger { app.bad() } else { t.text }
+            v.text("label", fitted, v.style(app.text_style(13.0, ui.FACE_MEDIUM, c)))
+        }
+    }
+}
+
+// ---- Forced menu preview ----------------------------------------------------------------------
+
+priv fn legacy_menu_row_face<M: std.Clone>(
+    mut v: ui.View<M>, key: str, label: str, on: bool, danger: bool, line_before: bool, index: u64,
+    width: f32, is_cur: bool, look: app.Look, forced: bool, move msg: M,
+) {
+    if line_before {
+        v.row("line${index}", ui.Box {
+            h: .Fixed(9.0), w: .Fill, align: .Center,
+            pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 }
+        }) { mut v =>
+            v.rect("rule", ui.Box {
+                h: .Fixed(1.0), w: .Fill,
+                style: v.style(ui.Style { bg: .Some(app.rgb(0x223055, 1.0)) })
+            })
+        }
+    }
+    let face = if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+    let row_fnt = ui.Font.aligned(13.0, face, .Left)
+    let fitted = app.fit_text(mut v, label, row_fnt, std.num.max(width - 50.0, 0.0))
+    let ink_c = if danger { app.bad() } else if on { app.gold() } else { app.text_ink() }
+    let hover_c = if danger { app.bad() } else if on { app.rgb(0xf7dca4, 1.0) } else { app.rgb(0xffffff, 1.0) }
+    let f = forced && look != .Auto
+    let active: app.Look = if f { look } else { .Auto }
+    let resting: Option<ui.Color> = if f {
+        match look {
+            .Hover => Option<ui.Color>.Some(app.rgb(0x22345e, 1.0)),
+            .Pressed => Option<ui.Color>.Some(app.rgb(0x18274c, 1.0)),
+            _ => .Some(ui.Color.clear()),
+        }
+    } else { .Some(if is_cur { app.rgb(0x22345e, 1.0) } else { ui.Color.clear() }) }
+    v.stack(key, ui.Box { h: .Fixed(32.0), w: .Fill }) { mut v =>
+        let hit_id = v.scope_id().child("hit")
+        if f && look == .Focused { app.focus_ring_face(mut v, std.num.max(width - 10.0, 20.0), 32.0, 6.0) }
+        let hit = v.style(ui.Style {
+            font: row_fnt, radius: 6.0,
+            bg: app.look_bg(active, resting, app.rgb(0x22345e, 1.0), app.rgb(0x18274c, 1.0)),
+            hover_bg: .Some(app.rgb(0x22345e, 1.0)), pressed_bg: .Some(app.rgb(0x18274c, 1.0)),
+            color: .Some(if f && look == .Off { app.muted() } else { ink_c }),
+            hover_color: .Some(hover_c), pressed_color: .Some(hover_c),
+            text_align: .Some(.Left), text_trim: .Cap,
+            pad: ui.Insets { left: 30.0, top: 0.0, right: 10.0, bottom: 0.0 },
+            focus_for: hit_id
+        })
+        v.button_box("hit", fitted, .Fill, .Fill, hit, move msg)
+        if on {
+            v.row("tick_row", ui.Box {
+                h: .Fill, w: .Fill, align: .Center,
+                pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 }
+            }) { mut v =>
+                v.decorative()
+                v.text("tick", "\u{2713}", v.style(ui.Style {
+                    font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(app.gold())
+                }))
+            }
+        }
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    }
+}
+
+pub fn menu_preview<M: std.Clone>(
+    mut v: ui.View<M>, key: str, width: f32, rows: [app.MenuRow<M>], look: app.Look, look_row: u64 = 0u64,
+) {
+    let n = rows.len()
+    let lines: u64 = 0u64
+    for i in 0..n {
+        if rows[i].line_before { lines += 1u64 }
+    }
+    let height = 10.0 + n.to_f32() * 32.0 + lines.to_f32() * 9.0
+    v.col(key, ui.Box {
+        w: .Fixed(width), h: .Fixed(height),
+        style: v.style(ui.Style {
+            pad: ui.Insets.all(5.0), radius: 10.0, bg: .Some(app.rgb(app.MENU_HEX, 1.0)),
+            border_w: 1.0, border: .Some(app.rgb(0xe0c284, 0.40)),
+            shadow_blur: 24.0, shadow_dy: 10.0, shadow_alpha: 0.65,
+            opacity: if look == .Off { 0.55 } else { 1.0 }
+        })
+    }) { mut v =>
+        app.edge(mut v, width)
+        for i in 0..n {
+            legacy_menu_row_face(mut v, rows[i].key, rows[i].label, rows[i].on, rows[i].danger,
+                rows[i].line_before, i, width, false, look, i == look_row, rows[i].msg.clone())
+        }
+    }
+}

@@ -120,3 +120,15 @@ test "expected film shapes leave cover pictures out" {
     assert verify(expect, verify_cover_probe(.Some("600.0"), 1, 1, 1, 1)).ok
     assert !verify(expect, verify_cover_probe(.Some("600.0"), 0, 1, 1, 1)).ok
 }
+
+test "verify rejects a zero-second output for a positive expected length" {
+    let short = Expected { video: 1, audio: 0, subtitle: 0, duration: .Some(1.0) }
+    let zero = verify(short, verify_probe(.Some("0.0"), 1, 0, 0))
+    assert !zero.ok
+    std.test.assert_eq_str("zero short", zero.text, "Output is incomplete: 0:00:00 instead of 0:00:01")
+    let two = Expected { video: 1, audio: 0, subtitle: 0, duration: .Some(2.0) }
+    assert !verify(two, verify_probe(.Some("0"), 1, 0, 0)).ok
+    // An expected zero length may still have a zero length.
+    let zero_expect = Expected { video: 1, audio: 0, subtitle: 0, duration: .Some(0.0) }
+    assert verify(zero_expect, verify_probe(.Some("0.0"), 1, 0, 0)).ok
+}

@@ -2,14 +2,6 @@
 /// fields and the changes a person makes to one film or to all of them.
 namespace app
 
-priv fn state_path_exists(path: str) -> bool needs { std.sys.Fs } {
-    let r: Result<bool, std.sys.IoError> = try { std.sys.Fs.exists(path)? }
-    match r {
-        .Ok(v) => v,
-        .Err(_) => false,
-    }
-}
-
 priv fn same_text(a: str, b: str) -> bool { std.text.lower(a) == std.text.lower(b) }
 
 priv fn outs_names(outs: media.Outs) -> Vec<str> {
@@ -145,10 +137,10 @@ priv fn recompute_film(mut s: State, idx: u64, claimed: Set<str>) needs { std.sy
     let tv = s.tv.clone()
     let saving = s.saving.clone()
     let outs = media.film_outs(path.clone(), probe, plan, tv, saving, |p| {
-        state_path_exists(p) || claimed.contains(std.text.lower(p))
+        disk_exists(p) || claimed.contains(std.text.lower(p))
     })
     let check = media.film_check(path, probe, plan, tv, outs, |p| {
-        state_path_exists(p)
+        disk_exists(p)
     }, |p| {
         claimed.contains(std.text.lower(p))
     })
@@ -253,6 +245,7 @@ pub fn follow_shown_film(mut s: State) {
     let id = match read { .Some(f) => s.films[f].id, .None => 0u64 }
     if s.fields_of == id { return }
     s.fields_of = id
+    s.editing_cut = false
     load_fields(mut s, read)
 }
 
@@ -475,15 +468,16 @@ pub fn handle_use_for_all(mut s: State, mut out: Vec<Effect>) needs { std.sys.Fs
         let plan = media.plan_like(from_probe, from.plan, probe, s.tv)
         // A cut fits one film only, so each keeps its own.
         plan.cut = s.films[f].plan.cut.clone()
-        let as_tv = media.tv_plan(probe, s.tv)
-        as_tv.cq = plan.cq.clone()
-        // A film that ends up as the TV needs it anyway was not changed, and stays in its group.
-        let own = !media.same_plan(plan.clone(), as_tv)
-        s.films[f].plan = plan
-        s.films[f].by_hand = own
-        ready_after_edit(mut s, f)
+        let tidy = media.tidy_plan(probe, plan)
+        if !media.same_plan(tidy, s.films[f].plan) {
+            let as_tv = media.tv_plan(probe, s.tv)
+            as_tv.cq = tidy.cq.clone()
+            s.films[f].by_hand = !media.same_plan(tidy, as_tv)
+            s.films[f].plan = tidy
+            ready_after_edit(mut s, f)
+            if s.films[f].by_hand { used += 1u64 }
+        }
         others += 1u64
-        if own { used += 1u64 }
         if has_none_like(from, s.films[f], "audio") || has_none_like(from, s.films[f], "subtitle") { none_like += 1u64 }
     }
     refresh_films(mut s, 0u64, |f| marked[f], mut changed)

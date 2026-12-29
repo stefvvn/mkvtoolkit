@@ -31,6 +31,22 @@ priv fn update_test_newest(feed: str, current: str) -> Option<Release> {
     }
 }
 
+priv fn update_test_files(path: str) -> u64 needs { std.sys.Fs } {
+    let r: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try { std.sys.Fs.list(path)? }
+    match r {
+        .Ok(entries) => entries.len(),
+        .Err(_) => 0,
+    }
+}
+
+priv fn update_test_write(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let r: Result<(), std.sys.IoError> = try { std.sys.write_text(path, text)? }
+    match r {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
 test "an installed copy is the program under current with Update.exe beside it" {
     let program = "C:\\Users\\me\\AppData\\Local\\MKVToolkit\\current\\MKVToolkit.exe"
     let sq = "C:\\Users\\me\\AppData\\Local\\MKVToolkit\\current\\sq.version"
@@ -47,6 +63,7 @@ test "an installed copy is the program under current with Update.exe beside it" 
 
 test "an installed copy keeps its config under AppData, a plain copy beside the exe" {
     let appdata = "C:\\Users\\me\\AppData\\Roaming"
+    assert settings_folder("") == ""
     assert settings_folder(appdata) == "C:\\Users\\me\\AppData\\Roaming\\MKV Toolkit"
     assert installed_settings_path(appdata) == "C:\\Users\\me\\AppData\\Roaming\\MKV Toolkit\\.mkvtoolkit_config.json"
     assert installed_settings_path("C:\\Users\\me\\AppData\\Roaming\\") == "C:\\Users\\me\\AppData\\Roaming\\MKV Toolkit\\.mkvtoolkit_config.json"
@@ -55,6 +72,7 @@ test "an installed copy keeps its config under AppData, a plain copy beside the 
         "C:\\Users\\me\\AppData\\Local\\MKVToolkit\\current\\sq.version",
         "C:\\Users\\me\\AppData\\Local\\MKVToolkit\\Update.exe",
     ]
+    assert update_config_path(program, "", { _ => true }) == config_path_for(program)
     assert update_config_path(program, appdata, { p => update_test_has(present, p) }) ==
         "C:\\Users\\me\\AppData\\Roaming\\MKV Toolkit\\.mkvtoolkit_config.json"
     assert update_config_path("C:\\Tools\\MKVToolkit.exe", appdata, { p => update_test_has(present, p) }) ==
@@ -114,7 +132,8 @@ test "the feed picks the newest full package and ignores damaged entries" {
     let good = update_test_asset("0.1.9", "Full", "MKVToolkit-0.1.9-full.nupkg", UPDATE_TEST_SHA_FEED, 100)
     let newer = update_test_asset("0.1.10", "Full", "MKVToolkit-0.1.10-full.nupkg", UPDATE_TEST_SHA_FEED, 200)
     let delta = update_test_asset("0.1.11", "Delta", "MKVToolkit-0.1.11-delta.nupkg", UPDATE_TEST_SHA_FEED, 10)
-    let feed = update_test_feed([good.clone(), delta, newer.clone()])
+    let large = update_test_asset("0.1.12", "Full", "MKVToolkit-0.1.12-full.nupkg", UPDATE_TEST_SHA_FEED, MAX_PACKAGE_BYTES + 1)
+    let feed = update_test_feed([good.clone(), delta, newer.clone(), large])
     let .Some(r) = update_test_newest(feed, "0.1.8") else { assert false; return }
     assert r.version == "0.1.10" && r.file == "MKVToolkit-0.1.10-full.nupkg"
     assert r.size == 200u64 && r.sha256 == UPDATE_TEST_SHA_FEED
@@ -168,38 +187,74 @@ test "the update decision says why only when the user asked" {
 }
 
 test "sha256 and size must match the feed before an update is kept" {
-    let empty: [u8] = []
-    assert update_sha256_hex(empty) == UPDATE_TEST_SHA_EMPTY
-    let abc = std.bytes.of_str("abc")
-    assert update_sha256_hex(abc.view_of()) == UPDATE_TEST_SHA_ABC
-    let release = Release {
-        version: "0.1.7",
-        file: "MKVToolkit-0.1.7-full.nupkg",
-        size: 3u64,
-        sha256: UPDATE_TEST_SHA_ABC,
+    provide { std.sys.Host } {
+        let empty: [u8] = []
+        assert update_sha256_hex(empty) == UPDATE_TEST_SHA_EMPTY
+        let abc = std.bytes.of_str("abc")
+        assert update_sha256_hex(abc.view_of()) == UPDATE_TEST_SHA_ABC
+        let t = std.r#test.TempDir.with_prefix("updhash")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("MKVToolkit-0.1.7-full.nupkg")?
+        let release = Release {
+            version: "0.1.7",
+            file: "MKVToolkit-0.1.7-full.nupkg",
+            size: 3u64,
+            sha256: UPDATE_TEST_SHA_ABC,
+        }
+        let upper = Release {
+            version: "0.1.7",
+            file: "MKVToolkit-0.1.7-full.nupkg",
+            size: 3u64,
+            sha256: "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
+        }
+        let wrong_size = Release {
+            version: "0.1.7",
+            file: "MKVToolkit-0.1.7-full.nupkg",
+            size: 4u64,
+            sha256: UPDATE_TEST_SHA_ABC,
+        }
+        let wrong_hash = Release {
+            version: "0.1.7",
+            file: "MKVToolkit-0.1.7-full.nupkg",
+            size: 3u64,
+            sha256: UPDATE_TEST_SHA_EMPTY,
+        }
+        std.sys.write_text(path, "abc")?
+        assert file_sha256_hex(path, 4u64).is_none()
+        assert file_sha256_hex(path, 2u64).is_none()
+        assert file_sha256_hex(path, 3u64) is .Some(digest) && digest == UPDATE_TEST_SHA_ABC
+        assert verify_update_file(path, release)
+        assert verify_update_file(path, upper)
+        assert !verify_update_file(path, wrong_size)
+        assert !std.sys.Fs.exists(path)?
+        std.sys.write_text(path, "abc")?
+        assert !verify_update_file(path, wrong_hash)
+        assert !std.sys.Fs.exists(path)?
     }
-    assert package_matches(abc.view_of(), release)
-    let wrong_size = Release {
-        version: "0.1.7",
-        file: "MKVToolkit-0.1.7-full.nupkg",
-        size: 4u64,
-        sha256: UPDATE_TEST_SHA_ABC,
+}
+
+test "a package larger than one hash chunk is read in bounded pieces" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("updbig")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("MKVToolkit-0.1.7-full.nupkg")?
+        let text = ""
+        for _ in 0..5000u32 { text.push("0123456789abcdef") }
+        let bytes = std.bytes.of_str(text)
+        let release = Release {
+            version: "0.1.7",
+            file: "MKVToolkit-0.1.7-full.nupkg",
+            size: text.len(),
+            sha256: update_sha256_hex(bytes.view_of()),
+        }
+        std.sys.write_text(path, text)?
+        assert file_sha256_hex(path, release.size) is .Some(digest) && digest == release.sha256
+        assert verify_update_file(path, release)
+        std.sys.write_text(path, "${text}x")?
+        assert file_sha256_hex(path, release.size).is_none()
+        assert !verify_update_file(path, release)
+        assert !std.sys.Fs.exists(path)?
     }
-    assert !package_matches(abc.view_of(), wrong_size)
-    let wrong_hash = Release {
-        version: "0.1.7",
-        file: "MKVToolkit-0.1.7-full.nupkg",
-        size: 3u64,
-        sha256: UPDATE_TEST_SHA_EMPTY,
-    }
-    assert !package_matches(abc.view_of(), wrong_hash)
-    let upper = Release {
-        version: "0.1.7",
-        file: "MKVToolkit-0.1.7-full.nupkg",
-        size: 3u64,
-        sha256: "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
-    }
-    assert package_matches(abc.view_of(), upper)
 }
 
 test "a damaged downloaded file is deleted" {
@@ -247,6 +302,22 @@ test "the package address is https and uses the release tag" {
     }
     let url = update_package_url(release)
     assert url == "https://github.com/stefvvn/mkvtoolkit/releases/download/v0.1.7/MKVToolkit-0.1.7-full.nupkg"
+    let tagged = Release {
+        version: "v0.1.7",
+        file: "MKVToolkit-0.1.7-full.nupkg",
+        size: 3u64,
+        sha256: UPDATE_TEST_SHA_ABC,
+    }
+    assert update_package_url(tagged) == url
+    let upper = Release {
+        version: "V0.1.7",
+        file: "MKVToolkit-0.1.7-full.nupkg",
+        size: 3u64,
+        sha256: UPDATE_TEST_SHA_ABC,
+    }
+    assert update_package_url(upper) == url
+    assert version_tag("0.1.7") == "v0.1.7"
+    assert version_tag("v0.1.7") == "v0.1.7"
     assert RELEASES_PAGE.starts_with("https://github.com/stefvvn/mkvtoolkit/releases")
 }
 
@@ -274,4 +345,102 @@ test "Velopack flags end the program at once" {
     assert !is_veloapp_flag("--dry-run")
     assert !is_veloapp_flag("audio")
     assert !is_veloapp_flag("")
+}
+
+test "an update is downloaded to staging and only a verified package replaces the old one" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("updstage")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let dir = t.join("packages")?
+        let dest = t.join("packages\\MKVToolkit-0.1.7-full.nupkg")?
+        std.sys.Fs.make_dir_all(dir)?
+        assert update_test_write(dest, "old")
+        let hello = std.bytes.of_str("hello")
+        let release = Release {
+            version: "0.1.7",
+            file: "MKVToolkit-0.1.7-full.nupkg",
+            size: 5u64,
+            sha256: update_sha256_hex(hello.view_of()),
+        }
+
+        let failed = fetch_update_core(release.clone(), { _e => () }, { => false }, .Some(root.clone()),
+            { _url, path, _on_bytes, _killed => {
+                assert path != dest
+                let _ = update_test_write(path, "hell")
+                false
+            } })
+        assert failed is .UpdateFailed { why } && why == "Could not download the update."
+        assert std.sys.Fs.read_text(dest)? == "old"
+        assert update_test_files(dir) == 1u64
+
+        let cancel_now: std.cell.Cell<bool> = std.cell.Cell.new(false)
+        let cancelled = fetch_update_core(release.clone(), { _e => () }, { => cancel_now.get() }, .Some(root.clone()),
+            { _url, path, _on_bytes, _killed => {
+                let _ = update_test_write(path, "hello")
+                cancel_now.set(true)
+                true
+            } })
+        assert cancelled is .UpdateFailed { why } && why == "The update was cancelled."
+        assert std.sys.Fs.read_text(dest)? == "old"
+        assert update_test_files(dir) == 1u64
+
+        let damaged = fetch_update_core(release.clone(), { _e => () }, { => false }, .Some(root.clone()),
+            { _url, path, _on_bytes, _killed => {
+                assert path != dest
+                let _ = update_test_write(path, "hell")
+                true
+            } })
+        assert damaged is .UpdateFailed { why } && why == "The downloaded update was damaged and has been deleted."
+        assert std.sys.Fs.read_text(dest)? == "old"
+        assert update_test_files(dir) == 1u64
+
+        let ok = fetch_update_core(release, { _e => () }, { => false }, .Some(root.clone()),
+            { _url, path, _on_bytes, _killed => {
+                assert path != dest
+                let _ = update_test_write(path, "hello")
+                true
+            } })
+        assert ok is .UpdateReady
+        assert std.sys.Fs.read_text(dest)? == "hello"
+        assert update_test_files(dir) == 1u64
+    }
+}
+
+test "a failed updater launch does not end the program" {
+    let launches: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    let failed = start_update(
+        "C:\\App\\current\\MKVToolkit.exe",
+        "C:\\App\\packages\\MKVToolkit-0.1.7-full.nupkg",
+        42u32,
+        { exe, args => {
+            assert exe == "C:\\App\\Update.exe"
+            assert args == "--silent apply --waitPid 42 --package \"C:\\App\\packages\\MKVToolkit-0.1.7-full.nupkg\""
+            launches.set(launches.get() + 1u64)
+            false
+        } },
+    )
+    assert !failed && launches.get() == 1u64
+
+    let started = start_update(
+        "C:\\App\\current\\MKVToolkit.exe",
+        "C:\\App\\packages\\MKVToolkit-0.1.7-full.nupkg",
+        42u32,
+        { _exe, _args => {
+            launches.set(launches.get() + 1u64)
+            true
+        } },
+    )
+    assert started && launches.get() == 2u64
+
+    let none = start_update(
+        "",
+        "C:\\App\\packages\\MKVToolkit-0.1.7-full.nupkg",
+        42u32,
+        { _exe, _args => {
+            launches.set(launches.get() + 1u64)
+            true
+        } },
+    )
+    assert !none && launches.get() == 2u64
 }

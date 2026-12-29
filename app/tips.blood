@@ -129,10 +129,11 @@ pub fn tip_label<M>(h: Hint, mut v: ui.View<M>) {
     let room_h = std.num.max(win_h - 2.0 * TIP_EDGE - 2.0 * TIP_PAD_Y, TIP_LINE_H)
     let most_lines = std.num.max((room_h / TIP_LINE_H).to_u64(), 1u64)
     if lines.len() > most_lines {
-        // Keep what fits and end the last line in "…".
+        // Keep what fits and end the last line in "…", even when that line fits on its own.
         let keep = most_lines
         let last = lines[keep - 1u64].clone()
-        let fitted = fit_text(mut v, last, font, std.num.max(w - 2.0 * TIP_PAD_X - 12.0, 0.0))
+        let marked = "${last}\u{2026}"
+        let fitted = fit_text(mut v, marked, font, std.num.max(w - 2.0 * TIP_PAD_X - 12.0, 0.0))
         lines.truncate(keep)
         lines[keep - 1u64] = fitted
     }

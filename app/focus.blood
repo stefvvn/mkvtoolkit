@@ -2,7 +2,7 @@
 /// panel covers and does not give it back, so Tab would start at the top after each choice.
 namespace app
 
-pub struct FocusKeeper {
+@derive(Copy) pub struct FocusKeeper {
     priv place: ui.Id = ui.Id.none()
     priv covered: bool = false
 }

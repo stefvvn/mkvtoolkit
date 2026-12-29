@@ -389,3 +389,20 @@ test "find_track never takes a commentary or signs track for a full one" {
     design.push(t14_sub("ass", "eng", "Signature Edition"))
     assert find_track(fs, design, .Some(0)) == .Some(0)
 }
+
+test "tv treats srt as subrip when playing and converting" {
+    let srt = t14_sub("srt", "eng", "SRT")
+    let subrip = t14_sub("subrip", "eng", "SRT")
+    let tv = TvFormats { video: ["h264"], audio: ["aac"], subs: ["subrip"] }
+    assert tv_plays(srt, tv)
+    assert tv_plays(subrip, tv)
+    let tv_alias = TvFormats { video: ["h264"], audio: ["aac"], subs: ["srt"] }
+    assert tv_plays(srt, tv_alias)
+    assert tv_plays(subrip, tv_alias)
+
+    let none = TvFormats { video: ["h264"], audio: ["aac"], subs: [] }
+    assert !tv_plays(srt, none)
+    assert !tv_makes_srt(srt, none)
+    assert !tv_makes_srt(subrip, none)
+    assert tv_makes_srt(t14_sub("ass", "eng", "ASS"), none)
+}

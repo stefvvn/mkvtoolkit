@@ -56,6 +56,18 @@ pub fn narrow_at(p: u64) -> str needs { Os, std.Unsafe } {
     utf16_at(p, Api.wcslen(p))
 }
 
+/// Every successful `CoInitializeEx`, including `S_FALSE`, adds a reference that `CoUninitialize`
+/// must balance.
+priv fn com_entered(hr: i32) -> bool { hr >= 0 }
+
+/// Starts a COM apartment on this thread. A true answer must be passed to `leave_com`.
+priv fn enter_com() -> bool needs { Os } { com_entered(Api.co_initialize(0, 2)) }
+
+/// Releases the reference `enter_com` took.
+priv fn leave_com(entered: bool) needs { Os } {
+    if entered { Api.co_uninitialize() }
+}
+
 pub fn create(clsid: Guid, iid: Guid, what: str) -> u64 needs { Os } fails { Error } {
     let out: u64 = 0
     ok(Api.co_create([clsid], 0, 0x17, [iid], mut out), what)?

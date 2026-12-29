@@ -229,7 +229,7 @@ test "shelf shows 0, 1 and 5 films with three columns at 700 and more columns at
     let film4 = sh31_card_rect(scene5, 4u64, 7u64)
     assert film4.y > film3.y + film3.h + 10.0
 
-    // 2560 wide: 8 columns, since the cards grow with the window up to 290 pt before there are more.
+    // At 2560 wide, eight columns would stretch the cards past 290 pt.
     let bWide = sh31_board(sh31_many(12u64), 2532.0, 700.0)
     let sceneWide = ui.Scene.open<Msg>(4096, 2532.0, 700.0)
     sceneWide.prefer(.Instant)
@@ -237,17 +237,22 @@ test "shelf shows 0, 1 and 5 films with three columns at 700 and more columns at
     let shWide = ui.Window.headless(.Dark)
     let _ = sceneWide.step_with(bWide, mut shWide, ui.OutlineText {}, sh31_draw)
     let w1 = sh31_card_rect(sceneWide, 1u64, 1u64)
-    let w8 = sh31_card_rect(sceneWide, 8u64, 1u64)
-    assert w1.w >= 290.0 && w1.w < 310.0
-    assert sh31_near(w1.y, w8.y, 0.1)
-    assert w8.x + w8.w <= 2532.0 + 0.2
-    let w9 = sh31_card_rect(sceneWide, 9u64, 2u64)
-    assert w9.y > w1.y + w1.h + 10.0
+    assert w1.w <= 290.0
+    let w9 = sh31_card_rect(sceneWide, 9u64, 1u64)
+    assert sh31_near(w1.y, w9.y, 0.1)
+    assert sh31_near(w9.x + w9.w, 2532.0, 0.2)
+    let w10 = sh31_card_rect(sceneWide, 10u64, 2u64)
+    assert sh31_near(w10.y, w1.y + w1.h + 16.0, 0.2)
+    // Eight cards at the limit and seven gaps fit exactly. One more point needs a ninth column.
+    assert shelf_cols(2411.0) == 8u64 && shelf_card_w(2411.0) == 290.0
+    assert shelf_cols(2412.0) == 9u64
     // A wider window never has fewer columns.
     let before = 0u64
     for w in 300u64..4000u64 {
         let cols = shelf_cols(w.to_f32())
-        assert cols >= before && (cols == 3u64 || shelf_card_w(w.to_f32()) >= 199.9)
+        let width = shelf_card_w(w.to_f32())
+        assert cols >= before && width <= 290.0
+        assert w < 626u64 || width >= 200.0
         before = cols
     }
 }
@@ -571,6 +576,43 @@ test "card places do not change when pointed at, focused, or when its picture ar
     assert sh31_near(pictured.x, before.x, 0.01) && sh31_near(pictured.y, before.y, 0.01)
     assert sh31_near(pictured.w, before.w, 0.01) && sh31_near(pictured.h, before.h, 0.01)
     assert scene.rect_of(sh31_card(1u64, 1u64).child("content").child("pic").child("picture")).is_some()
+}
+
+test "shelf shortcuts stay quiet while a menu or modal is open" {
+    let b = sh31_board(sh31_many(30u64), 672.0, 300.0)
+    let scene = ui.Scene.open<Msg>(4096, 672.0, 300.0)
+    scene.prefer(.Instant)
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, sh31_draw)
+    b.seen = sh31_get_seen(b.seen_cell)
+    let card = sh31_card(1u64, 1u64)
+    let hit = card.child("hit")
+    let (cx, cy) = sh31_center(scene, hit)
+    sh31_event(mut b, mut scene, .Move { x: cx, y: cy })
+    sh31_event(mut b, mut scene, .Down { x: cx, y: cy })
+    sh31_event(mut b, mut scene, .Up { x: cx, y: cy })
+    sh31_redraw(mut b, mut scene)
+    if scene.focused() != hit {
+        assert sh31_tab_to(mut b, mut scene, hit)
+    }
+    // An open menu hides the list's page keys and Delete until it closes.
+    b.s.menu = .OfFilm { id: 1u64, at: [10.0, 10.0, 0.0, 0.0] }
+    sh31_redraw(mut b, mut scene)
+    b.scroll_n = 0u64
+    b.off_n = 0u64
+    b.s.list_scroll = 0.0
+    for key in [ui.KeyIn.PageDown, ui.KeyIn.End, ui.KeyIn.Home, ui.KeyIn.Delete] {
+        sh31_event(mut b, mut scene, .Key { key })
+    }
+    assert b.scroll_n == 0u64 && b.off_n == 0u64 && b.s.list_scroll == 0.0
+    b.s.menu = .Closed
+    b.s.modal = .Log
+    sh31_redraw(mut b, mut scene)
+    for key in [ui.KeyIn.PageDown, ui.KeyIn.End, ui.KeyIn.Delete] {
+        sh31_event(mut b, mut scene, .Key { key })
+    }
+    assert b.scroll_n == 0u64 && b.off_n == 0u64 && b.s.list_scroll == 0.0
 }
 
 test "long names and lines are cut and show all of it as their tip" {

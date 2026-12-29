@@ -555,6 +555,25 @@ sys.stdout.buffer.flush()
 sys.stderr.buffer.flush()
 "#
 
+test "bounded capture accepts the exact byte limit and discards diagnostics" {
+    provide { std.sys.Host } {
+        for limit in [3u64, 4u64] {
+            let cmd = std.sys.command(PYTHON_T4.clone())
+            cmd.args.push("-c")
+            cmd.args.push("import sys; sys.stderr.write('error'); sys.stdout.write('abcd')")
+            let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+                stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: false,
+            })?
+            let got = win.capture_pipes(move child, win.PipeOptions { max_stdout: limit, keep_stderr: false }, { => false })
+            if limit == 3u64 { assert got.is_none() }
+            else {
+                let .Some(output) = got else { assert false; return }
+                assert output.code == 0 && output.out == "abcd" && output.err.is_empty()
+            }
+        }
+    }
+}
+
 test "capture drains stdout and stderr without either blocking the other" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("probe")?
@@ -600,5 +619,71 @@ test "cancel stops a silent probe within 150 ms" {
             ProbeError { why: said } => { why = said }
         }
         assert why == "Cancelled"
+    }
+}
+
+const PID_CHILD_SCRIPT: str = r#"
+import os, sys, time
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    f.write(str(os.getpid()))
+time.sleep(10)
+"#;
+
+const ONCE_ALIVE_SCRIPT: str = r#"
+import ctypes, sys
+pid = int(open(sys.argv[1], encoding="utf-8").read())
+k = ctypes.windll.kernel32
+k.OpenProcess.restype = ctypes.c_void_p
+k.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+k.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+k.CloseHandle.argtypes = [ctypes.c_void_p]
+h = k.OpenProcess(0x1000, 0, pid)
+if not h:
+    print("dead")
+else:
+    code = ctypes.c_ulong()
+    ok = k.GetExitCodeProcess(h, ctypes.byref(code))
+    k.CloseHandle(h)
+    print("dead" if not ok or code.value != 259 else "alive")
+"#;
+
+priv fn run_tests_immediately_dead(script: str, pidfile: str) -> bool needs { std.sys.Process } {
+    let args: [str] = [PYTHON_T4.clone(), script.clone(), pidfile.clone()]
+    match capture_command(args, { => false }) {
+        .Done { out, code, .. } => code == 0 && out.trim() == "dead",
+        _ => false,
+    }
+}
+
+test "cancel waits for the child to exit and skips starting when already cancelled" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("runabort")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let child = t.join("pid_child.py")?
+        let check = t.join("alive_once.py")?
+        std.sys.write_text(child, PID_CHILD_SCRIPT)?
+        std.sys.write_text(check, ONCE_ALIVE_SCRIPT)?
+
+        // An already cancelled ask does not start a child.
+        let before = t.join("never.pid")?
+        let never_args: [str] = [PYTHON_T4.clone(), child.clone(), before.clone()]
+        assert capture_command(never_args, { => true }) is .Cancelled
+        assert !(std.sys.Fs.exists(before)?)
+
+        let cap_pid = t.join("cap.pid")?
+        let cap_args: [str] = [PYTHON_T4.clone(), child.clone(), cap_pid.clone()]
+        let cap_deadline = std.perf.now_ns() + 1_500_000_000
+        let cap_outcome = capture_command(cap_args, { => std.perf.now_ns() >= cap_deadline })
+        assert cap_outcome is .Cancelled
+        assert std.sys.Fs.exists(cap_pid)?
+        assert run_tests_immediately_dead(check, cap_pid)
+
+        let run_pid = t.join("run.pid")?
+        let run_args: [str] = [PYTHON_T4.clone(), child.clone(), run_pid.clone()]
+        let run_deadline = std.perf.now_ns() + 1_500_000_000
+        let run_outcome = run_command_impl(run_args, Option<f64>.None, 0, { _ => () }, { _j, _p => () }, { => std.perf.now_ns() >= run_deadline }, test_ffmpeg_time)
+        assert run_outcome is .Cancelled
+        assert std.sys.Fs.exists(run_pid)?
+        assert run_tests_immediately_dead(check, run_pid)
     }
 }

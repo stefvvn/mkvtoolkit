@@ -1,0 +1,120 @@
+/// Pipe handling shared by media commands and the release feed.
+namespace win
+
+@derive(Copy) pub struct PipeOptions {
+    pub max_stdout: u64 = std.u64.MAX
+    pub keep_stderr: bool = true
+    pub poll_ns: u64 = 25_000_000
+}
+
+pub struct PipeOutput { pub out: str, pub err: str, pub code: i32 }
+
+/// Drain both pipes even when discarding diagnostics. A full stderr pipe can block stdout.
+/// On cancellation or excess output abort kills and reaps the child before returning None.
+pub fn capture_pipes(
+    move c: std.sys.IoChild, options: PipeOptions, cancelled: () -> bool,
+) -> Option<PipeOutput> needs { std.sys.Process } {
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let scratch = std.bytes.Bytes.new()
+    let out_eof = false
+    let err_eof = false
+    let exit: Option<std.sys.Exit> = .None
+    loop {
+        if out_eof && err_eof && exit.is_some() { break }
+        if cancelled() { c.abort(); return .None }
+        let moved = false
+        if !out_eof {
+            scratch.clear()
+            match read_stdout_try(mut c, mut scratch, 0) {
+                .Some(0) => out_eof = true,
+                .Some(_) => {
+                    out.push_bytes(scratch.view_of())
+                    moved = true
+                    if out.len() > options.max_stdout { c.abort(); return .None }
+                }
+                .None => {}
+            }
+        }
+        if !err_eof {
+            scratch.clear()
+            match read_stderr_try(mut c, mut scratch, 0) {
+                .Some(0) => err_eof = true,
+                .Some(_) => {
+                    if options.keep_stderr { err.push_bytes(scratch.view_of()) }
+                    moved = true
+                }
+                .None => {}
+            }
+        }
+        if out_eof && err_eof {
+            if exit.is_none() {
+                let waited = wait_step(mut c, options.poll_ns)
+                if waited is .Some(done) { exit = .Some(done) }
+            }
+            continue
+        }
+        if !moved {
+            if !out_eof {
+                scratch.clear()
+                match read_stdout_try(mut c, mut scratch, options.poll_ns) {
+                    .Some(0) => out_eof = true,
+                    .Some(_) => {
+                        out.push_bytes(scratch.view_of())
+                        if out.len() > options.max_stdout { c.abort(); return .None }
+                    }
+                    .None => {}
+                }
+            } else if !err_eof {
+                scratch.clear()
+                match read_stderr_try(mut c, mut scratch, options.poll_ns) {
+                    .Some(0) => err_eof = true,
+                    .Some(_) => if options.keep_stderr { err.push_bytes(scratch.view_of()) }
+                    .None => {}
+                }
+            }
+        }
+    }
+    let code = exit_code(move c)
+    .Some(PipeOutput { out: out.into_str_lossy(), err: err.into_str_lossy(), code })
+}
+
+priv fn read_stderr_try(mut c: std.sys.IoChild, mut into: std.bytes.Bytes, timeout_ns: u64) -> Option<u64> {
+    try {
+        .Some(c.read_stderr_within(mut into, timeout_ns)?)
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is .TimedOut { .None } else { .Some(0) }
+    }
+}
+
+priv fn read_stdout_try(mut c: std.sys.IoChild, mut into: std.bytes.Bytes, timeout_ns: u64) -> Option<u64> {
+    try {
+        .Some(c.read_stdout_within(mut into, timeout_ns)?)
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is .TimedOut { .None } else { .Some(0) }
+    }
+}
+
+priv fn wait_step(mut c: std.sys.IoChild, timeout_ns: u64) -> Option<std.sys.Exit> {
+    try {
+        c.wait_within(timeout_ns)?
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is .TimedOut { Option<std.sys.Exit>.None } else { Option<std.sys.Exit>.Some(.Unknown) }
+    }
+}
+
+priv fn exit_code(move c: std.sys.IoChild) -> i32 needs { std.sys.Process } {
+    try {
+        code_of(c.wait()?)
+    } catch {
+        std.sys.IoError { .. } => -1
+    }
+}
+
+priv fn code_of(exit: std.sys.Exit) -> i32 {
+    match exit {
+        .Code { code } => code.to_i32(),
+        .Signal { number } => -(number.to_i32()),
+        .Unknown => -1,
+    }
+}

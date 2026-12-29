@@ -39,12 +39,12 @@ priv struct OptResult {
     pub added_extras: Vec<str>,
 }
 
-priv fn argv_action_name(is_help: bool, is_dry: bool) -> str {
-    if is_help { "-h/--help" } else if is_dry { "-n/--dry-run" } else { "" }
+priv fn argv_action_name(is_help: bool) -> str {
+    if is_help { "-h/--help" } else { "-n/--dry-run" }
 }
 
-priv fn argv_ignored_error(is_help: bool, is_dry: bool, arg: str) -> str {
-    "argument ${argv_action_name(is_help, is_dry)}: ignored explicit argument ${py_repr(arg)}"
+priv fn argv_ignored_error(is_help: bool, arg: str) -> str {
+    "argument ${argv_action_name(is_help)}: ignored explicit argument ${py_repr(arg)}"
 }
 
 priv fn argv_classify(token: str, allow_dry: bool) -> Tok {
@@ -112,15 +112,7 @@ priv fn argv_classify(token: str, allow_dry: bool) -> Tok {
                 sep_eq: has_eq, explicit_some: has_eq, explicit_arg: ex }
         }
         if count > 1 {
-            let matches = ""
-            if "--help".starts_with(opt_part) {
-                matches = "--help"
-            }
-            if allow_dry && "--dry-run".starts_with(opt_part) {
-                if !matches.is_empty() { matches.push(", ") }
-                matches.push("--dry-run")
-            }
-            return .Ambiguous { token: token.clone(), matches }
+            return .Ambiguous { token: token.clone(), matches: "--help, --dry-run" }
         }
     } else {
         let is_help = token.starts_with("-h")
@@ -129,47 +121,13 @@ priv fn argv_classify(token: str, allow_dry: bool) -> Tok {
             return .Opt { help: is_help, dry: !is_help, option_string: if is_help { "-h" } else { "-n" },
                 sep_eq: false, explicit_some: true, explicit_arg: short_tail }
         }
-        let matches = Vec.new<str>()
-        let found_help = false
-        let found_dry = false
-        let found_opt = ""
-        if "-h".starts_with(opt_part) {
-            matches.push("-h")
-            found_help = true
-            found_opt = "-h"
-        }
-        if "--help".starts_with(opt_part) {
-            matches.push("--help")
-            found_help = true
-            found_opt = "--help"
-        }
-        if allow_dry && "-n".starts_with(opt_part) {
-            matches.push("-n")
-            found_opt = "-n"
-            found_dry = true
-        }
-        if allow_dry && "--dry-run".starts_with(opt_part) {
-            matches.push("--dry-run")
-            found_opt = "--dry-run"
-            found_dry = true
-        }
-        if matches.len() == 1 {
-            let ex = if has_eq { eq_arg.clone() } else { "" }
-            return .Opt { help: found_help, dry: found_dry, option_string: found_opt,
-                sep_eq: has_eq, explicit_some: has_eq, explicit_arg: ex }
-        }
-        if matches.len() > 1 {
-            return .Ambiguous { token: token.clone(), matches: std.text.join(matches, ", ") }
-        }
     }
 
-    if token.len() >= 2 {
-        let b1 = token.byte(1)
-        if b1 >= '0' && b1 <= '9' { return .Pos }
-        if b1 == '.' && token.len() >= 3 {
-            let b2 = token.byte(2)
-            if b2 >= '0' && b2 <= '9' { return .Pos }
-        }
+    let b1 = token.byte(1)
+    if b1 >= '0' && b1 <= '9' { return .Pos }
+    if b1 == '.' && token.len() >= 3 {
+        let b2 = token.byte(2)
+        if b2 >= '0' && b2 <= '9' { return .Pos }
     }
     if token.contains(" ") { return .Pos }
     .Unknown { text: token.clone() }
@@ -206,9 +164,8 @@ priv fn argv_consume_option(token: str, allow_dry: bool) -> OptResult {
             error: "ambiguous option: $t could match $matches",
             added_extras: [],
         },
-        .Opt { help, dry, option_string, sep_eq, explicit_some, explicit_arg } => {
+        .Opt { help, option_string, sep_eq, explicit_some, explicit_arg, .. } => {
             let cur_help = help
-            let cur_dry = dry
             let opt_str = option_string
             let sep = sep_eq
             let has_explicit = explicit_some
@@ -219,11 +176,11 @@ priv fn argv_consume_option(token: str, allow_dry: bool) -> OptResult {
             let done = false
             while !done {
                 if has_explicit {
-                    let is_short = opt_str.len() >= 2 && opt_str.byte(0) == '-' && opt_str.byte(1) != '-'
+                    let is_short = opt_str.byte(1) != '-'
                     if is_short && !arg.is_empty() {
                         if sep || arg.byte(0) == '-' {
                             return OptResult { help: false, dry: false,
-                                error: argv_ignored_error(cur_help, cur_dry, arg),
+                                error: argv_ignored_error(cur_help, arg),
                                 added_extras: [] }
                         }
                         if cur_help { act_help = true } else { act_dry = true }
@@ -234,7 +191,6 @@ priv fn argv_consume_option(token: str, allow_dry: bool) -> OptResult {
                             let rest_view: view str = arg[1..arg.len()]
                             let rest = rest_view.to_owned()
                             cur_help = next_help
-                            cur_dry = !next_help
                             opt_str = next_opt
                             if rest.is_empty() {
                                 sep = false
@@ -256,7 +212,7 @@ priv fn argv_consume_option(token: str, allow_dry: bool) -> OptResult {
                         }
                     } else {
                         return OptResult { help: false, dry: false,
-                            error: argv_ignored_error(cur_help, cur_dry, arg),
+                            error: argv_ignored_error(cur_help, arg),
                             added_extras: [] }
                     }
                 } else {
@@ -329,18 +285,9 @@ priv fn argv_parse_sub(tokens: [str], is_crop: bool) -> SubResult {
     let dry = false
     let start: u64 = 0
     if has_opt {
-        let looping = true
-        while looping && start <= max_opt {
+        while start <= max_opt {
             let next_opt = start
-            let found_next = false
-            while next_opt <= max_opt {
-                if pattern.byte(next_opt) == 'O' { found_next = true; break }
-                next_opt += 1
-            }
-            if !found_next {
-                looping = false
-                break
-            }
+            while pattern.byte(next_opt) != 'O' { next_opt += 1 }
             if start != next_opt {
                 let remaining = total_positions - pos_values.len()
                 let step = argv_consume_pos(tokens, pattern, start, remaining)
@@ -349,8 +296,6 @@ priv fn argv_parse_sub(tokens: [str], is_crop: bool) -> SubResult {
                     start = step.stop
                     continue
                 }
-            }
-            if pattern.byte(start) != 'O' {
                 let k = start
                 while k < next_opt {
                     extras.push(tokens[k].clone())
@@ -441,16 +386,10 @@ pub fn parse_args(args: [str]) -> Cli {
     let sub_extras = Vec.new<str>()
     let has_sub = false
     let start: u64 = 0
-    let broke = false
     if has_opt {
-        while !broke && start <= max_opt {
+        while start <= max_opt {
             let next_opt = start
-            let found_next = false
-            while next_opt <= max_opt {
-                if pattern.byte(next_opt) == 'O' { found_next = true; break }
-                next_opt += 1
-            }
-            if !found_next { break }
+            while pattern.byte(next_opt) != 'O' { next_opt += 1 }
             if start != next_opt {
                 let maybe = argv_top_take_pos(tokens, pattern, start)
                 if maybe is .Some(sub_args) {
@@ -469,11 +408,8 @@ pub fn parse_args(args: [str]) -> Cli {
                         },
                     }
                     start = tokens.len()
-                    broke = true
                     break
                 }
-            }
-            if pattern.byte(start) != 'O' {
                 let k = start
                 while k < next_opt {
                     extras.push(tokens[k].clone())
@@ -492,7 +428,7 @@ pub fn parse_args(args: [str]) -> Cli {
             start += 1
         }
     }
-    if !broke && start < tokens.len() {
+    if start < tokens.len() {
         let maybe = argv_top_take_pos(tokens, pattern, start)
         if maybe is .Some(sub_args) {
             let sr = argv_parse_command(sub_args)
@@ -512,12 +448,10 @@ pub fn parse_args(args: [str]) -> Cli {
             start = tokens.len()
         }
     }
-    if !broke {
-        let k = start
-        while k < tokens.len() {
-            extras.push(tokens[k].clone())
-            k += 1
-        }
+    let k = start
+    while k < tokens.len() {
+        extras.push(tokens[k].clone())
+        k += 1
     }
     if has_sub {
         for k in 0..sub_extras.len() { extras.push(sub_extras[k].clone()) }

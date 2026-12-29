@@ -20,46 +20,7 @@ priv fn wb_rail_w(w: f32) -> f32 {
     if w + 2.0 * EDGE >= 1100.0 { 260.0 } else { 214.0 }
 }
 
-/// The source name without its extension, as the mockup shows it.
-priv fn wb_display_name(path: str) -> str {
-    let name = media.file_name(path)
-    let n = name.len()
-    let lead: u64 = 0u64
-    while lead < n && name.byte(lead) == '.' { lead += 1u64 }
-    let dot = n
-    let i = n
-    while i > lead {
-        if name.byte(i - 1u64) == '.' {
-            dot = i - 1u64
-            break
-        }
-        i -= 1u64
-    }
-    if dot > lead {
-        let part: view str = name[0..dot]
-        part.to_owned()
-    } else {
-        name.clone()
-    }
-}
-
 priv fn wb_muted() -> ui.Color { rgb(0x93a5c7, 1.0) }
-
-priv fn wb_done_line(f: Film) -> str {
-    let name = ""
-    if f.outs.film is .Some(p) {
-        name = media.file_name(p)
-    } else if f.outs.files.len() > 0u64 {
-        name = media.file_name(f.outs.files[0].path)
-    }
-    let size = ""
-    if f.wrote is .Some(bytes) {
-        size = media.human_size(.Some("${bytes}"))
-    }
-    if name.is_empty() { return size }
-    if size.is_empty() { return name }
-    "${name}, ${size}"
-}
 
 /// The second line of a rail row: the film's badge and words, or what its stage says.
 priv fn wb_status(f: Film) -> WbWord {
@@ -86,7 +47,7 @@ priv fn wb_status(f: Film) -> WbWord {
             let pct = std.f64.round(p).to_u64()
             WbWord { text: "${pct}%", color: gold() }
         }
-        .Done => WbWord { text: "Done", color: gold(), tip: wb_done_line(f) },
+        .Done => WbWord { text: "Done", color: gold(), tip: film_done_line(f) },
         .Failed => {
             let text = if f.why.len() > 0u64 { "Failed · ${f.why}" } else { "Failed" }
             WbWord { text, color: bad(), tip: f.why.clone() }
@@ -193,12 +154,9 @@ pub fn rail_row_id(id: u64) -> ui.Id {
 
 priv fn wb_adjacent(s: State, order: [u64], cur: Option<u64>, delta: i64) -> Option<u64> {
     let .Some(place) = cur else { return .None }
-    let at = 0u64
-    let found = false
-    for i in 0..order.len() {
-        if order[i] == place { at = i; found = true; break }
-    }
-    if !found { return .None }
+    let at = for i in 0..order.len() {
+        if order[i] == place { break i }
+    } else { return .None }
     if delta < 0 {
         if at == 0u64 { return .None }
         return .Some(s.films[order[at - 1u64]].id)
@@ -211,29 +169,20 @@ priv fn wb_adjacent(s: State, order: [u64], cur: Option<u64>, delta: i64) -> Opt
 priv fn wb_film_sign(mut v: ui.View<Msg>, w: f32, h: f32) {
     v.row("sign_row", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.decorative()
-        let st = ui.canvas.StrokeStyle { ink: muted().with_alpha(0.55), width: 1.3 }
         let sw = std.num.min(26.0, w - 8.0)
         let sh = std.num.min(20.0, h - 6.0)
-        v.canvas_static("sign", ui.Size { w: sw, h: sh }) { mut c =>
-            c.line(ui.canvas.Pt { x: 1.5, y: 2.0 }, ui.canvas.Pt { x: sw - 1.5, y: 2.0 }, st)
-            c.line(ui.canvas.Pt { x: sw - 1.5, y: 2.0 }, ui.canvas.Pt { x: sw - 1.5, y: sh - 2.0 }, st)
-            c.line(ui.canvas.Pt { x: sw - 1.5, y: sh - 2.0 }, ui.canvas.Pt { x: 1.5, y: sh - 2.0 }, st)
-            c.line(ui.canvas.Pt { x: 1.5, y: sh - 2.0 }, ui.canvas.Pt { x: 1.5, y: 2.0 }, st)
-            c.line(ui.canvas.Pt { x: 1.5, y: 6.0 }, ui.canvas.Pt { x: sw - 1.5, y: 6.0 }, st)
-            c.line(ui.canvas.Pt { x: 1.5, y: sh - 6.0 }, ui.canvas.Pt { x: sw - 1.5, y: sh - 6.0 }, st)
-            c.line(ui.canvas.Pt { x: 8.0, y: 6.0 }, ui.canvas.Pt { x: 8.0, y: sh - 6.0 }, st)
-            c.line(ui.canvas.Pt { x: sw - 8.0, y: 6.0 }, ui.canvas.Pt { x: sw - 8.0, y: sh - 6.0 }, st)
-        }
+        film_sign(mut v, StripSize { w: sw, h: sh, x: 1.5, y: 2.0, ix: 8.0, iy: 6.0, stroke: 1.3 })
     }
 }
 
 /// One rail row, `row_w` wide, drawn as the slot's film. One a run holds cannot be taken off, so it has no ✕.
 priv fn wb_draw_row(
     film: Film, row_w: f32, picked: bool, up_id: Option<u64>, down_id: Option<u64>,
-    off: f32, most: f32, rail_h: f32, held: bool, fill_image: ui.ImageId, mut v: ui.View<Msg>,
+    held: bool, keys_on: bool, fill_image: ui.ImageId,
+    mut v: ui.View<Msg>,
 ) {
     let id = film.id
-    let name = wb_display_name(film.path)
+    let name = film_short_name(film.path)
     let status = wb_status(film)
     let name_font = ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
     let status_font = ui.Font.sized(12.0, ui.FACE_REGULAR)
@@ -275,13 +224,11 @@ priv fn wb_draw_row(
         })
         v.button_box("hit", name, .Fill, .Fill, hit_style, .Open { id })
         v.describe(ui.SELECTABLE | (if picked { ui.SELECTED } else { 0u8 }), "")
-        v.on_key(.Delete, ui.Mods {}, .TakeOff { id })
-        if up_id is .Some(uid) { v.on_key(.Up, ui.Mods {}, .Open { id: uid }) }
-        if down_id is .Some(did) { v.on_key(.Down, ui.Mods {}, .Open { id: did }) }
-        v.on_key(.PageUp, ui.Mods {}, .ScrollList { dy: 0.0 - std.num.max(rail_h * 0.9, WB_PITCH) })
-        v.on_key(.PageDown, ui.Mods {}, .ScrollList { dy: std.num.max(rail_h * 0.9, WB_PITCH) })
-        v.on_key(.Home, ui.Mods {}, .ScrollList { dy: 0.0 - off })
-        v.on_key(.End, ui.Mods {}, .ScrollList { dy: most - off })
+        if keys_on {
+            v.on_key(.Delete, ui.Mods {}, .TakeOff { id })
+            if up_id is .Some(uid) { v.on_key(.Up, ui.Mods {}, .Open { id: uid }) }
+            if down_id is .Some(did) { v.on_key(.Down, ui.Mods {}, .Open { id: did }) }
+        }
 
         // The row's own words and picture lie over the press target.
         v.row("content", ui.Box {
@@ -419,6 +366,14 @@ pub fn workbench(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
     let up_id = wb_adjacent(s, order.view_of(), chosen, -1i64)
     let down_id = wb_adjacent(s, order.view_of(), chosen, 1i64)
 
+    // A page jump can scroll the focused row out of the virtual list.
+    if !s.editing_cut && s.menu is .Closed && s.modal is .Closed {
+        v.key(.PageUp, ui.Mods {}, .ScrollList { dy: 0.0 - std.num.max(h * 0.9, WB_PITCH) })
+        v.key(.PageDown, ui.Mods {}, .ScrollList { dy: std.num.max(h * 0.9, WB_PITCH) })
+        v.key(.Home, ui.Mods {}, .ScrollList { dy: 0.0 - off })
+        v.key(.End, ui.Mods {}, .ScrollList { dy: most - off })
+    }
+
     v.row("workbench", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 0.0, align: .Start }) { mut v =>
         // ---- Rail -------------------------------------------------------------------------
         v.stack("rail", ui.Box {
@@ -449,7 +404,8 @@ pub fn workbench(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
                             v.col("slot-${id}", ui.Box { w: .Fixed(row_w), h: .Fixed(slot_h) }) { mut v =>
                                 wb_draw_row(
                                     film, row_w, chosen == .Some(place), up_id, down_id,
-                                    off, most, h, in_active_run(s, id), s.fill, mut v)
+                                    in_active_run(s, id),
+                                    s.menu is .Closed && s.modal is .Closed, s.fill, mut v)
                                 if divider {
                                     v.col("divider", ui.Box {
                                         w: .Fixed(row_w), h: .Fixed(WB_DIVIDER_H), justify: .Center
@@ -499,12 +455,6 @@ pub fn workbench(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
                     } })
                 }
             }
-            v.key(.PageUp, ui.Mods {}, .ScrollList { dy: 0.0 - std.num.max(h * 0.9, WB_PITCH) })
-            v.key(.PageDown, ui.Mods {}, .ScrollList { dy: std.num.max(h * 0.9, WB_PITCH) })
-            v.key(.Home, ui.Mods {}, .ScrollList { dy: 0.0 - off })
-            v.key(.End, ui.Mods {}, .ScrollList { dy: most - off })
-            if up_id is .Some(uid) { v.key(.Up, ui.Mods {}, .Open { id: uid }) }
-            if down_id is .Some(did) { v.key(.Down, ui.Mods {}, .Open { id: did }) }
         }
         v.on_input({ move e => match e.kind {
             .Wheel { dy, .. } => .Send(.ScrollList { dy }),
@@ -531,7 +481,7 @@ pub fn workbench(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
 /// Draws the right side of the Workbench for one film at `place`.
 priv fn wb_detail(s: State, place: u64, film: Film, width: f32, mut v: ui.View<Msg>) {
     let id = film.id
-    let name = wb_display_name(film.path)
+    let name = film_short_name(film.path)
     let facts = if film.probe is .Some(probe) {
         let (a, b) = media.film_facts(probe)
         if a.is_empty() { b } else if b.is_empty() { a } else { "${a}, ${b}" }

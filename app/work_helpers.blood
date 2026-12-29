@@ -1,0 +1,203 @@
+/// Shared helpers for the worker: probe results, event sending, reading a film, and temporary
+/// picture files.
+namespace app
+
+priv enum ProbeResult {
+    Json { json: str }
+    /// ffprobe ran and failed (Python's CalledProcessError).
+    Exited { why: str }
+    /// Any other failure, with its message text.
+    Failed { why: str }
+    Cancelled
+}
+
+priv enum Probed {
+    Ok { probe: media.Probe }
+    Cancelled
+    Exited { why: str }
+    Failed { why: str }
+}
+
+priv fn send(outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>, move event: Event) {
+    outbox.with_mutex { mut events => events.push(event) }
+}
+
+priv fn emit_line(outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>, line: str) {
+    send(outbox, .Log { text: line.clone() })
+}
+
+priv fn probe_path(
+    ffprobe: str,
+    path: str,
+    is_cancelled: () -> bool,
+    probe: (str, str, () -> bool) -> ProbeResult,
+) -> Probed {
+    let raw = probe(ffprobe, path, is_cancelled)
+    match raw {
+        .Cancelled => .Cancelled,
+        .Json { json } => {
+            let parsed: Result<media.Probe, media.BadProbe> = try { media.parse_probe(json)? }
+            match parsed {
+                .Ok(p) => .Ok { probe: p },
+                .Err(_) => .Failed { why: "Invalid probe JSON" },
+            }
+        }
+        .Exited { why } => if is_cancelled() { .Cancelled } else { .Exited { why } },
+        .Failed { why } => .Failed { why },
+    }
+}
+
+priv fn log_size(
+    path: str,
+    out: str,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+    size: str -> Option<u64>,
+) {
+    let before = size(path)
+    let after = size(out)
+    if before is .Some(b) && after is .Some(a) {
+        if media.size_line(b, a) is .Some(line) {
+            send(outbox, .Log { text: "${line}\n" })
+        }
+    }
+}
+
+priv fn work_dir_exists(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    let r: Result<std.sys.Stat, std.sys.IoError> = try { std.sys.Fs.stat(path)? }
+    match r {
+        .Ok(st) => st.kind == .Dir,
+        .Err(_) => false,
+    }
+}
+
+priv const WORK_TEMP_TRIES: u64 = 100u64
+
+/// A new temporary picture path. Bounded because an unusable temporary folder can make every
+/// path look occupied; cancellation is checked between tries.
+priv fn work_temp_name(
+    temp: str,
+    stem: str,
+    exists: str -> bool,
+    is_killed: () -> bool,
+) -> Option<str> {
+    let n: u64 = 0
+    while n < WORK_TEMP_TRIES {
+        if is_killed() { return .None }
+        let suffix = if n == 0 { "" } else { "_${n}" }
+        let path = join_path(temp, "${stem}${suffix}.png")
+        if !exists(path.clone()) { return .Some(path) }
+        n += 1
+    }
+    .None
+}
+
+priv fn perform_read(
+    id: u64,
+    path: str,
+    config: Config,
+    is_killed: () -> bool,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+    probe: (str, str, () -> bool) -> ProbeResult,
+) {
+    let got = probe_path(config.ffprobe.clone(), path, { => is_killed() }, probe)
+    if is_killed() {
+        send(outbox, .LookEnded { id })
+        return
+    }
+    match got {
+        .Cancelled => send(outbox, .LookEnded { id }),
+        .Ok { probe: p } => send(outbox, .Read { id, probe: p }),
+        .Exited { why } => send(outbox, .NotRead { id, why }),
+        .Failed { why } => send(outbox, .NotRead { id, why }),
+    }
+}
+
+/// Section 4.8: keyframes only at first, then no `-skip_frame` at the time, then at 0; a kill
+/// leaves no temporary file and answers `LookEnded` once.
+priv fn perform_picture_core(
+    id: u64,
+    path: str,
+    at: f64,
+    probe: media.Probe,
+    config: Config,
+    image: str,
+    is_killed: () -> bool,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+    capture: ([str], () -> bool) -> CaptureOutcome,
+    exists: str -> bool,
+    remove: str -> (),
+) {
+    let videos = media.of_kind(probe, "video")
+    if videos.len() == 0 {
+        send(outbox, .NoPicture { id, at })
+        return
+    }
+    let video = videos[0]
+    let tries: [(f64, bool); 3] = [(at, true), (at, false), (0.0, false)]
+    for attempt in 0..3u64 {
+        let (try_at, only_keys) = tries[attempt]
+        if is_killed() {
+            if exists(image) { remove(image) }
+            send(outbox, .LookEnded { id })
+            return
+        }
+        let cmd = media.picture_command(config.ffmpeg, path, image, video, try_at, only_keys)
+        let outcome = capture(cmd, is_killed)
+        if is_killed() || outcome is .Cancelled {
+            if exists(image) { remove(image) }
+            send(outbox, .LookEnded { id })
+            return
+        }
+        let good = match outcome {
+            .Done { code, .. } => code == 0 && exists(image),
+            _ => false,
+        }
+        if good {
+            send(outbox, .PictureIs { id, at, image: image.clone() })
+            return
+        }
+        if exists(image) { remove(image) }
+    }
+    send(outbox, .NoPicture { id, at })
+}
+
+priv fn perform_picture(
+    id: u64,
+    path: str,
+    at: f64,
+    probe: media.Probe,
+    config: Config,
+    is_killed: () -> bool,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+) needs { win.Api, std.sys.Process, std.sys.Fs } {
+    let videos = media.of_kind(probe, "video")
+    if videos.len() == 0 {
+        send(outbox, .NoPicture { id, at })
+        return
+    }
+    if is_killed() {
+        send(outbox, .LookEnded { id })
+        return
+    }
+    let .Some(temp) = win.temp_dir() else {
+        send(outbox, .NoPicture { id, at })
+        return
+    }
+    if !work_dir_exists(temp) {
+        send(outbox, .NoPicture { id, at })
+        return
+    }
+    let pid = std.sys.Process.pid()
+    let thread = std.perf.thread_id()
+    let stamp = std.perf.now_ns()
+    let stem = "mkvtoolkit_picture_${pid}_${thread}_${stamp}"
+    let got = work_temp_name(temp, stem, { p => live_exists(p) }, is_killed)
+    let .Some(image) = got else {
+        if is_killed() { send(outbox, .LookEnded { id }) } else { send(outbox, .NoPicture { id, at }) }
+        return
+    }
+    perform_picture_core(
+        id, path, at, probe, config, image, is_killed, outbox,
+        { args, killed => capture_command(args, killed) }, { p => live_exists(p) }, { p => remove_file(p) })
+}

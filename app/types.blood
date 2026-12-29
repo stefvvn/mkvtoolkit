@@ -65,7 +65,7 @@ pub enum Event {
 /// Where a film stands in the list. A run never moves a film to another group.
 @derive(Copy, Eq) pub enum Group { Convert, Plays, LeftOut, Reading }
 
-pub struct FilmPicture {
+@derive(Copy) pub struct FilmPicture {
     pub image: ui.ImageId = ui.ImageId.none()
     /// The place `image` shows, or where none could be had; below zero before the first.
     pub at: f64 = -1.0
@@ -102,10 +102,10 @@ pub struct Film {
 @derive(Copy, Eq) pub enum Busy { Idle, Running, Cancelling }
 @derive(Copy, Eq) pub enum Flash { Off, Copied, Keyframe, Said }
 @derive(Copy, Eq) pub enum Tone { Plain, Good, Warn, Bad }
-pub enum Modal { Closed, Settings, Alert { title: str, text: str }, Preview, Commands, Log }
+@derive(Copy) pub enum Modal { Closed, Settings, Preview, Commands, Log }
 
 /// Beside `at`, the place of what was pressed: left, top, width, height.
-pub enum Menu {
+@derive(Copy) pub enum Menu {
     Closed
     Track { id: u64, sub: bool, track: u64, at: [f32; 4] }
     OfFilm { id: u64, at: [f32; 4] }
@@ -113,7 +113,7 @@ pub enum Menu {
     More { at: [f32; 4] }
 }
 
-pub struct KeyframeState { pub id: u64 = 0, pub at: f64 = 0.0, pub starts: Option<f64> = .None }
+@derive(Copy) pub struct KeyframeState { pub id: u64 = 0, pub at: f64 = 0.0, pub starts: Option<f64> = .None }
 
 /// What the second worker was asked for and has not answered yet.
 @derive(Copy, Eq) pub enum Asked {
@@ -128,7 +128,6 @@ pub struct KeyframeState { pub id: u64 = 0, pub at: f64 = 0.0, pub starts: Optio
 
 pub struct PreviewState {
     pub id: u64 = 0
-    pub path: str = ""
     pub track: u64 = 0
     pub pending: bool = false
     /// The second worker still has to answer; `pending` lasts until the picture is loaded.
@@ -151,7 +150,7 @@ pub struct PreviewState {
 @derive(Copy) pub struct Range { pub total: f64 = 0.0, pub start: f64 = 0.0, pub end: f64 = 0.0 }
 
 /// What the config's `window` key holds; each value falls back on its own.
-pub struct WindowMemory {
+@derive(Copy) pub struct WindowMemory {
     pub layout: Layout = .Shelf
     pub place: Option<win.Rect> = .None
     pub maximised: bool = false
@@ -185,7 +184,7 @@ pub struct SettingsForm {
 pub struct Hint { pub tip: Option<Tip> = .None, pub since_ns: u64 = 0, pub hushed: bool = false, pub shown: bool = false }
 
 /// What a whole `draw` found out. `app.main` hands it to the state when it changed.
-pub struct Seen {
+@derive(Copy) pub struct Seen {
     /// Where the bar can be dragged: from, to, from, to.
     pub free: Option<[f32; 4]> = .None
     /// Films in sight, first and one past the last, in the order they are shown.
@@ -218,6 +217,7 @@ pub struct State {
     pub shown: u64 = 0
     /// The film whose cut and quality are in the fields and grips; 0 when they are empty.
     pub fields_of: u64 = 0
+    pub editing_cut: bool = false
     /// The open film's picture follows the end's grip, the last one moved, and not the start's.
     pub picture_end: bool = false
     /// A grip or time field moved less than 150 ms ago.
@@ -236,7 +236,6 @@ pub struct State {
     pub log_at: ConsoleState = ConsoleState {}
     pub flash: Flash = .Off
     pub modal: Modal = .Closed
-    pub modal_next: Modal = .Closed
     pub menu: Menu = .Closed
     pub menu_row: u64 = std.u64.MAX
     pub hint: Hint = Hint {}
@@ -273,6 +272,7 @@ pub enum Msg {
     TogglePicture { id: u64 }
     ForTvAgain { id: u64 }
     UseForAll
+    CutFocus { editing: bool }
     EditStart { change: ui.FieldChange }
     EditEnd { change: ui.FieldChange }
     DragTime { end: bool, seconds: f64 }
@@ -323,7 +323,6 @@ pub enum Msg {
     CancelUpdate
     OpenReleases
     // From `app.main`
-    FocusBrowseNow
     RememberWindow { place: win.Rect, maximised: bool }
     WindowLook { hair: f32, maximised: bool }
     HeaderIcon { id: ui.ImageId }
@@ -358,7 +357,6 @@ pub enum Effect {
     LoadPreview { path: str }
     DropFile { path: str }
     OpenUrl { url: str }
-    FocusBrowse
     ScrollSettings
     /// Written at once: the layout and the folder do not wait for Save.
     SaveWindow

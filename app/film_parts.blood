@@ -8,6 +8,33 @@ const FP_FAINT_HEX: u32 = 0x8294b8
 const FP_QUIET_HEX: u32 = 0x5d6f96
 const FP_RULE_HEX: u32 = 0xb0ceff
 
+/// A film's name as cards, rows and the bar show it: its file name without the extension.
+pub fn film_short_name(path: str) -> str {
+    media.file_name(media.beside(path, ""))
+}
+
+/// A Done film's line: the new file and its size, or the count of saved files and their size.
+pub fn film_done_line(f: Film) -> str {
+    let name = match f.outs.film {
+        .Some(path) => media.file_name(path),
+        .None => if f.outs.files.len() > 1u64 {
+            "${f.outs.files.len()} files"
+        } else if f.outs.files.len() > 0u64 {
+            media.file_name(f.outs.files[0].path)
+        } else {
+            ""
+        },
+    }
+    let size = match f.wrote {
+        .Some(bytes) => media.human_size(.Some("${bytes}")),
+        .None => "",
+    }
+    if name.len() > 0u64 && size.len() > 0u64 && size != "N/A" { return "${name}, ${size}" }
+    if name.len() > 0u64 { return name }
+    if size.len() > 0u64 && size != "N/A" { return size }
+    f.words.line.clone()
+}
+
 priv fn fp_row_rule(mut v: ui.View<Msg>) {
     v.col("sep", ui.Box { w: .Fill, h: .Fill, justify: .Start }) { mut v =>
         v.decorative()
@@ -370,7 +397,6 @@ priv fn fp_mode_button(
     let font_off = ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(26.0) }) { mut v =>
         if !enabled {
-            v.describe(ui.DISABLED, label.clone())
             if on {
                 v.rect("off_sel", ui.Box {
                     h: .Fill,
@@ -385,6 +411,7 @@ priv fn fp_mode_button(
                     style: v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()) })
                 })
             }
+            v.describe(ui.DISABLED, label.clone())
             v.col("words", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.decorative()
                 v.text("label", label, v.style(ui.Style { font: font_on, color: .Some(muted()), text_trim: .Cap }))
@@ -420,8 +447,10 @@ priv fn fp_mode_button(
             v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
         }
     }
-    tell_tip(mut v, tip)
+    if !tip.is_empty() { tell_tip(mut v, tip) }
 }
+
+priv fn cut_focus(editing: bool) -> Msg { .CutFocus { editing } }
 
 priv fn fp_quality_row(
     mut v: ui.View<Msg>, s: State, enabled: bool, room: f32,
@@ -441,7 +470,7 @@ priv fn fp_quality_row(
     v.text("cq_lbl", label_fit, v.style(text_style(12.0, ui.FACE_REGULAR, text_ink())))
     if label_fit != label { tell_tip(mut v, label) }
     typing(mut v, "cut-quality", "", s.cq, .Fixed(field_w), 28.0,
-        { move c => Msg.EditCq { change: c } }, enabled)
+        { move c => Msg.EditCq { change: c } }, enabled, .Some(cut_focus))
     if enabled { tell_tip(mut v, "NVENC CQ: lower values prioritize quality and larger files") }
     if show_hint {
         let hint_fit = fit_text(mut v, hint, hint_font, std.num.max(
@@ -514,7 +543,7 @@ pub fn cut_strip(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
         }) { mut v =>
             v.text("start_lbl", "Start", v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
             typing(mut v, "cut-start", "00:00:00", s.start, .Fixed(field_w), 30.0,
-                { move c => Msg.EditStart { change: c } }, enabled)
+                { move c => Msg.EditStart { change: c } }, enabled, .Some(cut_focus))
             if enabled { tell_tip(mut v, "Format: HH:MM:SS  or  MM:SS  or  seconds") }
             let mid_room = std.num.max(
                 width - start_lbl_w - end_lbl_w - 2.0 * field_w - fixed_gaps, 20.0)
@@ -528,7 +557,7 @@ pub fn cut_strip(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
             }
             v.text("end_lbl", "End", v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
             typing(mut v, "cut-end", "00:00:00", s.end, .Fixed(field_w), 30.0,
-                { move c => Msg.EditEnd { change: c } }, enabled)
+                { move c => Msg.EditEnd { change: c } }, enabled, .Some(cut_focus))
             if enabled { tell_tip(mut v, "Format: HH:MM:SS  or  MM:SS  or  seconds") }
         }
         v.spacer("gap_time_extra", .Fixed(1.0), .Fixed(4.0))
@@ -543,9 +572,13 @@ pub fn cut_strip(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
                         w: .Fixed(mode_w), h: .Fixed(34.0), gap: 1.0, align: .Center,
                         style: v.style(ui.Style { pad: ui.Insets.all(3.0), ..groove(9.0) })
                     }) { mut v =>
-                        fp_mode_button(mut v, "cut-fast", "Fast", fast_w, !exact, enabled,
-                            s.fill, .PickCut { exact: false },
-                            "Copy the streams and start at the keyframe before the chosen time")
+                        let fast_tip = if burns {
+                            "Burnt-in subtitles need the picture encoded, so the cut is exact"
+                        } else {
+                            "Copy the streams and start at the keyframe before the chosen time"
+                        }
+                        fp_mode_button(mut v, "cut-fast", "Fast", fast_w, !exact, enabled && !burns,
+                            s.fill, .PickCut { exact: false }, if enabled { fast_tip } else { "" })
                         let exact_enabled = enabled && has_video
                         let exact_tip = if has_video {
                             "Encode the video again so the cut starts at the exact time"
@@ -553,7 +586,7 @@ pub fn cut_strip(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
                             "There is no picture to cut exactly"
                         }
                         fp_mode_button(mut v, "cut-exact", "Exact", exact_w, exact, exact_enabled,
-                            s.fill, .PickCut { exact: true }, exact_tip)
+                            s.fill, .PickCut { exact: true }, if enabled { exact_tip } else { "" })
                     }
                 }
             }

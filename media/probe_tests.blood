@@ -247,6 +247,10 @@ test "seconds_of reads probe duration like float()" {
     let neg = parse_probe(t2_probe_find("duration_negative")?)?
     let .Some(nv) = seconds_of(neg) else { assert false; return }
     assert nv == -5.5
+    let exp = Probe { streams: Vec.new<Stream>(), size: .None, duration: .Some("1e2") }
+    assert seconds_of(exp) is .Some(v) && v == 100.0
+    let inf = Probe { streams: Vec.new<Stream>(), size: .None, duration: .Some("inf") }
+    assert seconds_of(inf) is .None
 }
 
 test "parse_probe rejects non json" {

@@ -98,7 +98,12 @@ priv fn needs_quote(arg: str) -> bool {
     if arg.len() == 0 { return true }
     for i in 0..arg.len() {
         let b = arg.byte(i)
-        if b == ' ' || b == '\t' { return true }
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' { return true }
+        // Shell operators and expansions: a pasted command must not run them.
+        if b == '&' || b == '|' || b == '<' || b == '>' || b == '^' ||
+           b == '(' || b == ')' || b == '%' || b == '!' || b == ';' || b == ',' {
+            return true
+        }
     }
     false
 }

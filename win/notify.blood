@@ -40,7 +40,6 @@ priv fn notify_answer(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { Os, st
 
 pub fn Notifier.open() -> Option<Notifier> needs { Os, std.Unsafe, NotifyProc } {
     let instance = Api.module_handle(0)
-    // The class name must outlive the class registration.
     let name = Api.calloc(1, NOTIFY_CLASS.len() * 2)
     if name == 0 { return .None }
     for i in 0..NOTIFY_CLASS.len() { wr16(name, i * 2, NOTIFY_CLASS[i]) }
@@ -52,16 +51,26 @@ pub fn Notifier.open() -> Option<Notifier> needs { Os, std.Unsafe, NotifyProc } 
     wr64(c, WNDCLASSEXW_lpszClassName, name)
     let _ = Api.register_class(c)
     Api.mem_free(c)
+    // Windows copies the class name when the class is registered.
+    Api.mem_free(name)
     // WS_EX_TOOLWINDOW: not in Alt+Tab; style 0 and never shown.
     let hwnd = Api.create_window(0x80, NOTIFY_CLASS, wide("MKV Toolkit").view_of(), 0, 0, 0, 0, 0, 0, 0, instance, 0)
     if hwnd == 0 { return .None }
     .Some(Notifier { window: hwnd })
 }
 
-/// Copies `s` to `p` as NUL-terminated UTF-16, at most `max` units with the NUL.
+/// Copies `s` to `p` as NUL-terminated UTF-16, at most `max` units with the NUL. A truncation that
+/// falls inside a surrogate pair drops the high half rather than leaving a lone surrogate.
 priv fn put_units(p: u64, s: str, max: u64) needs { std.Unsafe } {
+    if max == 0 { return }
     let units = std.utf16.utf8_to_utf16(s)
-    let n = std.num.min(units.len(), max - 1)
+    let cut = std.num.min(units.len(), max - 1)
+    let n = if cut > 0 && cut < units.len() && units[cut - 1] >= 0xd800
+        && units[cut - 1] <= 0xdbff && units[cut] >= 0xdc00 && units[cut] <= 0xdfff {
+        cut - 1
+    } else {
+        cut
+    }
     for i in 0..n { wr16(p, i * 2, units[i]) }
     wr16(p, n * 2, 0)
 }

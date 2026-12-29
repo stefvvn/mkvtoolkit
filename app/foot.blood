@@ -45,17 +45,17 @@ pub fn foot_out_text(s: State) -> str {
     let names = ""
     for file in f.outs.files {
         if names.len() > 0u64 { names.push(", ") }
-        names.push(media.file_name(file.path.clone()))
+        names.push(media.file_name(file.path))
     }
     names
 }
 
 pub fn foot_all_tip(s: State, place: u64) -> str {
     if place >= s.films.len() { return "" }
-    if in_run(s) { return "Not while files are being converted" }
+    if can_use_for_all(s) { return "Use this film's choices for the other films" }
     if !s.films[place].by_hand { return "Change this film's plan first" }
-    if !can_use_for_all(s) { return "No other film can take this plan" }
-    "Use this film's choices for the other films"
+    if in_run(s) { return "Not while files are being converted" }
+    "No other film can take this plan"
 }
 
 priv fn foot_pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
@@ -111,7 +111,7 @@ pub fn foot(s: State, mut v: ui.View<Msg>, w: f32) {
     let open = open_place(s)
     let where_label = foot_where_label(s)
     let where_tip = foot_where_tip(s)
-    let where_w = foot_where_width(mut v, where_label.clone())
+    let where_w = foot_where_width(mut v, where_label)
     let all_w = app.button_width(mut v, "Use for all films")
     let cancel_w = app.button_width(mut v, "Cancel")
     let running = in_run(s)
@@ -147,14 +147,19 @@ pub fn foot(s: State, mut v: ui.View<Msg>, w: f32) {
         }
         let g = go_key(s)
         let label = g.label.clone()
-        let tip = g.tip.clone()
-        let share = if running { run_share(s) } else { 1.0 }
-        let on = g.msg is .Some(_) || running
-        let go_msg: Msg = match g.msg {
-            .Some(m) => m,
-            .None => .ConvertAll,
+        if running {
+            // The run's progress is shown by a vessel, not a button, so it takes no focus or press.
+            app.vessel(mut v, "go", GO_KEY_W, BUTTON_H, run_share(s), label.clone(), s.fill)
+            v.describe(0u8, label.clone())
+        } else {
+            let on = g.msg is .Some(_)
+            let go_msg: Msg = match g.msg {
+                .Some(m) => m,
+                .None => .ConvertAll,
+            }
+            let tip = g.tip.clone()
+            app.vessel_button(mut v, "go", GO_KEY_W, label.clone(), 1.0, on, s.fill, go_msg)
+            if tip.len() > 0u64 { tell(mut v, tip, { move opt => .Tell { tip: opt } }) }
         }
-        app.vessel_button(mut v, "go", GO_KEY_W, label, share, on, s.fill, go_msg)
-        if tip.len() > 0u64 { tell(mut v, tip, { move opt => .Tell { tip: opt } }) }
     }
 }

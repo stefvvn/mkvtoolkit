@@ -13,6 +13,15 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PARTS = ["main", "question", "tip", "controls", "menu", "menu-long", "states"]
+PART_SIZES = {
+    "main": (1026, 1040),
+    "question": (760, 560),
+    "tip": (700, 360),
+    "controls": (1024, 1080),
+    "menu": (1024, 1080),
+    "menu-long": (720, 650),
+    "states": (982, 620),
+}
 WINDOWS = ["redesign-empty", "redesign-settings", "redesign-settings-update"]
 # Drawn by one program each, at the same time.
 GROUPS = ["controls", "workbench", "film", "shelf", "chrome"]
@@ -69,6 +78,20 @@ def png_size(path: pathlib.Path):
     return struct.unpack(">II", data[16:24])
 
 
+def expected_size(name: str):
+    stem = name[:-4]
+    for base, (w, h) in PART_SIZES.items():
+        if stem == f"{base}-1x":
+            return w, h
+        if stem == f"{base}-2x":
+            return w * 2, h * 2
+    dim = stem.rsplit("-", 1)[-1]
+    parts = dim.split("x")
+    if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+        return int(parts[0]), int(parts[1])
+    raise RuntimeError(f"no expected size for {name}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build the gallery and the real window and take headless PNGs.")
     parser.add_argument("--out", help="folder for the PNGs (default: a new temporary folder)")
@@ -109,20 +132,12 @@ def main() -> int:
             path = out / name
             sizes[name] = png_size(path)
             print(f"{path.resolve()}  {sizes[name][0]}x{sizes[name][1]}")
-        # Every window picture has the dimensions its name says.
-        for base in WINDOWS + FILMS:
-            for size in SIZES:
-                want = tuple(int(part) for part in size.split("x"))
-                got = sizes[f"{base}-{size}.png"]
-                if got != want:
-                    sys.stderr.write(f"{base}-{size}: got {got[0]}x{got[1]}, expected {want[0]}x{want[1]}\n")
-                    return 1
-        # Every 2x picture has twice the pixels of its 1x companion.
-        for base in PARTS:
-            w1, h1 = sizes[f"{base}-1x.png"]
-            w2, h2 = sizes[f"{base}-2x.png"]
-            if (w2, h2) != (w1 * 2, h1 * 2):
-                sys.stderr.write(f"{base}: 2x is {w2}x{h2}, expected {w1 * 2}x{h1 * 2}\n")
+        # Every expected picture has the dimensions its name or base says, wide pictures included.
+        for name in SHOTS:
+            want = expected_size(name)
+            got = sizes[name]
+            if got != want:
+                sys.stderr.write(f"{name}: got {got[0]}x{got[1]}, expected {want[0]}x{want[1]}\n")
                 return 1
         print(f"{len(SHOTS)} pictures in {out.resolve()}")
         return 0

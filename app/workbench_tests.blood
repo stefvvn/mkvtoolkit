@@ -39,11 +39,11 @@ priv fn wb_film(id: u64, path: str, probe: Option<media.Probe>) -> Film {
     let tv = media.TvFormats {}
     match probe.clone() {
         .Some(p) => {
-            let plan = media.tv_plan(p.clone(), tv.clone())
+            let plan = media.tv_plan(p, tv)
             let check = media.Check {}
-            let work = media.work_of(p.clone(), plan.clone())
+            let work = media.work_of(p, plan)
             let group = if work == .Nothing { Group.Plays } else { Group.Convert }
-            let words = media.film_words(p.clone(), plan.clone(), tv, check.clone(), false)
+            let words = media.film_words(p, plan, tv, check, false)
             Film {
                 id, path: path.clone(), stage: .Ready, group, probe: .Some(p.clone()), plan,
                 outs: media.Outs { film: .Some("C:\\V\\out${id}.mkv") },
@@ -97,6 +97,7 @@ priv fn wb_draw(b: WbBoard, mut v: ui.View<Msg>) {
 priv fn wb_hear(mut b: WbBoard, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match m {
         .Open { id } => b.s.open = .Some(id),
+        .CutFocus { editing } => b.s.editing_cut = editing,
         .ScrollList { dy } => {
             let top = std.num.max(b.s.seen.most, 0.0)
             b.s.list_scroll = std.num.clamp(b.s.list_scroll + dy, 0.0, top)
@@ -173,7 +174,7 @@ test "workbench one film and five films fit in sight without scrolling" {
     let seen1 = wb_see(one, 820.0, 780.0)
     assert seen1.first == 0u64 && seen1.end == 1u64 && seen1.most == 0.0
     let five = wb_five()
-    let seen5 = wb_see(five.clone(), 820.0, 780.0)
+    let seen5 = wb_see(five, 820.0, 780.0)
     assert seen5.first == 0u64 && seen5.end == 5u64 && seen5.most == 0.0
     // The five rows take 5 * 50 + 4 gaps + one group hairline; top and bottom fit.
     let board = WbBoard { s: five }
@@ -199,19 +200,19 @@ test "workbench Seen covers top, middle and end and only rows in sight are drawn
     let body_h = 780.0 - HEADER_H - FOOT_H
     let content_h = 40.0 * 53.0 - 3.0
     let expect_most = content_h - body_h
-    let top = wb_see(s.clone(), 820.0, 780.0)
+    let top = wb_see(s, 820.0, 780.0)
     assert top.first == 0u64
     assert top.end > 0u64 && top.end < 40u64
     assert std.f32.abs(top.most - expect_most) < 0.1
     assert top.free is .None
-    let again = wb_see(s.clone(), 820.0, 780.0)
+    let again = wb_see(s, 820.0, 780.0)
     assert again.first == top.first && again.end == top.end && again.most == top.most
     s.list_scroll = expect_most * 0.5
-    let mid = wb_see(s.clone(), 820.0, 780.0)
+    let mid = wb_see(s, 820.0, 780.0)
     assert mid.first > 0u64 && mid.end < 40u64 && mid.first < mid.end
     assert mid.most == top.most
     s.list_scroll = expect_most + 5000.0
-    let bottom = wb_see(s.clone(), 820.0, 780.0)
+    let bottom = wb_see(s, 820.0, 780.0)
     assert bottom.end == 40u64 && bottom.first < bottom.end
     assert bottom.most == top.most
 
@@ -267,13 +268,13 @@ test "workbench lays out 2000 films in a frame of 8 ms at most" {
     let bh = 780.0 - HEADER_H - FOOT_H
     let eh = 2000.0 * 53.0 - 3.0 - bh
     s.list_scroll = 0.0
-    let top = wb_see(s.clone(), 820.0, 780.0)
+    let top = wb_see(s, 820.0, 780.0)
     assert top.first == 0u64 && top.end < 2000u64 && std.f32.abs(top.most - eh) < 0.1
     s.list_scroll = eh * 0.5
-    let mid = wb_see(s.clone(), 820.0, 780.0)
+    let mid = wb_see(s, 820.0, 780.0)
     assert mid.first > 0u64 && mid.end < 2000u64 && mid.first < mid.end
     s.list_scroll = eh + 1000.0
-    let bottom = wb_see(s.clone(), 820.0, 780.0)
+    let bottom = wb_see(s, 820.0, 780.0)
     assert bottom.end == 2000u64 && bottom.first < bottom.end && std.f32.abs(bottom.most - eh) < 0.1
 }
 
@@ -450,6 +451,63 @@ test "workbench mouse and keyboard actions send the right messages" {
     let .Some(bar_rect) = scene.rect_of(wb_rail().child("bar_place").child("rail_bar")) else { assert false; return }
     wb_press(mut board, mut scene, bar_rect.x + bar_rect.w / 2.0, bar_rect.y + bar_rect.h * 0.8)
     assert wb_last(board) is .ScrollList { .. }
+}
+
+priv fn wb_page_draw(b: WbBoard, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+        v.col("frame", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+            v.col("body", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+                let _ = workbench(b.s, mut v, 792.0, 676.0)
+            }
+        }
+    }
+}
+
+test "workbench list shortcuts stay quiet while typing in a field or behind a menu" {
+    let s = wb_five()
+    let board = WbBoard { s }
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    wb_redraw(board, mut scene)
+    let cut_start = wb_scroll(1u64).child("plan_parts").child("cut_strip").child("time_row")
+        .child("cut-start")
+    let field = cut_start.child("text")
+    let (fx, fy) = wb_center(scene, cut_start)
+    board.said.clear()
+    wb_press(mut board, mut scene, fx, fy)
+    assert scene.focused() == field && board.s.editing_cut
+    wb_redraw(board, mut scene)
+    board.said.clear()
+    for key in [ui.KeyIn.Home, ui.KeyIn.End, ui.KeyIn.PageUp, ui.KeyIn.PageDown, ui.KeyIn.Up, ui.KeyIn.Down, ui.KeyIn.Delete] {
+        scene.input_with(mut board, .Key { key }, wb_draw, wb_hear)
+    }
+    for m in board.said.clone() {
+        assert !(m is .ScrollList { .. }) && !(m is .Open { .. }) && !(m is .TakeOff { .. })
+    }
+    let (rx, ry) = wb_center(scene, wb_film_hit(1u64))
+    wb_press(mut board, mut scene, rx, ry)
+    assert !board.s.editing_cut
+    wb_redraw(board, mut scene)
+    board.said.clear()
+    scene.input_with(mut board, .Key { key: .PageDown }, wb_draw, wb_hear)
+    assert wb_last(board) is .ScrollList { .. }
+    // With a menu open the list row's shortcuts do not fire either, even when the row is focused.
+    let ms = wb_five()
+    ms.menu = .OfFilm { id: 1u64, at: [10.0, 10.0, 0.0, 0.0] }
+    let mb = WbBoard { s: ms }
+    let menu_scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    menu_scene.prefer(.Instant)
+    menu_scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = menu_scene.step_with(mb, mut sh, ui.OutlineText {}, wb_page_draw)
+    menu_scene.input_with(mut mb, .Focus { id: wb_film_hit(1u64) }, wb_page_draw, wb_hear)
+    mb.said.clear()
+    for key in [ui.KeyIn.PageDown, ui.KeyIn.End, ui.KeyIn.Down, ui.KeyIn.Delete] {
+        menu_scene.input_with(mut mb, .Key { key }, wb_page_draw, wb_hear)
+    }
+    for m in mb.said.clone() {
+        assert !(m is .ScrollList { .. }) && !(m is .Open { .. }) && !(m is .TakeOff { .. })
+    }
 }
 
 test "workbench places do not move on hover, focus, picture or percentage" {

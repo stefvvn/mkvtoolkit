@@ -43,11 +43,11 @@ priv fn tb_probe() -> media.Probe {
 priv fn tb_add_film(mut s: State, id: u64, path: str) {
     let probe = tb_probe()
     let tv = s.tv.clone()
-    let plan = media.tv_plan(probe.clone(), tv.clone())
+    let plan = media.tv_plan(probe, tv)
     let saving = s.saving.clone()
     let outs = media.film_outs(path.clone(), probe.clone(), plan.clone(), tv.clone(), saving, { _p => false })
     let check = media.film_check(path.clone(), probe.clone(), plan.clone(), tv.clone(), outs.clone(), { _p => false }, { _p => false })
-    let words = media.film_words(probe.clone(), plan.clone(), tv, check.clone(), false)
+    let words = media.film_words(probe, plan, tv, check, false)
     s.films.push(Film {
         id, path: path.clone(), stage: .Ready, group: .Convert, probe: .Some(probe.clone()), plan, outs, check, words
     })
@@ -215,10 +215,10 @@ test "the drawn window keys lie exactly where part_at says" {
     }
 }
 
-test "window keys work over Settings and Review while a press beside the panel closes it" {
-    for review in [false, true] {
+test "window keys work over Settings and Log while a press beside the panel closes it" {
+    for log in [false, true] {
         let s = tb_state()
-        s.modal = if review { .Alert { title: "Review", text: "" } } else { .Settings }
+        s.modal = if log { .Log } else { .Settings }
         let b = TB { s }
         let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
         scene.prefer(.Instant)

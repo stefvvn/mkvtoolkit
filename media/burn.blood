@@ -30,6 +30,12 @@ pub fn cq_of(text: str) -> u32 {
 
 // The bit depth is read from ffprobe's pix_fmt; one that is missing or unknown counts as 8 bit.
 priv fn burn_depth(low: str) -> u64 {
+    // Some names contain digits that are not the bit depth: nv16 is 8-bit 4:2:2,
+    // yuv410p is 8-bit, nv20 is 10-bit and rgb48/rgba64 are 16-bit.
+    if low.contains("nv16") || low.contains("410p") { return 8 }
+    if low.contains("nv20") { return 10 }
+    if low.starts_with("rgb48") || low.starts_with("bgr48") ||
+       low.starts_with("rgba64") || low.starts_with("bgra64") { return 16 }
     if low == "nv12" || low == "nv21" { return 8 }
     if low.contains("16") { return 16 }
     if low.contains("14") { return 14 }
@@ -59,14 +65,18 @@ priv fn burn_pix(video: Stream) -> BurnPix {
 // splits on ':' and treats '\' as an escape, so the path escapes ':' and '\''.
 // The filtergraph parser then treats '\', '\'', '[', ']', ',', ';' and spaces
 // as syntax, so every backslash made by the option escape is doubled and the
-// graph characters are escaped once more. Other characters (drive letter
-// slash, '%', '=', accents, Japanese) are literal at both levels.
+// graph characters are escaped once more. A relative path has no escaped drive
+// colon before '=' to keep it a value, so its '=' is escaped as well. Other
+// characters (drive letter slash, '%', accents, Japanese) are literal at both
+// levels.
 priv fn escape_subtitle_path(path: str) -> str {
     let p = path.replace("\\", "/")
     let out = std.bytes.Bytes.new()
+    let relative = true
     for i in 0..p.len() {
         let b = p.byte(i)
         if b == ':' {
+            relative = false
             // option: \:   graph: \\:
             out.push_byte('\\')
             out.push_byte('\\')
@@ -77,7 +87,12 @@ priv fn escape_subtitle_path(path: str) -> str {
             out.push_byte('\\')
             out.push_byte('\\')
             out.push_byte(39)
-        } else if b == '[' || b == ']' || b == ',' || b == ';' || b == ' ' || b == '\\' {
+        } else if b == '=' && relative {
+            // option: \=   graph: \\=
+            out.push_byte('\\')
+            out.push_byte('\\')
+            out.push_byte('=')
+        } else if b == '[' || b == ']' || b == ',' || b == ';' || b == ' ' {
             out.push_byte('\\')
             out.push_byte(b)
         } else {
@@ -181,11 +196,9 @@ priv fn parse_nvenc_hdr(video: Stream, suffix: str) -> (Vec<str>, Vec<str>) {
         bsf.push("transfer_characteristics=16")
         if primaries == "bt2020" { bsf.push("colour_primaries=9") }
         if colorspace == "bt2020nc" { bsf.push("matrix_coefficients=9") }
-        if bsf.len() > 0 {
-            let opts = std.text.join(bsf, ":")
-            nvenc_flags.push(if suffix.is_empty() { "-bsf:v" } else { "-bsf${suffix}" })
-            nvenc_flags.push("hevc_metadata=$opts")
-        }
+        let opts = std.text.join(bsf, ":")
+        nvenc_flags.push("-bsf${suffix}")
+        nvenc_flags.push("hevc_metadata=$opts")
     }
     (nvenc_flags, color_flags)
 }

@@ -125,7 +125,8 @@ pub fn take_right(hwnd: u64) -> Option<(f32, f32)> needs { Os } {
     let l = Api.remove_prop(hwnd, RIGHT)
     if l == 0 { return .None }
     let scale = std.num.max(Api.window_dpi(hwnd), 96).to_f32() / 96.0
-    .Some(((l & 0xffff).to_f32() / scale, (l >> 16 & 0xffff).to_f32() / scale))
+    let at = both(l)
+    .Some((at[0].to_f32() / scale, at[1].to_f32() / scale))
 }
 
 priv fn collect_drop(hwnd: u64, drop: u64) needs { Os, std.Unsafe } {
@@ -159,6 +160,8 @@ priv fn collect_drop(hwnd: u64, drop: u64) needs { Os, std.Unsafe } {
 
 priv fn finish_window(hwnd: u64, w: u64, l: u64) -> u64 needs { Os, std.Unsafe } {
     let _ = Api.remove_prop(hwnd, WAITS)
+    let _ = Api.remove_prop(hwnd, TOP_PROPERTY)
+    let _ = Api.remove_prop(hwnd, TURN)
     let _ = Api.remove_prop(hwnd, BACK)
     let _ = Api.remove_prop(hwnd, RIGHT)
     let old = Api.remove_prop(hwnd, WNDPROC)

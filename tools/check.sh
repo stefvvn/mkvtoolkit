@@ -10,11 +10,11 @@ set +e
 blood lint >"$lint_log" 2>&1
 lint_code=$?
 set -e
-own=$(grep -E '^(media|app|win)(\.|/|:)' "$lint_log" || true)
+own=$(grep -E '^(media|app|win|gallery)(\.|/|:)' "$lint_log" || true)
 if [ -n "$own" ]; then
     printf '%s\n' "$own"
 fi
-rest_count=$(grep -vE '^(media|app|win)(\.|/|:)|^ok([ :]|$)' "$lint_log" | grep -c . || true)
+rest_count=$(grep -vE '^(media|app|win|gallery)(\.|/|:)|^ok([ :]|$)' "$lint_log" | grep -c . || true)
 printf 'blood lint: %s finding(s) in fetched packages (not shown)\n' "$rest_count"
 if [ "$lint_code" -ne 0 ]; then
     cat "$lint_log" >&2

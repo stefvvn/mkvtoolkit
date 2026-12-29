@@ -6,23 +6,6 @@ priv fn film_can_take_off(s: State, f: u64) -> bool {
     !(in_run(s) && s.run.contains(s.films[f].id))
 }
 
-priv fn film_pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
-
-priv fn film_sign(mut v: ui.View<Msg>) {
-    let ink = muted().with_alpha(0.55)
-    v.canvas_static("sign", ui.Size { w: 56.0, h: 44.0 }) { mut c =>
-        let st = ui.canvas.StrokeStyle { ink, width: 2.0 }
-        c.line(film_pt(4.0, 6.0), film_pt(52.0, 6.0), st)
-        c.line(film_pt(52.0, 6.0), film_pt(52.0, 38.0), st)
-        c.line(film_pt(52.0, 38.0), film_pt(4.0, 38.0), st)
-        c.line(film_pt(4.0, 38.0), film_pt(4.0, 6.0), st)
-        c.line(film_pt(4.0, 14.0), film_pt(52.0, 14.0), st)
-        c.line(film_pt(4.0, 30.0), film_pt(52.0, 30.0), st)
-        c.line(film_pt(18.0, 14.0), film_pt(18.0, 30.0), st)
-        c.line(film_pt(38.0, 14.0), film_pt(38.0, 30.0), st)
-    }
-}
-
 priv fn film_picture_tag(mut v: ui.View<Msg>, text: str) {
     v.col("tag", ui.Box {
         w: .Hug, h: .Hug, align: .Center, justify: .Center,
@@ -58,7 +41,7 @@ priv fn film_picture(mut v: ui.View<Msg>, s: State, f: u64, w: f32, h: f32) {
             if never {
                 v.col("empty", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center }) { mut v =>
                     v.decorative()
-                    film_sign(mut v)
+                    film_sign(mut v, StripSize { w: 56.0, h: 44.0, x: 4.0, y: 6.0, ix: 18.0, iy: 14.0, stroke: 2.0 })
                 }
             } else {
                 // Dark glass and nothing that moves until the first frame is there.
@@ -225,7 +208,7 @@ pub fn film_page(s: State, f: u64, mut v: ui.View<Msg>, w: f32, h: f32) {
                         if stage == .Failed {
                             film_failed_row(mut v, why, info_w)
                         } else if stage == .Done {
-                            let done = "Done: ${shelf_done_line(s.films[f])}"
+                            let done = "Done: ${film_done_line(s.films[f])}"
                             let font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
                             let done_fit = fit_text(mut v, done, font, info_w)
                             v.text("done", done_fit, v.style(text_style(12.0, ui.FACE_MEDIUM, gold())))

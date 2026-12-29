@@ -22,3 +22,8 @@ test "narrow reads a missing end and stops at the first NUL" {
     let none: [u16; 0] = []
     assert narrow(none) == ""
 }
+
+test "a COM start is left again for S_OK and S_FALSE, not for failure" {
+    assert com_entered(0) && com_entered(1)
+    assert !com_entered(-1) && !com_entered(-2147221008)
+}

@@ -72,23 +72,33 @@ pub fn request_args(url: str, output: Option<str>) -> Option<Vec<str>> needs { A
     .Some(args)
 }
 
-priv fn text_args(url: str) -> Option<Vec<str>> needs { Api } {
-    let .Some(args) = request_args(url, .None) else { return .None }
-    // Put the overall timeout before the URL.
+/// Puts curl options just before the URL, which is always the last argument.
+priv fn with_option_before_url(args: Vec<str>, option: str, value: str) -> Vec<str> {
     let out: Vec<str> = []
     for i in 0..args.len() {
         if i + 1 == args.len() {
-            out.push("--max-time")
-            out.push("60")
+            out.push(option.clone())
+            out.push(value.clone())
         }
         out.push(args[i].clone())
     }
-    .Some(out)
+    out
+}
+
+priv fn text_args(url: str, most: u64) -> Option<Vec<str>> needs { Api } {
+    let .Some(args) = request_args(url, .None) else { return .None }
+    let timed = with_option_before_url(args, "--max-time", "60")
+    .Some(with_option_before_url(timed, "--max-filesize", "${most}"))
+}
+
+priv fn download_args(url: str, output: str, most: u64) -> Option<Vec<str>> needs { Api } {
+    let .Some(args) = request_args(url, Option<str>.Some(output.clone())) else { return .None }
+    .Some(with_option_before_url(args, "--max-filesize", "${most}"))
 }
 
 /// Downloads a small text such as the release feed, at most `most` bytes.
 pub fn get_text(url: str, most: u64, is_killed: () -> bool) -> Option<str> needs { Api, std.sys.Process } {
-    let .Some(args) = text_args(url) else { return .None }
+    let .Some(args) = text_args(url, most) else { return .None }
     let cmd = command_of(args)
     let c = try {
         std.sys.spawn_io(cmd, std.sys.SpawnOptions {
@@ -101,79 +111,16 @@ pub fn get_text(url: str, most: u64, is_killed: () -> bool) -> Option<str> needs
     } catch {
         std.sys.IoError { .. } => { return .None }
     }
-    let out = std.bytes.Bytes.new()
-    let err = std.bytes.Bytes.new()
-    let scratch = std.bytes.Bytes.new()
-    let out_eof = false
-    let err_eof = false
-    let exit: Option<std.sys.Exit> = .None
-    loop {
-        if out_eof && err_eof && exit.is_some() { break }
-        if is_killed() { c.abort(); return .None }
-        let moved = false
-        if !out_eof {
-            scratch.clear()
-            match read_stdout_try(mut c, mut scratch, 0) {
-                .Some(0) => out_eof = true,
-                .Some(_) => {
-                    out.push_bytes(scratch.view_of())
-                    moved = true
-                    if out.len() > most { c.abort(); return .None }
-                }
-                .None => {}
-            }
-        }
-        if !err_eof {
-            scratch.clear()
-            match read_stderr_try(mut c, mut scratch, 0) {
-                .Some(0) => err_eof = true,
-                .Some(_) => { err.push_bytes(scratch.view_of()); moved = true }
-                .None => {}
-            }
-        }
-        if out_eof && err_eof {
-            if exit.is_none() {
-                let waited = try { c.wait_within(POLL_NS)? } catch {
-                    std.sys.IoError { .. } => Option<std.sys.Exit>.Some(.Unknown)
-                }
-                if waited is .Some(done) { exit = .Some(done) }
-            }
-            continue
-        }
-        if !moved {
-            if !out_eof {
-                scratch.clear()
-                match read_stdout_try(mut c, mut scratch, POLL_NS) {
-                    .Some(0) => out_eof = true,
-                    .Some(_) => {
-                        out.push_bytes(scratch.view_of())
-                        if out.len() > most { c.abort(); return .None }
-                    }
-                    .None => {}
-                }
-            } else if !err_eof {
-                scratch.clear()
-                match read_stderr_try(mut c, mut scratch, POLL_NS) {
-                    .Some(0) => err_eof = true,
-                    .Some(_) => { err.push_bytes(scratch.view_of()) }
-                    .None => {}
-                }
-            }
-        }
-    }
-    let code = try {
-        code_of(c.wait()?)
-    } catch {
-        std.sys.IoError { .. } => -1
-    }
-    if code != 0 { return .None }
-    .Some(std.text.from_utf8_lossy(out.view_of()))
+    let policy = PipeOptions { max_stdout: most, keep_stderr: false, poll_ns: POLL_NS }
+    let .Some(result) = capture_pipes(move c, policy, is_killed) else { return .None }
+    if result.code != 0 { return .None }
+    .Some(result.out)
 }
 
-/// Downloads `url` to `path`, calling `on_bytes` with the size so far. A failed or cancelled
-/// download is deleted.
-pub fn get_file(url: str, path: str, on_bytes: u64 -> (), is_killed: () -> bool) -> bool needs { Api, std.sys.Process, std.sys.Fs } {
-    let .Some(args) = request_args(url, .Some(path.clone())) else { return false }
+/// Downloads `url` to `path`, calling `on_bytes` with the size so far. More than `most` bytes
+/// is refused, and a failed or cancelled download is deleted.
+pub fn get_file(url: str, path: str, most: u64, on_bytes: u64 -> (), is_killed: () -> bool) -> bool needs { Api, std.sys.Process, std.sys.Fs } {
+    let .Some(args) = download_args(url, path, most) else { return false }
     let cmd = command_of(args)
     let c = try {
         std.sys.spawn_io(cmd, std.sys.SpawnOptions {
@@ -191,11 +138,7 @@ pub fn get_file(url: str, path: str, on_bytes: u64 -> (), is_killed: () -> bool)
     let last: u64 = 0
     let exit: Option<std.sys.Exit> = .None
     loop {
-        if is_killed() {
-            c.abort()
-            remove_file(path)
-            return false
-        }
+        if is_killed() { return abandon_download(move c, path) }
         if !err_eof {
             scratch.clear()
             match read_stderr_try(mut c, mut scratch, 0) {
@@ -205,28 +148,26 @@ pub fn get_file(url: str, path: str, on_bytes: u64 -> (), is_killed: () -> bool)
             }
         }
         if exit.is_none() {
-            let waited = try { c.wait_within(POLL_NS)? } catch {
-                std.sys.IoError { kind, .. } => if kind is .TimedOut { Option<std.sys.Exit>.None } else { Option<std.sys.Exit>.Some(.Unknown) }
-            }
+            let waited = wait_step(mut c, POLL_NS)
             if waited is .Some(done) { exit = .Some(done) }
         }
         let size = file_size(path)
+        if download_over_limit(size, most) { return abandon_download(move c, path) }
         if size != last {
             last = size
             on_bytes(size)
         }
         if exit.is_some() { break }
     }
-    let code = try {
-        code_of(c.wait()?)
-    } catch {
-        std.sys.IoError { .. } => -1
-    }
-    if code != 0 {
+    if exit_code(move c) != 0 {
         remove_file(path)
         return false
     }
     let size = file_size(path)
+    if download_over_limit(size, most) {
+        remove_file(path)
+        return false
+    }
     if size != last { on_bytes(size) }
     true
 }
@@ -239,29 +180,13 @@ priv fn command_of(args: Vec<str>) -> std.sys.Command {
     cmd
 }
 
-priv fn read_stderr_try(mut c: std.sys.IoChild, mut into: std.bytes.Bytes, timeout_ns: u64) -> Option<u64> {
-    try {
-        .Some(c.read_stderr_within(mut into, timeout_ns)?)
-    } catch {
-        std.sys.IoError { kind, .. } => if kind is .TimedOut { .None } else { .Some(0) }
-    }
+priv fn abandon_download(move c: std.sys.IoChild, path: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    c.abort()
+    remove_file(path)
+    false
 }
 
-priv fn read_stdout_try(mut c: std.sys.IoChild, mut into: std.bytes.Bytes, timeout_ns: u64) -> Option<u64> {
-    try {
-        .Some(c.read_stdout_within(mut into, timeout_ns)?)
-    } catch {
-        std.sys.IoError { kind, .. } => if kind is .TimedOut { .None } else { .Some(0) }
-    }
-}
-
-priv fn code_of(exit: std.sys.Exit) -> i32 {
-    match exit {
-        .Code { code } => code.to_i32(),
-        .Signal { number } => -(number.to_i32()),
-        .Unknown => -1,
-    }
-}
+priv fn download_over_limit(size: u64, most: u64) -> bool { size > most }
 
 priv fn file_size(path: str) -> u64 needs { std.sys.Fs } {
     try {

@@ -1,0 +1,125 @@
+/// Shared helpers and fixtures for the gallery pages: image upload, PNG writing, the
+/// window-sized fixtures and the three standard viewport sizes.
+namespace gallery
+
+const GAL_FMT: str = "E:\\DoVi Scripts\\tools\\ffmpeg.exe"
+const GAL_PRB: str = "E:\\DoVi Scripts\\tools\\ffprobe.exe"
+const GAL_CONFIG_PATH: str = "C:\\Temp\\.mkvtoolkit_config.json"
+const GAL_QUESTION_W: f32 = 420.0
+
+priv fn gallery_upload(host: u64, png: [u8]) -> ui.ImageId needs { ui.WindowHost } {
+    if host == 0u64 { return ui.ImageId.none() }
+    let decoded: Option<image.Image> = try {
+        .Some(image.decode(png, image.Caps {})?)
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => Option<image.Image>.None
+    }
+    let .Some(pic) = decoded else { return ui.ImageId.none() }
+    let id = ui.WindowHost.image(host, 0u64, pic.pixels.view_of(), pic.w.to_u64(), pic.h.to_u64())
+    ui.ImageId { raw: id.to_u32() }
+}
+
+priv fn gallery_wrote(host: u64, path: str) -> bool needs { ui.WindowHost } {
+    if host == 0u64 { return false }
+    let bytes = std.bytes.of_str(path)
+    ui.WindowHost.screenshot(host, bytes.view_of()) != 0u64
+}
+
+priv fn gallery_real_state(layout: app.Layout = .Shelf) -> app.State {
+    let s = app.State {
+        config: app.Config { ffmpeg: GAL_FMT, ffprobe: GAL_PRB },
+        config_path: GAL_CONFIG_PATH,
+        layout,
+    }
+    s.form.ffmpeg.set(GAL_FMT)
+    s.form.ffprobe.set(GAL_PRB)
+    s
+}
+
+priv fn gallery_plain_state(config_path: str) -> app.State {
+    app.State {
+        config: app.Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" },
+        config_path: config_path.clone(),
+    }
+}
+
+priv fn gallery_sizes() -> [(str, f32, f32); 3] {
+    [
+        ("700x650", 700.0, 650.0),
+        ("820x780", 820.0, 780.0),
+        ("1600x900", 1600.0, 900.0),
+    ]
+}
+
+priv fn gallery_release() -> app.Release {
+    app.Release {
+        version: "0.1.7",
+        file: "MKVToolkit-0.1.7-full.nupkg",
+        size: 12_345_678u64,
+        sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    }
+}
+
+priv fn gallery_bad_film(id: u64, path: str, why: str) -> app.Film {
+    app.Film {
+        id, path: path.clone(), stage: .Unreadable, group: .LeftOut, why: why.clone(),
+        words: media.Words {
+            badge: "Left out", line: why.clone(), title: why.clone(),
+            body: "This file could not be read."
+        },
+        check: media.Check { why: why.clone(), warning: "" },
+    }
+}
+
+priv fn gallery_reading_film(id: u64, path: str) -> app.Film {
+    app.Film { id, path: path.clone(), stage: .Reading, group: .Reading }
+}
+
+@derive(Copy, Eq) enum PageKind { Window, Chrome, Shelf, Workbench, Film, Tracks }
+
+struct PageShot { s: app.State, w: f32, h: f32 }
+
+priv fn page_images(mut s: app.State, kind: PageKind, host: u64) needs { ui.WindowHost } {
+    if kind == .Window { return }
+    s.fill = gallery_upload(host, app.FILL_PNG[..])
+    if kind == .Chrome {
+        s.icon = gallery_upload(host, app.ICON_24[..])
+        return
+    }
+    let image = gallery_upload(host, PREVIEW_PNG[..])
+    if kind == .Shelf {
+        sp_put_pictures(mut s, image)
+        return
+    }
+    let shown = app.open_place(s) ?? 0u64
+    for i in 0..s.films.len() {
+        if s.films[i].picture.never { continue }
+        if kind == .Workbench {
+            if s.films[i].probe is .None { continue }
+        } else if i != shown { continue }
+        s.films[i].picture.image = image
+        s.films[i].picture.at = 0.0
+    }
+}
+
+/// Give the host a frame to open before uploading pictures, then draw with the real layout.
+priv fn page_shot(move s: app.State, kind: PageKind, w: f32, h: f32, path: str) -> bool needs { ui.WindowHost } {
+    let shot = PageShot { s, w, h }
+    let r = ui.app.Runner.open_headless<ui.app.Main, app.Msg>(.Scale1x)
+    r.set_idle_wait_ms(10u64)
+    let frames = match kind { .Window | .Shelf => 4u32, .Chrome => 6u32, _ => 8u32 }
+    let ok = for n in 0..frames {
+        let on = r.next(mut shot, { ws, mut sh => sh.window_with(ui.app.MAIN, "MKV Toolkit", ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.app.Size { w: ws.w, h: ws.h }, visible: true }
+            capacity: 4096u64
+        }) }, { _, ws, mut v => {
+            if kind == .Tracks { fpg_table_draw(ws, mut v) } else { app.draw(ws.s, mut v) }
+        } }, { mut _ws, move _m, mut _c => {} })
+        if !on { break false }
+        if n == 0 { page_images(mut shot.s, kind, r.window_handle(ui.app.MAIN)) }
+        r.invalidate(ui.app.MAIN)
+    } else { true }
+    let wrote = ok && gallery_wrote(r.window_handle(ui.app.MAIN), path)
+    r.close()
+    wrote
+}

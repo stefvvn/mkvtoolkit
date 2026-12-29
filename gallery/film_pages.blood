@@ -145,10 +145,7 @@ priv fn fpg_apply_fields(mut s: app.State, f: u64) {
 }
 
 priv fn fpg_base() -> app.State {
-    app.State {
-        config: app.Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" },
-        config_path: "C:\\Temp\\.mkvtoolkit_config.json",
-    }
+    gallery_plain_state("C:\\Temp\\.mkvtoolkit_config.json")
 }
 
 priv fn fpg_state(screen: u64, w: f32, h: f32) -> app.State {
@@ -156,15 +153,8 @@ priv fn fpg_state(screen: u64, w: f32, h: f32) -> app.State {
     let _ = h
     let s = fpg_base()
     if screen == FPG_UNREADABLE {
-        let why = "Cannot inspect file: invalid data found when processing input"
-        let film = app.Film {
-            id: 1u64, path: "C:\\Films\\Broken file.mkv", stage: .Unreadable, why: why.clone(),
-            words: media.Words {
-                badge: "Left out", line: why.clone(), title: why.clone(),
-                body: "This file could not be read."
-            },
-            check: media.Check { why: why, warning: "" }
-        }
+        let film = gallery_bad_film(1u64, "C:\\Films\\Broken file.mkv",
+            "Cannot inspect file: invalid data found when processing input")
         s.films = [film]
         s.open = .Some(1u64)
         s.shown = 1u64
@@ -233,7 +223,7 @@ priv fn fpg_state(screen: u64, w: f32, h: f32) -> app.State {
     s
 }
 
-priv fn fpg_table_draw(ws: FilmShot, mut v: ui.View<app.Msg>) {
+priv fn fpg_table_draw(ws: PageShot, mut v: ui.View<app.Msg>) {
     v.stack("root", ui.Box {
         h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(app.bg()) })
     }) { mut v =>
@@ -248,70 +238,11 @@ priv fn fpg_table_draw(ws: FilmShot, mut v: ui.View<app.Msg>) {
     }
 }
 
-priv fn fpg_draw(ws: FilmShot, mut v: ui.View<app.Msg>) {
-    if ws.screen == FPG_TABLE {
-        fpg_table_draw(ws, mut v)
-    } else {
-        app.draw(ws.s, mut v)
-    }
-}
-
-priv fn fpg_upload(host: u64, png: [u8]) -> ui.ImageId needs { ui.WindowHost } {
-    if host == 0u64 { return ui.ImageId.none() }
-    let decoded: Option<image.Image> = try {
-        .Some(image.decode(png, image.Caps {})?)
-    } catch {
-        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => Option<image.Image>.None
-    }
-    let .Some(pic) = decoded else { return ui.ImageId.none() }
-    let id = ui.WindowHost.image(host, 0u64, pic.pixels.view_of(), pic.w.to_u64(), pic.h.to_u64())
-    ui.ImageId { raw: id.to_u32() }
-}
-
-struct FilmShot {
-    s: app.State
-    screen: u64
-    w: f32
-    h: f32
-}
-
 priv fn fpg_shot(
-    screen: u64, w: f32, h: f32, scale: ui.BackingScale, path: str,
+    screen: u64, w: f32, h: f32, path: str,
 ) -> bool needs { ui.WindowHost } {
-    let shot = FilmShot { s: fpg_state(screen, w, h), screen, w, h }
-    let r = ui.app.Runner.open_headless<ui.app.Main, app.Msg>(scale)
-    r.set_idle_wait_ms(10u64)
-    let n: u32 = 0u32
-    let ok = true
-    while n < 8u32 {
-        let on = r.next(mut shot, { ws, mut sh => sh.window_with(ui.app.MAIN, "MKV Toolkit", ui.app.WindowSpec {
-            kind: .Standard { initial_size: ui.app.Size { w: ws.w, h: ws.h }, visible: true }
-            capacity: 4096u64
-        }) }, { _, ws, mut v => fpg_draw(ws, mut v) }, { mut _ws, move _m, mut _c => {} })
-        if !on { ok = false; break }
-        if n == 0u32 && shot.s.fill.is_none() {
-            let host = r.window_handle(ui.app.MAIN)
-            shot.s.fill = fpg_upload(host, app.FILL_PNG[..])
-            if shot.s.films.len() > 0u64 {
-                let place = 0u64
-                if shot.s.open is .Some(id) {
-                    if app.film_of(shot.s, id) is .Some(p) { place = p }
-                }
-                if !shot.s.films[place].picture.never {
-                    shot.s.films[place].picture.image = fpg_upload(host, PREVIEW_PNG[..])
-                    shot.s.films[place].picture.at = 0.0
-                }
-            }
-            r.invalidate(ui.app.MAIN)
-        }
-        r.invalidate(ui.app.MAIN)
-        n += 1u32
-    }
-    let host = r.window_handle(ui.app.MAIN)
-    let bytes = std.bytes.of_str(path)
-    let wrote = ui.WindowHost.screenshot(host, bytes.view_of())
-    r.close()
-    ok && wrote != 0u64
+    let kind = if screen == FPG_TABLE { PageKind.Tracks } else { PageKind.Film }
+    page_shot(fpg_state(screen, w, h), kind, w, h, path)
 }
 
 /// Writes every picture of one film's page and of the 560 pt table into `out`.
@@ -330,18 +261,13 @@ pub fn film_pages(out: str) -> bool needs { ui.WindowHost } {
         (FPG_FAILED, "film-failed"),
         (FPG_TABLE, "film-table"),
     ]
-    let sizes: [(str, f32, f32); 3] = [
-        ("700x650", 700.0, 650.0),
-        ("820x780", 820.0, 780.0),
-        ("1600x900", 1600.0, 900.0),
-    ]
     let ok = true
     for entry in screens {
         let (screen, name) = entry
-        for size in sizes {
+        for size in gallery_sizes() {
             let (label, w, h) = size
             let path = "${out}\\${name}-${label}.png"
-            ok = fpg_shot(screen, w, h, .Scale1x, path) && ok
+            ok = fpg_shot(screen, w, h, path) && ok
         }
     }
     ok

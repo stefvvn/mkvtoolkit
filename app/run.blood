@@ -123,6 +123,7 @@ priv fn run_command_impl(
     if args.len() == 0 || args[0].is_empty() {
         return .NotStarted { why: "No program to run" }
     }
+    if is_cancelled() { return .Cancelled }
     let program = args[0].clone()
     let cmd = command_of(args)
     let c = try {
@@ -167,6 +168,8 @@ priv fn run_command_impl(
             if stopped is .Some(done) {
                 exit = .Some(done)
             } else {
+                // abort kills the whole child tree and reaps the child before returning, so
+                // the caller may safely delete its outputs afterwards.
                 c.abort()
                 return .Cancelled
             }
@@ -249,6 +252,7 @@ priv fn capture_command(args: [str], is_cancelled: () -> bool) -> CaptureOutcome
     if args.len() == 0 || args[0].is_empty() {
         return .NotStarted { why: "No program to run" }
     }
+    if is_cancelled() { return .Cancelled }
     let program = args[0].clone()
     let cmd = command_of(args)
     let c = try {
@@ -263,72 +267,9 @@ priv fn capture_command(args: [str], is_cancelled: () -> bool) -> CaptureOutcome
         std.sys.IoError { kind, .. } => { return .NotStarted { why: start_failure(program, kind) } }
     }
 
-    let out = std.bytes.Bytes.new()
-    let err = std.bytes.Bytes.new()
-    let scratch = std.bytes.Bytes.new()
-    let out_eof = false
-    let err_eof = false
-    let exit: Option<std.sys.Exit> = .None
-    loop {
-        if out_eof && err_eof && exit.is_some() { break }
-        if is_cancelled() {
-            c.abort()
-            return .Cancelled
-        }
-        let moved = false
-        if !out_eof {
-            scratch.clear()
-            match read_stdout_try(mut c, mut scratch, 0) {
-                .Some(0) => out_eof = true,
-                .Some(_) => { out.push_bytes(scratch.view_of()); moved = true }
-                .None => {}
-            }
-        }
-        if !err_eof {
-            scratch.clear()
-            match read_stderr_try(mut c, mut scratch, 0) {
-                .Some(0) => err_eof = true,
-                .Some(_) => { err.push_bytes(scratch.view_of()); moved = true }
-                .None => {}
-            }
-        }
-        if out_eof && err_eof {
-            if exit.is_none() {
-                let waited = try {
-                    c.wait_within(READ_POLL_NS)?
-                } catch {
-                    // A wait that failed once would fail for ever, so the loop ends here.
-                    std.sys.IoError { .. } => Option<std.sys.Exit>.Some(.Unknown)
-                }
-                if waited is .Some(done) { exit = .Some(done) }
-            }
-            continue
-        }
-        if !moved {
-            if !out_eof {
-                scratch.clear()
-                match read_stdout_try(mut c, mut scratch, READ_POLL_NS) {
-                    .Some(0) => out_eof = true,
-                    .Some(_) => out.push_bytes(scratch.view_of()),
-                    .None => {}
-                }
-            } else if !err_eof {
-                scratch.clear()
-                match read_stderr_try(mut c, mut scratch, READ_POLL_NS) {
-                    .Some(0) => err_eof = true,
-                    .Some(_) => err.push_bytes(scratch.view_of()),
-                    .None => {}
-                }
-            }
-        }
-    }
-
-    let code = try {
-        code_of(c.wait()?)
-    } catch {
-        std.sys.IoError { .. } => -1
-    }
-    .Done { out: out.into_str_lossy(), err: err.into_str_lossy(), code }
+    let .Some(result) = win.capture_pipes(move c, win.PipeOptions { poll_ns: READ_POLL_NS }, is_cancelled)
+        else { return .Cancelled }
+    .Done { out: result.out, err: result.err, code: result.code }
 }
 
 priv fn command_of(args: [str]) -> std.sys.Command {
@@ -342,14 +283,6 @@ priv fn command_of(args: [str]) -> std.sys.Command {
 priv fn read_stderr_try(mut c: std.sys.IoChild, mut into: std.bytes.Bytes, timeout_ns: u64) -> Option<u64> {
     try {
         .Some(c.read_stderr_within(mut into, timeout_ns)?)
-    } catch {
-        std.sys.IoError { kind, .. } => if kind is .TimedOut { .None } else { .Some(0) }
-    }
-}
-
-priv fn read_stdout_try(mut c: std.sys.IoChild, mut into: std.bytes.Bytes, timeout_ns: u64) -> Option<u64> {
-    try {
-        .Some(c.read_stdout_within(mut into, timeout_ns)?)
     } catch {
         std.sys.IoError { kind, .. } => if kind is .TimedOut { .None } else { .Some(0) }
     }

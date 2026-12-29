@@ -15,7 +15,8 @@ media/   pure code: no files, no processes, no window
   command.blood     CLI audio and crop commands, as_logged, as_copied
   burn.blood        CQ parsing, burn filter chains, NVENC/HDR flags
   exact.blood       keyframe/time helpers for fast and exact cuts
-  film.blood        FilmPlan, tv_plan, tidy_plan, plan_like, film_command, names, checks
+  film.blood        tv_plan, tidy_plan, plan_like, names and checks
+  film_command.blood   film_command, stream maps and subtitle outputs
   tv.blood          what the TV plays, warnings, find_track
   words.blood       film_words, film_facts, track names/codecs and picker words
   picture.blood     picture_command (one frame for cards and the film page)
@@ -29,12 +30,17 @@ media/   pure code: no files, no processes, no window
   golden_data_*_tests.blood   generated golden constants (see below)
 win/     Win32, COM, dialogs, clipboard, console, drops, disk, HTTP, notifications
   api, com, sdk, window, turn, place, clipboard, console, dialog,
-  disk, http, notify, taskbar, top, package
+  disk, http, process, notify, taskbar, top, package
 app/     window, state, worker, command line
   types.blood       app State/Film/Msg/Effect and config types
-  main.blood        entry, window loop, two workers (Desks), pictures, events
-  work.blood        the worker task, Ask/Event, Convert, Read, Picture, Preview, checks
+  main.blood        entry, window loop and events
+  desks.blood, desk.blood   worker routing, queues and cancellation
+  pictures.blood    uploaded picture cache
+  work.blood        worker loop and request dispatch
+  convert.blood, work_live.blood   conversion steps and platform calls
+  work_helpers.blood, work_names.blood   reading, pictures, output names and free space
   run.blood         run_command and outcome/exit handling
+  files.blood       shared path and file helpers
   gather.blood      dropped or picked files and folders, own outputs
   look.blood        looks up keyframes and burn previews without changing the file
   state.blood       State.on and the shared state helpers
@@ -54,14 +60,14 @@ app/     window, state, worker, command line
   (tests: *_tests.blood, work_convert_tests, work_new_tests, work_real_tests,
    run_through_tests, state_*_tests, controls_tests, film_parts_tests)
 gallery/ gallery entry for tools/shots.py: main, shelf_pages, film_pages,
-         workbench_pages, chrome_pages, preview_png, package
+         workbench_pages, chrome_pages, common, preview_png, legacy, package
 tools/   check.sh, golden.py, samples.py, shots.py, fill.py, icon.py, finish.py, pack.sh
 reference/mkvtoolkit.py   the original, never edited
 spec/    contract/, probes/, mockups/, harness.py, redesign.md, ...
 docs/    shelf.png, film.png, workbench.png (README pictures)
 ```
 
-Two workers live in `app/main.blood` (`Desks`): the work desk converts, updates and checks; the look desk gathers, reads films, takes pictures/keyframes and makes burn previews, so the window stays live during a run. `Desks.tell` routes an `Ask` by kind, `Kill`/`KillLook` stop the right desk, and the state has at most one look ask in flight.
+Two workers are routed by `Desks` in `app/desks.blood`: the work desk converts, updates and checks; the look desk gathers, reads films, takes pictures/keyframes and makes burn previews, so the window stays live during a run. `Desks.tell` routes an `Ask` by kind, `Kill`/`KillLook` stop the right desk, and the state has at most one look ask in flight.
 
 Naming in `app`: `f` is always a place in `s.films` (`0..s.films.len()`), `id` is always `Film.id`. `film_of(s, id)` turns an id into a place; `order_of(s)` gives places in the order they are shown. Keys such as `film-<id>` use the id; state messages that address a film use a place.
 
@@ -120,7 +126,7 @@ Cases are JSON objects with a unique `name`; `result` is the original's output (
 - `blood check` compiles `*_tests.blood` too, so an error in a generated test string shows up in `check` as well as `test`.
 - Test names become identifiers in the namespace: a test named `"a"` collided with `fn a` (`duplicate_definition`). Use descriptive test names.
 - Sibling test files in the same package/namespace share `pub const`s; a const file with no test is accepted by `check`/`test`.
-- `blood lint` prints advice for fetched packages; `tools/check.sh` filters it to findings on our `media`/`app`/`win` packages and prints a count of the rest, while still failing if `blood lint` fails. Fix warnings (`unused_local`, etc.) in our files; advice is okay.
+- `blood lint` prints advice for fetched packages; `tools/check.sh` filters it to findings on our `media`/`app`/`win`/`gallery` packages and prints a count of the rest, while still failing if `blood lint` fails. Fix warnings (`unused_local`, etc.) in our files; advice is okay.
 - PowerShell's console encoding is cp1252 and can display UTF-8 as `?` or replacement characters; files are UTF-8. Use `sys.stdout.reconfigure(encoding="utf-8")` in Python scripts that print emoji/Japanese/arrows, and the full Python path.
 - `std.json.Cursor.new` borrows bytes; keep the `std.bytes.of_str` source in a local (`let src`) while the cursor is used (`src.view_of()`).
 - Python's original `mkvtoolkit.py` reads `.mkvtoolkit_config.json` beside it at import; `tools/golden.py` sets `o.FFMPEG`/`o.FFPROBE` to the defaults after import and never reads files from the machine.

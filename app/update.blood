@@ -3,13 +3,15 @@
 namespace app
 
 /// The source version; `tools/pack.sh` refuses a VERSION argument that differs from this.
-pub const APP_VERSION: str = "0.2.1"
+pub const APP_VERSION: str = "0.2.2"
 
 /// Where a copy that was not installed sends the user to look for a release.
 pub const RELEASES_PAGE: str = "https://github.com/stefvvn/mkvtoolkit/releases"
 priv const FEED_URL: str = "https://github.com/stefvvn/mkvtoolkit/releases/latest/download/releases.win.json"
 priv const DOWNLOAD_BASE: str = "https://github.com/stefvvn/mkvtoolkit/releases/download"
 priv const FEED_MOST: u64 = 4_000_000
+// FFmpeg is distributed separately. Reject implausible sizes even if the feed names one.
+priv const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024
 priv const APP_SETTINGS_FOLDER: str = "MKV Toolkit"
 priv const CONFIG_NAME: str = ".mkvtoolkit_config.json"
 
@@ -41,6 +43,7 @@ priv fn install_root(program_path: str, exists: |str| -> bool) -> Option<str> {
 
 /// The folder an installed copy keeps its settings in.
 priv fn settings_folder(appdata: str) -> str {
+    if appdata.is_empty() { return "" }
     let base = appdata.replace("/", "\\")
     if base.ends_with("\\") { "${base}${APP_SETTINGS_FOLDER}" } else { "${base}\\${APP_SETTINGS_FOLDER}" }
 }
@@ -63,9 +66,8 @@ priv fn remove_installed_settings() needs { std.sys.Env, std.sys.Fs } {
 
 /// C1 beside the program, or F6.3 in `%APPDATA%\MKV Toolkit\` when installed.
 priv fn update_config_path(program_path: str, appdata: str, exists: |str| -> bool) -> str {
-    if install_root(program_path, exists).is_some() { return installed_settings_path(appdata) }
-    let here = update_folder_of(program_path)
-    if here.len() == 0 { CONFIG_NAME.clone() } else { "${here}\\${CONFIG_NAME}" }
+    if !appdata.is_empty() && install_root(program_path, exists).is_some() { return installed_settings_path(appdata) }
+    config_path_for(program_path)
 }
 
 /// Looks for `name` in each entry of a Windows PATH value. Quotes around an entry are ignored.
@@ -170,7 +172,7 @@ priv fn newest_release(feed: str, current: str) -> Option<Release> fails { std.j
     let have = current.clone()
     let best: Option<Release> = .None
     for a in parsed.Assets {
-        if a.Type != "Full" || a.Size == 0 || !valid_sha256(a.SHA256) || !safe_package_name(a.FileName) { continue }
+        if a.Type != "Full" || a.Size == 0 || a.Size > MAX_PACKAGE_BYTES || !valid_sha256(a.SHA256) || !safe_package_name(a.FileName) { continue }
         if !newer_version(a.Version, have) { continue }
         have = a.Version.clone()
         best = .Some(release_of(a.Version, a.FileName, a.SHA256, a.Size))
@@ -207,10 +209,6 @@ priv fn parse_sq_version(text: str) -> Option<str> {
     if version.len() == 0 { .None } else { .Some(version) }
 }
 
-priv fn disk_exists(path: str) -> bool needs { std.sys.Fs } {
-    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
-}
-
 priv fn read_installed_version(program_path: str) -> Option<str> needs { std.sys.Fs } {
     let here = update_folder_of(program_path)
     let path = if here.len() == 0 { "sq.version" } else { "${here}\\sq.version" }
@@ -220,29 +218,57 @@ priv fn read_installed_version(program_path: str) -> Option<str> needs { std.sys
     parse_sq_version(text)
 }
 
-priv fn update_delete_quiet(path: str) needs { std.sys.Fs } {
-    let _ = try {
-        std.sys.Fs.remove(path)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false
-    }
-}
-
-priv fn update_sha256_hex(bytes: [u8]) -> str {
-    let digest = std.crypto.sha256(bytes)
+priv fn digest_hex(digest: [u8]) -> str {
     let s = ""
     for b in digest { s.push(std.text.fmt_hex_u64(b.to_u64(), 2)) }
     s
 }
 
-/// The size and SHA-256 both have to be the ones the feed named.
-priv fn package_matches(bytes: [u8], r: Release) -> bool {
-    if bytes.len() != r.size { return false }
-    update_sha256_hex(bytes) == std.text.ascii_lower_str(r.sha256)
+priv fn update_sha256_hex(bytes: [u8]) -> str {
+    let digest = std.crypto.sha256(bytes)
+    digest_hex(digest)
 }
 
-/// Checks a downloaded package; a damaged one is deleted, as the spec requires.
+priv const UPDATE_HASH_CHUNK: u64 = 65_536
+
+/// SHA-256 of a file read in bounded chunks, so even a large package never sits in memory whole.
+priv fn file_sha256_hex(path: str, max_bytes: u64) -> Option<str> needs { std.sys.Fs } {
+    let fd = try {
+        std.sys.Fs.open(path, .Read)?
+    } catch {
+        std.sys.IoError { .. } => { return .None }
+    }
+    let hash = std.crypto.Sha256.new()
+    let buf = std.bytes.Bytes.with_capacity(UPDATE_HASH_CHUNK)
+    let total: u64 = 0
+    let bad = false
+    let eof = false
+    while !bad && !eof {
+        buf.clear()
+        let n = try {
+            std.sys.Fs.read_some_max(fd, mut buf, UPDATE_HASH_CHUNK)?
+        } catch {
+            std.sys.IoError { .. } => {
+                bad = true
+                0
+            }
+        }
+        if n == 0 {
+            eof = true
+        } else if n > max_bytes - total {
+            bad = true
+        } else {
+            total += n
+            hash.update(buf.view_of())
+        }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if bad || total != max_bytes { return .None }
+    let digest = hash.finish()
+    .Some(digest_hex(digest))
+}
+
+/// The size and SHA-256 both have to be the ones the feed named; a damaged file is removed.
 priv fn verify_update_file(path: str, r: Release) -> bool needs { std.sys.Fs } {
     let size_ok = try {
         std.sys.Fs.stat(path)?.len == r.size
@@ -250,25 +276,30 @@ priv fn verify_update_file(path: str, r: Release) -> bool needs { std.sys.Fs } {
         std.sys.IoError { .. } => false
     }
     if !size_ok {
-        update_delete_quiet(path)
+        remove_file(path)
         return false
     }
-    let bytes = try {
-        std.sys.Fs.read(path)?
-    } catch {
-        std.sys.IoError { .. } => {
-            update_delete_quiet(path)
-            return false
-        }
+    let .Some(digest) = file_sha256_hex(path, r.size) else {
+        remove_file(path)
+        return false
     }
-    if !package_matches(bytes.view_of(), r) {
-        update_delete_quiet(path)
+    if digest != std.text.ascii_lower_str(r.sha256) {
+        remove_file(path)
         return false
     }
     true
 }
 
-priv fn update_package_url(r: Release) -> str { "${DOWNLOAD_BASE}/v${r.version}/${r.file}" }
+/// The release tag carries one `v`, whether the feed's version already has it or not.
+priv fn version_tag(version: str) -> str {
+    if version.starts_with("v") || version.starts_with("V") {
+        "v${version[1..].clone()}"
+    } else {
+        "v${version}"
+    }
+}
+
+priv fn update_package_url(r: Release) -> str { "${DOWNLOAD_BASE}/${version_tag(r.version)}/${r.file}" }
 
 priv fn update_percent(got: u64, total: u64) -> f64 {
     if total == 0 { return 0.0 }
@@ -284,13 +315,13 @@ priv fn update_command(program_path: str, package: str, pid: u32) -> (str, str) 
     (exe, args)
 }
 
-/// Ends the program and hands over to `Update.exe`. No test starts this.
-priv fn apply_update(package: str) needs { win.Os, std.sys.Process } {
-    let program = std.sys.Process.self_path() ?? ""
-    if program.len() == 0 { return }
-    let (exe, args) = update_command(program, package, std.sys.Process.pid())
-    let _ = win.open_path(exe, args)
-    std.sys.Process.exit(0)
+/// The window closes only when the updater has accepted the launch.
+priv fn start_update(
+    program: str, package: str, pid: u32, launch: (str, str) -> bool,
+) -> bool {
+    if program.is_empty() || package.is_empty() { return false }
+    let (exe, args) = update_command(program, package, pid)
+    launch(exe, args)
 }
 
 /// Shown in Settings and in the header. An installed copy's manifest wins; a plain copy uses the source.
@@ -350,12 +381,10 @@ priv fn look_for_update(asked: bool, is_killed: () -> bool) -> Event needs { win
 /// Reports `UpdateReady` or `UpdateFailed`.
 priv fn fetch_update(to: Release, tell: Event -> (), is_killed: () -> bool) -> Event needs { win.Api, std.sys.Process, std.sys.Fs } {
     let program = std.sys.Process.self_path() ?? ""
-    let root = match install_root(program, { p => disk_exists(p) }) {
-        .Some(r) => Option<str>.Some(r),
-        .None => Option<str>.None,
-    }
+    let root = install_root(program, { p => disk_exists(p) })
+    let limit = to.size
     fetch_update_core(to, tell, is_killed, root, { url, path, on_bytes, killed =>
-        win.get_file(url, path, on_bytes, killed) })
+        win.get_file(url, path, limit, on_bytes, killed) })
 }
 
 priv fn fetch_update_core(
@@ -367,6 +396,7 @@ priv fn fetch_update_core(
 ) -> Event needs { std.sys.Fs } {
     if !safe_package_name(to.file) { return .UpdateFailed { why: "The update has an unsafe file name." } }
     if !valid_sha256(to.sha256) { return .UpdateFailed { why: "The update has no valid checksum." } }
+    if to.size > MAX_PACKAGE_BYTES { return .UpdateFailed { why: "The update is too large." } }
     if to.size == 0 { return .UpdateFailed { why: "The update has no size." } }
     if is_killed() { return .UpdateFailed { why: "The update was cancelled." } }
     let .Some(base) = root else { return .UpdateFailed { why: "This copy was not installed." } }
@@ -378,17 +408,36 @@ priv fn fetch_update_core(
         std.sys.IoError { .. } => false
     }
     if !made { return .UpdateFailed { why: "Could not create the update folder." } }
-    let path = "${dir}\\${to.file}"
+    let final_path = "${dir}\\${to.file}"
+    let staging = "${dir}\\.update-${std.perf.now_ns()}-${std.perf.thread_id()}.part"
     let url = update_package_url(to)
     let total = to.size
-    let ok = download(url, path, { got => tell(.UpdatePercent { percent: update_percent(got, total) }) }, is_killed)
+    let ok = download(url, staging.clone(), { got => tell(.UpdatePercent { percent: update_percent(got, total) }) }, is_killed)
     if !ok {
-        update_delete_quiet(path)
+        remove_file(staging)
         if is_killed() { return .UpdateFailed { why: "The update was cancelled." } }
         return .UpdateFailed { why: "Could not download the update." }
     }
-    if !verify_update_file(path, to) {
+    if is_killed() {
+        remove_file(staging)
+        return .UpdateFailed { why: "The update was cancelled." }
+    }
+    if !verify_update_file(staging, to) {
         return .UpdateFailed { why: "The downloaded update was damaged and has been deleted." }
+    }
+    if is_killed() {
+        remove_file(staging)
+        return .UpdateFailed { why: "The update was cancelled." }
+    }
+    let moved = try {
+        std.sys.Fs.rename(staging, final_path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !moved {
+        remove_file(staging)
+        return .UpdateFailed { why: "Could not finish the update." }
     }
     tell(.UpdatePercent { percent: 100.0 })
     .UpdateReady

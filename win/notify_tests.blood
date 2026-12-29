@@ -35,6 +35,32 @@ test "a long notification title and text are cut to the Windows limits" {
     } }
 }
 
+test "a truncated notification title does not keep half a surrogate pair" {
+    provide { std.Unsafe } { provide { Os } {
+        let title = ""
+        for i in 0..62u64 { title.push("a") }
+        title.push("🎬")
+        let data = Api.calloc(1, TITLE_UNITS * 2)
+        assert data != 0
+        put_units(data, title, TITLE_UNITS)
+        let units = std.ffi.Ptr.from_raw<u16>(data)
+        for i in 0..62u64 { assert units.read_at(i) == 97 }
+        assert units.read_at(62) == 0
+        Api.mem_free(data)
+
+        // The same pair fits exactly when one fewer character comes before it.
+        let exact = ""
+        for i in 0..61u64 { exact.push("a") }
+        exact.push("🎬")
+        let fit = Api.calloc(1, TITLE_UNITS * 2)
+        assert fit != 0
+        put_units(fit, exact, TITLE_UNITS)
+        let fit_units = std.ffi.Ptr.from_raw<u16>(fit)
+        assert fit_units.read_at(61) == 0xd83c && fit_units.read_at(62) == 0xdfac && fit_units.read_at(63) == 0
+        Api.mem_free(fit)
+    } }
+}
+
 test "a notification click is remembered and close removes its hidden window" {
     provide { std.Unsafe } { provide { Os, NotifyProc } {
         let .Some(n) = Notifier.open() else { assert false; return }
@@ -50,5 +76,10 @@ test "a notification click is remembered and close removes its hidden window" {
         assert !bring_to_front(0)
         n.close()
         assert Api.is_window(n.window) == 0
+        // The class name was freed after registration; another notifier still opens and closes.
+        let .Some(again) = Notifier.open() else { assert false; return }
+        assert again.window != 0 && Api.is_window(again.window) != 0
+        again.close()
+        assert Api.is_window(again.window) == 0
     } }
 }

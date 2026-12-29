@@ -87,9 +87,9 @@ pub fn start_run_positions(mut s: State, positions: Vec<u64>, mut out: Vec<Effec
 }
 
 pub fn handle_convert_all(mut s: State, mut out: Vec<Effect>) {
+    if s.busy != .Idle || !(s.modal is .Closed) { return }
     // Even with nothing ready to convert, pressing Convert ends a download (old behaviour).
     for e in settings_convert_started(mut s) { out.push(e.clone()) }
-    if s.busy != .Idle || !(s.modal is .Closed) { return }
     if !can_convert(s) { return }
     let targets = convert_targets_all(s)
     if targets.len() == 0u64 { return }
@@ -153,7 +153,7 @@ pub fn handle_writes_to(mut s: State, id: u64, outs: media.Outs) needs { std.sys
     let .Some(f) = film_of(s, id) else { return }
     if s.films[f].stage != .Waiting && s.films[f].stage != .Running { return }
     let changed = Set.new<str>()
-    add_changed(s, mut changed, outs_names(s.films[f].outs.clone()).view_of(), outs_names(outs.clone()).view_of())
+    add_changed(s, mut changed, outs_names(s.films[f].outs.clone()).view_of(), outs_names(outs).view_of())
     s.films[f].outs = outs.clone()
     refresh_films(mut s, f + 1u64, |_| false, mut changed)
 }
@@ -189,7 +189,7 @@ pub fn handle_finished(mut s: State, cancelled: bool, mut out: Vec<Effect>) need
     if s.busy == .Idle { return }
     s.busy = .Idle
     // Cancel goes away under the pointer, and nothing would take its tip along.
-    s.hint = retune(s.hint.clone(), .None, 0u64)
+    s.hint = retune(s.hint, .None, 0u64)
     let done = 0u64
     let failed = 0u64
     let run_copy = s.run.clone()
@@ -247,7 +247,7 @@ pub fn handle_show_in_folder(mut s: State, id: Option<u64>, mut out: Vec<Effect>
         .Some(want) => match film_of(s, want) {
             // The new file once there is one, until then the film itself.
             .Some(idx) => match output_path_of(s.films[idx].clone()) {
-                .Some(made) => .Some(if state_path_exists(made) { made } else { s.films[idx].path.clone() }),
+                .Some(made) => .Some(if disk_exists(made) { made } else { s.films[idx].path.clone() }),
                 .None => .Some(s.films[idx].path.clone()),
             },
             .None => .None,
@@ -255,7 +255,7 @@ pub fn handle_show_in_folder(mut s: State, id: Option<u64>, mut out: Vec<Effect>
         .None => choose_done_output(s),
     }
     match path_opt {
-        .Some(path) => if state_path_exists(path) { out.push(.OpenFolder { path }) },
+        .Some(path) => if disk_exists(path) { out.push(.OpenFolder { path }) },
         .None => {}
     }
 }

@@ -1,0 +1,46 @@
+namespace app
+
+/// R4.2: one worker converts and updates; the other gathers, reads, looks and previews, also during a run.
+pub struct Desks { pub work: Desk, pub look: Desk }
+
+pub fn Desks.new() -> Desks needs { std.sys.Env } {
+    Desks { work: Desk.new(), look: Desk.new() }
+}
+
+priv fn ask_is_look(ask: Ask) -> bool {
+    ask is .Gather { .. } | .Read { .. } | .Picture { .. } | .Keyframe { .. } | .Preview { .. }
+}
+
+/// `Tell` goes to the worker that answers this kind of `Ask`.
+pub fn Desks.tell(d: Desks, move ask: Ask) {
+    if ask_is_look(ask) {
+        d.look.add(ask)
+    } else {
+        d.work.add(ask)
+    }
+}
+
+pub fn Desks.kill_run(d: Desks) { d.work.kill() }
+pub fn Desks.kill_look(d: Desks) { d.look.kill() }
+
+pub fn Desks.at_work(d: Desks) -> bool { d.work.at_work() || d.look.at_work() }
+
+pub fn Desks.take(d: Desks) -> Vec<Event> {
+    let out = Vec.new<Event>()
+    let work_events = d.work.take()
+    for e in move work_events { out.push(e) }
+    let look_events = d.look.take()
+    for e in move look_events { out.push(e) }
+    out
+}
+
+pub fn Desks.quit_all(d: Desks) {
+    d.work.quit()
+    d.look.quit()
+}
+
+pub fn Desks.close(move d: Desks) {
+    let Desks { work, look } = move d
+    work.close()
+    look.close()
+}

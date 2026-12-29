@@ -158,8 +158,9 @@ pub fn timeline<M>(
                 })
             })
             if kept_w > 0.5 {
-                v.row("kept", ui.Box {
-                    h: .Fill, w: .Fill, align: .Center,
+                // A stack so the off veil lies over the fill, both inside the kept stretch.
+                v.stack("kept", ui.Box {
+                    h: .Fill, w: .Fill,
                     pad: ui.Insets {
                         left: std.num.max(sx + 1.0, 1.0), top: 1.0,
                         right: std.num.max(w - ex + 1.0, 1.0), bottom: 1.0
@@ -169,7 +170,7 @@ pub fn timeline<M>(
                     fill(mut v, "fill", std.num.max(kept_w - 2.0, 1.0), TUBE_H - 2.0, 6.5, image)
                     if !on {
                         v.rect("off_veil", ui.Box {
-                            h: .Fill,
+                            w: .Fill, h: .Fill,
                             style: v.style(ui.Style { radius: 6.5, bg: .Some(rgb(0x060912, 0.55)) })
                         })
                     }

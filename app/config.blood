@@ -4,22 +4,70 @@ namespace app
 pub const DEFAULT_FFMPEG: str = r#"E:\DoVi Scripts\tools\ffmpeg.exe"#
 pub const DEFAULT_FFPROBE: str = r#"E:\DoVi Scripts\tools\ffprobe.exe"#
 
+/// A missing path must stay distinct from an explicit default when saving layout changes.
+struct SettingsFile {
+    ffmpeg: Option<str> = .None
+    ffprobe: Option<str> = .None
+    tv: media.TvFormats = media.TvFormats {}
+    output: media.Saving = media.Saving {}
+    window: WindowMemory = WindowMemory {}
+}
+
+fn SettingsFile.programs(f: SettingsFile) -> Config {
+    Config { ffmpeg: f.ffmpeg.clone() ?? DEFAULT_FFMPEG, ffprobe: f.ffprobe.clone() ?? DEFAULT_FFPROBE }
+}
+
+fn SettingsFile.has_programs(f: SettingsFile) -> bool { f.ffmpeg.is_some() && f.ffprobe.is_some() }
+
+fn load_settings_file(path: str) -> SettingsFile needs { std.sys.Fs } {
+    let .Some(text) = read_utf8_document(path) else { return SettingsFile {} }
+    let source = std.bytes.of_str(text)
+    try { parse_settings_file(source)? } catch { std.json.Bad { .. } => SettingsFile {} }
+}
+
+fn parse_settings_file(src: [u8]) -> SettingsFile fails { std.json.Bad } {
+    let p = std.json.Pull.new(src)
+    let file = SettingsFile {}
+    p.enter_object()?
+    loop {
+        let .Some(key) = p.next_field_key()? else { break }
+        if std.json.key_eq(key, "ffmpeg") {
+            file.ffmpeg = read_path(mut p)?
+        } else if std.json.key_eq(key, "ffprobe") {
+            file.ffprobe = read_path(mut p)?
+        } else if std.json.key_eq(key, "tv") {
+            if p.peek_kind()? is .Object { file.tv = read_tv_object(mut p)? ?? media.TvFormats {} }
+            else { p.skip_value()? }
+        } else if std.json.key_eq(key, "output") {
+            if p.peek_kind()? is .Object { file.output = read_output_object(mut p)? ?? media.Saving {} }
+            else { p.skip_value()? }
+        } else if std.json.key_eq(key, "window") {
+            if p.peek_kind()? is .Object { file.window = read_window_object(mut p)? ?? WindowMemory {} }
+            else { p.skip_value()? }
+        } else {
+            p.skip_value()?
+        }
+    }
+    if !p.at_end() { return SettingsFile {} }
+    file
+}
+
 /// Reads the settings file. A missing file, unreadable JSON, or an empty or missing key
 /// falls back to the default for that key; unknown keys are ignored and a BOM is skipped.
-pub fn load_config(path: str) -> Config needs { std.sys.Fs } {
-    load_config_impl(path)
+priv fn load_config(path: str) -> Config needs { std.sys.Fs } {
+    load_settings_file(path).programs()
 }
 
 /// F7.1: the TV formats stored under the config's own `tv` key, falling back to the starting set
 /// on their own when the file or one of the lists is missing or damaged.
-pub fn load_tv(path: str) -> media.TvFormats needs { std.sys.Fs } {
-    load_tv_impl(path)
+priv fn load_tv(path: str) -> media.TvFormats needs { std.sys.Fs } {
+    load_settings_file(path).tv
 }
 
 /// F4.1: the output folder and numbering stored under the config's `output` key. The two
 /// values fall back on their own when damaged, like `tv`.
-pub fn load_output(path: str) -> media.Saving needs { std.sys.Fs } {
-    load_output_impl(path)
+priv fn load_output(path: str) -> media.Saving needs { std.sys.Fs } {
+    load_settings_file(path).output
 }
 
 /// Saves the original's keys, `tv`, and `output` together.
@@ -31,15 +79,26 @@ priv fn save_settings_all(path: str, cfg: Config, tv: media.TvFormats, output: m
 pub fn save_settings_with_window(
     path: str, cfg: Config, tv: media.TvFormats, output: media.Saving, window: WindowMemory,
 ) needs { std.sys.Fs } {
-    save_settings_opt(path, cfg, tv, output, .Some(window.clone()))
+    save_settings_opt(path, cfg, tv, output, .Some(window))
 }
 
 /// R12.3: writes the TV formats, the output folder and the window at once, without the program
-/// paths: programs found on PATH stay unsaved until Save (F6.5).
+/// paths found on PATH. Keep any paths the user already saved (F6.7).
 pub fn save_window_without_programs(
     path: str, tv: media.TvFormats, output: media.Saving, window: WindowMemory,
 ) needs { std.sys.Fs } {
     let out = "{\r\n  "
+    let saved = load_settings_file(path)
+    if saved.ffmpeg is .Some(ffmpeg) {
+        out.push("\"ffmpeg\": ")
+        push_json_string(mut out, ffmpeg)
+        out.push(",\r\n  ")
+    }
+    if saved.ffprobe is .Some(ffprobe) {
+        out.push("\"ffprobe\": ")
+        push_json_string(mut out, ffprobe)
+        out.push(",\r\n  ")
+    }
     push_tv_and_output(mut out, tv, output)
     out.push(",\r\n  ")
     append_window_json(mut out, window)
@@ -91,7 +150,7 @@ priv fn write_settings_text(path: str, text: str) needs { std.sys.Fs } {
         }
     }
     let _saved = try {
-        std.sys.write_text(path, text)?
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
         true
     } catch {
         std.sys.IoError { .. } => false
@@ -186,40 +245,6 @@ priv fn read_utf8_document(path: str) -> Option<str> needs { std.sys.Fs } {
     }
 }
 
-priv fn load_output_impl(path: str) -> media.Saving needs { std.sys.Fs } {
-    let .Some(text) = read_utf8_document(path) else { return media.Saving {} }
-    let source = std.bytes.of_str(text)
-    let parsed: Option<media.Saving> = try {
-        parse_output(source)?
-    } catch {
-        std.json.Bad { .. } => Option<media.Saving>.None
-    }
-    match parsed {
-        .Some(v) => v,
-        .None => media.Saving {},
-    }
-}
-
-priv fn parse_output(src: [u8]) -> Option<media.Saving> fails { std.json.Bad } {
-    let p = std.json.Pull.new(src)
-    p.enter_object()?
-    let output: Option<media.Saving> = .None
-    loop {
-        let .Some(key) = p.next_field_key()? else { break }
-        if std.json.key_eq(key, "output") {
-            if p.peek_kind()? is .Object {
-                output = read_output_object(mut p)?
-            } else {
-                p.skip_value()?
-            }
-        } else {
-            p.skip_value()?
-        }
-    }
-    if !p.at_end() { return .None }
-    output
-}
-
 priv fn read_output_object(mut p: std.json.Pull) -> Option<media.Saving> fails { std.json.Bad } {
     let folder: Option<str> = .None
     let numbered: Option<bool> = .None
@@ -245,54 +270,6 @@ priv fn read_output_object(mut p: std.json.Pull) -> Option<media.Saving> fails {
     let f = match folder { .Some(v) => v, .None => "" }
     let n = match numbered { .Some(v) => v, .None => false }
     .Some(media.Saving { folder: f, numbered: n })
-}
-
-priv fn load_tv_impl(path: str) -> media.TvFormats needs { std.sys.Fs } {
-    let raw = try {
-        std.sys.Fs.read(path)?
-    } catch {
-        std.sys.IoError { .. } => { return media.TvFormats {} }
-    }
-    let start: u64 = 0
-    if raw.len() >= 3 && raw[0] == 0xef && raw[1] == 0xbb && raw[2] == 0xbf {
-        start = 3
-    }
-    let bytes = raw.view_of()
-    let text = try {
-        std.text.from_utf8_slice(bytes[start..raw.len()])?
-    } catch {
-        std.Malformed { .. } => { return media.TvFormats {} }
-    }
-    let source = std.bytes.of_str(text)
-    let parsed: Option<media.TvFormats> = try {
-        parse_tv(source)?
-    } catch {
-        std.json.Bad { .. } => Option<media.TvFormats>.None
-    }
-    match parsed {
-        .Some(tv) => tv,
-        .None => media.TvFormats {},
-    }
-}
-
-priv fn parse_tv(src: [u8]) -> Option<media.TvFormats> fails { std.json.Bad } {
-    let p = std.json.Pull.new(src)
-    p.enter_object()?
-    let tv: Option<media.TvFormats> = .None
-    loop {
-        let .Some(key) = p.next_field_key()? else { break }
-        if std.json.key_eq(key, "tv") {
-            if p.peek_kind()? is .Object {
-                tv = read_tv_object(mut p)?
-            } else {
-                p.skip_value()?
-            }
-        } else {
-            p.skip_value()?
-        }
-    }
-    if !p.at_end() { return .None }
-    tv
 }
 
 priv fn read_tv_object(mut p: std.json.Pull) -> Option<media.TvFormats> fails { std.json.Bad } {
@@ -348,35 +325,6 @@ priv fn read_codec_list(mut p: std.json.Pull, group: TvGroup) -> Option<Vec<str>
     if ok { .Some(out) } else { .None }
 }
 
-priv fn load_config_impl(path: str) -> Config needs { std.sys.Fs } {
-    let fallback = Config { ffmpeg: DEFAULT_FFMPEG, ffprobe: DEFAULT_FFPROBE }
-    let raw = try {
-        std.sys.Fs.read(path)?
-    } catch {
-        std.sys.IoError { .. } => { return fallback }
-    }
-    let start: u64 = 0
-    if raw.len() >= 3 && raw[0] == 0xef && raw[1] == 0xbb && raw[2] == 0xbf {
-        start = 3
-    }
-    let bytes = raw.view_of()
-    let text = try {
-        std.text.from_utf8_slice(bytes[start..raw.len()])?
-    } catch {
-        std.Malformed { .. } => { return fallback }
-    }
-    let source = std.bytes.of_str(text)
-    let parsed: Option<Config> = try {
-        parse_config(source)?
-    } catch {
-        std.json.Bad { .. } => Option<Config>.None
-    }
-    match parsed {
-        .Some(cfg) => cfg,
-        .None => fallback,
-    }
-}
-
 /// Writes the settings file in the original's format: UTF-8, two-space indent, ASCII escapes.
 /// A failed write is ignored.
 priv fn save_config(path: str, cfg: Config) needs { std.sys.Fs } {
@@ -387,40 +335,11 @@ priv fn save_config(path: str, cfg: Config) needs { std.sys.Fs } {
     push_json_string(mut out, cfg.ffprobe)
     out.push("\r\n}")
     let _saved = try {
-        std.sys.write_text(path, out)?
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(out))?
         true
     } catch {
         std.sys.IoError { .. } => false
     }
-}
-
-priv fn parse_config(src: [u8]) -> Option<Config> fails { std.json.Bad } {
-    let p = std.json.Pull.new(src)
-    p.enter_object()?
-    let ffmpeg: Option<str> = .None
-    let ffprobe: Option<str> = .None
-    loop {
-        let .Some(key) = p.next_field_key()? else { break }
-        if std.json.key_eq(key, "ffmpeg") {
-            ffmpeg = read_path(mut p)?
-        } else if std.json.key_eq(key, "ffprobe") {
-            ffprobe = read_path(mut p)?
-        } else {
-            p.skip_value()?
-        }
-    }
-    if !p.at_end() {
-        return .None
-    }
-    let fc = match ffmpeg {
-        .Some(v) => v,
-        .None => DEFAULT_FFMPEG.clone(),
-    }
-    let pf = match ffprobe {
-        .Some(v) => v,
-        .None => DEFAULT_FFPROBE.clone(),
-    }
-    .Some(Config { ffmpeg: fc, ffprobe: pf })
 }
 
 /// Reads one object value: a non-empty string wins, anything else means "use the default".

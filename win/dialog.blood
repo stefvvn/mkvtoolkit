@@ -86,9 +86,18 @@ priv fn paths_from_array(array: u64) -> Vec<str> needs { Os, std.Unsafe } {
     out
 }
 
+/// Adds the dialog's own default options to what this call wants instead of overwriting them.
+priv fn add_options(d: u64, wanted: u64) needs { Os, std.Unsafe } {
+    let current: u64 = 0
+    let hr = Call.out1(method(d, IFileDialog_GetOptions), d, mut current)
+    let defaults = if hr >= 0 { current & 0xffff_ffffu64 } else { 0u64 }
+    let _ = Call.i1(method(d, IFileOpenDialog_SetOptions), d, defaults | wanted)
+}
+
 /// Asks for files with the given (kind, pattern) filters. Empty when the user changes their mind.
 pub fn pick_files(owner: u64, title: str, kinds: [(str, str)], many: bool) -> Vec<str> needs { Os, std.Unsafe } {
-    let _ = Api.co_initialize(0, 2)
+    let entered = enter_com()
+    defer leave_com(entered)
     let d = try { create(CLSID_FileOpenDialog, IID_IFileOpenDialog, "open the file picker")? } catch { Error { .. } => return [] }
     defer release(d)
     let title_p = text_memory(title)
@@ -99,9 +108,9 @@ pub fn pick_files(owner: u64, title: str, kinds: [(str, str)], many: bool) -> Ve
     if filters.count > 0 {
         let _ = Call.i2(method(d, IFileDialog_SetFileTypes), d, filters.count.to_u64(), filters.items)
     }
-    // FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR, and FOS_ALLOWMULTISELECT when asked.
-    let options = 0x1048u64 | (if many { 0x200u64 } else { 0u64 })
-    let _ = Call.i1(method(d, IFileOpenDialog_SetOptions), d, options)
+    // Keep the dialog's defaults and add FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR,
+    // and FOS_ALLOWMULTISELECT when asked.
+    add_options(d, 0x1048u64 | (if many { 0x200u64 } else { 0u64 }))
     if Call.i1(method(d, IFileOpenDialog_Show), d, owner) != 0 { return [] }
     let out: Vec<str> = []
     if many {
@@ -134,7 +143,8 @@ priv fn folder_options() -> u64 { 0x868 }
 
 /// Asks for a folder. `.None` when the user changes their mind.
 pub fn pick_folder(owner: u64, title: str) -> Option<str> needs { Os, std.Unsafe } {
-    let _ = Api.co_initialize(0, 2)
+    let entered = enter_com()
+    defer leave_com(entered)
     let d = try { create(CLSID_FileOpenDialog, IID_IFileOpenDialog, "open the folder picker")? } catch {
         Error { .. } => { return .None }
     }
@@ -142,7 +152,7 @@ pub fn pick_folder(owner: u64, title: str) -> Option<str> needs { Os, std.Unsafe
     let title_p = text_memory(title)
     defer { if title_p != 0 { Api.mem_free(title_p) } }
     if title_p != 0 { let _ = Call.i1(method(d, IFileDialog_SetTitle), d, title_p) }
-    let _ = Call.i1(method(d, IFileOpenDialog_SetOptions), d, folder_options())
+    add_options(d, folder_options())
     if Call.i1(method(d, IFileOpenDialog_Show), d, owner) != 0 { return .None }
     let item: u64 = 0
     let hr = Call.out1(method(d, IFileOpenDialog_GetResult), d, mut item)
@@ -156,8 +166,12 @@ pub fn pick_folder(owner: u64, title: str) -> Option<str> needs { Os, std.Unsafe
     if path.len() > 0 { .Some(path) } else { .None }
 }
 
-/// What Explorer is given to show `path` in its folder with the file selected.
-priv fn explorer_select_args(path: str) -> str { "/select,\"${path}\"" }
+/// What Explorer is given to show `path` in its folder with the file selected. Explorer wants
+/// backslashes in a `/select` path.
+priv fn explorer_select_args(path: str) -> str {
+    let clean = clean_path(path)
+    "/select,\"${clean}\""
+}
 
 /// Opens a file, folder or program the way Explorer would.
 pub fn open_path(path: str, args: str) -> bool needs { Os } {

@@ -50,15 +50,21 @@ pub fn free_outputs(names: [str], numbered: bool, exists: str -> bool) -> Vec<st
         return out
     }
     let n: u64 = 2
-    while true {
+    let shown = Vec.new<str>()
+    let searching = true
+    while searching {
         let candidates = Vec.new<str>()
         let all_free = for i in 0..names.len() {
             let cand = numbered_name(names[i], n)
             if exists(cand.clone()) { break false }
             candidates.push(cand)
         } else { true }
-        if all_free { return candidates }
-        n += 1
+        if all_free {
+            shown = candidates.clone()
+            searching = false
+        } else {
+            n += 1
+        }
     }
-    Vec.new<str>()
+    shown
 }

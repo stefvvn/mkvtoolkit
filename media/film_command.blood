@@ -1,0 +1,182 @@
+/// The one ffmpeg run of R2: the film and each saved subtitle file.
+namespace media
+
+priv fn append_audio_args(mut cmd: Vec<str>, plan: [AudioPlan]) {
+    for n in 0..plan.len() {
+        let a = plan[n]
+        cmd.push("-map")
+        cmd.push("0:a:${a.map}")
+        cmd.push("-c:a:${n}")
+        if a.eac3 { cmd.push("eac3") } else { cmd.push("copy") }
+        if a.eac3 {
+            cmd.push("-b:a:${n}")
+            cmd.push(eac3_bitrate(a.channels))
+            cmd.push("-ac:a:${n}")
+            cmd.push("${a.channels}")
+        }
+        cmd.push("-disposition:a:${n}")
+        if a.is_default { cmd.push("+default") } else { cmd.push("-default") }
+        if !a.language.is_empty() {
+            cmd.push("-metadata:s:a:${n}")
+            cmd.push("language=${a.language}")
+        }
+        if !a.title.is_empty() {
+            cmd.push("-metadata:s:a:${n}")
+            cmd.push("title=${a.title}")
+        }
+    }
+}
+
+priv fn append_sub_args(mut cmd: Vec<str>, plan: [SubPlan], first_sub: Option<u64>) {
+    for n in 0..plan.len() {
+        let s = plan[n]
+        cmd.push("-map")
+        cmd.push("0:s:${s.map}")
+        cmd.push("-c:s:${n}")
+        cmd.push(s.codec.clone())
+        cmd.push("-disposition:s:${n}")
+        if first_sub == .Some(s.map) { cmd.push("+default") } else { cmd.push("-default") }
+        if !s.language.is_empty() {
+            cmd.push("-metadata:s:s:${n}")
+            cmd.push("language=${s.language}")
+        }
+        if !s.title.is_empty() {
+            cmd.push("-metadata:s:s:${n}")
+            cmd.push("title=${s.title}")
+        }
+    }
+}
+
+priv fn saved_file_codec(s: Stream) -> str {
+    let .Some(codec) = s.codec else { return "copy" }
+    if codec == "ass" || codec == "ssa" { return "copy" }
+    if codec == "hdmv_pgs_subtitle" || codec == "dvd_subtitle" || codec == "dvb_subtitle" {
+        return "copy"
+    }
+    "subrip"
+}
+
+priv fn saved_file_matroska(s: Stream) -> bool {
+    if s.codec is .Some(codec) {
+        return codec == "dvd_subtitle" || codec == "dvb_subtitle"
+    }
+    false
+}
+
+pub fn film_command(ffmpeg: str, path: str, probe: Probe, plan: FilmPlan, outs: Outs) -> Vec<str> {
+    let cmd = Vec.new<str>()
+    let videos = of_kind(probe, "video")
+    let subs = of_kind(probe, "subtitle")
+    let audio_plans = film_audio(probe, plan)
+    let sub_plans = film_subs(probe, plan)
+
+    let film_picture = outs.film is .Some && plan.picture && videos.len() > 0
+    let burn_track: Option<u64> = if film_picture { burn_track_of(plan, subs.len()) } else { Option<u64>.None }
+    let burn_active = burn_track is .Some
+    let cut_exact = match plan.cut {
+        .Some(c) => c.exact || burn_active,
+        .None => false,
+    }
+    let has_cut = plan.cut is .Some
+
+    cmd.push(ffmpeg.clone())
+    if plan.cut is .Some(c) {
+        if !cut_exact {
+            cmd.push("-noaccurate_seek")
+        }
+        cmd.push("-ss")
+        cmd.push(c.start.clone())
+        cmd.push("-to")
+        cmd.push(c.end.clone())
+    }
+    cmd.push("-i")
+    cmd.push(path.clone())
+
+    if outs.film is .Some(out_film) {
+        if film_picture {
+            if burn_track is .Some(track) {
+                let video = videos[0]
+                let sub = subs[track]
+                if is_image_sub(sub) {
+                    cmd.push("-filter_complex")
+                    cmd.push(burn_image_filter(track, video))
+                    cmd.push("-map")
+                    cmd.push("[v]")
+                } else {
+                    let base = burn_text_filter(path, track, video)
+                    let chain = if has_cut {
+                        let start_sec = match plan.cut {
+                            .Some(c) => parse_time(c.start) ?? 0.0,
+                            .None => 0.0,
+                        }
+                        let a = std.text.fmt_f64_fixed(start_sec, 3)
+                        "setpts=PTS+${a}/TB,${base},setpts=PTS-${a}/TB"
+                    } else {
+                        base
+                    }
+                    cmd.push("-vf")
+                    cmd.push(chain)
+                    cmd.push("-map")
+                    cmd.push("0:V:0")
+                }
+                cmd.push("-pix_fmt:0")
+                cmd.push(burn_pixel_format(video))
+                let flags = burn_encode_flags_at(0, cq_of(plan.cq), video)
+                for i in 0..flags.len() { cmd.push(flags[i].clone()) }
+            } else if cut_exact {
+                let video = videos[0]
+                cmd.push("-map")
+                cmd.push("0:V:0")
+                cmd.push("-pix_fmt:0")
+                cmd.push(burn_pixel_format(video))
+                let flags = burn_encode_flags_at(0, cq_of(plan.cq), video)
+                for i in 0..flags.len() { cmd.push(flags[i].clone()) }
+            } else {
+                cmd.push("-map")
+                cmd.push("0:V")
+                cmd.push("-c:v")
+                cmd.push("copy")
+            }
+        }
+        cmd.push("-map_metadata")
+        cmd.push("0")
+        cmd.push("-map_chapters")
+        cmd.push("0")
+        append_audio_args(mut cmd, audio_plans.view_of())
+        append_sub_args(mut cmd, sub_plans.view_of(), plan.first_sub)
+        if sub_plans.len() > 0 {
+            cmd.push("-map")
+            cmd.push("0:t?")
+            cmd.push("-c:t")
+            cmd.push("copy")
+        }
+        if cut_exact {
+            cmd.push("-ss")
+            cmd.push("0")
+        }
+        cmd.push(out_film.clone())
+    }
+
+    for i in 0..outs.files.len() {
+        let f = outs.files[i]
+        cmd.push("-map")
+        cmd.push("0:s:${f.track}")
+        if f.track < subs.len() {
+            cmd.push("-c:s")
+            cmd.push(saved_file_codec(subs[f.track]))
+            if saved_file_matroska(subs[f.track]) {
+                cmd.push("-f")
+                cmd.push("matroska")
+            }
+        } else {
+            cmd.push("-c:s")
+            cmd.push("copy")
+        }
+        if cut_exact {
+            cmd.push("-ss")
+            cmd.push("0")
+        }
+        cmd.push(f.path.clone())
+    }
+    cmd
+}

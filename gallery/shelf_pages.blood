@@ -18,13 +18,13 @@ priv fn sp_words(badge: str, line: str) -> media.Words {
 
 priv fn sp_film(
     id: u64, path: str, stage: app.Stage, group: app.Group, duration: str, size: str,
-    badge: str, line: str, picture: bool,
+    move words: media.Words, picture: bool,
 ) -> app.Film {
     let pic = if picture { app.FilmPicture { at: SP_PIC_MARK, loading: true } } else { app.FilmPicture {} }
     app.Film {
         id: id, path: path.clone(), stage: stage, group: group,
         probe: .Some(sp_probe(duration, size)),
-        words: sp_words(badge, line),
+        words,
         picture: pic,
     }
 }
@@ -36,19 +36,16 @@ priv fn sp_set_done(mut f: app.Film, out: str, bytes: u64) {
 }
 
 priv fn sp_base() -> app.State {
-    app.State {
-        config: app.Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" },
-        config_path: "",
-    }
+    gallery_plain_state("")
 }
 
 priv fn sp_films_state() -> app.State {
     let s = sp_base()
-    s.films.push(sp_film(1u64, "C:\\Films\\Sintel.mkv", .Ready, .Convert, "6372", "19500000000", "DTS-HD", "Sound becomes E-AC-3 5.1", true))
-    s.films.push(sp_film(2u64, "C:\\Films\\Tears of Steel.mkv", .Ready, .Convert, "7120", "12300000000", "TrueHD", "Sound becomes E-AC-3 5.1", true))
-    s.films.push(sp_film(3u64, "C:\\Films\\Cosmos Laundromat.mkv", .Ready, .Convert, "3127", "4500000000", "FLAC, Opus", "2 tracks become E-AC-3", true))
-    s.films.push(sp_film(4u64, "C:\\Films\\Big Buck Bunny.mkv", .Ready, .Plays, "5465", "7800000000", "Plays", "Nothing to do", true))
-    s.films.push(sp_film(5u64, "C:\\Films\\Spring.mkv", .Ready, .Plays, "7473", "9200000000", "Plays", "Nothing to do", true))
+    s.films.push(sp_film(1u64, "C:\\Films\\Sintel.mkv", .Ready, .Convert, "6372", "19500000000", sp_words("DTS-HD", "Sound becomes E-AC-3 5.1"), true))
+    s.films.push(sp_film(2u64, "C:\\Films\\Tears of Steel.mkv", .Ready, .Convert, "7120", "12300000000", sp_words("TrueHD", "Sound becomes E-AC-3 5.1"), true))
+    s.films.push(sp_film(3u64, "C:\\Films\\Cosmos Laundromat.mkv", .Ready, .Convert, "3127", "4500000000", sp_words("FLAC, Opus", "2 tracks become E-AC-3"), true))
+    s.films.push(sp_film(4u64, "C:\\Films\\Big Buck Bunny.mkv", .Ready, .Plays, "5465", "7800000000", sp_words("Plays", "Nothing to do"), true))
+    s.films.push(sp_film(5u64, "C:\\Films\\Spring.mkv", .Ready, .Plays, "7473", "9200000000", sp_words("Plays", "Nothing to do"), true))
     s.next_id = 6u64
     s
 }
@@ -68,7 +65,7 @@ priv fn sp_converting_state() -> app.State {
 
 priv fn sp_one_state() -> app.State {
     let s = sp_base()
-    s.films.push(sp_film(1u64, "C:\\Films\\Sintel.mkv", .Ready, .Convert, "6372", "19500000000", "DTS-HD", "Sound becomes E-AC-3 5.1", true))
+    s.films.push(sp_film(1u64, "C:\\Films\\Sintel.mkv", .Ready, .Convert, "6372", "19500000000", sp_words("DTS-HD", "Sound becomes E-AC-3 5.1"), true))
     s.next_id = 2u64
     s
 }
@@ -80,11 +77,11 @@ priv fn sp_many_state(win_w: f32, win_h: f32) -> app.State {
         let id = i + 1u64
         let path = "C:\\Films\\${names[i]}.mkv"
         if i < 9u64 {
-            s.films.push(sp_film(id, path, .Ready, .Convert, "6372", "19500000000", "DTS-HD", "Sound becomes E-AC-3 5.1", true))
+            s.films.push(sp_film(id, path, .Ready, .Convert, "6372", "19500000000", sp_words("DTS-HD", "Sound becomes E-AC-3 5.1"), true))
         } else if i < 18u64 {
-            s.films.push(sp_film(id, path, .Ready, .Plays, "5465", "7800000000", "Plays", "Nothing to do", true))
+            s.films.push(sp_film(id, path, .Ready, .Plays, "5465", "7800000000", sp_words("Plays", "Nothing to do"), true))
         } else {
-            s.films.push(sp_film(id, path, .Ready, .LeftOut, "3127", "4500000000", "Left out", "Output already exists", true))
+            s.films.push(sp_film(id, path, .Ready, .LeftOut, "3127", "4500000000", sp_words("Left out", "Output already exists"), true))
         }
     }
     s.next_id = names.len() + 1u64
@@ -95,64 +92,31 @@ priv fn sp_many_state(win_w: f32, win_h: f32) -> app.State {
 priv fn sp_half(s: app.State, win_w: f32, win_h: f32) -> f32 {
     let body_w = std.num.max(win_w - 2.0 * app.EDGE, 80.0)
     let body_h = std.num.max(win_h - app.HEADER_H - app.FOOT_H, 80.0)
-    let cols = std.num.max(((body_w + 13.0) / 213.0).to_u64(), 3u64)
-    let card_w = std.num.max((body_w - 13.0 * (cols - 1u64).to_f32()) / cols.to_f32(), 1.0)
-    let card_h = card_w * 9.0 / 16.0 + 7.0 + 18.0 + 16.0
-    let c0 = 0u64
-    let c1 = 0u64
-    let c2 = 0u64
-    let c3 = 0u64
-    for f in s.films {
-        if f.group == .Convert { c0 += 1u64 }
-        else if f.group == .Plays { c1 += 1u64 }
-        else if f.group == .LeftOut { c2 += 1u64 }
-        else { c3 += 1u64 }
-    }
-    let content = 0.0
-    let first = true
-    for gi in 0..4u64 {
-        let c = if gi == 0u64 { c0 } else if gi == 1u64 { c1 } else if gi == 2u64 { c2 } else { c3 }
-        if c == 0u64 { continue }
-        let pad = if first { 4.0 } else { 13.0 }
-        first = false
-        let head_h = pad + 17.0 + 8.0
-        let rows = (c + cols - 1u64) / cols
-        content += head_h + rows.to_f32() * card_h + (rows - 1u64).to_f32() * 16.0
-    }
+    let content = app.shelf_content_height(s, body_w)
     let most = std.num.max(content - body_h, 0.0)
     most * 0.5
 }
 
 priv fn sp_stages_state() -> app.State {
     let s = sp_base()
-    let reading = app.Film {
-        id: 1u64, path: "C:\\Films\\Reading.mkv", stage: .Reading, group: .Reading,
-        probe: .None, picture: app.FilmPicture {},
-    }
-    s.films.push(reading)
-    let unreadable = app.Film {
-        id: 2u64, path: "C:\\Films\\Broken.mkv", stage: .Unreadable, group: .LeftOut,
-        why: "Could not read the file",
-        words: sp_words("Left out", "Could not read the file"),
-        probe: .None, picture: app.FilmPicture {},
-    }
-    s.films.push(unreadable)
-    s.films.push(sp_film(3u64, "C:\\Films\\Big Buck Bunny.mkv", .Ready, .Convert, "6372", "19500000000", "DTS-HD", "Sound becomes E-AC-3 5.1", true))
-    s.films.push(sp_film(4u64, "C:\\Films\\Tears of Steel.mkv", .Waiting, .Convert, "7120", "12300000000", "TrueHD", "Sound becomes E-AC-3 5.1", true))
-    let running = sp_film(5u64, "C:\\Films\\Cosmos Laundromat.mkv", .Running, .Convert, "3127", "4500000000", "FLAC, Opus", "2 tracks become E-AC-3", true)
+    s.films.push(gallery_reading_film(1u64, "C:\\Films\\Reading.mkv"))
+    s.films.push(gallery_bad_film(2u64, "C:\\Films\\Broken.mkv", "Could not read the file"))
+    s.films.push(sp_film(3u64, "C:\\Films\\Big Buck Bunny.mkv", .Ready, .Convert, "6372", "19500000000", sp_words("DTS-HD", "Sound becomes E-AC-3 5.1"), true))
+    s.films.push(sp_film(4u64, "C:\\Films\\Tears of Steel.mkv", .Waiting, .Convert, "7120", "12300000000", sp_words("TrueHD", "Sound becomes E-AC-3 5.1"), true))
+    let running = sp_film(5u64, "C:\\Films\\Cosmos Laundromat.mkv", .Running, .Convert, "3127", "4500000000", sp_words("FLAC, Opus", "2 tracks become E-AC-3"), true)
     running.percent = 41.0
     s.films.push(running)
-    let done = sp_film(6u64, "C:\\Films\\Sintel.mkv", .Done, .Convert, "6372", "19500000000", "DTS-HD", "Sound becomes E-AC-3 5.1", true)
+    let done = sp_film(6u64, "C:\\Films\\Sintel.mkv", .Done, .Convert, "6372", "19500000000", sp_words("DTS-HD", "Sound becomes E-AC-3 5.1"), true)
     sp_set_done(mut done, "C:\\Films\\Sintel.tv.mkv", 19_219_978_649u64)
     s.films.push(done)
-    let failed = sp_film(7u64, "C:\\Films\\Elephants Dream.mkv", .Failed, .Convert, "5465", "7800000000", "DTS-HD", "Sound becomes E-AC-3 5.1", true)
+    let failed = sp_film(7u64, "C:\\Films\\Elephants Dream.mkv", .Failed, .Convert, "5465", "7800000000", sp_words("DTS-HD", "Sound becomes E-AC-3 5.1"), true)
     failed.why = "The film was changed since it was read"
     s.films.push(failed)
-    let cancelled = sp_film(8u64, "C:\\Films\\Agent 327.mkv", .Ready, .Convert, "7473", "9200000000", "TrueHD", "Sound becomes E-AC-3 5.1", true)
+    let cancelled = sp_film(8u64, "C:\\Films\\Agent 327.mkv", .Ready, .Convert, "7473", "9200000000", sp_words("TrueHD", "Sound becomes E-AC-3 5.1"), true)
     cancelled.why = "Cancelled"
     s.films.push(cancelled)
-    s.films.push(sp_film(9u64, "C:\\Films\\Spring.mkv", .Ready, .Plays, "5465", "7800000000", "Plays", "Nothing to do", true))
-    let left_out = sp_film(10u64, "C:\\Films\\Glass Half.mkv", .Ready, .LeftOut, "3127", "4500000000", "Left out", "Output already exists", true)
+    s.films.push(sp_film(9u64, "C:\\Films\\Spring.mkv", .Ready, .Plays, "5465", "7800000000", sp_words("Plays", "Nothing to do"), true))
+    let left_out = sp_film(10u64, "C:\\Films\\Glass Half.mkv", .Ready, .LeftOut, "3127", "4500000000", sp_words("Left out", "Output already exists"), true)
     left_out.why = "Output already exists"
     s.films.push(left_out)
     s.next_id = 11u64
@@ -174,9 +138,9 @@ priv fn sp_japanese_state() -> app.State {
         let path = "C:\\Films\\${names[i]}"
         let line = "2 tracks become E-AC-3 and the picture is left out and subtitles become SRT"
         if i < 3u64 {
-            s.films.push(sp_film(id, path, .Ready, .Convert, "6372", "19500000000", "DTS-HD", line, true))
+            s.films.push(sp_film(id, path, .Ready, .Convert, "6372", "19500000000", sp_words("DTS-HD", line), true))
         } else {
-            s.films.push(sp_film(id, path, .Ready, .Plays, "5465", "7800000000", "Plays", "Nothing to do", true))
+            s.films.push(sp_film(id, path, .Ready, .Plays, "5465", "7800000000", sp_words("Plays", "Nothing to do"), true))
         }
     }
     s.next_id = names.len() + 1u64
@@ -190,12 +154,12 @@ priv fn sp_no_pictures_state() -> app.State {
         let path = "C:\\Films\\No picture ${id}.mkv"
         if i % 2u64 == 0u64 {
             let f = sp_film(id, path, .Ready, if i < 4u64 { .Convert } else { .Plays }, "6372", "19500000000",
-                if i < 4u64 { "DTS-HD" } else { "Plays" }, if i < 4u64 { "Sound becomes E-AC-3 5.1" } else { "Nothing to do" }, false)
+                sp_words(if i < 4u64 { "DTS-HD" } else { "Plays" }, if i < 4u64 { "Sound becomes E-AC-3 5.1" } else { "Nothing to do" }), false)
             f.picture.never = true
             s.films.push(f)
         } else {
             let f = sp_film(id, path, .Ready, if i < 4u64 { .Convert } else { .Plays }, "5465", "7800000000",
-                if i < 4u64 { "TrueHD" } else { "Plays" }, if i < 4u64 { "Sound becomes E-AC-3 5.1" } else { "Nothing to do" }, false)
+                sp_words(if i < 4u64 { "TrueHD" } else { "Plays" }, if i < 4u64 { "Sound becomes E-AC-3 5.1" } else { "Nothing to do" }), false)
             s.films.push(f)
         }
     }
@@ -229,18 +193,6 @@ priv fn sp_name(sc: u64) -> str {
     }
 }
 
-priv fn sp_upload(host: u64, png: [u8]) -> ui.ImageId needs { ui.WindowHost } {
-    if host == 0u64 { return ui.ImageId.none() }
-    let decoded: Option<image.Image> = try {
-        .Some(image.decode(png, image.Caps {})?)
-    } catch {
-        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => Option<image.Image>.None
-    }
-    let .Some(pic) = decoded else { return ui.ImageId.none() }
-    let id = ui.WindowHost.image(host, 0u64, pic.pixels.view_of(), pic.w.to_u64(), pic.h.to_u64())
-    ui.ImageId { raw: id.to_u32() }
-}
-
 priv fn sp_put_pictures(mut s: app.State, image: ui.ImageId) {
     for i in 0..s.films.len() {
         if s.films[i].picture.at == SP_PIC_MARK {
@@ -252,31 +204,7 @@ priv fn sp_put_pictures(mut s: app.State, image: ui.ImageId) {
 }
 
 priv fn sp_shot(sc: u64, w: f32, h: f32, path: str) -> bool needs { ui.WindowHost } {
-    let st = sp_state(sc, w, h)
-    let r = ui.app.Runner.open_headless<u64, app.Msg>(.Scale1x)
-    r.set_idle_wait_ms(10u64)
-    let n: u32 = 0u32
-    let ok = true
-    while n < 4u32 {
-        let on = r.next(mut st, { _s, mut sh => sh.window_with(0u64, "MKV Toolkit", ui.app.WindowSpec {
-            kind: .Standard { initial_size: ui.app.Size { w: w, h: h }, visible: true }
-            capacity: 4096u64
-        }) }, { _, s, mut v => app.draw(s, mut v) }, { mut _s, move _m, mut _c => {} })
-        if !on { ok = false; break }
-        if n == 0u32 {
-            let host0 = r.window_handle(0u64)
-            let img = sp_upload(host0, PREVIEW_PNG[..])
-            sp_put_pictures(mut st, img)
-            st.fill = sp_upload(host0, app.FILL_PNG[..])
-        }
-        r.invalidate(0u64)
-        n += 1u32
-    }
-    let host = r.window_handle(0u64)
-    let bytes = std.bytes.of_str(path)
-    let wrote = ui.WindowHost.screenshot(host, bytes.view_of())
-    r.close()
-    ok && wrote != 0u64
+    page_shot(sp_state(sc, w, h), .Shelf, w, h, path)
 }
 
 /// Writes every Shelf page into `out`: each at 700 x 650, 820 x 780 and 1600 x 900, and the
@@ -285,9 +213,10 @@ pub fn shelf_pages(out: str) -> bool needs { ui.WindowHost } {
     let ok = true
     for sc in 0..8u64 {
         let name = sp_name(sc)
-        ok = sp_shot(sc, 700.0, 650.0, "${out}\\${name}-700x650.png") && ok
-        ok = sp_shot(sc, 820.0, 780.0, "${out}\\${name}-820x780.png") && ok
-        ok = sp_shot(sc, 1600.0, 900.0, "${out}\\${name}-1600x900.png") && ok
+        for size in gallery_sizes() {
+            let (label, w, h) = size
+            ok = sp_shot(sc, w, h, "${out}\\${name}-${label}.png") && ok
+        }
     }
     ok = sp_shot(0u64, 2560.0, 1300.0, "${out}\\shelf-films-2560x1300.png") && ok
     ok

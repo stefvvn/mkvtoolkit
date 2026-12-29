@@ -44,7 +44,7 @@ if [[ ! -f "${runtime[-1]}" ]]; then
 fi
 cp -- "${runtime[-1]}" "$work/app/"
 # The licence of what this program is made from asks to go with every copy.
-cp -- LICENSE-THIRD-PARTY.md "$work/app/"
+cp -- LICENSE LICENSE-THIRD-PARTY.md "$work/app/"
 
 # vpk signs nothing here; it builds the installer, the package and the feed.
 vpk_version="1.2.161"

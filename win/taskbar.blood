@@ -9,19 +9,23 @@ namespace win
 }
 
 /// `ITaskbarList3`. Open once and keep until the program ends.
-@derive(Copy) pub struct Taskbar { priv list: u64 }
+@derive(Copy) pub struct Taskbar { priv list: u64, priv entered: bool }
 
 /// Creates the taskbar COM object. `.None` on a Windows without a taskbar.
 pub fn Taskbar.open() -> Option<Taskbar> needs { Os, std.Unsafe } {
-    let _ = Api.co_initialize(0, 2)
+    let entered = enter_com()
     let list = try { create(CLSID_TaskbarList, IID_ITaskbarList3, "open the taskbar")? } catch {
-        Error { .. } => { return .None }
+        Error { .. } => {
+            leave_com(entered)
+            return .None
+        }
     }
     if Call.i0(method(list, ITaskbarList3_HrInit), list) < 0 {
         release(list)
+        leave_com(entered)
         return .None
     }
-    .Some(Taskbar { list })
+    .Some(Taskbar { list, entered })
 }
 
 /// TBPF_NOPROGRESS, TBPF_NORMAL and TBPF_ERROR.
@@ -48,6 +52,7 @@ pub fn Taskbar.show(t: Taskbar, hwnd: u64, progress: TaskProgress) -> bool needs
 
 pub fn Taskbar.close(t: Taskbar) needs { Os, std.Unsafe } {
     if t.list != 0 { release(t.list) }
+    leave_com(t.entered)
 }
 
 priv const FLASHW_STOP: u32 = 0

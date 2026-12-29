@@ -1,0 +1,139 @@
+/// The handoff between the window and a worker: an inbox of asks, an outbox of events, and a
+/// wake semaphore. The worker itself lives in `work.blood`.
+namespace app
+
+priv struct Queued { id: u64, ask: Ask }
+
+struct DeskState {
+    asks: Vec<Queued>,
+    next_id: u64 = 1,
+    kill_upto: u64 = 0,
+    quit: bool = false,
+    /// Asks the worker has not finished with.
+    open: u64 = 0,
+    /// The network ask in flight; another ask ends it at once so a file does not wait a minute.
+    net_id: u64 = 0,
+    net_abort: bool = false,
+}
+
+/// Mutex with inbox/outbox and a counting semaphore as the wake event: an idle
+/// worker blocks in `acquire` and uses no processor time, and waking never
+/// depends on a timeout.
+pub struct Desk {
+    state: std.sync.Mutex<DeskState>,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+    wake: std.sync.Semaphore,
+    mkv_places: MkvPlaces,
+}
+
+pub fn Desk.new() -> Desk needs { std.sys.Env } {
+    desk_new_with(MkvPlaces {
+        program_files: std.sys.Env.var_non_empty("ProgramFiles"),
+        program_files_x86: std.sys.Env.var_non_empty("ProgramFiles(x86)"),
+        path: std.sys.Env.var_non_empty("PATH"),
+    })
+}
+
+pub fn Desk.close(move d: Desk) { desk_close(move d) }
+
+pub fn Desk.add(d: Desk, move ask: Ask) { desk_add(d, move ask) }
+
+/// Ends every ask added before this call, and none added after it.
+pub fn Desk.kill(d: Desk) { desk_kill(d) }
+
+pub fn Desk.quit(d: Desk) { desk_quit(d) }
+
+/// Whether an answer is still to come or to be taken. Nothing wakes the window for one, so it has to keep
+/// looking until this is false.
+pub fn Desk.at_work(d: Desk) -> bool {
+    d.state.with { i => i.open > 0 } || d.outbox.with_mutex { events => events.len() > 0 }
+}
+
+priv fn desk_finished(d: Desk) { d.state.with { mut i => if i.open > 0 { i.open -= 1 } } }
+
+/// Events ready for the window; never waits for the worker.
+pub fn Desk.take(d: Desk) -> Vec<Event> { desk_take(d) }
+
+/// A test desk with no program folders; the window's `Desk.new` reads them from the environment.
+priv fn desk_new(program_files: Option<str>) -> Desk {
+    desk_new_with(MkvPlaces { program_files: program_files.clone() })
+}
+
+priv fn desk_new_with(places: MkvPlaces) -> Desk {
+    Desk {
+        state: std.sync.Mutex.new(DeskState {
+            asks: Vec<Queued>.new(),
+            next_id: 1,
+            kill_upto: 0,
+            quit: false,
+        }),
+        outbox: std.sync.Shared.new_mutex(Vec.new<Event>()),
+        wake: std.sync.Semaphore.new(0),
+        mkv_places: places.clone(),
+    }
+}
+
+priv fn desk_close(move d: Desk) {
+    let Desk { state, outbox, .. } = move d
+    let _ = state.into_inner()
+    outbox.release_mutex()
+}
+
+priv fn desk_add(d: Desk, move ask: Ask) {
+    if ask is .Quit {
+        desk_quit(d)
+        return
+    }
+    d.state.with { mut i =>
+        if i.net_id != 0 { i.net_abort = true }
+        let id = i.next_id
+        i.next_id += 1
+        i.asks.push(Queued { id, ask })
+        i.open += 1
+    }
+    d.wake.release(1)
+}
+
+priv fn desk_kill(d: Desk) {
+    d.state.with { mut i => i.kill_upto = i.next_id - 1 }
+    d.wake.release(1)
+}
+
+priv fn desk_quit(d: Desk) {
+    d.state.with { mut i => i.quit = true }
+    d.wake.release(1)
+}
+
+priv fn desk_take(d: Desk) -> Vec<Event> {
+    d.outbox.with_mutex { mut events => std.mem.take(mut events) }
+}
+
+priv fn desk_killed(state: std.sync.Mutex<DeskState>, id: u64) -> bool {
+    state.with { i => i.quit || i.kill_upto >= id }
+}
+
+priv fn desk_net_killed(state: std.sync.Mutex<DeskState>, id: u64) -> bool {
+    state.with { i => i.quit || i.kill_upto >= id || (i.net_id == id && i.net_abort) }
+}
+
+priv fn desk_net_start(d: Desk, id: u64, more_waiting: bool) {
+    d.state.with { mut i =>
+        i.net_id = id
+        i.net_abort = more_waiting || i.next_id - 1u64 > id || i.net_abort
+    }
+}
+
+priv fn desk_net_end(d: Desk, id: u64) {
+    d.state.with { mut i =>
+        if i.net_id == id {
+            i.net_id = 0
+            i.net_abort = false
+        }
+    }
+}
+
+priv fn state_is_quit(state: std.sync.Mutex<DeskState>) -> bool {
+    state.with { i => i.quit }
+}
+
+priv fn desk_is_quit(d: Desk) -> bool { state_is_quit(d.state) }

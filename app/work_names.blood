@@ -1,0 +1,176 @@
+/// Names, numbering and free-space rules for the worker (F4 and F11).
+namespace app
+
+/// Windows does not tell `Film.mkv` and `film.mkv` apart.
+priv fn work_path_in(names: [str], path: str) -> bool {
+    let low = std.text.lower(path)
+    for i in 0..names.len() {
+        if std.text.lower(names[i]) == low { return true }
+    }
+    false
+}
+
+priv fn work_is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// Removes a numbering suffix such as " (2)" that the app put before the extension.
+priv fn work_strip_number(path: str) -> str {
+    let n = path.len()
+    let sep: u64 = 0
+    let k = n
+    while k > 0 {
+        let b = path.byte(k - 1)
+        if b == '\\' || b == '/' { sep = k; break }
+        k -= 1
+    }
+    let dot = n
+    let j = n
+    while j > sep {
+        if path.byte(j - 1) == '.' { dot = j - 1; break }
+        j -= 1
+    }
+    let stem_end = if dot > sep { dot } else { n }
+    if stem_end < sep + 4 { return path.clone() }
+    if path.byte(stem_end - 1) != ')' { return path.clone() }
+    let close = stem_end - 1
+    let i = close
+    let digits: u64 = 0
+    while i > sep && work_is_digit(path.byte(i - 1)) {
+        i -= 1
+        digits += 1
+    }
+    if digits == 0 || i < sep + 2 { return path.clone() }
+    if path.byte(i - 1) != '(' || path.byte(i - 2) != ' ' { return path.clone() }
+    let cut = i - 2
+    let head: view str = path[0..cut]
+    let tail: view str = path[stem_end..n]
+    "${head}${tail}"
+}
+
+priv fn work_out_names(outs: media.Outs) -> Vec<str> {
+    let names = Vec.new<str>()
+    if outs.film is .Some(f) { names.push(f.clone()) }
+    for f in outs.files { names.push(f.path.clone()) }
+    names
+}
+
+priv fn work_same_outs(a: media.Outs, b: media.Outs) -> bool {
+    match (a.film, b.film) {
+        (.Some(x), .Some(y)) => if x != y { return false },
+        (.None, .None) => {},
+        _ => return false,
+    }
+    if a.files.len() != b.files.len() { return false }
+    for i in 0..a.files.len() {
+        if a.files[i].track != b.files[i].track { return false }
+        if a.files[i].path != b.files[i].path { return false }
+    }
+    true
+}
+
+priv fn work_rebuild_outs(old: media.Outs, names: [str]) -> media.Outs {
+    let k: u64 = 0
+    let film: Option<str> = .None
+    if old.film is .Some(_) {
+        if k < names.len() {
+            film = .Some(names[k].clone())
+            k += 1
+        }
+    }
+    let files = Vec.new<media.SubFile>()
+    for f in old.files {
+        if k < names.len() {
+            files.push(media.SubFile { track: f.track, path: names[k].clone() })
+            k += 1
+        }
+    }
+    media.Outs { film, files }
+}
+
+priv fn work_taken(name: str, exists: str -> bool, claimed: [str]) -> bool {
+    exists(name) || work_path_in(claimed, name)
+}
+
+/// F4.4: kept while free; with numbering, all outputs of the film get the next common number.
+priv fn work_choose_outs(
+    order: Order,
+    numbered: bool,
+    exists: str -> bool,
+    claimed: [str],
+) -> (media.Outs, bool) {
+    let names = work_out_names(order.outs)
+    if names.len() == 0 { return (order.outs.clone(), false) }
+    let taken = false
+    for n in names {
+        if work_taken(n, exists, claimed) { taken = true }
+    }
+    if !taken || !numbered { return (order.outs.clone(), false) }
+    let bases = Vec.new<str>()
+    for n in names { bases.push(work_strip_number(n)) }
+    let free = media.free_outputs(bases.view_of(), true, { q => work_taken(q, exists, claimed) })
+    let rebuilt = work_rebuild_outs(order.outs, free.view_of())
+    let changed = !work_same_outs(rebuilt, order.outs)
+    (rebuilt, changed)
+}
+
+priv fn work_source_bytes(info: media.Probe) -> Option<u64> {
+    let .Some(text) = info.size else { return .None }
+    let t = text.trim()
+    if t.is_empty() { return .None }
+    let f = try { std.num.parse_f64(t)? } catch {
+        std.Malformed { .. } => { return .None }
+    }
+    if !std.f64.is_finite(f) || f < 0.0 || f >= u64.MAX.to_f64() { return .None }
+    .Some(f.to_u64())
+}
+
+/// Bytes the job needs on the output drive: the source's size, or for a cut its share of the
+/// source's length. Unknown is None and counts as enough.
+priv fn work_needed_bytes(info: media.Probe, crop_seconds: Option<f64>) -> Option<u64> {
+    let .Some(bytes) = work_source_bytes(info) else { return .None }
+    let .Some(seconds) = crop_seconds else { return .Some(bytes) }
+    let .Some(total) = media.seconds_of(info) else { return .None }
+    if total <= 0.0 || seconds <= 0.0 { return .Some(0) }
+    let ratio = if seconds >= total { 1.0 } else { seconds / total }
+    let need = std.f64.round(bytes.to_f64() * ratio)
+    if need <= 0.0 { return .Some(0) }
+    if need >= u64.MAX.to_f64() { return .Some(u64.MAX) }
+    .Some(need.to_u64())
+}
+
+/// What all outputs of a film need together: the film's source bytes (or its share for a cut).
+/// Only saved subtitles need no free-space check, as Extract never did (F11).
+priv fn work_outs_needed(info: media.Probe, plan: media.FilmPlan) -> Option<u64> {
+    if media.work_of(info, plan) != .Film { return .None }
+    let cut_seconds: Option<f64> = match plan.cut {
+        .Some(c) => match (media.parse_time(c.start), media.parse_time(c.end)) {
+            (.Some(a), .Some(b)) if b > a => .Some(b - a),
+            _ => .None,
+        },
+        .None => .None,
+    }
+    work_needed_bytes(info, cut_seconds)
+}
+
+/// Why a film cannot be started, or empty: a folder that is not there or cannot be written, a file
+/// that exists already, or too little room for all of its outputs together, which share a drive.
+priv fn work_start_reason(
+    names: [str],
+    folder_problem: str -> str,
+    exists: str -> bool,
+    needed: Option<u64>,
+    free_space: str -> Option<u64>,
+) -> str {
+    for out in names {
+        let problem = folder_problem(folder_prefix(out))
+        if !problem.is_empty() { return problem }
+        if exists(out) { return "${media.file_name(out)} is already there" }
+    }
+    if names.len() > 0 && needed is .Some(need) {
+        if free_space(folder_prefix(names[0])) is .Some(free) && free < need {
+            let want_text = media.human_size(.Some("${need}"))
+            let free_text = media.human_size(.Some("${free}"))
+            return "Not enough free space: ${want_text} needed, ${free_text} free"
+        }
+    }
+    ""
+}

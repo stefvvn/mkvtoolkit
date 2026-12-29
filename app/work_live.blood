@@ -1,0 +1,82 @@
+/// Effects the worker turns into real platform calls. Kept together so `perform_convert` can be
+/// driven by stand-ins in tests without touching the filesystem or starting processes.
+namespace app
+
+priv fn live_probe(ffprobe: str, path: str, is_cancelled: () -> bool) -> ProbeResult needs { std.sys.Process } {
+    let got: Result<str, ProbeError> = try { probe_file_impl(ffprobe, path, is_cancelled)? }
+    match got {
+        .Ok(json) => .Json { json },
+        .Err(ProbeError { why }) => {
+            if why == "Cancelled" { return .Cancelled }
+            if is_cancelled() { return .Cancelled }
+            if why.ends_with("not found") || why.starts_with("Cannot start") {
+                return .Failed { why }
+            }
+            .Exited { why }
+        }
+    }
+}
+
+priv fn live_run(
+    args: [str],
+    total: Option<f64>,
+    job: u64,
+    on_line: str -> (),
+    on_pct: (u64, f64) -> (),
+    is_cancelled: () -> bool,
+) -> Outcome needs { std.sys.Process } {
+    run_command_impl(args, total, job, on_line, on_pct, is_cancelled, media.ffmpeg_time)
+}
+
+priv fn live_exists(path: str) -> bool needs { std.sys.Fs } {
+    let r: Result<bool, std.sys.IoError> = try { std.sys.Fs.exists(path)? }
+    match r {
+        .Ok(v) => v,
+        // Not known. As if it were there, since what is not there may be deleted after a failed run.
+        .Err(_) => true,
+    }
+}
+
+priv fn live_size(path: str) -> Option<u64> needs { std.sys.Fs } {
+    let r: Result<std.sys.Stat, std.sys.IoError> = try { std.sys.Fs.stat(path)? }
+    match r {
+        .Ok(st) => .Some(st.len),
+        .Err(_) => .None,
+    }
+}
+
+/// Empty when `folder` exists and a file can be created in it; otherwise the reason a job is skipped.
+priv fn live_folder_problem(folder: str) -> str needs { std.sys.Fs } {
+    if folder.is_empty() { return "" }
+    let stat = try { std.sys.Fs.stat(folder)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { return "Output folder does not exist" }
+            return "Output folder is not writable"
+        }
+    }
+    if stat.kind != .Dir { return "Output folder does not exist" }
+    let now = std.perf.now_ns()
+    let thread = std.perf.thread_id()
+    let probe = join_path(folder, ".mkvtoolkit-write-${now}-${thread}.tmp")
+    let fd = try { std.sys.Fs.open(probe, .CreateNew)? } catch {
+        std.sys.IoError { .. } => { return "Output folder is not writable" }
+    }
+    let closed = try {
+        std.sys.Fs.close(fd)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    let removed = try {
+        std.sys.Fs.remove(probe)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    let _ = removed
+    if closed { "" } else { "Output folder is not writable" }
+}
+
+priv fn live_clock_ms() -> f64 {
+    (std.perf.now_ns() / 1_000_000).to_f64()
+}

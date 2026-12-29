@@ -428,9 +428,9 @@ test "a failed film shows its reason and Show the log, and a running film shows 
     let saved = done.s.films[0].clone()
     saved.wrote = .Some(617u64)
     saved.outs = media.Outs { film: .None, files: [media.SubFile { track: 0u64, path: "C:\\V\\a.eng.ass" }] }
-    std.test.assert_eq_str("one file", shelf_done_line(saved), "a.eng.ass, 617.0 B")
+    std.test.assert_eq_str("one file", film_done_line(saved), "a.eng.ass, 617.0 B")
     saved.outs.files.push(media.SubFile { track: 1u64, path: "C:\\V\\a.eng.srt" })
-    std.test.assert_eq_str("two files", shelf_done_line(saved), "2 files, 617.0 B")
+    std.test.assert_eq_str("two files", film_done_line(saved), "2 files, 617.0 B")
 
     // Running: the picture carries the tube with its percentage, and the page is unchanged.
     let running = FTBoard { s: ft_cut_state("00:00:10", "00:00:50", false) }

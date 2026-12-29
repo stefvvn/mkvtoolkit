@@ -1,0 +1,441 @@
+/// Convert: one ffmpeg command per film, output checks, cancellation and the R11 log lines.
+namespace app
+
+/// Compares what the worker saw when the plan was made with what it reads now: number, kind,
+/// codec and language of the tracks (R11.4).
+priv fn work_tracks_changed(before: media.Probe, now: media.Probe) -> bool {
+    if before.streams.len() != now.streams.len() { return true }
+    for i in 0..before.streams.len() {
+        let a = before.streams[i]
+        let b = now.streams[i]
+        if a.index != b.index || a.kind != b.kind || a.language != b.language { return true }
+        match (a.codec, b.codec) {
+            (.Some(x), .Some(y)) => if x != y { return true },
+            (.None, .None) => {},
+            _ => return true,
+        }
+    }
+    false
+}
+
+priv fn work_burn_track(plan: media.FilmPlan, sub_count: u64) -> Option<u64> {
+    let n = std.num.min(plan.subs.len(), sub_count)
+    for i in 0..n {
+        if plan.subs[i] == .Burn { return .Some(i) }
+    }
+    .None
+}
+
+priv fn work_cut_is_exact(plan: media.FilmPlan, burn_active: bool) -> bool {
+    if burn_active { return true }
+    match plan.cut {
+        .Some(c) => c.exact,
+        .None => false,
+    }
+}
+
+priv fn work_remove_all(names: [str], remove: str -> ()) {
+    for n in names { remove(n.clone()) }
+}
+
+priv fn work_cancel_from(
+    films: [Order],
+    from: u64,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+) {
+    for k in from..films.len() {
+        send(outbox, .FilmIs { id: films[k].id, stage: .Ready, why: "Cancelled" })
+    }
+}
+
+priv fn work_finish_cancelled(outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>) {
+    send(outbox, .Log { text: "\n⚠ Operation cancelled by user.\n" })
+    send(outbox, .Finished { cancelled: true })
+}
+
+priv fn emit_film_pct(
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+    last: std.sync.Shared<std.sync.Mutex<f64>>,
+    id: u64,
+    pct: f64,
+) {
+    let p = if pct < 0.0 { 0.0 } else if pct > 100.0 { 100.0 } else { pct }
+    // 0 is sent when the film starts and 100 only when it has been checked; lines in between
+    // must never make the percentage go back.
+    if p <= 0.0 || p >= 100.0 { return }
+    last.with_mutex { mut prev =>
+        if p > prev {
+            prev = p
+            send(outbox, .Percent { id, percent: p })
+        }
+    }
+}
+
+priv fn emit_line_paced(
+    h_line: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+    h_pace: std.sync.Shared<std.sync.Mutex<media.Pace>>,
+    h_out: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+    job: u64,
+    total: Option<f64>,
+    line: str,
+    now_ms: f64,
+) {
+    emit_line(h_line, line)
+    let reading = h_pace.with_mutex { mut p => media.Pace.feed(mut p, line, total, now_ms) }
+    if reading is .Some(r) {
+        h_out.with_mutex { mut events => events.push(Event.Pace { id: job, left: r.left, speed: r.speed }) }
+    }
+}
+
+/// Logs and runs the one ffmpeg command of a film, with monotonic progress and smoothed pace.
+priv fn execute_film(
+    args: [str],
+    total: Option<f64>,
+    film_id: u64,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+    is_killed: () -> bool,
+    run: ([str], Option<f64>, u64, str -> (), (u64, f64) -> (), () -> bool) -> Outcome,
+    clock_ms: () -> f64,
+) -> Outcome {
+    send(outbox, .Log { text: "▶ Command:\n  ${media.as_logged(args)}\n" })
+    send(outbox, .Pace { id: film_id, left: Option<f64>.None, speed: Option<f64>.None })
+    let last = std.sync.Shared.new_mutex(0.0f64)
+    defer last.release_mutex()
+    let pace = std.sync.Shared.new_mutex(media.Pace.new(clock_ms()))
+    defer pace.release_mutex()
+    let h_pace_line = outbox.share()
+    defer h_pace_line.release_mutex()
+    let h_pace_out = outbox.share()
+    defer h_pace_out.release_mutex()
+    let h_pct = outbox.share()
+    defer h_pct.release_mutex()
+    let h_last = last.share()
+    defer h_last.release_mutex()
+    let pace_state = pace.share()
+    defer pace_state.release_mutex()
+    run(args, total, film_id,
+        { line => emit_line_paced(h_pace_line, pace_state, h_pace_out, film_id, total, line, clock_ms()) },
+        { _j, p => emit_film_pct(h_pct, h_last, film_id, p) },
+        { => is_killed() })
+}
+
+priv fn work_check_output(
+    ffprobe: str,
+    out: str,
+    expected: media.Expected,
+    is_cancelled: () -> bool,
+    probe: (str, str, () -> bool) -> ProbeResult,
+) -> Option<media.Verdict> {
+    let got = probe_path(ffprobe, out, is_cancelled, probe)
+    match got {
+        .Cancelled => .None,
+        .Ok { probe: p } => if is_cancelled() { .None } else { .Some(media.verify(expected, p)) },
+        _ => if is_cancelled() {
+            .None
+        } else {
+            .Some(media.Verdict { ok: false, text: "Output is incomplete: could not read the output" })
+        },
+    }
+}
+
+priv enum CheckOut {
+    Ok
+    Failed { why: str }
+    Cancelled
+}
+
+/// F11: checks the film first and then every saved subtitle file; a fast cut allows the
+/// keyframe lead as extra length, an exact cut and a burn do not.
+priv fn work_check_all(
+    idx: u64,
+    total: u64,
+    path: str,
+    info: media.Probe,
+    plan: media.FilmPlan,
+    film_out: Option<str>,
+    files: [media.SubFile],
+    cut_exact: bool,
+    config: Config,
+    is_killed: () -> bool,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+    probe: (str, str, () -> bool) -> ProbeResult,
+    keyframe: (str, f64, Config, () -> bool) -> Option<f64>,
+) -> CheckOut {
+    let ffprobe = config.ffprobe.clone()
+    if film_out is .Some(out_film) {
+        let longer_by = if plan.cut is .Some(c) && !cut_exact {
+            let start = media.parse_time(c.start) ?? 0.0
+            let starts = keyframe(path.clone(), start, config.clone(), is_killed)
+            if is_killed() { return .Cancelled }
+            match starts {
+                .Some(s) => if s < start { start - s } else { 0.0 },
+                .None => 0.0,
+            }
+        } else {
+            0.0
+        }
+        let expected = media.expected_film(info, plan, longer_by)
+        let verdict = work_check_output(ffprobe, out_film, expected, is_killed, probe)
+        if is_killed() { return .Cancelled }
+        let .Some(v) = verdict else { return .Cancelled }
+        if !v.ok {
+            send(outbox, .Log { text: "[${idx + 1}/${total}] ❌ ${v.text}\n" })
+            return .Failed { why: v.text }
+        }
+        send(outbox, .Log { text: "✅ Checked: ${v.text}\n" })
+    }
+    for f in files {
+        let verdict = work_check_output(ffprobe, f.path, media.expected_file(), is_killed, probe)
+        if is_killed() { return .Cancelled }
+        let .Some(v) = verdict else { return .Cancelled }
+        if !v.ok {
+            send(outbox, .Log { text: "[${idx + 1}/${total}] ❌ ${v.text}\n" })
+            return .Failed { why: v.text }
+        }
+        send(outbox, .Log { text: "✅ Checked: ${v.text}\n" })
+    }
+    .Ok
+}
+
+priv fn work_fail_film(
+    id: u64,
+    why: str,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+) {
+    send(outbox, .FilmIs { id, stage: .Failed, why: why.clone() })
+}
+
+/// Converts every ordered film in turn. A failure keeps the next film going; a cancel ends the
+/// film at work and leaves the waiting ones alone.
+priv fn perform_convert(
+    films: Vec<Order>,
+    saving: media.Saving,
+    config: Config,
+    is_killed: () -> bool,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+    probe: (str, str, () -> bool) -> ProbeResult,
+    run: ([str], Option<f64>, u64, str -> (), (u64, f64) -> (), () -> bool) -> Outcome,
+    exists: str -> bool,
+    size: str -> Option<u64>,
+    remove: str -> (),
+    folder_problem: str -> str,
+    free_space: str -> Option<u64>,
+    keyframe: (str, f64, Config, () -> bool) -> Option<f64>,
+    clock_ms: () -> f64,
+    keep: (str, str, media.Stream, bool, () -> bool) -> Option<str>,
+) {
+    let total = films.len()
+    let claimed = Vec<str>.new()
+    let ffprobe = config.ffprobe.clone()
+    let ffmpeg = config.ffmpeg.clone()
+    let idx: u64 = 0
+    while idx < total {
+        if is_killed() {
+            work_cancel_from(films.view_of(), idx, outbox)
+            work_finish_cancelled(outbox)
+            return
+        }
+        let order = films[idx].clone()
+        let id = order.id
+        let path = order.path.clone()
+        let i = idx + 1
+        send(outbox, .FilmIs { id, stage: .Running, why: "" })
+        send(outbox, .Percent { id, percent: 0.0 })
+
+        // R11.4: read again and compare the tracks the plan was made for.
+        let got = probe_path(ffprobe, path, { => is_killed() }, probe)
+        if is_killed() || got is .Cancelled {
+            work_cancel_from(films.view_of(), idx, outbox)
+            work_finish_cancelled(outbox)
+            return
+        }
+        let info = match got {
+            .Exited { why } => {
+                send(outbox, .Log { text: "[${i}/${total}] Error: ${why}\n" })
+                work_fail_film(id, why, outbox)
+                idx += 1
+                continue
+            }
+            .Failed { why } => {
+                send(outbox, .Log { text: "[${i}/${total}] Error: ${why}\n" })
+                work_fail_film(id, why, outbox)
+                idx += 1
+                continue
+            }
+            .Ok { probe: p } => p,
+            .Cancelled => {
+                work_cancel_from(films.view_of(), idx, outbox)
+                work_finish_cancelled(outbox)
+                return
+            }
+        }
+        if work_tracks_changed(order.probe, info) {
+            let why = "The film was changed since it was read"
+            send(outbox, .Log { text: "[${i}/${total}] ❌ ${why}\n" })
+            work_fail_film(id, why, outbox)
+            idx += 1
+            continue
+        }
+
+        // F4.4: free names, all outputs of the film numbered together.
+        let chosen = work_choose_outs(order, saving.numbered, exists, claimed.view_of())
+        let outs = chosen.0
+        let changed = chosen.1
+        if changed {
+            send(outbox, .WritesTo { id, outs: outs.clone() })
+        }
+        let names = work_out_names(outs)
+        if names.len() == 0 {
+            let why = "Nothing is left of the film"
+            send(outbox, .Log { text: "[${i}/${total}] ❌ ${why}\n" })
+            work_fail_film(id, why, outbox)
+            idx += 1
+            continue
+        }
+        let taken_now = for n in names {
+            if work_taken(n, exists, claimed.view_of()) { break media.file_name(n) }
+        } else { "" }
+        if !taken_now.is_empty() {
+            let why = "${taken_now} is already there"
+            send(outbox, .Log { text: "[${i}/${total}] ❌ ${why}\n" })
+            work_fail_film(id, why, outbox)
+            idx += 1
+            continue
+        }
+        // Names of films earlier in the same run count as taken even if their file is gone.
+        for n in names { claimed.push(n.clone()) }
+
+        let needed = work_outs_needed(info, order.plan)
+        let reason = work_start_reason(names.view_of(), folder_problem, exists, needed, free_space)
+        if !reason.is_empty() {
+            send(outbox, .Log { text: "[${i}/${total}] ❌ ${reason}\n" })
+            work_fail_film(id, reason, outbox)
+            idx += 1
+            continue
+        }
+        // A cancel between the start checks and the command must not start ffmpeg or make files.
+        if is_killed() {
+            work_cancel_from(films.view_of(), idx, outbox)
+            work_finish_cancelled(outbox)
+            return
+        }
+
+        let name = media.file_name(path)
+        send(outbox, .Log { text: "\n=== [${i}/${total}] Processing: ${name} ===\n" })
+        let cmd = media.film_command(ffmpeg, path, info, order.plan, outs)
+        let total_seconds = media.film_seconds(info, order.plan)
+        let outcome = execute_film(
+            cmd, total_seconds, id, outbox, is_killed, run, clock_ms)
+
+        if is_killed() || outcome is .Cancelled {
+            work_remove_all(names.view_of(), remove)
+            work_cancel_from(films.view_of(), idx, outbox)
+            work_finish_cancelled(outbox)
+            return
+        }
+        match outcome {
+            .Failed { .. } => {
+                work_remove_all(names.view_of(), remove)
+                send(outbox, .Log { text: "[${i}/${total}] FFmpeg exited with an error. Check the log.\n" })
+                work_fail_film(id, "FFmpeg error", outbox)
+                idx += 1
+                continue
+            }
+            .NotStarted { why } => {
+                send(outbox, .Log { text: "[${i}/${total}] Error: ${why}\n" })
+                work_fail_film(id, why, outbox)
+                idx += 1
+                continue
+            }
+            .Done => {}
+            .Cancelled => {}
+        }
+
+        let videos = media.of_kind(info, "video")
+        let subs = media.of_kind(info, "subtitle")
+        let film_out = outs.film
+        let film_picture = film_out is .Some && order.plan.picture && videos.len() > 0
+        let burn_track = if film_picture { work_burn_track(order.plan, subs.len()) } else { Option<u64>.None }
+        let burn_active = burn_track is .Some
+        let cut_exact = work_cut_is_exact(order.plan, burn_active)
+
+        // D17/T12: after a burn or an exact cut, restore what ffmpeg dropped.
+        if film_out is .Some(out_film) && film_picture {
+            if burn_active || cut_exact {
+                let image = if burn_active {
+                    match burn_track {
+                        .Some(t) => t < subs.len() && media.is_image_sub(subs[t]),
+                        .None => false,
+                    }
+                } else {
+                    false
+                }
+                if keep(path.clone(), out_film.clone(), videos[0], image, is_killed) is .Some(line) {
+                    send(outbox, .Log { text: line })
+                }
+                if is_killed() {
+                    work_remove_all(names.view_of(), remove)
+                    work_cancel_from(films.view_of(), idx, outbox)
+                    work_finish_cancelled(outbox)
+                    return
+                }
+            }
+        }
+
+        let check = work_check_all(
+            idx, total, path, info, order.plan, film_out,
+            outs.files.view_of(), cut_exact, config, is_killed, outbox, probe, keyframe)
+        match check {
+            .Cancelled => {
+                work_remove_all(names.view_of(), remove)
+                work_cancel_from(films.view_of(), idx, outbox)
+                work_finish_cancelled(outbox)
+                return
+            }
+            .Failed { why } => {
+                // F11: the file is kept, since the check may be wrong.
+                work_fail_film(id, why, outbox)
+                idx += 1
+                continue
+            }
+            .Ok => {}
+        }
+        if is_killed() {
+            work_remove_all(names.view_of(), remove)
+            work_cancel_from(films.view_of(), idx, outbox)
+            work_finish_cancelled(outbox)
+            return
+        }
+
+        // Wrote: all bytes this film wrote, then the size line of the film.
+        let wrote: u64 = 0
+        for n in names {
+            if size(n) is .Some(s) { wrote += s }
+        }
+        send(outbox, .Wrote { id, bytes: wrote })
+
+        if film_out is .Some(out_film) {
+            // A saved subtitle beside the size of a film would only say "-100%".
+            log_size(path, out_film, outbox, size)
+            if burn_active {
+                send(outbox, .Log { text: "[${i}/${total}] Burn complete!\n" })
+            } else {
+                send(outbox, .Log { text: "[${i}/${total}] Done!\n" })
+            }
+            send(outbox, .Log { text: "Output: ${out_film}\n" })
+        } else {
+            send(outbox, .Log { text: "[${i}/${total}] Extraction complete! — ${outs.files.len()} file(s)\n" })
+        }
+        for f in outs.files {
+            send(outbox, .Log { text: "Output: ${f.path}\n" })
+        }
+        send(outbox, .Percent { id, percent: 100.0 })
+        send(outbox, .FilmIs { id, stage: .Done, why: "" })
+        idx += 1
+    }
+    if is_killed() {
+        work_finish_cancelled(outbox)
+        return
+    }
+    send(outbox, .Finished { cancelled: false })
+}

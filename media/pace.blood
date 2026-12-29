@@ -23,7 +23,7 @@ pub fn parse_speed(line: str) -> Option<f64> {
     let start = i
     while i < n {
         let b = line.byte(i)
-        if (b >= '0' && b <= '9') || b == '.' || b == '+' || b == '-' {
+        if (b >= '0' && b <= '9') || b == '.' || b == '+' || b == '-' || b == 'e' || b == 'E' {
             i += 1
         } else {
             break
@@ -31,10 +31,9 @@ pub fn parse_speed(line: str) -> Option<f64> {
     }
     if i == start { return .None }
     let text: view str = line[start..i]
-    let r: Result<f64, std.Malformed> = try { std.num.parse_f64(text.to_owned())? }
-    match r {
-        .Ok(v) => if std.f64.is_finite(v) && v > 0.0 { .Some(v) } else { .None },
-        .Err(_) => .None,
+    match parse_finite_f64(text.to_owned()) {
+        .Some(v) => if v > 0.0 { .Some(v) } else { .None },
+        .None => .None,
     }
 }
 

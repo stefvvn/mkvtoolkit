@@ -1,38 +1,21 @@
-/// Headless checks of the parts: pressing, tabbing, states, long text, and large tables/consoles.
+/// Headless checks of the parts: pressing, tabbing, states, long text, the console and a
+/// scrolling page.
 namespace app
 
 const PT_LONG: str = "A very long name that must end in an ellipsis instead of pushing everything else out of the way 日本語の長い名前"
 const PT_JAPANESE: str = "日本語の字幕と音声のタイトル、とても長い名前"
 
 @derive(Copy, Eq) enum PTMsg {
-    Glass, Blood, Lit, Danger, Off, Long, Wide, EmptyBtn
-    Radio, RadioOff, Chip0, Chip1, Chip2, Check, CheckOff, Edited
-    Tab(u64), TabLong(u64), TabOff(u64)
-    Pick(u64), TableWheel(f32), ConsoleWheel(f32)
+    Glass, Blood, Off, Long, Wide, EmptyBtn
+    Radio, RadioOff, Check, CheckOff, Edited
+    ConsoleWheel(f32)
     QYes, QNo
 }
 
 struct PTBoard {
     said: Vec<PTMsg> = []
     field: ui.TextField = ui.TextField {}
-    field_off: ui.TextField = ui.TextField { value: "locked" }
-}
-
-priv fn pt_tabs(width: f32) -> [TabEntry; 4] {
-    [
-        TabEntry { key: "tab-audio", label: "Audio" },
-        TabEntry { key: "tab-crop", label: "Crop" },
-        TabEntry { key: "tab-subtitle", label: "Subtitle" },
-        TabEntry { key: "tab-combined", label: "Combined" },
-    ]
-}
-
-priv fn pt_long_tabs() -> [TabEntry; 3] {
-    [
-        TabEntry { key: "tab-long-1", label: PT_LONG },
-        TabEntry { key: "tab-long-2", label: PT_JAPANESE },
-        TabEntry { key: "tab-long-3", label: "" },
-    ]
+    field_off: ui.TextField = ui.TextField { value: PT_LONG }
 }
 
 priv fn controls_draw(b: PTBoard, mut v: ui.View<PTMsg>) {
@@ -42,33 +25,17 @@ priv fn controls_draw(b: PTBoard, mut v: ui.View<PTMsg>) {
             v.row("btnrow", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 button(mut v, "glass", "Glass", .Glass, .Glass)
                 button(mut v, "blood", "Blood", .Blood, .Blood)
-                button(mut v, "lit", "Lit", .Lit, .Lit)
-                button(mut v, "danger", "Danger", .Danger, .Danger)
                 button(mut v, "off", "Off", .Glass, .Off, false)
             }
             button(mut v, "long", PT_LONG, .Glass, .Long)
             wide_button(mut v, "wide", PT_LONG, .Blood, 180.0, .Wide)
             wide_button(mut v, "empty_btn", "", .Glass, 80.0, .EmptyBtn)
-            radio_row(mut v, "radio", "Replace audio", true, .Radio, true, 340.0)
-            radio_row(mut v, "radio_off", PT_JAPANESE, true, .RadioOff, false, 340.0)
-            check_row(mut v, "check", "Keep every stream", true, .Check, true, 340.0)
-            check_row(mut v, "check_off", PT_LONG, true, .CheckOff, false, 340.0)
-            chips(mut v, "chips", ["One", "Two", "Three"], 1, { i => match i { 0u64 => .Chip0, 1u64 => .Chip1, _ => .Chip2 } })
+            radio_row(mut v, "radio", "Replace audio", true, .Radio, .Enabled, 340.0)
+            radio_row(mut v, "radio_off", PT_JAPANESE, true, .RadioOff, .Disabled, 340.0)
+            check_row(mut v, "check", "Keep every stream", true, .Check, .Enabled, 340.0)
+            check_row(mut v, "check_off", PT_LONG, true, .CheckOff, .Disabled, 340.0)
             typing(mut v, "typing", "HH:MM:SS", b.field, .Fixed(200.0), 30.0, { move _c => .Edited })
             typing(mut v, "typing_off", "HH:MM:SS", b.field_off, .Fixed(200.0), 30.0, { move _c => .Edited }, false)
-            tab_bar(mut v, "tabs", 420.0, pt_tabs(420.0), 0, { i => .Tab(i) })
-            tab_bar(mut v, "tabs_long", 240.0, pt_long_tabs(), 1, { i => .TabLong(i) })
-            tab_bar(mut v, "tabs_off", 240.0, pt_tabs(240.0), 0, { i => .TabOff(i) }, false)
-            v.row("marks", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                flag(mut v, "flag_long", PT_LONG, .Warning, 220.0)
-                flag(mut v, "flag_ja", PT_JAPANESE, .Video)
-                flag(mut v, "flag_empty", "", .Muted)
-            }
-            progress(mut v, "prog_blue", 240.0, 0.66, .Blue)
-            v.row("progrow", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                progress(mut v, "prog_green", 120.0, 0.25, .Green)
-                progress(mut v, "prog_red", 120.0, 0.90, .Red)
-            }
             card(mut v, "card", PT_LONG, 360.0, |mut v| {
                 v.text("body", "Details inside a titled frame", v.style(text_style(12.0, ui.FACE_REGULAR, text_ink())))
             })
@@ -100,7 +67,7 @@ priv fn pt_center(scene: ui.Scene<PTMsg>, id: ui.Id) -> (f32, f32) {
 
 test "controls are pressed, off controls send nothing, and long text is cut with an ellipsis" {
     let board = PTBoard {}
-    let scene = ui.Scene.open<PTMsg>(4096, 640.0, 860.0)
+    let scene = ui.Scene.open<PTMsg>(4096, 640.0, 520.0)
     scene.prefer(.Instant)
     scene.invalidate()
     let sh = ui.Window.headless(.Dark)
@@ -109,9 +76,9 @@ test "controls are pressed, off controls send nothing, and long text is cut with
     let page = ui.key("root").child("page")
     let btns = page.child("btnrow")
     // Every enabled button and row sends its message on a press.
-    let cases: [(ui.Id, PTMsg); 8] = [
-        (btns.child("glass"), .Glass), (btns.child("blood"), .Blood), (btns.child("lit"), .Lit),
-        (btns.child("danger"), .Danger), (page.child("long"), .Long), (page.child("wide"), .Wide),
+    let cases: [(ui.Id, PTMsg); 6] = [
+        (btns.child("glass"), .Glass), (btns.child("blood"), .Blood),
+        (page.child("long"), .Long), (page.child("wide"), .Wide),
         (page.child("empty_btn"), .EmptyBtn), (page.child("radio"), .Radio),
     ]
     for (id, want) in cases {
@@ -126,7 +93,7 @@ test "controls are pressed, off controls send nothing, and long text is cut with
     }
     // Off controls send nothing at all and are told apart (disabled).
     let before = board.said.len()
-    for id in [btns.child("off"), page.child("radio_off"), page.child("check_off"), page.child("tabs_off").child("tab-audio")] {
+    for id in [btns.child("off"), page.child("radio_off"), page.child("check_off")] {
         let (x, y) = pt_center(scene, id)
         pt_press(mut board, mut scene, x, y)
         pt_redraw(board, mut scene)
@@ -143,31 +110,6 @@ test "controls are pressed, off controls send nothing, and long text is cut with
     pt_redraw(board, mut scene)
     scene.input_with(mut board, .Key { key: .Enter }, controls_draw, controls_hear)
     assert board.said[board.said.len() - 1] == .Check
-
-    // Chips pick each of the three.
-    for i in 0..3u64 {
-        let (x, y) = pt_center(scene, page.child("chips").child("chips-${i}"))
-        pt_press(mut board, mut scene, x, y)
-        let want = match i { 0u64 => PTMsg.Chip0, 1u64 => PTMsg.Chip1, _ => PTMsg.Chip2 }
-        assert board.said[board.said.len() - 1] == want
-        pt_redraw(board, mut scene)
-    }
-
-    // Tabs pick on a click, and Left/Right on a focused tab move the choice.
-    for i in 0..4u64 {
-        let key = match i { 0u64 => "tab-audio", 1u64 => "tab-crop", 2u64 => "tab-subtitle", _ => "tab-combined" }
-        let (x, y) = pt_center(scene, page.child("tabs").child(key))
-        pt_press(mut board, mut scene, x, y)
-        assert board.said[board.said.len() - 1] == .Tab(i)
-        pt_redraw(board, mut scene)
-    }
-    let (lx, ly) = pt_center(scene, page.child("tabs_long").child("tab-long-1"))
-    pt_press(mut board, mut scene, lx, ly)
-    assert board.said[board.said.len() - 1] == .TabLong(0)
-    pt_redraw(board, mut scene)
-    // From the open tab, the second, not from the focused first.
-    scene.input_with(mut board, .Key { key: .Right }, controls_draw, controls_hear)
-    assert board.said[board.said.len() - 1] == .TabLong(2)
 
     // Typing takes focus on a press and sends the change.
     let (tx, ty) = pt_center(scene, page.child("typing"))
@@ -191,20 +133,22 @@ test "controls are pressed, off controls send nothing, and long text is cut with
     assert wide.w == 180.0
     let .Some(wide_label) = scene.rect_of(page.child("wide").child("words").child("label")) else { assert false; return }
     assert wide_label.x >= wide.x - 0.1 && wide_label.x + wide_label.w <= wide.x + wide.w + 0.1
-    let .Some(flag_r) = scene.rect_of(page.child("marks").child("flag_long")) else { assert false; return }
-    assert flag_r.w <= 220.0 + 0.1
-    let .Some(flag_t) = scene.rect_of(page.child("marks").child("flag_long").child("text")) else { assert false; return }
-    assert flag_t.x >= flag_r.x - 0.1 && flag_t.x + flag_t.w <= flag_r.x + flag_r.w + 0.1
     let .Some(card_t) = scene.rect_of(page.child("card").child("title")) else { assert false; return }
     assert card_t.x + card_t.w <= 360.0 + 12.0 + 0.5
     let .Some(radio_l) = scene.rect_of(page.child("radio").child("content").child("label")) else { assert false; return }
     let .Some(radio_r) = scene.rect_of(page.child("radio")) else { assert false; return }
     assert radio_l.x >= radio_r.x - 0.1 && radio_l.x + radio_l.w <= radio_r.x + radio_r.w + 0.1
+    // A disabled field fits its long value to the field, not the window, and stays inside it.
+    let .Some(toff) = scene.rect_of(page.child("typing_off")) else { assert false; return }
+    let .Some(toff_l) = scene.rect_of(page.child("typing_off").child("off").child("value")) else { assert false; return }
+    assert toff.w == 200.0
+    assert toff_l.w <= 200.0 - 22.0 + 0.1
+    assert toff_l.x >= toff.x - 0.1 && toff_l.x + toff_l.w <= toff.x + toff.w + 0.1
 }
 
 test "Tab reaches every enabled control and skips the off ones with a visible focus" {
     let board = PTBoard {}
-    let scene = ui.Scene.open<PTMsg>(4096, 640.0, 860.0)
+    let scene = ui.Scene.open<PTMsg>(4096, 640.0, 520.0)
     scene.prefer(.Instant)
     scene.invalidate()
     let sh = ui.Window.headless(.Dark)
@@ -225,26 +169,19 @@ test "Tab reaches every enabled control and skips the off ones with a visible fo
             assert f != page.child("check_off").child("hit")
         }
     }
-    // Every enabled kind of control is reached: buttons, rows, chips, the field, tabs.
-    let wanted: [ui.Id; 12] = [
-        btns.child("glass").child("hit"), btns.child("blood").child("hit"), btns.child("lit").child("hit"),
-        btns.child("danger").child("hit"), page.child("long").child("hit"), page.child("wide").child("hit"),
-        page.child("empty_btn").child("hit"), page.child("radio").child("hit"), page.child("check").child("hit"),
-        page.child("chips").child("chips-0").child("hit"), page.child("tabs").child("tab-audio").child("hit"),
-        page.child("tabs_long").child("tab-long-1").child("hit"),
+    // Every enabled kind of control is reached: buttons, rows and the field.
+    let wanted: [ui.Id; 8] = [
+        btns.child("glass").child("hit"), btns.child("blood").child("hit"),
+        page.child("long").child("hit"), page.child("wide").child("hit"),
+        page.child("empty_btn").child("hit"), page.child("radio").child("hit"),
+        page.child("check").child("hit"), page.child("typing").child("text"),
     ]
     for id in wanted {
         let seen = false
         for v in visited { if v == id { seen = true } }
         assert seen
     }
-    assert visited.len() >= 18u64
-    // The typing field is focused too, whether by its field id or hit target.
-    let saww_typing = false
-    for id in visited {
-        if id == page.child("typing").child("text") { saww_typing = true }
-    }
-    assert saww_typing
+    assert visited.len() >= 8u64
 }
 
 // ---- Question ---------------------------------------------------------------------------------
@@ -253,11 +190,11 @@ struct PTQBoard { said: Vec<PTMsg> = [] }
 
 priv fn q_draw(_b: PTQBoard, mut v: ui.View<PTMsg>) {
     v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
-        question(mut v, PT_LONG, QUESTION_W, .QNo, |mut v| {
+        question(mut v, PT_LONG, 420.0, .QNo, |mut v| {
             v.text("body", "This cannot be undone.", v.style(text_style(13.0, ui.FACE_REGULAR, muted())))
             v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 v.space()
-                button(mut v, "yes", "Delete", .Danger, .QYes)
+                button(mut v, "yes", "Delete", .Blood, .QYes)
             }
         })
     }
@@ -307,44 +244,16 @@ priv fn pt_center_panel(scene: ui.Scene<PTMsg>) -> (f32, f32) {
     (r.x + r.w / 2.0, r.y + r.h / 2.0)
 }
 
-// ---- Table and console ------------------------------------------------------------------------
+// ---- Console ----------------------------------------------------------------------------------
 
 struct PTBigBoard {
     said: Vec<PTMsg> = []
-    picked: Option<u64> = .None
-    scroll: f32 = 0.0
     console: ConsoleState = ConsoleState { scroll: 0.0, follow: true }
     lines: Vec<str> = []
 }
 
-priv fn pt_big_cell(r: u64, c: u64) -> str {
-    if r == 0u64 && c == 0u64 { return PT_LONG }
-    if r == 1u64 && c == 2u64 { return PT_JAPANESE }
-    if r == 2u64 && c == 1u64 { return "" }
-    match c {
-        0u64 => "file-${r}.mkv"
-        1u64 => "A:${r % 4u64} S:${r % 3u64}"
-        2u64 => "output-${r}.mkv"
-        _ => match r % 4u64 { 0u64 => "Ready", 1u64 => "Skipped", 2u64 => "Completed", _ => "Failed" }
-    }
-}
-
-priv fn pt_big_ink(r: u64) -> Ink {
-    match r % 5u64 { 0u64 => .Good, 1u64 => .Warning, 2u64 => .Bad, 3u64 => .Video, _ => .Text }
-}
-
-priv fn pt_big_cols() -> [TableCol; 4] {
-    [
-        TableCol { title: "Source", weight: 1.6 },
-        TableCol { title: "Tracks", weight: 0.9 },
-        TableCol { title: "Output", weight: 1.4 },
-        TableCol { title: "Status", weight: 0.8 },
-    ]
-}
-
 priv fn big_draw(b: PTBigBoard, mut v: ui.View<PTMsg>) {
     v.col("root", ui.Box { h: .Fill, w: .Fill, gap: 10.0, pad: ui.Insets.all(12.0), style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
-        let _ = table(mut v, "table", 520.0, 200.0, pt_big_cols(), 5000u64, pt_big_cell, pt_big_ink, b.picked, b.scroll, { r => .Pick(r) }, { dy, _most => .Some(.TableWheel(dy)) })
         let _ = console(mut v, "console", 520.0, 180.0, b.lines.view_of(), b.console, { dy, _most => .Some(.ConsoleWheel(dy)) })
     }
 }
@@ -357,15 +266,13 @@ priv fn big_redraw(b: PTBigBoard, mut scene: ui.Scene<PTMsg>) {
 
 priv fn big_hear(mut b: PTBigBoard, move m: PTMsg, move c: ui.Cmds<PTMsg>) -> ui.Cmds<PTMsg> {
     match m {
-        .Pick(r) => { b.picked = .Some(r); b.said.push(m) }
-        .TableWheel(dy) => { b.scroll = table_scroll(b.scroll, dy, 130000.0); b.said.push(m) }
         .ConsoleWheel(dy) => { b.console = console_scrolled(b.console, dy, 80000.0); b.said.push(m) }
         _ => { b.said.push(m) }
     }
     c
 }
 
-test "table and console hold 5000 rows and draw only what is on show" {
+test "console holds 5000 rows, draws only what is on show and takes its wheel" {
     let lines: Vec<str> = []
     for i in 0..5000u64 {
         if i % 97u64 == 0u64 {
@@ -375,53 +282,17 @@ test "table and console hold 5000 rows and draw only what is on show" {
         }
     }
     let board = PTBigBoard { lines }
-    let scene = ui.Scene.open<PTMsg>(4096, 560.0, 430.0)
+    let scene = ui.Scene.open<PTMsg>(4096, 560.0, 220.0)
     scene.prefer(.Instant)
     big_redraw(board, mut scene)
-    // Only a handful of rows are declared, not 10,000.
+    // Only a handful of rows are declared.
     assert scene.node_count() < 400u64
-
-    let .Some(tbl) = scene.rect_of(ui.key("root").child("table")) else { assert false; return }
-    // Tab reaches the first visible row and Space picks it; Down moves to the next.
-    scene.input_with(mut board, .Key { key: .Tab }, big_draw, big_hear)
-    assert scene.focus_visible()
-    assert !scene.focused().is_none()
-    scene.input_with(mut board, .Key { key: .Space }, big_draw, big_hear)
-    assert board.said.len() > 0 && board.said[board.said.len() - 1] == .Pick(0)
-    big_redraw(board, mut scene)
-    scene.input_with(mut board, .Key { key: .Down }, big_draw, big_hear)
-    assert board.said[board.said.len() - 1] == .Pick(1)
-    big_redraw(board, mut scene)
-    // Press the first visible row.
-    let x = tbl.x + 80.0
-    let y = tbl.y + TABLE_HEADER_H + 13.0
-    scene.input_with(mut board, .Move { x, y }, big_draw, big_hear)
-    scene.input_with(mut board, .Down { x, y }, big_draw, big_hear)
-    scene.input_with(mut board, .Up { x, y }, big_draw, big_hear)
-    assert board.said.len() > 0 && board.said[board.said.len() - 1] == .Pick(0)
-    assert board.picked == .Some(0)
-    big_redraw(board, mut scene)
-    // A wheel over the table and the console reaches their callbacks.
-    scene.input_with(mut board, .Wheel { x, y, dy: 26.0 }, big_draw, big_hear)
-    assert board.said[board.said.len() - 1] == .TableWheel(26.0)
-    assert board.scroll == 26.0
-    big_redraw(board, mut scene)
     let .Some(con) = scene.rect_of(ui.key("root").child("console")) else { assert false; return }
     scene.input_with(mut board, .Wheel { x: con.x + 50.0, y: con.y + 50.0, dy: -20.0 }, big_draw, big_hear)
-    assert board.said[board.said.len() - 1] == .ConsoleWheel(-20.0)
+    assert board.said.len() > 0u64 && board.said[board.said.len() - 1u64] == .ConsoleWheel(-20.0)
 }
 
-test "table and console geometry keep only visible rows and follow only while at the end" {
-    // 5,000 rows: the seen window is small and the scroll range is exact.
-    let seen = table_seen(5000u64, 200.0, 0.0)
-    assert seen.first == 0u64 && seen.end == 7u64
-    assert seen.most == 5000.0 * TABLE_ROW_H - 176.0
-    let bottom = table_seen(5000u64, 200.0, seen.most)
-    assert bottom.end == 5000u64 && bottom.first < bottom.end
-    assert bottom.end - bottom.first <= 8u64
-    assert table_scroll(-5.0, 10.0, 100.0) == 5.0
-    assert table_scroll(95.0, 100.0, 100.0) == 100.0
-
+test "console geometry keeps only visible rows and follows only while at the end" {
     // Console follows the end while it is there, even as lines arrive.
     let at_end = ConsoleState { scroll: 0.0, follow: true }
     let rows_before = 5000u64

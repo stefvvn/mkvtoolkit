@@ -408,6 +408,9 @@ test "film film_check gives the first reason in order and warnings last" {
     let outs = film_outs(r#"C:\V\Film.mkv"#, p, base, tv, saving, { _q => false })
     let c0 = film_check(r#"C:\V\Film.mkv"#, p, base, tv, outs, { _q => false }, { _q => false })
     assert c0.why == ""
+    let same = Outs { film: .Some("C:/V/FILM.mkv") }
+    let conflict = film_check(r#"C:\V\Film.mkv"#, p, base, tv, same, { _q => false }, { _q => false })
+    assert conflict.why == "FILM.mkv is already there"
 
     // Everything removed and picture off: nothing left beats bad times and no picture.
     let empty_plan = tidy_plan(p, FilmPlan {
@@ -1050,4 +1053,147 @@ test "picture_command builds SDR HDR10 and keyframe commands" {
     assert !log2.contains("-skip_frame")
     assert log2.contains("zscale=t=linear:npl=100")
     assert log2.contains("format=rgb24")
+}
+
+test "film_check rejects negative and embedded-space cut times" {
+    let streams = Vec.new<Stream>()
+    streams.push(ft_video(0, "h264", 1920, 1080, "yuv420p", "bt709"))
+    streams.push(ft_audio_def(1, "ac3", 6, "eng", ""))
+    let p = ft_probe(streams, .None, .Some("60.0"))
+    let tv = ft_tv(["aac", "ac3"], ["subrip"])
+    let saving = Saving {}
+    let bad = [
+        Cut { start: "-5", end: "10" },
+        Cut { start: "-10", end: "-5" },
+        Cut { start: "0: 05", end: "10" },
+        Cut { start: "5", end: "0: 10" },
+        Cut { start: "0 :05", end: "10" },
+    ]
+    for cut in bad {
+        let plan = tidy_plan(p, FilmPlan { cut: .Some(cut.clone()) })
+        let outs = film_outs(r#"C:\V\Film.mkv"#, p, plan, tv, saving, { _q => false })
+        let c = film_check(r#"C:\V\Film.mkv"#, p, plan, tv, outs, { _q => false }, { _q => false })
+        std.test.assert_eq_str("bad cut ${cut.start}-${cut.end}", c.why, "The end must be after the start")
+    }
+    // Outer spaces are still fine.
+    let good = tidy_plan(p, FilmPlan { cut: .Some(Cut { start: " 00:00:05 ", end: " 00:00:10 " }) })
+    let out = film_outs(r#"C:\V\Film.mkv"#, p, good, tv, saving, { _q => false })
+    let cg = film_check(r#"C:\V\Film.mkv"#, p, good, tv, out, { _q => false }, { _q => false })
+    assert cg.why.is_empty()
+}
+
+test "film saved subtitle names collide case-insensitively" {
+    let subs = Vec.new<Stream>()
+    subs.push(ft_sub(0, "subrip", "eng", ""))
+    subs.push(ft_sub(1, "subrip", "ENG", ""))
+    subs.push(ft_sub(2, "subrip", "eng", ""))
+    subs.push(ft_sub(3, "ass", "ENG", ""))
+    subs.push(ft_sub(4, "ass", "eng", ""))
+    let p = ft_probe(subs, .None, .Some("60.0"))
+    let tv = ft_tv(["aac", "ac3"], ["subrip"])
+    let plan = tidy_plan(p, FilmPlan {
+        subs: ft_subd([SubDo.File, SubDo.File, SubDo.File, SubDo.File, SubDo.File]),
+    })
+    let outs = film_outs(r#"C:\V\Film.mkv"#, p, plan, tv, Saving {}, { _q => false })
+    assert outs.files.len() == 5
+    std.test.assert_eq_str("case first", outs.files[0].path, r#"C:\V\Film.eng.srt"#)
+    std.test.assert_eq_str("case second", outs.files[1].path, r#"C:\V\Film.ENG.2.srt"#)
+    std.test.assert_eq_str("case third", outs.files[2].path, r#"C:\V\Film.eng.3.srt"#)
+    std.test.assert_eq_str("case ass first", outs.files[3].path, r#"C:\V\Film.ENG.ass"#)
+    std.test.assert_eq_str("case ass second", outs.files[4].path, r#"C:\V\Film.eng.2.ass"#)
+}
+
+test "film_check and words handle unsupported subtitle-only content" {
+    let tv = ft_tv(["ac3"], ["subrip"])
+    let saving = Saving {}
+    for codec in ["dvb_teletext", "eia_608"] {
+        let s = Vec.new<Stream>()
+        s.push(ft_sub(0, codec, "eng", ""))
+        let p = ft_probe(s, .None, .Some("60.0"))
+        let plan = tidy_plan(p, FilmPlan { subs: ft_subd([SubDo.Keep]) })
+        assert work_of(p, plan) == .Nothing
+        let outs = film_outs(r#"C:\V\Subs.mkv"#, p, plan, tv, saving, { _q => false })
+        let c = film_check(r#"C:\V\Subs.mkv"#, p, plan, tv, outs, { _q => false }, { _q => false })
+        assert c.why == "Nothing is left of the film"
+        assert c.warning == ""
+        let w = film_words(p, plan, tv, c, false)
+        assert w.badge == "Left out" && w.line == "Nothing is left of the film"
+    }
+
+    // A playing film with only a kept subtitle warning says what is wrong with the subtitles.
+    let s2 = Vec.new<Stream>()
+    s2.push(ft_video(0, "h264", 1920, 1080, "yuv420p", "bt709"))
+    s2.push(ft_audio_def(1, "ac3", 6, "eng", ""))
+    s2.push(ft_sub(2, "hdmv_pgs_subtitle", "jpn", "PGS"))
+    let p2 = ft_probe(s2, .None, .Some("60.0"))
+    let tv2 = ft_tv(["ac3"], ["subrip"])
+    let plan2 = tv_plan(p2, tv2)
+    assert work_of(p2, plan2) == .Nothing
+    let outs2 = film_outs(r#"C:\V\PGS.mkv"#, p2, plan2, tv2, saving, { _q => false })
+    let c2 = film_check(r#"C:\V\PGS.mkv"#, p2, plan2, tv2, outs2, { _q => false }, { _q => false })
+    assert c2.warning == "PGS subtitles may not play on your TV"
+    let w2 = film_words(p2, plan2, tv2, c2, false)
+    assert w2.badge == "Left out" && w2.line == c2.warning && w2.title == c2.warning
+    std.test.assert_eq_str("subtitle left out body", w2.body,
+        "Only a different subtitle choice would help, and the app does not do that by itself.")
+
+    let s3 = Vec.new<Stream>()
+    s3.push(ft_video(0, "h264", 1920, 1080, "yuv420p", "bt709"))
+    s3.push(ft_audio_def(1, "ac3", 6, "eng", ""))
+    s3.push(ft_sub(2, "dvb_teletext", "deu", ""))
+    let p3 = ft_probe(s3, .None, .Some("60.0"))
+    let plan3 = tv_plan(p3, tv2)
+    let outs3 = film_outs(r#"C:\V\Tele.mkv"#, p3, plan3, tv2, saving, { _q => false })
+    let c3 = film_check(r#"C:\V\Tele.mkv"#, p3, plan3, tv2, outs3, { _q => false }, { _q => false })
+    let w3 = film_words(p3, plan3, tv2, c3, false)
+    assert w3.body.contains("different subtitle choice")
+}
+
+test "film TV cut names are independent of encode quality" {
+    let streams = Vec.new<Stream>()
+    streams.push(ft_video(0, "h264", 1920, 1080, "yuv420p", "bt709"))
+    streams.push(ft_audio(1, "dts", 6, "eng", "DTS-HD MA 5.1"))
+    let p = ft_probe(streams, .None, .Some("60.0"))
+    let tv = ft_tv(["ac3"], ["subrip"])
+    let base = tv_plan(p, tv)
+    let saving = Saving {}
+
+    let no_cut = tidy_plan(p, FilmPlan {
+        audio: base.audio.clone(), subs: base.subs.clone(),
+        first_audio: base.first_audio, first_sub: base.first_sub, cq: "24",
+    })
+    let out_no_cut = film_outs(r#"C:\V\Film.mkv"#, p, no_cut, tv, saving, { _q => false })
+    std.test.assert_eq_str("tv name ignores cq", out_no_cut.film ?? "", r#"C:\V\Film.tv.mkv"#)
+
+    let fast = tidy_plan(p, FilmPlan {
+        audio: base.audio.clone(), subs: base.subs.clone(),
+        first_audio: base.first_audio, first_sub: base.first_sub, cq: "24",
+        cut: .Some(Cut { start: "5", end: "10", exact: false }),
+    })
+    let out_fast = film_outs(r#"C:\V\Film.mkv"#, p, fast, tv, saving, { _q => false })
+    std.test.assert_eq_str("fast tv cut ignores cq", out_fast.film ?? "", r#"C:\V\Film.tv.crop_5_10.mkv"#)
+
+    let exact_default = tidy_plan(p, FilmPlan {
+        audio: base.audio.clone(), subs: base.subs.clone(),
+        first_audio: base.first_audio, first_sub: base.first_sub,
+        cut: .Some(Cut { start: "5", end: "10", exact: true }),
+    })
+    let out_exact_default = film_outs(r#"C:\V\Film.mkv"#, p, exact_default, tv, saving, { _q => false })
+    std.test.assert_eq_str("exact tv cut", out_exact_default.film ?? "", r#"C:\V\Film.tv.crop_5_10.mkv"#)
+
+    let exact_changed = tidy_plan(p, FilmPlan {
+        audio: base.audio.clone(), subs: base.subs.clone(),
+        first_audio: base.first_audio, first_sub: base.first_sub, cq: "24",
+        cut: .Some(Cut { start: "5", end: "10", exact: true }),
+    })
+    let out_exact_changed = film_outs(r#"C:\V\Film.mkv"#, p, exact_changed, tv, saving, { _q => false })
+    std.test.assert_eq_str("exact tv cut with custom cq", out_exact_changed.film ?? "",
+        r#"C:\V\Film.tv.crop_5_10.mkv"#)
+}
+
+test "film words name Russian tracks" {
+    let a = ft_audio(0, "ac3", 6, "rus", "")
+    std.test.assert_eq_str("russian audio", track_name(a, 0), "Russian")
+    let s = ft_sub(0, "subrip", "ru", "")
+    std.test.assert_eq_str("russian subtitle", track_name(s, 0), "Russian")
 }

@@ -36,7 +36,8 @@ priv fn verify_track_failure(got: u64, want: u64, kind: str) -> Verdict {
 
 /// Compares the output's probe with what was planned. Counts must be exact; a length must be
 /// within 2 s or 1 % of the expected one, the larger, and a fast crop may be longer by its
-/// keyframe lead. Without a planned length only the tracks are compared.
+/// keyframe lead. Without a planned length only the tracks are compared. A positive expected
+/// length is never met by a 0 s output, although the 2 s tolerance would allow it for short clips.
 pub fn verify(expect: Expected, output: Probe) -> Verdict {
     let video = verify_count(output, "video")
     if video != expect.video { return verify_track_failure(video, expect.video, "video") }
@@ -53,6 +54,9 @@ pub fn verify(expect: Expected, output: Probe) -> Verdict {
         let tolerance = std.f64.max(2.0, want * 0.01)
         let longest = want + tolerance + (if expect.longer_by > 0.0 { expect.longer_by } else { 0.0 })
         let shortest = want - tolerance
+        if want > 0.0 && got <= 0.0 {
+            return Verdict { ok: false, text: "Output is incomplete: ${format_seconds(got)} instead of ${format_seconds(want)}" }
+        }
         if got < shortest || got > longest {
             return Verdict { ok: false, text: "Output is incomplete: ${format_seconds(got)} instead of ${format_seconds(want)}" }
         }

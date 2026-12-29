@@ -396,7 +396,7 @@ priv fn wc_drive(films: Vec<Order>, saving: media.Saving, state: WcState) -> WcR
         { folder => wc_fake_free_space(hfree, folder) },
         { path, at, _cfg, _killed => wc_fake_keyframe(hkey, path, at) },
         { => wc_fake_clock(hclk) },
-        { path, out, _video, image => wc_fake_keep(hkeep, path, out, image) })
+        { path, out, _video, image, _cancelled => wc_fake_keep(hkeep, path, out, image) })
     let events = outbox.with_mutex { mut v => std.mem.take(mut v) }
     let removed = st.with_mutex { s => s.removed.clone() }
     let commands = st.with_mutex { s => s.commands.clone() }
@@ -1320,6 +1320,38 @@ test "a killed Gather still answers with the chosen files" {
     }
 }
 
+test "a queued Gather cancelled by quit answers with nothing" {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("t28gatherquit")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let chosen = wr_path(t.path().clone(), "Chosen.mkv")
+        std.sys.write_text(chosen, "")?
+        let d = desk_new(.None)
+        let paths = Vec.new<str>()
+        paths.push(chosen.clone())
+        desk_add(d, .Gather { paths, mine: Vec.new<str>() })
+        desk_quit(d)
+        let got_gather = false
+        let got_files = 0u64
+        scope(max_concurrency = 2) {
+            let worker = fork { work(d) }
+            for _ in 0..400u32 {
+                for e in desk_take(d) {
+                    if e is .Gathered { files, .. } {
+                        got_gather = true
+                        got_files = files.len()
+                    }
+                }
+                if got_gather { break }
+                wc_sleep_ms(5)
+            }
+            worker.join_ok()
+        }
+        assert got_gather && got_files == 0u64
+        desk_close(d)
+    }
+}
+
 priv fn wr_path(dir: str, name: str) -> str {
     if dir.len() > 0 && (dir.byte(dir.len() - 1) == '\\' || dir.byte(dir.len() - 1) == '/') {
         return "${dir}${name}"
@@ -1338,7 +1370,7 @@ priv fn pc_cap_first_two_fail(
     h: std.sync.Shared<std.sync.Mutex<PcState>>,
     he: std.sync.Shared<std.sync.Mutex<PcState>>,
     args: [str],
-) -> LookCapture {
+) -> CaptureOutcome {
     let saved = Vec.new<str>()
     for a in args { saved.push(a.clone()) }
     let call_no = h.with_mutex { mut s =>
@@ -1355,7 +1387,7 @@ priv fn pc_cap_first_two_fail(
 priv fn pc_cap_never(
     h: std.sync.Shared<std.sync.Mutex<PcState>>,
     args: [str],
-) -> LookCapture {
+) -> CaptureOutcome {
     let saved = Vec.new<str>()
     for a in args { saved.push(a.clone()) }
     h.with_mutex { mut s => s.calls.push(saved) }
@@ -1454,10 +1486,18 @@ test "a kill during a picture removes its temporary file and answers LookEnded o
 
 test "temporary picture names do not collide and live in the temporary folder" {
     let temp = r#"C:\Users\Stefan\AppData\Local\Temp\"#
-    let first = work_temp_name(temp, "mkvtoolkit_picture_1_2_3", { _ => false })
+    let first_got = work_temp_name(temp, "mkvtoolkit_picture_1_2_3", { _ => false }, { => false })
+    let .Some(first) = first_got else { assert false; return }
     assert first == r#"C:\Users\Stefan\AppData\Local\Temp\mkvtoolkit_picture_1_2_3.png"#
-    let second = work_temp_name(temp, "mkvtoolkit_picture_1_2_3", { p => p == first })
+    let second_got = work_temp_name(temp, "mkvtoolkit_picture_1_2_3", { p => p == first }, { => false })
+    let .Some(second) = second_got else { assert false; return }
     assert second == r#"C:\Users\Stefan\AppData\Local\Temp\mkvtoolkit_picture_1_2_3_1.png"#
+
+    // An unusable temporary folder makes every candidate look taken; the search still ends.
+    let none = work_temp_name(temp, "mkvtoolkit_picture_1_2_3", { _ => true }, { => false })
+    assert none is .None
+    let killed = work_temp_name(temp, "mkvtoolkit_picture_1_2_3", { _ => false }, { => true })
+    assert killed is .None
 }
 
 // ---- Quitting before a Convert begins ----

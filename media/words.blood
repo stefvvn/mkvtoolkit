@@ -29,6 +29,7 @@ priv fn language_name(code: str) -> Option<str> {
     if c == "vie" || c == "vi" { return .Some("Vietnamese") }
     if c == "ind" || c == "id" { return .Some("Indonesian") }
     if c == "ukr" || c == "uk" { return .Some("Ukrainian") }
+    if c == "rus" || c == "ru" { return .Some("Russian") }
     if c == "hun" || c == "hu" { return .Some("Hungarian") }
     if c == "ron" || c == "rum" || c == "ro" { return .Some("Romanian") }
     if c == "bul" || c == "bg" { return .Some("Bulgarian") }
@@ -289,7 +290,7 @@ priv fn count_subs(plan: FilmPlan, what: SubDo) -> u64 {
 /// "0:12:00" for a cut that makes sense.
 priv fn cut_length(plan: FilmPlan) -> Option<str> {
     let .Some(c) = plan.cut else { return .None }
-    let (.Some(a), .Some(b)) = (parse_time(c.start), parse_time(c.end)) else { return .None }
+    let (.Some(a), .Some(b)) = (cut_time(c.start), cut_time(c.end)) else { return .None }
     if b > a { .Some(format_seconds(b - a)) } else { .None }
 }
 
@@ -307,15 +308,29 @@ priv fn plural_count(n: u64, one: str, many: str) -> str {
     if n == 1 { "1 ${one}" } else { "${n} ${many}" }
 }
 
+/// A warning about the picture (a codec the TV does not play or Dolby Vision lost by encoding),
+/// as opposed to one about subtitles.
+priv fn warning_has_picture(warning: str) -> bool {
+    warning.contains(" video ") || warning.contains("picture")
+}
+
 pub fn film_words(probe: Probe, plan: FilmPlan, tv: TvFormats, check: Check, by_hand: bool) -> Words {
     let audio = of_kind(probe, "audio")
     let subs = of_kind(probe, "subtitle")
     let work = work_of(probe, plan)
-    // Nothing the app would do helps against a picture the TV does not play.
+    // A film with nothing to do and a warning is left out, with the warning as its reason (R5.1).
     let beyond = work == .Nothing && !by_hand && !check.warning.is_empty()
     if !check.why.is_empty() || beyond {
         let why = if beyond { check.warning.clone() } else { check.why.clone() }
-        let body = if beyond { "Only encoding the picture again would help, and the app does not do that by itself." } else { "Nothing is made of this film until that changes." }
+        let body = if beyond {
+            if warning_has_picture(check.warning) {
+                "Only encoding the picture again would help, and the app does not do that by itself."
+            } else {
+                "Only a different subtitle choice would help, and the app does not do that by itself."
+            }
+        } else {
+            "Nothing is made of this film until that changes."
+        }
         return Words { badge: "Left out", line: why.clone(), title: why, body }
     }
     Words {

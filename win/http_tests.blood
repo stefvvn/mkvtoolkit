@@ -74,7 +74,30 @@ test "an unsafe url spawns nothing" {
         let t = std.r#test.TempDir.with_prefix("httpbad")?
         defer std.r#test.TempDir.close_quiet(move t)
         let path = t.join("never.bin")?
-        assert !get_file("ftp://github.com/x", path, { _ => () }, { => false })
+        assert !get_file("ftp://github.com/x", path, 10u64, { _ => () }, { => false })
         assert !std.sys.Fs.exists(path)?
+    }
+}
+
+test "downloads carry a size limit and the limit is enforced at the boundaries" {
+    provide { Api } {
+        let .Some(args) = download_args("https://github.com/a/b.nupkg", "C:\\Temp\\b.nupkg", 12345u64) else {
+            assert false
+            return
+        }
+        let at = http_test_index(args.view_of(), "--max-filesize")
+        assert at != 0xffff_ffff && at + 1 < args.len() && args[at + 1] == "12345"
+        assert args[args.len() - 1] == "https://github.com/a/b.nupkg"
+        assert download_args("http://github.com/a", "C:\\Temp\\b.nupkg", 1u64).is_none()
+
+        let .Some(text) = text_args("https://github.com/a", 400u64) else { assert false; return }
+        let time_at = http_test_index(text.view_of(), "--max-time")
+        let size_at = http_test_index(text.view_of(), "--max-filesize")
+        assert time_at != 0xffff_ffff && time_at + 1 < text.len() && text[time_at + 1] == "60"
+        assert size_at != 0xffff_ffff && size_at + 1 < text.len() && text[size_at + 1] == "400"
+        assert text[text.len() - 1] == "https://github.com/a"
+        assert !download_over_limit(0u64, 5u64)
+        assert !download_over_limit(5u64, 5u64)
+        assert download_over_limit(6u64, 5u64)
     }
 }

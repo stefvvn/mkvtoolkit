@@ -405,6 +405,27 @@ priv fn tl_off_draw(b: TLBoard, mut v: ui.View<TLMsg>) {
     }
 }
 
+test "a disabled timeline veils the kept fill in place" {
+    let board = TLBoard { range: Range { total: 60.0, start: 10.0, end: 40.0 } }
+    let scene = ui.Scene.open<TLMsg>(4096, 500.0, 200.0)
+    scene.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    scene.invalidate()
+    let _ = scene.step_with(board, mut sh, ui.OutlineText {}, tl_off_draw)
+    let kept = ui.key("root").child("timeline").child("kept")
+    let .Some(fill_r) = scene.rect_of(kept.child("fill")) else { assert false; return }
+    let .Some(veil_r) = scene.rect_of(kept.child("off_veil")) else { assert false; return }
+    assert std.f32.abs(fill_r.x - veil_r.x) < 0.7 && std.f32.abs(fill_r.y - veil_r.y) < 0.7
+    assert std.f32.abs(fill_r.w - veil_r.w) < 0.7 && std.f32.abs(fill_r.h - veil_r.h) < 0.7
+    // An enabled timeline has no veil.
+    let on_scene = ui.Scene.open<TLMsg>(4096, 500.0, 200.0)
+    on_scene.prefer(.Instant)
+    on_scene.invalidate()
+    let sh2 = ui.Window.headless(.Dark)
+    let _ = on_scene.step_with(board, mut sh2, ui.OutlineText {}, tl_draw)
+    assert on_scene.rect_of(kept.child("off_veil")).is_none()
+}
+
 test "a drag keeps the handle it took, also away from the other one" {
     let board = TLBoard { range: Range { total: 60.0, start: 50.0, end: 55.0 } }
     let scene = ui.Scene.open<TLMsg>(4096, 500.0, 200.0)

@@ -9,5 +9,5 @@ Package {
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "image", source: .Blood }
     ]
-    ffi: Ffi { symbols: ["*", "@indirect"] }
+    ffi: Ffi { symbols: ["mkv_app_tick"] }
 }

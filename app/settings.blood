@@ -27,8 +27,8 @@ pub fn settings_pick_numbered(mut s: State, numbered: bool) {
 
 pub fn settings_toggle_tv(mut s: State, group: TvGroup, codec: str) {
     if s.modal is .Settings && std.text.lower(codec) != "eac3" {
-        let now = tv_on(s.form.tv.clone(), group, codec)
-        s.form.tv = tv_set(s.form.tv.clone(), group, codec, !now)
+        let now = tv_on(s.form.tv, group, codec)
+        s.form.tv = tv_set(s.form.tv, group, codec, !now)
     }
 }
 
@@ -75,18 +75,11 @@ pub fn settings_chosen_folder_now(mut s: State, path: str) -> Vec<Effect> {
 /// R12.1: the layout changes at once and is remembered at once.
 pub fn settings_pick_layout(mut s: State, layout: Layout) -> Vec<Effect> {
     let out = Vec.new<Effect>()
+    // Keep the offset until the new layout reports its scroll limit in Saw.
     s.layout = layout
     s.window_memory.layout = layout
     out.push(.SaveWindow)
     out
-}
-
-fn path_exists(path: str) -> bool needs { std.sys.Fs } {
-    let r: Result<bool, std.sys.IoError> = try { std.sys.Fs.exists(path)? }
-    match r {
-        .Ok(v) => v,
-        .Err(_) => false,
-    }
 }
 
 fn path_is_dir(path: str) -> bool needs { std.sys.Fs } {
@@ -111,10 +104,10 @@ pub fn settings_save(mut s: State) needs { std.sys.Fs } {
     s.saving.numbered = s.form.numbered
     s.config_programs_unsaved = false
     save_settings_with_window(
-        s.config_path, s.config, s.tv.clone(), s.saving.clone(), window_memory_of(s))
+        s.config_path, s.config, s.tv, s.saving, window_memory_of(s))
     let folder = s.saving.folder.clone()
     if folder.len() > 0u64 && !path_is_dir(folder) {
-        if path_exists(folder) {
+        if disk_exists(folder) {
             s.form.note = "⚠ Saved, but the output path is not a folder: $folder"
         } else {
             s.form.note = "⚠ Saved, but the output folder does not exist: $folder"
@@ -280,7 +273,7 @@ pub fn settings_update_ready(mut s: State) needs { std.sys.Fs } {
     } else {
         s.update.ready = true
         if s.update.found is .Some(r) {
-            s.update.package = ready_package(s.program_path.clone(), r.file.clone())
+            s.update.package = ready_package(s.program_path, r.file)
         }
     }
 }

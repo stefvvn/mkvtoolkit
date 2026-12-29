@@ -1,0 +1,263 @@
+/// The window owns the uploaded images and releases them when films leave the cache.
+namespace app
+
+@derive(Copy)
+priv struct FilmPictureImage { id: u64, image: ui.ImageId }
+
+/// At most this many film pictures are kept in the window (R4, T27).
+priv const MAX_FILM_PICTURES: u64 = 100u64
+
+// ---- Preview pictures -------------------------------------------------------------------------
+
+/// A preview or film picture that arrived while the window was closing is only a temporary file to delete.
+priv fn drop_preview_events(d: Desks) needs { std.sys.Fs } {
+    for e in d.take() {
+        match e {
+            .PreviewIs { image, .. } => remove_file(image),
+            .PictureIs { image, .. } => remove_file(image),
+            _ => {}
+        }
+    }
+}
+
+priv fn drop_pending_picture_files(mut a: App) needs { std.sys.Fs } {
+    for e in std.mem.take(mut a.effects) {
+        match e {
+            .LoadFilmPicture { path, .. } => remove_file(path),
+            .LoadPreview { path } => remove_file(path),
+            .DropFile { path } => remove_file(path),
+            _ => {}
+        }
+    }
+}
+
+/// Frees one of the images this window uploaded; false when it did not know the image.
+fn App.release_known(mut a: App, image: ui.ImageId) -> bool needs { ui.WindowHost } {
+    if image.is_none() { return false }
+    let known = false
+    if image == a.preview_image {
+        a.preview_image = ui.ImageId.none()
+        known = true
+    }
+    if image == a.top_image {
+        a.top_image = ui.ImageId.none()
+        known = true
+    }
+    if image == a.fill_image {
+        a.fill_image = ui.ImageId.none()
+        known = true
+    }
+    if a.film_pictures.len() > 0u64 {
+        let kept = Vec.new<FilmPictureImage>()
+        for i in 0..a.film_pictures.len() {
+            let p = a.film_pictures[i]
+            if p.image == image { known = true } else { kept.push(p) }
+        }
+        if known { a.film_pictures = kept }
+    }
+    if known && a.host != 0u64 {
+        let _ = ui.WindowHost.release_image(a.host, image.raw.to_u64())
+    }
+    known
+}
+
+fn App.release_image(mut a: App, image: ui.ImageId) needs { ui.WindowHost } {
+    let _ = a.release_known(image)
+}
+
+fn App.release_preview_image(mut a: App) needs { ui.WindowHost } {
+    if !a.preview_image.is_none() {
+        let old = a.preview_image
+        a.preview_image = ui.ImageId.none()
+        if a.host != 0u64 {
+            let _ = ui.WindowHost.release_image(a.host, old.raw.to_u64())
+        }
+    }
+}
+
+fn App.release_top_image(mut a: App) needs { ui.WindowHost } {
+    if !a.top_image.is_none() {
+        let old = a.top_image
+        a.top_image = ui.ImageId.none()
+        if a.host != 0u64 {
+            let _ = ui.WindowHost.release_image(a.host, old.raw.to_u64())
+        }
+    }
+}
+
+fn App.release_fill_image(mut a: App) needs { ui.WindowHost } {
+    if !a.fill_image.is_none() {
+        let old = a.fill_image
+        a.fill_image = ui.ImageId.none()
+        if a.host != 0u64 {
+            let _ = ui.WindowHost.release_image(a.host, old.raw.to_u64())
+        }
+    }
+}
+
+fn App.release_film_pictures(mut a: App) needs { ui.WindowHost } {
+    while a.film_pictures.len() > 0u64 {
+        let image = a.film_pictures[0].image
+        let _ = a.release_known(image)
+    }
+}
+
+fn App.release_all_images(mut a: App) needs { ui.WindowHost } {
+    a.release_preview_image()
+    a.release_top_image()
+    a.release_fill_image()
+    a.release_film_pictures()
+}
+
+/// Reads and decodes a PNG and deletes the temporary file whatever happens.
+priv fn read_picture(path: str) -> Option<image.Image> needs { std.sys.Fs } {
+    let got: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { .. } => Option<Vec<u8>>.None
+    }
+    remove_file(path)
+    let .Some(data) = got else { return .None }
+    let decoded: Option<image.Image> = try {
+        .Some(image.decode(data.view_of(), image.Caps {})?)
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => Option<image.Image>.None
+    }
+    decoded
+}
+
+fn App.upload_picture(mut a: App, picture: image.Image) -> ui.ImageId needs { ui.WindowHost } {
+    if a.host == 0u64 { return ui.ImageId.none() }
+    let raw = ui.WindowHost.image(
+        a.host, 0u64, picture.pixels.view_of(), picture.w.to_u64(), picture.h.to_u64())
+    ui.ImageId { raw: raw.to_u32() }
+}
+
+/// Reads and decodes the temporary preview PNG, deletes it whatever happens, then hands the picture over.
+fn App.load_preview(mut a: App, path: str) needs { std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    let decoded = read_picture(path)
+    a.release_preview_image()
+    let .Some(picture) = decoded else {
+        a.hear(.PreviewBad { why: "Could not read the preview picture." })
+        return
+    }
+    let id = a.upload_picture(picture)
+    if id.is_none() {
+        a.hear(.PreviewBad { why: "Could not show the preview." })
+        return
+    }
+    a.preview_image = id
+    a.hear(.PreviewPicture { id, w: picture.w, h: picture.h })
+}
+
+/// The fill texture is loaded once, as soon as there is a host to hold it.
+fn App.load_fill_picture(mut a: App) needs { std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    if !a.fill_image.is_none() || a.host == 0u64 { return }
+    let decoded: Option<image.Image> = try {
+        .Some(image.decode(FILL_PNG[..], image.Caps {})?)
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => Option<image.Image>.None
+    }
+    let .Some(picture) = decoded else { return }
+    let id = a.upload_picture(picture)
+    if id.is_none() { return }
+    a.fill_image = id
+    a.hear(.FillPicture { id })
+}
+
+priv fn shown_position(s: State, id: u64) -> Option<u64> {
+    let order = order_of(s)
+    for pos in 0..order.len() {
+        let place = order[pos]
+        if place < s.films.len() && s.films[place].id == id { return .Some(pos) }
+    }
+    .None
+}
+
+fn App.farthest_picture(a: App) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_dist = 0u64
+    let seen = a.s.seen
+    for i in 0..a.film_pictures.len() {
+        let id = a.film_pictures[i].id
+        let dist = match shown_position(a.s, id) {
+            .Some(pos) => {
+                if pos < seen.first {
+                    seen.first - pos
+                } else if pos >= seen.end {
+                    pos - seen.end + 1u64
+                } else {
+                    0u64
+                }
+            }
+            .None => u64.MAX,
+        }
+        match best {
+            .None => { best = .Some(i); best_dist = dist }
+            .Some(_) => if dist > best_dist { best = .Some(i); best_dist = dist }
+        }
+    }
+    best
+}
+
+/// Frees the picture farthest outside the films in sight; the state may ask for it again later.
+fn App.free_film_picture(mut a: App, at: u64) needs { std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    let pic = a.film_pictures[at]
+    let kept = Vec.new<FilmPictureImage>()
+    for i in 0..a.film_pictures.len() {
+        if i != at { kept.push(a.film_pictures[i]) }
+    }
+    a.film_pictures = kept
+    if !pic.image.is_none() && a.host != 0u64 {
+        let _ = ui.WindowHost.release_image(a.host, pic.image.raw.to_u64())
+    }
+    a.hear(.FilmPictureGone { id: pic.id, image: pic.image })
+}
+
+fn App.make_room_for_film_picture(mut a: App) needs { std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    while a.film_pictures.len() >= MAX_FILM_PICTURES {
+        let .Some(at) = a.farthest_picture() else { break }
+        a.free_film_picture(at)
+    }
+}
+
+/// Frees pictures of films that left the list or whose film now shows another picture.
+fn App.sweep_film_pictures(mut a: App) needs { ui.WindowHost } {
+    let stale = Vec.new<ui.ImageId>()
+    for i in 0..a.film_pictures.len() {
+        let p = a.film_pictures[i]
+        let gone = match film_of(a.s, p.id) {
+            .None => true,
+            .Some(at) => {
+                let current = a.s.films[at].picture.image
+                !current.is_none() && current != p.image
+            }
+        }
+        if gone { stale.push(p.image) }
+    }
+    for image in stale { let _ = a.release_known(image) }
+}
+
+/// Reads one film's temporary PNG, deletes it whether decoding works or not, and hands it to the state.
+fn App.load_film_picture(mut a: App, id: u64, at: f64, path: str) needs { std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    let decoded = read_picture(path)
+    if film_of(a.s, id) is .None { return }
+    let .Some(picture) = decoded else {
+        a.hear(.FilmPictureIs { id, at, image: ui.ImageId.none() })
+        return
+    }
+    a.make_room_for_film_picture()
+    let image = a.upload_picture(picture)
+    if image.is_none() {
+        a.hear(.FilmPictureIs { id, at, image: ui.ImageId.none() })
+        return
+    }
+    if film_of(a.s, id) is .None {
+        if a.host != 0u64 {
+            let _ = ui.WindowHost.release_image(a.host, image.raw.to_u64())
+        }
+        return
+    }
+    a.film_pictures.push(FilmPictureImage { id, image })
+    a.hear(.FilmPictureIs { id, at, image })
+}

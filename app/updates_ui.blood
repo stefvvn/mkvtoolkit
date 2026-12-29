@@ -6,7 +6,8 @@ pub const UPDATE_RUN_TIP: str = "Not while files are being converted"
 /// The first Browse in Settings, so F6.7 can put the focus there when ffmpeg was not found.
 pub fn settings_first_browse_id() -> ui.Id {
     ui.key("root").child("question").child("place").child("panel").child("modal")
-        .child("settings_cards").child("settings_paths").child("frame").child("ffmpeg_row").child("browse_exe")
+        .child("settings_cards").child("settings_paths").child("frame").child("ffmpeg_row")
+        .child("browse_exe").child("hit")
 }
 
 pub fn update_allowed(s: State) -> bool { !in_run(s) }

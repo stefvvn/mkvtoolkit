@@ -1,0 +1,255 @@
+/// Headless checks of the old gallery-only widgets kept in `gallery/legacy.blood`.
+namespace gallery
+
+const LT_LONG: str = "A very long name that must end in an ellipsis instead of pushing everything else out of the way 日本語の長い名前"
+const LT_JAPANESE: str = "日本語の字幕と音声のタイトル、とても長い名前"
+
+@derive(Copy, Eq) enum LTMsg {
+    Tab(u64), TabLong(u64), TabOff(u64)
+    Chip0, Chip1, Chip2
+    OldGlass, OldBlood, OldLit, OldDanger
+    Pick(u64), TableWheel(f32)
+}
+
+struct LTBoard {
+    said: Vec<LTMsg> = []
+}
+
+priv fn lt_tabs() -> [TabEntry; 4] {
+    [
+        TabEntry { key: "tab-audio", label: "Audio" },
+        TabEntry { key: "tab-crop", label: "Crop" },
+        TabEntry { key: "tab-subtitle", label: "Subtitle" },
+        TabEntry { key: "tab-combined", label: "Combined" },
+    ]
+}
+
+priv fn lt_long_tabs() -> [TabEntry; 3] {
+    [
+        TabEntry { key: "tab-long-1", label: LT_LONG },
+        TabEntry { key: "tab-long-2", label: LT_JAPANESE },
+        TabEntry { key: "tab-long-3", label: "" },
+    ]
+}
+
+priv fn lt_parts_draw(_b: LTBoard, mut v: ui.View<LTMsg>) {
+    v.stack("root", ui.Box { h: .Fill, w: .Fill, pad: ui.Insets.all(12.0), gap: 8.0, style: v.style(ui.Style { bg: .Some(app.bg()) }) }) { mut v =>
+        v.col("page", ui.Box { h: .Fill, w: .Fill, gap: 8.0 }) { mut v =>
+            tab_bar(mut v, "tabs", 420.0, lt_tabs(), 0, { i => .Tab(i) })
+            tab_bar(mut v, "tabs_long", 240.0, lt_long_tabs(), 1, { i => .TabLong(i) })
+            tab_bar(mut v, "tabs_off", 240.0, lt_tabs(), 0, { i => .TabOff(i) }, false)
+            chips(mut v, "lt-chips", ["One", "Two", "Three"], 1, { i => match i { 0u64 => .Chip0, 1u64 => .Chip1, _ => .Chip2 } })
+            chips(mut v, "lt-chips-off", ["One", "Two"], 0, { _i => .Chip0 }, false, 240.0)
+            v.row("oldrow", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                legacy_wide_button(mut v, "old_glass", "Glass", .Glass, 80.0, .OldGlass)
+                legacy_wide_button(mut v, "old_blood", "Blood", .Blood, 80.0, .OldBlood)
+                legacy_wide_button(mut v, "old_lit", "Lit", .Lit, 72.0, .OldLit)
+                legacy_wide_button(mut v, "old_danger", "Cancel", .Danger, 88.0, .OldDanger)
+                legacy_wide_button(mut v, "old_off", "Off", .Glass, 72.0, .OldGlass, false)
+            }
+            v.row("flags", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                flag(mut v, "flag_long", LT_LONG, .Warning, 220.0)
+                flag(mut v, "flag_ja", LT_JAPANESE, .Video)
+                flag(mut v, "flag_empty", "", .Muted, 40.0)
+            }
+            progress(mut v, "prog_blue", 240.0, 0.66, .Blue)
+            v.row("progrow", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                progress(mut v, "prog_green", 120.0, 0.25, .Green)
+                progress(mut v, "prog_red", 120.0, 0.90, .Red)
+            }
+            let rows: [app.MenuRow<LTMsg>; 3] = [
+                app.MenuRow { key: "menu-0", label: "Keep", on: false, danger: false, line_before: false, msg: .Pick(0u64) },
+                app.MenuRow { key: "menu-1", label: "Convert to E-AC-3 5.1", on: true, danger: false, line_before: false, msg: .Pick(1u64) },
+                app.MenuRow { key: "menu-2", label: "Remove", on: false, danger: true, line_before: true, msg: .Pick(2u64) },
+            ]
+            menu_preview(mut v, "mp", 190.0, rows, .Auto, 0u64)
+        }
+    }
+}
+
+priv fn lt_parts_hear(mut b: LTBoard, move m: LTMsg, move c: ui.Cmds<LTMsg>) -> ui.Cmds<LTMsg> {
+    b.said.push(m)
+    c
+}
+
+priv fn lt_redraw(b: LTBoard, mut scene: ui.Scene<LTMsg>) {
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, lt_parts_draw)
+}
+
+priv fn lt_press(mut b: LTBoard, mut scene: ui.Scene<LTMsg>, x: f32, y: f32) {
+    scene.input_with(mut b, .Move { x, y }, lt_parts_draw, lt_parts_hear)
+    scene.input_with(mut b, .Down { x, y }, lt_parts_draw, lt_parts_hear)
+    scene.input_with(mut b, .Up { x, y }, lt_parts_draw, lt_parts_hear)
+}
+
+priv fn lt_center(scene: ui.Scene<LTMsg>, id: ui.Id) -> (f32, f32) {
+    let .Some(r) = scene.rect_of(id) else { return (0.0, 0.0) }
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+test "legacy gallery controls press, draw long text and stay inside their bounds" {
+    let board = LTBoard {}
+    let scene = ui.Scene.open<LTMsg>(4096, 700.0, 560.0)
+    scene.prefer(.Instant)
+    lt_redraw(board, mut scene)
+    let page = ui.key("root").child("page")
+
+    // Tabs pick on a click, and Left/Right on a focused tab move the choice.
+    for i in 0..4u64 {
+        let key = match i { 0u64 => "tab-audio", 1u64 => "tab-crop", 2u64 => "tab-subtitle", _ => "tab-combined" }
+        let (x, y) = lt_center(scene, page.child("tabs").child(key))
+        lt_press(mut board, mut scene, x, y)
+        assert board.said[board.said.len() - 1] == .Tab(i)
+        lt_redraw(board, mut scene)
+    }
+    let (lx, ly) = lt_center(scene, page.child("tabs_long").child("tab-long-1"))
+    lt_press(mut board, mut scene, lx, ly)
+    assert board.said[board.said.len() - 1] == .TabLong(0)
+    lt_redraw(board, mut scene)
+    // From the open tab, the second, not from the focused first.
+    scene.input_with(mut board, .Key { key: .Right }, lt_parts_draw, lt_parts_hear)
+    assert board.said[board.said.len() - 1] == .TabLong(2)
+
+    // Chips pick each of the three.
+    for i in 0..3u64 {
+        let (x, y) = lt_center(scene, page.child("lt-chips").child("lt-chips-${i}"))
+        lt_press(mut board, mut scene, x, y)
+        let want = match i { 0u64 => LTMsg.Chip0, 1u64 => LTMsg.Chip1, _ => LTMsg.Chip2 }
+        assert board.said[board.said.len() - 1] == want
+        lt_redraw(board, mut scene)
+    }
+
+    // Old buttons send on press; the off one sends nothing.
+    for (key, want) in [
+        ("old_glass", LTMsg.OldGlass), ("old_blood", LTMsg.OldBlood),
+        ("old_lit", LTMsg.OldLit), ("old_danger", LTMsg.OldDanger),
+    ] {
+        let (x, y) = lt_center(scene, page.child("oldrow").child(key))
+        lt_press(mut board, mut scene, x, y)
+        assert board.said[board.said.len() - 1] == want
+        lt_redraw(board, mut scene)
+    }
+    let before = board.said.len()
+    for id in [
+        page.child("tabs_off").child("tab-audio"),
+        page.child("lt-chips-off").child("lt-chips-off-0"),
+        page.child("oldrow").child("old_off"),
+    ] {
+        let (x, y) = lt_center(scene, id)
+        lt_press(mut board, mut scene, x, y)
+        assert board.said.len() == before
+        lt_redraw(board, mut scene)
+    }
+
+    // Flags fit their bounds, progress fills, and the preview sheet has its tick.
+    let .Some(flag_r) = scene.rect_of(page.child("flags").child("flag_long")) else { assert false; return }
+    assert flag_r.w <= 220.0 + 0.1
+    let .Some(flag_t) = scene.rect_of(page.child("flags").child("flag_long").child("text")) else { assert false; return }
+    assert flag_t.x >= flag_r.x - 0.1 && flag_t.x + flag_t.w <= flag_r.x + flag_r.w + 0.1
+    assert scene.rect_of(page.child("prog_blue").child("fill_row").child("fill")).is_some()
+    let .Some(mp) = scene.rect_of(page.child("mp")) else { assert false; return }
+    assert mp.w == 190.0
+    assert scene.rect_of(page.child("mp").child("menu-1").child("tick_row").child("tick")).is_some()
+}
+
+// ---- Legacy table -----------------------------------------------------------------------------
+
+struct LTTableBoard {
+    said: Vec<LTMsg> = []
+    picked: Option<u64> = .None
+    scroll: f32 = 0.0
+}
+
+priv fn lt_cell(r: u64, c: u64) -> str {
+    if r == 0u64 && c == 0u64 { return LT_LONG }
+    if r == 1u64 && c == 2u64 { return LT_JAPANESE }
+    if r == 2u64 && c == 1u64 { return "" }
+    match c {
+        0u64 => "file-${r}.mkv"
+        1u64 => "A:${r % 4u64} S:${r % 3u64}"
+        2u64 => "output-${r}.mkv"
+        _ => match r % 4u64 { 0u64 => "Ready", 1u64 => "Skipped", 2u64 => "Completed", _ => "Failed" }
+    }
+}
+
+priv fn lt_ink(r: u64) -> app.Ink {
+    match r % 5u64 { 0u64 => .Good, 1u64 => .Warning, 2u64 => .Bad, 3u64 => .Video, _ => .Text }
+}
+
+priv fn lt_cols() -> [TableCol; 4] {
+    [
+        TableCol { title: "Source", weight: 1.6 },
+        TableCol { title: "Tracks", weight: 0.9 },
+        TableCol { title: "Output", weight: 1.4 },
+        TableCol { title: "Status", weight: 0.8 },
+    ]
+}
+
+priv fn lt_table_draw(b: LTTableBoard, mut v: ui.View<LTMsg>) {
+    v.col("root", ui.Box { h: .Fill, w: .Fill, pad: ui.Insets.all(12.0), style: v.style(ui.Style { bg: .Some(app.bg()) }) }) { mut v =>
+        let _ = table(mut v, "table", 520.0, 200.0, lt_cols(), 5000u64, lt_cell, lt_ink, b.picked, b.scroll, { r => .Pick(r) }, { dy, _most => .Some(.TableWheel(dy)) })
+    }
+}
+
+priv fn lt_table_redraw(b: LTTableBoard, mut scene: ui.Scene<LTMsg>) {
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, lt_table_draw)
+}
+
+priv fn lt_table_hear(mut b: LTTableBoard, move m: LTMsg, move c: ui.Cmds<LTMsg>) -> ui.Cmds<LTMsg> {
+    match m {
+        .Pick(r) => { b.picked = .Some(r); b.said.push(m) }
+        .TableWheel(dy) => { b.scroll = table_scroll(b.scroll, dy, 130000.0); b.said.push(m) }
+        _ => { b.said.push(m) }
+    }
+    c
+}
+
+test "legacy table holds 5000 rows and draws only what is on show" {
+    let board = LTTableBoard {}
+    let scene = ui.Scene.open<LTMsg>(4096, 560.0, 240.0)
+    scene.prefer(.Instant)
+    lt_table_redraw(board, mut scene)
+    // Only a handful of rows are declared, not 10,000.
+    assert scene.node_count() < 400u64
+
+    let .Some(tbl) = scene.rect_of(ui.key("root").child("table")) else { assert false; return }
+    // Tab reaches the first visible row and Space picks it; Down moves to the next.
+    scene.input_with(mut board, .Key { key: .Tab }, lt_table_draw, lt_table_hear)
+    assert scene.focus_visible()
+    assert !scene.focused().is_none()
+    scene.input_with(mut board, .Key { key: .Space }, lt_table_draw, lt_table_hear)
+    assert board.said.len() > 0 && board.said[board.said.len() - 1] == .Pick(0)
+    lt_table_redraw(board, mut scene)
+    scene.input_with(mut board, .Key { key: .Down }, lt_table_draw, lt_table_hear)
+    assert board.said[board.said.len() - 1] == .Pick(1)
+    lt_table_redraw(board, mut scene)
+    // Press the first visible row.
+    let x = tbl.x + 80.0
+    let y = tbl.y + TABLE_HEADER_H + 13.0
+    scene.input_with(mut board, .Move { x, y }, lt_table_draw, lt_table_hear)
+    scene.input_with(mut board, .Down { x, y }, lt_table_draw, lt_table_hear)
+    scene.input_with(mut board, .Up { x, y }, lt_table_draw, lt_table_hear)
+    assert board.said.len() > 0 && board.said[board.said.len() - 1] == .Pick(0)
+    assert board.picked == .Some(0)
+    lt_table_redraw(board, mut scene)
+    // A wheel over the table reaches its callback.
+    scene.input_with(mut board, .Wheel { x, y, dy: 26.0 }, lt_table_draw, lt_table_hear)
+    assert board.said[board.said.len() - 1] == .TableWheel(26.0)
+    assert board.scroll == 26.0
+}
+
+test "legacy table geometry keeps only visible rows" {
+    // 5,000 rows: the seen window is small and the scroll range is exact.
+    let seen = table_seen(5000u64, 200.0, 0.0)
+    assert seen.first == 0u64 && seen.end == 7u64
+    assert seen.most == 5000.0 * TABLE_ROW_H - 176.0
+    let bottom = table_seen(5000u64, 200.0, seen.most)
+    assert bottom.end == 5000u64 && bottom.first < bottom.end
+    assert bottom.end - bottom.first <= 8u64
+    assert table_scroll(-5.0, 10.0, 100.0) == 5.0
+    assert table_scroll(95.0, 100.0, 100.0) == 100.0
+}

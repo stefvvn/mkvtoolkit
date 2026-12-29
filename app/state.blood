@@ -29,15 +29,18 @@ pub fn order_of(s: State) -> Vec<u64> {
             if s.films[i].group == want { out.push(i) }
         }
     }
-    out.clone()
+    out
 }
 
 /// The place of the film that was opened, else of the one the Workbench shows by itself: the first.
 pub fn shown_film(s: State) -> Option<u64> {
     if s.open is .Some(id) && film_of(s, id) is .Some(f) { return .Some(f) }
-    if film_of(s, s.shown) is .Some(f) { return .Some(f) }
-    let order = order_of(s)
-    if order.len() > 0u64 { return .Some(order[0]) }
+    if s.shown != 0u64 && film_of(s, s.shown) is .Some(f) { return .Some(f) }
+    for want in [Group.Convert, Group.Plays, Group.LeftOut, Group.Reading] {
+        for i in 0..s.films.len() {
+            if s.films[i].group == want { return .Some(i) }
+        }
+    }
     .None
 }
 
@@ -61,9 +64,10 @@ priv fn run_says(s: State) -> str {
     let pace = ""
     for id in s.run {
         let .Some(at) = film_of(s, id) else { continue }
+        let stage = s.films[at].stage
+        if stage == .Done || stage == .Failed { over += 1u64 }
+        if stage != .Running { continue }
         let f = s.films[at]
-        if f.stage == .Done || f.stage == .Failed { over += 1u64 }
-        if f.stage != .Running { continue }
         if f.left is .Some(left) {
             pace = " · ${pace_left_word(left)}"
             if f.speed is .Some(speed) && std.f64.is_finite(speed) && speed > 0.0 {
@@ -183,7 +187,7 @@ pub fn State.on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs }
 priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs } {
     let out = Vec.new<Effect>()
     let quiet = msg is .Tell { .. } || msg is .From { .. } || msg is .FlashOver { .. }
-        || msg is .RememberWindow { .. } || msg is .FocusBrowseNow
+        || msg is .RememberWindow { .. }
         || msg is .WindowLook { .. } || msg is .HeaderIcon { .. }
         || msg is .Saw { .. } || msg is .FillPicture { .. } || msg is .FilmPictureIs { .. }
         || msg is .FilmPictureGone { .. } || msg is .PreviewPicture { .. } || msg is .PreviewBad { .. }
@@ -221,7 +225,13 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
             s.list_scroll = std.num.max(s.list_scroll + dy, 0.0)
             if s.seen.most >= 0.0 { s.list_scroll = std.num.min(s.list_scroll, s.seen.most) }
         }
-        .Saw { seen } => s.seen = seen,
+        .Saw { seen } => {
+            // The film page hides the shelf. Keep its position for Back.
+            if s.layout == .Workbench || s.open is .None {
+                s.list_scroll = std.num.clamp(s.list_scroll, 0.0, std.num.max(0.0, seen.most))
+            }
+            s.seen = seen
+        }
         .DoAudio { id, track, what } => handle_do_audio(mut s, id, track, what, mut out),
         .DoSub { id, track, what } => handle_do_sub(mut s, id, track, what, mut out),
         .StarAudio { id, track } => handle_star_audio(mut s, id, track, mut out),
@@ -229,6 +239,7 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
         .TogglePicture { id } => handle_toggle_picture(mut s, id, mut out),
         .ForTvAgain { id } => handle_for_tv_again(mut s, id, mut out),
         .UseForAll => handle_use_for_all(mut s, mut out),
+        .CutFocus { editing } => s.editing_cut = editing,
         .EditStart { change } => handle_edit_time(mut s, false, change, mut out),
         .EditEnd { change } => handle_edit_time(mut s, true, change, mut out),
         .DragTime { end, seconds } => handle_drag_time(mut s, end, seconds, mut out),
@@ -270,8 +281,7 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
             if s.modal is .Preview {
                 preview_close(mut s, mut out)
             } else {
-                s.modal = s.modal_next.clone()
-                s.modal_next = .Closed
+                s.modal = .Closed
             }
         }
         .OpenCommands => show_commands(mut s),
@@ -349,7 +359,6 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
         .OpenReleases => {
             for e in settings_open_releases(s) { out.push(e.clone()) }
         }
-        .FocusBrowseNow => {}
         .RememberWindow { place, maximised } => {
             s.window_memory.place = .Some(place)
             s.window_memory.maximised = maximised

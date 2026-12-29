@@ -1,0 +1,36 @@
+/// Windows path and file operations shared by the window and workers.
+namespace app
+
+/// Keep the separator so a drive root stays absolute.
+priv fn folder_prefix(path: str) -> str {
+    let i = path.len()
+    while i > 0 {
+        let b = path.byte(i - 1)
+        if b == '\\' || b == '/' {
+            let head: view str = path[0..i]
+            return head.to_owned()
+        }
+        i -= 1
+    }
+    ""
+}
+
+priv fn join_path(base: str, child: str) -> str {
+    if base.is_empty() { return child.clone() }
+    let last = base.byte(base.len() - 1)
+    if last == '\\' || last == '/' { return "${base}${child}" }
+    "${base}\\${child}"
+}
+
+priv fn disk_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+fn remove_file(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}

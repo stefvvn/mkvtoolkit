@@ -3,7 +3,7 @@ namespace app
 
 @derive(Copy) enum FocMsg { Open, Close, Pick, Mark(u64), Back, Go }
 
-struct FocBoard {
+@derive(Copy) struct FocBoard {
     open: bool = false
     row: u64 = std.u64.MAX
     picked: u64 = 0

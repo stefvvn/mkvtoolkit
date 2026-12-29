@@ -27,8 +27,6 @@ pub const TOP_HEX: u32 = 0x0d1428
 pub const ACCENT_HEX: u32 = 0x4c7dff
 pub const ACCENT_DEEP_HEX: u32 = 0x163894
 pub const GOLD_HEX: u32 = 0xf0cd86
-pub const KEY_TOP_HEX: u32 = 0x1c2846
-pub const KEY_LOW_HEX: u32 = 0x131b33
 pub const PICK_TOP_HEX: u32 = 0x1a2542
 pub const PICK_LOW_HEX: u32 = 0x121a30
 pub const PICK_MAKE_TOP_HEX: u32 = 0x22397a
@@ -39,7 +37,6 @@ pub const TAG_GOLD_HEX: u32 = 0xf7dca4
 /// Near-opaque: the renderer blends in linear light, so 80 % sRGB would turn grey over snow.
 pub const TAG_ALPHA: f32 = 0.96
 pub const FILL_DEEP_HEX: u32 = 0x17348c
-pub const FILL_EDGE_HEX: u32 = 0x9ec4ff
 pub const FILL_LINE_HEX: u32 = 0xdbe7ff
 pub const FILL_SCRIM_TOP_HEX: u32 = 0x050b24
 pub const FILL_SCRIM_BOTTOM_HEX: u32 = 0x030718
@@ -155,11 +152,6 @@ pub fn fill_scrim() -> ui.Gradient {
         to: rgb(FILL_SCRIM_BOTTOM_HEX, FILL_SCRIM_BOTTOM_A)
         vertical: true
     }
-}
-
-/// The resting gradient of an ordinary key: `#1c2846` to `#131b33`.
-pub fn key_gradient() -> ui.Gradient {
-    ui.Gradient { from: rgb(KEY_TOP_HEX, 1.0), to: rgb(KEY_LOW_HEX, 1.0), vertical: true }
 }
 
 /// The resting gradient of a picker: `#1a2542` to `#121a30`.
@@ -334,9 +326,8 @@ pub fn fit_text<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f32) 
 
 // ---- What can be pressed ----------------------------------------------------------------------
 
-/// `Blood` is for what matters most, `Lit` for what is on, `Danger` for what deletes, `Glass` for
-/// everything else.
-@derive(Copy, Eq) pub enum Kind { Glass, Blood, Lit, Danger }
+/// `Blood` is for what matters most, `Glass` for everything else.
+@derive(Copy, Eq) pub enum Kind { Glass, Blood }
 
 pub const BUTTON_H: f32 = 32.0
 priv fn button_font() -> ui.Font { ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center) }
@@ -346,10 +337,10 @@ pub fn button_width<Msg>(mut v: ui.View<Msg>, label: str) -> f32 {
     v.measure_text(label, button_font()) + 28.0
 }
 
-/// A filled gradient button, lit button, danger button or glass button. Click, Space or Enter
-/// sends `msg`; Tab reaches it; when `enabled` is false it is marked off, painted muted and sends
-/// nothing. The filled button is `#4c7dff` to `#163894` with a thin dark scrim under its white
-/// label so the label keeps 4.5:1 wherever it sits on the gradient.
+/// A filled gradient button or glass button. Click, Space or Enter sends `msg`; Tab reaches it;
+/// when disabled it is marked off, painted muted and sends nothing. The filled button
+/// is `#4c7dff` to `#163894` with a thin dark scrim under its white label so the label keeps
+/// 4.5:1 wherever it sits on the gradient.
 pub fn wide_button<Msg>(
     mut v: ui.View<Msg>, key: str, label: str, kind: Kind, width: f32, move msg: Msg, enabled: bool = true,
 ) {
@@ -377,16 +368,8 @@ pub fn wide_button<Msg>(
             })
             v.button_box("hit", label, .Fill, .Fill, hit, move msg)
         } else {
-            let base = if kind == .Lit {
-                let s = key_glass(8.0)
-                s.bg = .Some(rgb(0x182a57, 1.0))
-                s.hover_bg = .Some(rgb(0x213a75, 1.0))
-                s.pressed_bg = .Some(rgb(0x101d3d, 1.0))
-                s.border = .Some(rgb(0x6b9aff, 0.7))
-                s.hover_border = .Some(rgb(0x9ec4ff, 0.85))
-                s
-            } else { key_glass(8.0) }
-            let ink_color = if kind == .Danger { bad() } else { t.text }
+            let base = key_glass(8.0)
+            let ink_color = t.text
             let hit_id = v.scope_id().child("hit")
             let hit = v.style(ui.Style {
                 font: ui.Font.sized(0.0, 0u8), color: .Some(ink_color), hover_color: .Some(rgb(0xffffff, 1.0))
@@ -394,17 +377,11 @@ pub fn wide_button<Msg>(
                 ..base
             })
             v.button_box("hit", label, .Fill, .Fill, hit, move msg)
-            if kind == .Lit {
-                v.col("lit", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.0 } }) { mut v =>
-                    v.decorative()
-                    v.rect("line", ui.Box { w: .Fixed(14.0), h: .Fixed(2.0), style: v.style(ui.Style { radius: 1.0, bg: .Some(rgb(0x6b9aff, 1.0)) }) })
-                }
-            }
         }
         // The words sit above the fill and never take the pointer.
         v.col("words", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
             v.decorative()
-            let c = if !enabled { muted() } else if kind == .Blood { rgb(0xffffff, 1.0) } else if kind == .Danger { bad() } else { t.text }
+            let c = if !enabled { muted() } else if kind == .Blood { rgb(0xffffff, 1.0) } else { t.text }
             v.text("label", fitted, v.style(text_style(13.0, ui.FACE_MEDIUM, c)))
         }
     }
@@ -443,13 +420,16 @@ priv const RADIO_DOT: f32 = 7.0
 pub const ROW_H: f32 = 28.0
 priv const ROW_GAP: f32 = 8.0
 
+@derive(Copy, Eq) pub enum Availability { Enabled, Disabled }
+
 /// A single radio choice with a round mark. Click, Space or Enter sends `msg`; Tab reaches it;
-/// when `enabled` is false it is dim and sends nothing. The label is fitted to `max_w` when given
+/// when disabled it is dim and sends nothing. The label is fitted to `max_w` when given
 /// (or to the window's width), ending in "…" rather than pushing anything.
 pub fn radio_row<Msg>(
-    mut v: ui.View<Msg>, key: str, label: str, selected: bool, move msg: Msg, enabled: bool = true, max_w: f32 = 0.0,
+    mut v: ui.View<Msg>, key: str, label: str, selected: bool, move msg: Msg, availability: Availability = .Enabled, max_w: f32 = 0.0,
     move up: Option<Msg> = .None, move down: Option<Msg> = .None,
 ) {
+    let enabled = availability == .Enabled
     let t = look()
     let room = if max_w > 0.0 { max_w } else { std.num.max(v.width() - 16.0, 40.0) }
     let label_room = std.num.max(room - RADIO_SIZE - ROW_GAP - 8.0, 0.0)
@@ -497,72 +477,6 @@ pub fn radio_row<Msg>(
     }
 }
 
-pub const CHIP_H: f32 = 26.0
-
-/// Choices side by side in a groove. The one at `pick` is filled with the gradient and white
-/// words. Click, Space or Enter on a chip sends `choose(i)`; Tab reaches each; off sends nothing.
-pub fn chips<Msg>(
-    mut v: ui.View<Msg>, key: str, labels: [str], pick: u64, choose: |u64| -> Msg,
-    enabled: bool = true, max_w: f32 = 0.0,
-) {
-    let font = ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
-    let t = look()
-    let n = labels.len()
-    let pad: f32 = 3.0
-    let gap: f32 = 2.0
-    let room = std.num.max(if max_w > 0.0 { max_w } else { v.width() - 16.0 }, 24.0)
-    let natural_total: f32 = if n == 0 { 0.0 } else {
-        let sum: f32 = 0.0
-        for label in labels { sum += std.num.max(v.measure_text(label, font) + 20.0, 20.0) }
-        sum
-    }
-    let avail = std.num.max(room - 2.0 * pad - gap * (if n > 1 { n - 1u64 } else { 0u64 }).to_f32(), 12.0)
-    let scale = if natural_total > avail && natural_total > 0.0 { avail / natural_total } else { 1.0 }
-    let track_w = std.num.min(natural_total, avail) + gap * (if n > 1 { n - 1u64 } else { 0u64 }).to_f32() + 2.0 * pad
-    v.row(key, ui.Box { w: .Fixed(track_w), h: .Fixed(CHIP_H + 6.0), gap, style: v.style(ui.Style { pad: ui.Insets.all(pad), ..groove(10.0) }) }) { mut v =>
-        for i in 0..n {
-            let on = i == pick
-            let natural = std.num.max(v.measure_text(labels[i], font) + 20.0, 20.0)
-            let w = std.num.max(natural * scale, 8.0)
-            let fitted = fit_text(mut v, labels[i], font, std.num.max(w - 14.0, 0.0))
-            v.stack("${key}-${i}", ui.Box { w: .Fixed(w), h: .Fixed(CHIP_H) }) { mut v =>
-                let hit_id = v.scope_id().child("hit")
-                if !enabled {
-                    if on {
-                        v.rect("off_sel", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, bg: .Some(rgb(0x24324f, 1.0)), border_w: 1.0, border: .Some(rgb(0x3a4a6b, 1.0)) }) })
-                    } else {
-                        v.rect("off", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()) }) })
-                    }
-                } else if on {
-                    v.decorative()
-                    v.rect("gradient", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, gradient: .Some(fill_gradient()) }) })
-                    v.rect("scrim", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, gradient: .Some(fill_scrim()) }) })
-                    let hit = v.style(ui.Style {
-                        font: ui.Font.sized(0.0, 0u8), radius: 7.0, bg: .Some(ui.Color.clear())
-                        hover_bg: .Some(rgb(0xffffff, 0.10)), pressed_bg: .Some(rgb(0x02040d, 0.35))
-                        focus_for: hit_id
-                    })
-                    v.button_box("hit", labels[i], .Fill, .Fill, hit, choose(i))
-                } else {
-                    let hit = v.style(ui.Style {
-                        font: ui.Font.sized(0.0, 0u8), radius: 7.0, bg: .Some(ui.Color.clear())
-                        hover_bg: .Some(row_hover()), pressed_bg: .Some(key_pressed())
-                        color: .Some(t.muted), hover_color: .Some(rgb(0xffffff, 1.0))
-                        focus_for: hit_id
-                    })
-                    v.button_box("hit", labels[i], .Fill, .Fill, hit, choose(i))
-                }
-                if !enabled { v.describe(ui.DISABLED, labels[i]) }
-                v.col("words", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    v.decorative()
-                    let c = if !enabled { muted() } else if on { rgb(0xffffff, 1.0) } else { t.muted }
-                    v.text("label", fitted, v.style(ui.Style { font, color: .Some(c) }))
-                }
-            }
-        }
-    }
-}
-
 // ---- Typing -----------------------------------------------------------------------------------
 
 /// A line to type in, `h` high, which shows `hint` while it is empty. Editing sends
@@ -571,13 +485,21 @@ pub fn chips<Msg>(
 pub fn typing<M>(
     mut v: ui.View<M>, key: str, hint: str, text: ui.TextField, w: ui.Sizing, h: f32,
     send: |move ui.FieldChange| -> M, enabled: bool = true,
+    focus: Option<fn(bool) -> M> = .None,
 ) {
     let font = ui.Font.sized(13.0, ui.FACE_REGULAR)
     let field_id = v.scope_id().child(key).child("text")
+    let field_w = match w {
+        .Fixed { pt } => std.num.max(pt, 0.0),
+        _ => std.num.max(v.width(), 0.0),
+    }
     let frame = if enabled {
-        ui.Style { focus_for: field_id, ..groove(8.0) }
+        ui.Style { focus_for: field_id, clip_children: true, ..groove(8.0) }
     } else {
-        ui.Style { radius: 8.0, bg: .Some(surface()), border_w: 1.0, border: .Some(rgb(0x223055, 0.55)) }
+        ui.Style {
+            radius: 8.0, clip_children: true, bg: .Some(surface()),
+            border_w: 1.0, border: .Some(rgb(0x223055, 0.55))
+        }
     }
     v.stack(key, ui.Box { w, h: .Fixed(h), style: v.style(frame) }) { mut v =>
         if enabled {
@@ -587,10 +509,17 @@ pub fn typing<M>(
                 pad: ui.Insets.xy(11.0, (h - 18.0) / 2.0)
             })
             v.text_field("text", hint, text, ui.FieldSpec { h: .Fixed(h), font: .Some(font), style }, send)
+            if focus is .Some(changed) {
+                v.on_input({ move e => match e.kind {
+                    .Focus => .Send(changed(true))
+                    .Blur => .Send(changed(false))
+                    _ => .Pass
+                } })
+            }
         } else {
-            v.row("off", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+            v.row("off", ui.Box { h: .Fill, w: .Fill, align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
                 let shown = if text.value.len() > 0 { text.value.clone() } else { hint.clone() }
-                let fitted = fit_text(mut v, shown, font, std.num.max(v.width() - 22.0, 0.0))
+                let fitted = fit_text(mut v, shown, font, std.num.max(field_w - 22.0, 0.0))
                 v.text("value", fitted, v.style(text_style(13.0, ui.FACE_REGULAR, muted())))
             }
             v.describe(ui.DISABLED, text.value)
@@ -600,8 +529,6 @@ pub fn typing<M>(
 
 // ---- Questions --------------------------------------------------------------------------------
 
-/// The width that suits a short question.
-pub const QUESTION_W: f32 = 420.0
 /// Between a sheet and the bar above it, and the window's lower edge.
 pub const SHEET_GAP: f32 = 8.0
 

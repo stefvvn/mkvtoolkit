@@ -43,16 +43,6 @@ pub struct SubtitleScan {
 pub const LOOK_FIRST_PACKETS: u64 = 8
 pub const LOOK_FIRST_WINDOW: f64 = 60.0
 
-priv fn preview_text_f64(text: str) -> Option<f64> {
-    let t = text.trim()
-    if t.is_empty() { return .None }
-    let r: Result<f64, std.Malformed> = try { std.num.parse_f64(t)? }
-    match r {
-        .Ok(v) => if std.f64.is_finite(v) { .Some(v) } else { .None },
-        .Err(_) => .None,
-    }
-}
-
 priv fn preview_text_u64(text: str) -> Option<u64> {
     let t = text.trim()
     let n = t.len()
@@ -92,14 +82,30 @@ priv fn preview_hex_dump(text: str, size: u64) -> std.bytes.Bytes {
     let lines = text.split("\n")
     for line in lines {
         let after_colon = false
+        let hex_start: u64 = 0
+        for i in 0..line.len() {
+            if line.byte(i) == ':' {
+                hex_start = i + 2
+                after_colon = true
+                break
+            }
+        }
+        if !after_colon { continue }
+        // The ASCII column follows the hex groups after two spaces; never read
+        // it, or letters a-f in the subtitle data become bytes.
+        let i = hex_start
         let hi: Option<u32> = .None
-        for c in line.chars() {
-            if !after_colon {
-                if c == ':' { after_colon = true }
+        let prev_space = false
+        while i < line.len() && out.len() < size {
+            let b = line.byte(i)
+            if b == ' ' {
+                if prev_space { break }
+                prev_space = true
+                i += 1
                 continue
             }
-            if out.len() >= size { break }
-            let d = preview_hex_digit(c)
+            prev_space = false
+            let d = preview_hex_digit(b.to_u32())
             if d is .Some(v) {
                 if hi is .Some(h) {
                     out.push_byte(((h << 4) | v).to_u8())
@@ -108,6 +114,7 @@ priv fn preview_hex_dump(text: str, size: u64) -> std.bytes.Bytes {
                     hi = .Some(v)
                 }
             }
+            i += 1
         }
         if out.len() >= size { break }
     }
@@ -183,7 +190,7 @@ priv fn scan_packets_json(json: str, pgs: bool) -> Option<SubtitleScan> fails { 
     if root.get_field("format")? is .Some(fmt) {
         if fmt.kind()? == .Object {
             if preview_json_text(fmt, "start_time")? is .Some(t) {
-                if preview_text_f64(t) is .Some(v) { start_time = v }
+                if parse_finite_f64(t) is .Some(v) { start_time = v }
             }
         }
     }
@@ -199,7 +206,7 @@ priv fn scan_packets_json(json: str, pgs: bool) -> Option<SubtitleScan> fails { 
                 packet_count += 1
                 if elem.kind()? != .Object { continue }
                 let .Some(pts_text) = preview_json_text(elem, "pts_time")? else { continue }
-                let .Some(pts) = preview_text_f64(pts_text) else { continue }
+                let .Some(pts) = parse_finite_f64(pts_text) else { continue }
                 let size: Option<u64> = .None
                 if preview_json_text(elem, "size")? is .Some(st) {
                     if preview_text_u64(st) is .Some(v) { size = .Some(v) }
@@ -215,7 +222,7 @@ priv fn scan_packets_json(json: str, pgs: bool) -> Option<SubtitleScan> fails { 
                 }
                 let duration = 0.0
                 if preview_json_text(elem, "duration_time")? is .Some(dt) {
-                    if preview_text_f64(dt) is .Some(v) {
+                    if parse_finite_f64(dt) is .Some(v) {
                         if v > 0.0 { duration = v }
                     }
                 }
@@ -375,10 +382,7 @@ pub fn preview_observe(s: PreviewSearch, scan: SubtitleScan) -> PreviewSearch {
                 i += 1
             }
             if found is .Some(idx) {
-                let earliest_same = match first_in_window {
-                    .Some(fi) => fi == idx,
-                    .None => false,
-                }
+                let earliest_same = first_in_window is .Some(fi) && fi == idx
                 let first = lo <= s.start_time + 1.0e-9 && earliest_same
                 let pick = SubPick { at: times[idx], duration: durations[idx], first, last: fallback }
                 return PreviewSearch { start_time: s.start_time, phase: .Done { pick: .Some(pick) } }
@@ -412,10 +416,13 @@ pub fn looks_hdr(video: Stream) -> bool {
     video.color_transfer == "smpte2084" || video.color_transfer == "arib-std-b67"
 }
 
+/// The HDR-to-SDR chain shared by the preview and the film page pictures.
+pub const HDR_TO_SDR: str = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+
 priv fn preview_tail(video: Stream, mapped: bool) -> str {
     let out = ""
     if mapped {
-        out.push("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+        out.push(HDR_TO_SDR)
     }
     let needs_scale = match video.width {
         .Some(w) => w > 1280,

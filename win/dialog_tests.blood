@@ -34,6 +34,8 @@ test "folder picker asks for folders that exist and keeps its options" {
 test "show in explorer selects the file in its folder" {
     assert explorer_select_args("C:\\clips\\café's.mkv") == "/select,\"C:\\clips\\café's.mkv\""
     assert explorer_select_args("C:\\動画\\日本語 [1].mkv") == "/select,\"C:\\動画\\日本語 [1].mkv\""
+    assert explorer_select_args("C:/clips/café's.mkv") == "/select,\"C:\\clips\\café's.mkv\""
+    assert explorer_select_args("C:\\clips/one\\two.mkv") == "/select,\"C:\\clips\\one\\two.mkv\""
 }
 
 @c_fn("mkv_win_fake_release")
@@ -65,16 +67,49 @@ pub fn fake_display(me: u64, _sigdn: u64, out: u64) -> i32 {
     }
 }
 
+@c_fn("mkv_win_dialog_test_get_options")
+pub fn dialog_test_get_options(me: u64, out: u64) -> i32 {
+    provide { std.Unsafe } {
+        wr32(out, 0, rd64(me, 8).to_u32())
+        0
+    }
+}
+
+@c_fn("mkv_win_dialog_test_set_options")
+pub fn dialog_test_set_options(me: u64, value: u64) -> i32 {
+    provide { std.Unsafe } {
+        wr64(me, 16, value)
+        0
+    }
+}
+
 priv shareable extern service FakeRelease { @c_symbol("mkv_win_fake_release") fn address() -> std.ffi.CFn<fn(u64) -> i32>; }
 priv shareable extern service FakeCount { @c_symbol("mkv_win_fake_count") fn address() -> std.ffi.CFn<fn(u64, u64) -> i32>; }
 priv shareable extern service FakeItemAt { @c_symbol("mkv_win_fake_item_at") fn address() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>; }
 priv shareable extern service FakeDisplay { @c_symbol("mkv_win_fake_display") fn address() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>; }
+priv shareable extern service DialogTestGetOptions { @c_symbol("mkv_win_dialog_test_get_options") fn address() -> std.ffi.CFn<fn(u64, u64) -> i32>; }
+priv shareable extern service DialogTestSetOptions { @c_symbol("mkv_win_dialog_test_set_options") fn address() -> std.ffi.CFn<fn(u64, u64) -> i32>; }
 
 priv fn long_dialog_path() -> str {
     let path = "C:\\clips\\"
     for i in 0..12 { path.push("0123456789abcdefghijklmnopqrstuvwxyz") }
     path.push("\\long_result.mkv")
     path
+}
+
+test "dialog options add to the defaults Windows already set" {
+    provide { std.Unsafe } { provide { Os, DialogTestGetOptions, DialogTestSetOptions } {
+        let vt = zalloc(11 * 8)
+        wr64(vt, IFileDialog_GetOptions * 8, DialogTestGetOptions.address().raw())
+        wr64(vt, IFileOpenDialog_SetOptions * 8, DialogTestSetOptions.address().raw())
+        let dialog = zalloc(24)
+        wr64(dialog, 0, vt)
+        wr64(dialog, 8, 0x21)
+        add_options(dialog, 0x1048)
+        assert rd64(dialog, 16) == 0x1069
+        Api.mem_free(dialog)
+        Api.mem_free(vt)
+    } }
 }
 
 /// A fake IShellItemArray with three items, to check how dialog results are split.

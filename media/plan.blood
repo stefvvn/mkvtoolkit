@@ -62,6 +62,7 @@ pub fn plan_audio(audio: [Stream], choice: AudioChoice) -> Vec<AudioPlan> {
                 first_eac3 = false
             }
         } else {
+            // Add, Replace and AddDefault are the only actions left here.
             let is_replace = action == .Replace
             let is_add_default = action == .AddDefault
             if !(is_conv && is_replace) {
@@ -73,7 +74,7 @@ pub fn plan_audio(audio: [Stream], choice: AudioChoice) -> Vec<AudioPlan> {
                     title: title_of(s),
                 })
             }
-            if is_conv && (action == .Add || is_replace || is_add_default) {
+            if is_conv {
                 let is_default = is_add_default && first_eac3
                 plan.push(AudioPlan {
                     map: i,

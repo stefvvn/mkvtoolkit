@@ -33,7 +33,7 @@ test "config missing file gives defaults" {
         let t = std.r#test.TempDir.with_prefix("cfg")?
         defer std.r#test.TempDir.close_quiet(move t)
         let path = t.join("absent.json")?
-        let c = load_config_impl(path)
+        let c = load_config(path)
         assert c.ffmpeg == DEFAULT_FFMPEG
         assert c.ffprobe == DEFAULT_FFPROBE
     }
@@ -46,11 +46,11 @@ test "config bad json, bad utf8 and non-object give defaults" {
         let path = t.join("cfg.json")?
         for text in ["", "{", "[]", "\"x\"", "{\"ffmpeg\": }", "null", "{\"ffmpeg\":\"a\"} x", "{\"ffmpeg\":\"a\"}{\"ffprobe\":\"b\"}"] {
             std.sys.write_text(path, text)?
-            let c = load_config_impl(path)
+            let c = load_config(path)
             assert config_matches(c, DEFAULT_FFMPEG, DEFAULT_FFPROBE)
         }
         write_bytes(path, [0x7b, 0x22, 0xff, 0x22, 0x3a, 0x31, 0x7d])?
-        let c = load_config_impl(path)
+        let c = load_config(path)
         assert config_matches(c, DEFAULT_FFMPEG, DEFAULT_FFPROBE)
     }
 }
@@ -61,16 +61,16 @@ test "config missing, empty and odd keys fall back separately and unknown keys a
         defer std.r#test.TempDir.close_quiet(move t)
         let path = t.join("cfg.json")?
         std.sys.write_text(path, r#"{"ffmpeg":"C:\\Tools\\my ffmpeg.exe","ffprobe":"","extra":{"a":[1,2,3]},"more":null}"#)?
-        let c = load_config_impl(path)
+        let c = load_config(path)
         assert c.ffmpeg == r#"C:\Tools\my ffmpeg.exe"#
         assert c.ffprobe == DEFAULT_FFPROBE
 
         std.sys.write_text(path, r#"{"ffmpeg":null,"ffprobe":42,"unknown":[true,false]}"#)?
-        let c2 = load_config_impl(path)
+        let c2 = load_config(path)
         assert config_matches(c2, DEFAULT_FFMPEG, DEFAULT_FFPROBE)
 
         std.sys.write_text(path, r#"{"ffprobe":"D:\\Other\\ffprobe.exe"}"#)?
-        let c3 = load_config_impl(path)
+        let c3 = load_config(path)
         assert c3.ffmpeg == DEFAULT_FFMPEG
         assert c3.ffprobe == r#"D:\Other\ffprobe.exe"#
     }
@@ -89,7 +89,7 @@ test "config utf8 bom is skipped" {
         for b in raw { all.push(b) }
         for b in buf { all.push(b) }
         std.sys.Fs.write(path, all)?
-        let c = load_config_impl(path)
+        let c = load_config(path)
         assert c.ffmpeg == r#"C:\A\b.exe"#
         assert c.ffprobe == r#"C:\A\p.exe"#
     }
@@ -108,7 +108,7 @@ test "config save matches python json dump and reads back" {
         let text = std.sys.Fs.read_text(path)?
         let expected = "{\r\n  \"ffmpeg\": \"C:\\\\Temp\\\\caf\\u00e9 \\u65e5\\u672c \\ud83d\\ude00 \\\"q\\\" \\\\x.exe\",\r\n  \"ffprobe\": \"E:\\\\DoVi Scripts\\\\tools\\\\ffprobe.exe\"\r\n}"
         assert text == expected
-        let back = load_config_impl(path)
+        let back = load_config(path)
         assert back.ffmpeg == cfg.ffmpeg
         assert back.ffprobe == cfg.ffprobe
     }
@@ -155,7 +155,7 @@ test "config round trip with the original _save_config and _load_config" {
         let args1: [str] = [PYTHON_FOR_TESTS.clone(), script.clone(), reference.clone(), cfg_path.clone(), "write_original", marker.clone()]
         let outcome1 = run_command_impl(args1, Option<f64>.None, 0, { _ => () }, { _job, _pct => () }, { => false }, { _line => Option<f64>.None })
         assert outcome1 is .Done
-        let from_original = load_config_impl(cfg_path)
+        let from_original = load_config(cfg_path)
         assert from_original.ffmpeg == "C:\\Temp\\café 日本's.exe"
         assert from_original.ffprobe == "D:\\Tools\\ffprobe.exe"
 
@@ -243,7 +243,7 @@ test "settings save writes output beside tv and keeps the file readable by the o
         let cfg = Config { ffmpeg: "C:\\Temp\\ffmpeg.exe", ffprobe: "D:\\Tools\\ffprobe.exe" }
         let tv = media.TvFormats { video: ["hevc"], audio: ["ac3"], subs: ["subrip"] }
         let output = media.Saving { folder: "D:\\Temp\\café 日本", numbered: true }
-        save_settings_all(path, cfg.clone(), tv.clone(), output.clone())
+        save_settings_all(path, cfg, tv, output)
         let text = std.sys.Fs.read_text(path)?
         assert text.contains("\"tv\": {") && text.contains("\"output\": {")
         assert text.contains("\"folder\": \"D:\\\\Temp\\\\caf\\u00e9 \\u65e5\\u672c\"")

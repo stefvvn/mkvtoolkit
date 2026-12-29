@@ -6,7 +6,7 @@ priv struct GatherTest {
 }
 
 priv fn gather_test_result(paths: [str], mine: [str]) -> GatherTest needs { std.sys.Fs } {
-    let ev = gather(paths, mine)
+    let ev = gather(paths, mine, { => false })
     match ev {
         .Gathered { files, why } => GatherTest { files, why }
         _ => GatherTest { files: Vec.new<str>(), why: "not Gathered" },
@@ -219,5 +219,96 @@ test "gather handles a link loop and caps at 2000 files in memory" {
         let m = gather_test_result(["/many"], [])
         assert m.files.len() == 2000
         assert m.why.contains("2000")
+    }
+}
+
+test "gather leaves out edit and compound outputs while respecting real names" {
+    provide { std.sys.MemFs } {
+        gather_test_mkdir("/v")
+        gather_test_mkfile("/v/Film.mkv")
+        gather_test_mkfile("/v/Film.edit.mkv")
+        gather_test_mkfile("/v/Film.tv.crop_0-00-00-01_0-00-00-02.mkv")
+        gather_test_mkfile("/v/Film.burned.crop_0_1.mkv")
+        gather_test_mkfile("/v/Film.edit.crop_0_1 (2).mkv")
+        let r = gather_test_result(["/v"], [])
+        assert r.why == ""
+        assert r.files.len() == 1
+        assert gather_test_has(r.files, "/v/Film.mkv")
+
+        // A real source named like an output keeps its own outputs filtered by its full name.
+        gather_test_mkdir("/real")
+        gather_test_mkfile("/real/Show.tv.mkv")
+        gather_test_mkfile("/real/Show.tv.edit.mkv")
+        gather_test_mkfile("/real/Show.tv.crop_1_2.mkv")
+        gather_test_mkfile("/real/Show.tv.burned.crop_1_2.mkv")
+        let real = gather_test_result(["/real"], [])
+        assert real.why == ""
+        assert real.files.len() == 1
+        assert gather_test_has(real.files, "/real/Show.tv.mkv")
+
+        // A real source can itself end in a suffix or contain .crop_; only its own outputs go.
+        gather_test_mkdir("/real2")
+        gather_test_mkfile("/real2/Show.tv.mkv")
+        gather_test_mkfile("/real2/Show.tv.crop_1_2.mkv")
+        gather_test_mkfile("/real2/Movie.crop_2024_HD.mkv")
+        gather_test_mkfile("/real2/Movie.crop_2024_HD.edit.mkv")
+        let real2 = gather_test_result(["/real2"], [])
+        assert real2.why == ""
+        assert real2.files.len() == 2
+        assert gather_test_has(real2.files, "/real2/Show.tv.mkv")
+        assert gather_test_has(real2.files, "/real2/Movie.crop_2024_HD.mkv")
+
+        // Without the source, those names are real films and stay.
+        gather_test_mkdir("/alone")
+        gather_test_mkfile("/alone/Film.edit.mkv")
+        gather_test_mkfile("/alone/Movie.crop_2024_HD.mkv")
+        gather_test_mkfile("/alone/Show.tv.crop_1_2.mkv")
+        let alone = gather_test_result(["/alone"], [])
+        assert alone.why == ""
+        assert alone.files.len() == 3
+        assert gather_test_has(alone.files, "/alone/Film.edit.mkv")
+        assert gather_test_has(alone.files, "/alone/Movie.crop_2024_HD.mkv")
+        assert gather_test_has(alone.files, "/alone/Show.tv.crop_1_2.mkv")
+    }
+}
+
+test "gather caps after leaving own outputs out" {
+    provide { std.sys.MemFs } {
+        gather_test_mkdir("/many")
+        gather_test_mkfile("/many/Film.mkv")
+        let i: u64 = 0
+        while i < 2001 {
+            gather_test_mkfile("/many/Film.crop_1_2 (${i + 2}).mkv")
+            i += 1
+        }
+        let r = gather_test_result(["/many"], [])
+        assert r.why == ""
+        assert r.files.len() == 1
+        assert r.files[0] == "/many/Film.mkv"
+    }
+}
+
+test "gather stops when cancelled" {
+    provide { std.sys.MemFs } {
+        gather_test_mkdir("/big")
+        let i: u64 = 0
+        while i < 20 {
+            gather_test_mkfile("/big/f${i}.mkv")
+            i += 1
+        }
+        let calls = std.cell.Cell.new(0u64)
+        let ev = gather(["/big"], [], { =>
+            let n = calls.get() + 1u64
+            calls.set(n)
+            n >= 4u64
+        })
+        match ev {
+            .Gathered { files, why } => {
+                assert files.len() == 0
+                assert why == ""
+            }
+            _ => assert false,
+        }
+        assert calls.get() < 10u64
     }
 }

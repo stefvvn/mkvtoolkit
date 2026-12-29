@@ -45,7 +45,6 @@ priv fn pv_has(e: [Effect], tag: str) -> bool {
             .LoadPreview { .. } => "load-preview"
             .DropFile { .. } => "drop-file"
             .OpenUrl { .. } => "open-url"
-            .FocusBrowse => "focus-browse"
             .ScrollSettings => "scroll-settings"
             .SaveWindow => "save-window"
         }
@@ -67,7 +66,7 @@ test "preview opens, steps earlier and later, and drops the answer for a film th
         let s = pv_state()
         assert can_preview_track(s, 1u64)
         let e = state_on(mut s, .OpenPreview { track: 1u64 })
-        assert s.modal is .Preview && s.preview.pending && s.preview.path == "C:\\V\\Film.mkv" && s.preview.track == 1u64
+        assert s.modal is .Preview && s.preview.pending && s.preview.id == 1u64 && s.preview.track == 1u64
         assert e.len() == 1
         assert match e[0] {
             .Tell { ask: .Preview { path, track, from, seek, .. } } =>
@@ -108,7 +107,7 @@ test "preview opens, steps earlier and later, and drops the answer for a film th
         let t = std.r#test.TempDir.with_prefix("t24pv")?
         defer std.r#test.TempDir.close_quiet(move t)
         let stale = t.join("wrong_film.png")?
-        let _ = std.sys.Fs.write(stale.clone(), std.bytes.of_str("x"))?
+        let _ = std.sys.Fs.write(stale, std.bytes.of_str("x"))?
         let _ = state_on(mut s, .TakeOff { id: 1u64 })
         assert s.modal is .Closed && s.looking is .Ended { .. }
         let wrong_file = state_on(mut s, .From { event: .PreviewIs { image: stale.clone(), at: 4.0, mapped: false, first: false, last: false } })
@@ -123,18 +122,17 @@ test "NoPreview shows in the panel, closing ends a look, and stale pictures are 
         let none = state_on(mut s, .From { event: .NoPreview { why: "No subtitles in this track." } })
         assert none.len() == 0 && s.modal is .Preview && !s.preview.pending
         assert s.preview.why == "No subtitles in this track."
-        assert !(s.modal is .Alert { .. })
 
         let s2 = pv_state()
         let _ = state_on(mut s2, .OpenPreview { track: 1u64 })
         let _ = state_on(mut s2, .From { event: .PreviewIs { image: "C:\\Temp\\p.png", at: 5.0, mapped: false, first: false, last: false } })
         let closed = state_on(mut s2, .CloseModal)
         assert s2.modal is .Closed && !pv_has(closed.view_of(), "kill-look")
-        assert s2.preview.path.len() == 0 && !s2.preview.pending
+        assert s2.preview.id == 0u64 && !s2.preview.pending
         let t = std.r#test.TempDir.with_prefix("t24pvl")?
         defer std.r#test.TempDir.close_quiet(move t)
         let late = t.join("late.png")?
-        let _ = std.sys.Fs.write(late.clone(), std.bytes.of_str("x"))?
+        let _ = std.sys.Fs.write(late, std.bytes.of_str("x"))?
         let late_effects = state_on(mut s2, .From { event: .PreviewIs { image: late.clone(), at: 5.0, mapped: false, first: false, last: false } })
         assert late_effects.len() == 0 && !pv_exists(late)
 

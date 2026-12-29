@@ -19,10 +19,10 @@ priv fn mn_state() -> State {
 }
 
 priv fn mn_film(id: u64, path: str, probe: media.Probe, tv: media.TvFormats, saving: media.Saving) -> Film {
-    let plan = media.tv_plan(probe.clone(), tv.clone())
+    let plan = media.tv_plan(probe, tv)
     let outs = media.film_outs(path.clone(), probe.clone(), plan.clone(), tv.clone(), saving.clone(), { _p => false })
     let check = media.film_check(path.clone(), probe.clone(), plan.clone(), tv.clone(), outs.clone(), { _p => false }, { _p => false })
-    let words = media.film_words(probe.clone(), plan.clone(), tv.clone(), check.clone(), false)
+    let words = media.film_words(probe, plan, tv, check, false)
     Film { id, path: path.clone(), stage: .Ready, group: .Convert, probe: .Some(probe.clone()), plan, outs, check, words }
 }
 
@@ -104,7 +104,7 @@ test "track menus list the choices of R9.1 in order with the current tick and se
     scene.prefer(.Instant)
 
     // DTS sound: all four choices; Convert is the current one.
-    let b = mn_open_track(s.clone(), 1u64, false, 0u64)
+    let b = mn_open_track(s, 1u64, false, 0u64)
     mn_redraw(b, mut scene)
     mn_expect_rows(scene, ["Keep", "Convert to E-AC-3 5.1", "Keep and add E-AC-3", "Remove"])
     assert scene.rect_of(mn_row_id(1u64).child("tick_row").child("tick")).is_some()
@@ -120,7 +120,7 @@ test "track menus list the choices of R9.1 in order with the current tick and se
     }
 
     // E-AC-3 already: Convert and Both are not offered.
-    let b2 = mn_open_track(s.clone(), 1u64, false, 1u64)
+    let b2 = mn_open_track(s, 1u64, false, 1u64)
     mn_redraw(b2, mut scene)
     mn_expect_rows(scene, ["Keep", "Remove"])
     assert scene.rect_of(mn_row_id(0u64).child("tick_row").child("tick")).is_some()
@@ -132,7 +132,7 @@ test "track menus list the choices of R9.1 in order with the current tick and se
     }
 
     // ASS subtitles: all five choices.
-    let b3 = mn_open_track(s.clone(), 1u64, true, 0u64)
+    let b3 = mn_open_track(s, 1u64, true, 0u64)
     mn_redraw(b3, mut scene)
     mn_expect_rows(scene, ["Keep", "Convert to SRT", "Burn into the picture", "Keep and save as a file", "Remove"])
     assert scene.rect_of(mn_row_id(0u64).child("tick_row").child("tick")).is_some()
@@ -150,7 +150,7 @@ test "track menus list the choices of R9.1 in order with the current tick and se
     }
 
     // PGS subtitles: no Convert to SRT; the choices a codec does not allow are left out.
-    let b4 = mn_open_track(s.clone(), 1u64, true, 2u64)
+    let b4 = mn_open_track(s, 1u64, true, 2u64)
     mn_redraw(b4, mut scene)
     mn_expect_rows(scene, ["Keep", "Burn into the picture", "Keep and save as a file", "Remove"])
     mn_press_row(mut b4, mut scene, 3u64)
@@ -167,7 +167,7 @@ test "subtitle track menu adds Preview only while Burn is chosen" {
     let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
     scene.prefer(.Instant)
     // Not Burn: five rows, no Preview.
-    let b1 = mn_open_track(s.clone(), 1u64, true, 0u64)
+    let b1 = mn_open_track(s, 1u64, true, 0u64)
     mn_redraw(b1, mut scene)
     assert scene.rect_of(mn_row_id(5u64)).is_none()
     mn_expect_rows(scene, ["Keep", "Convert to SRT", "Burn into the picture", "Keep and save as a file", "Remove"])

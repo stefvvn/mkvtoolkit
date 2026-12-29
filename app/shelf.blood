@@ -45,12 +45,12 @@ const SHELF_CLOSE_SAYS: str = "Take off the list. The file stays."
     pub head_pad: f32
 }
 
-/// At least three columns, and never a card narrower than 200 pt. In a wide window the cards grow,
-/// up to 290 pt at least, before there are more of them.
+/// The row shares leftover space equally. Add a column if that would stretch cards past 290 pt.
 fn shelf_cols(w: f32) -> u64 {
-    let least = std.num.clamp(w * 0.16, SHELF_MIN_CARD_W, SHELF_WIDE_CARD_W)
-    let fit = ((w + SHELF_GAP_X) / (least + SHELF_GAP_X)).to_u64()
-    std.num.max(fit, SHELF_MIN_COLS)
+    let preferred = std.num.max(w * 0.16, SHELF_MIN_CARD_W)
+    let fit = ((w + SHELF_GAP_X) / (preferred + SHELF_GAP_X)).to_u64()
+    let required = std.f32.ceil((w + SHELF_GAP_X) / (SHELF_WIDE_CARD_W + SHELF_GAP_X)).to_u64()
+    std.num.max(SHELF_MIN_COLS, std.num.max(fit, required))
 }
 
 fn shelf_card_w(w: f32) -> f32 {
@@ -92,11 +92,6 @@ fn shelf_counts(s: State, order: [u64]) -> Vec<u64> {
     counts
 }
 
-/// The film's visible name is its file name without the extension, as in the mockups.
-fn shelf_name(path: str) -> str {
-    media.file_name(media.beside(path, ""))
-}
-
 fn shelf_badge(f: Film) -> (str, Ink) {
     match f.stage {
         .Waiting => ("Waiting", .Text)
@@ -113,32 +108,11 @@ fn shelf_badge(f: Film) -> (str, Ink) {
 
 fn shelf_line(f: Film) -> str {
     match f.stage {
-        .Done => shelf_done_line(f),
+        .Done => film_done_line(f),
         .Failed => if f.why.len() > 0u64 { f.why.clone() } else { f.words.line.clone() },
         .Waiting | .Running => f.words.line.clone(),
         _ => if f.why.len() > 0u64 { f.why.clone() } else { f.words.line.clone() },
     }
-}
-
-fn shelf_done_line(f: Film) -> str {
-    let name = match f.outs.film {
-        .Some(path) => media.file_name(path),
-        .None => if f.outs.files.len() > 1u64 {
-            "${f.outs.files.len()} files"
-        } else if f.outs.files.len() > 0u64 {
-            media.file_name(f.outs.files[0].path)
-        } else {
-            ""
-        },
-    }
-    let size = match f.wrote {
-        .Some(bytes) => media.human_size(.Some("${bytes}")),
-        .None => "",
-    }
-    if name.len() > 0u64 && size.len() > 0u64 && size != "N/A" { return "${name}, ${size}" }
-    if name.len() > 0u64 { return name }
-    if size.len() > 0u64 && size != "N/A" { return size }
-    f.words.line.clone()
 }
 
 fn shelf_length(f: Film) -> str {
@@ -166,7 +140,7 @@ fn shelf_close_shown(s: State, f: Film) -> bool {
 fn shelf_card(mut v: ui.View<Msg>, s: State, f: Film, card_w: f32, card_h: f32, most: f32) {
     let id = f.id
     let pic_h = shelf_pic_h(card_w)
-    let name = shelf_name(f.path)
+    let name = film_short_name(f.path)
     let line = shelf_line(f)
     let (badge, badge_ink) = shelf_badge(f)
     let name_font = ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
@@ -201,7 +175,9 @@ fn shelf_card(mut v: ui.View<Msg>, s: State, f: Film, card_w: f32, card_h: f32, 
             font: ui.Font.sized(0.0, 0u8), radius: 9.0, bg: .Some(ui.Color.clear()),
             hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(rgb(0x02040d, 0.18)), focus_for: hit_id
         }), .Open { id })
-        if close_shown { v.on_key(.Delete, ui.Mods {}, .TakeOff { id }) }
+        if close_shown && s.menu is .Closed && s.modal is .Closed {
+            v.on_key(.Delete, ui.Mods {}, .TakeOff { id })
+        }
         // The mark is there only while the film is pointed at: Tab would otherwise stop at
         // something that cannot be seen, and Delete does the same by keyboard.
         if close_shown && hot {
@@ -337,16 +313,8 @@ pub fn nothing_yet(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
     }
 }
 
-/// Draws the film cards and returns what came into sight.
-pub fn shelf(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
-    let ww = std.num.max(w, 40.0)
-    let hh = std.num.max(h, 40.0)
-    let cols = shelf_cols(ww)
-    let card_w = shelf_card_w(ww)
-    let card_h = shelf_card_h(card_w)
-    let pitch = card_h + SHELF_GAP_Y
-    let order = order_of(s)
-    let counts = shelf_counts(s, order.view_of())
+fn shelf_groups(s: State, order: [u64], cols: u64, card_h: f32) -> (Vec<ShelfGroup>, u64, f32) {
+    let counts = shelf_counts(s, order)
     let groups = Vec.new<ShelfGroup>()
     let y = 0.0
     let start = 0u64
@@ -371,7 +339,26 @@ pub fn shelf(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
             start += count
         }
     }
-    let content_h = y
+    (groups, next_item, y)
+}
+
+/// Used by the headless gallery so its scroll position follows the real card sizes.
+pub fn shelf_content_height(s: State, width: f32) -> f32 {
+    let order = order_of(s)
+    let (_, _, height) = shelf_groups(s, order.view_of(), shelf_cols(width), shelf_card_h(shelf_card_w(width)))
+    height
+}
+
+/// Draws the film cards and returns what came into sight.
+pub fn shelf(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
+    let ww = std.num.max(w, 40.0)
+    let hh = std.num.max(h, 40.0)
+    let cols = shelf_cols(ww)
+    let card_w = shelf_card_w(ww)
+    let card_h = shelf_card_h(card_w)
+    let pitch = card_h + SHELF_GAP_Y
+    let order = order_of(s)
+    let (groups, next_item, content_h) = shelf_groups(s, order.view_of(), cols, card_h)
     let most = std.num.max(content_h - hh, 0.0)
     let off = std.num.clamp(s.list_scroll, 0.0, most)
     let vis_bottom = off + hh
@@ -465,7 +452,7 @@ pub fn shelf(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
         }
     }
     let page = std.num.max(hh * 0.9, 40.0)
-    if most > 0.0 {
+    if most > 0.0 && s.menu is .Closed && s.modal is .Closed {
         v.key(.PageDown, ui.Mods {}, .ScrollList { dy: page })
         v.key(.PageUp, ui.Mods {}, .ScrollList { dy: 0.0 - page })
         v.key(.Home, ui.Mods {}, .ScrollList { dy: -1.0e9 })

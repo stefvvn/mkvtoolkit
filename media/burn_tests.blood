@@ -70,6 +70,10 @@ test "burn video format chooses chain and pixel format" {
         ("yuv444p10le", "p010le", "yuv420p10le", "yuv420p10"),
         ("yuv444p12le", "p010le", "yuv420p10le", "yuv420p10"),
         ("nv12", "yuv420p", "yuv420p", "yuv420"),
+        ("nv16", "yuv420p", "yuv420p", "yuv420"),
+        ("yuv410p", "yuv420p", "yuv420p", "yuv420"),
+        ("nv20le", "p010le", "yuv420p10le", "yuv420p10"),
+        ("rgb48le", "p010le", "yuv420p10le", "yuv420p10"),
         ("", "yuv420p", "yuv420p", "yuv420"),
         ("odd_unknown_pix", "yuv420p", "yuv420p", "yuv420"),
     ]
@@ -112,6 +116,9 @@ test "burn subtitle paths escape filter option and filtergraph levels" {
     t10_assert_escape("comma semicolon", "C:\\Videos\\a,b;c.mkv", r#"C\\:/Videos/a\,b\;c.mkv"#)
     t10_assert_escape("percent equals unicode", "C:\\Videos\\a % = café 日本語.mkv", r#"C\\:/Videos/a\ %\ =\ café\ 日本語.mkv"#)
     t10_assert_escape("relative", "relative.mkv", r#"relative.mkv"#)
+    t10_assert_escape("relative equals", "a=b.mkv", r#"a\\=b.mkv"#)
+    t10_assert_escape("relative equals with space", "a b=c.mkv", r#"a\ b\\=c.mkv"#)
+    t10_assert_escape("relative folder equals", "sub/a=b.mkv", r#"sub/a\\=b.mkv"#)
     t10_assert_escape("all together", "C:\\Videos\\It's a [Test], Part; 1.mkv", r#"C\\:/Videos/It\\\'s\ a\ \[Test\]\,\ Part\;\ 1.mkv"#)
 }
 

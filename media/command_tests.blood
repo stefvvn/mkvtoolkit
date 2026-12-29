@@ -137,6 +137,19 @@ test "as_copied handles quotes backslashes empty and Japanese" {
     assert as_copied(a7) == "\"a b\\\\\\\"c\\\\\""
 }
 
+test "as_copied quotes shell metacharacters" {
+    for text in ["a&b", "a|b", "a<b", "a>b", "a^b", "a(b)", "a)b", "a%b", "a!b", "a;b", "a,b"] {
+        let args = Vec.new<str>()
+        args.push(text.clone())
+        std.test.assert_eq_str("quote $text", as_copied(args.view_of()), "\"${text}\"")
+    }
+    let plain = Vec.new<str>()
+    plain.push("-metadata:s:a:0")
+    plain.push("title=5.1 EAC3")
+    plain.push("title=plain")
+    std.test.assert_eq_str("plain labels stay", as_copied(plain.view_of()), "-metadata:s:a:0 \"title=5.1 EAC3\" title=plain")
+}
+
 test "converted mono and stereo keep their channels, everything else becomes 5.1" {
     let streams: Vec<Stream> = []
     for ch in 1..9u64 { streams.push(Stream { index: ch, kind: "audio", codec: .Some("flac"), channels: .Some(ch) }) }

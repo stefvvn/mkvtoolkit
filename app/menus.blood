@@ -10,7 +10,7 @@ priv fn menu_track(s: State, mut v: ui.View<Msg>, id: u64, sub: bool, track: u64
     let .Some(place) = film_of(s, id) else { return }
     let film = s.films[place]
     let .Some(probe) = film.probe.clone() else { return }
-    let plan = media.tidy_plan(probe.clone(), film.plan.clone())
+    let plan = media.tidy_plan(probe, film.plan)
     let rows = Vec.new<MenuRow<Msg>>()
     if sub {
         let tracks = media.of_kind(probe, "subtitle")
@@ -69,7 +69,7 @@ priv fn menu_where(s: State, mut v: ui.View<Msg>, at: [f32; 4]) {
     let rows = Vec.new<MenuRow<Msg>>()
     menu_add(mut rows, "Beside each film", s.saving.folder.len() == 0u64, false, false, .BesideEachFilm)
     if s.saving.folder.len() > 0u64 {
-        menu_add(mut rows, s.saving.folder.clone(), true, false, false, .ChosenFolder { path: s.saving.folder.clone() })
+        menu_add(mut rows, s.saving.folder, true, false, false, .ChosenFolder { path: s.saving.folder.clone() })
     }
     menu_add(mut rows, "Choose a folder\u{2026}", false, false, false, .BrowseFolder)
     app.menu(mut v, at, rows.view_of(), .CloseMenu, s.menu_row, { row => .MenuRow { row } })

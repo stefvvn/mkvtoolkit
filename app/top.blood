@@ -10,13 +10,10 @@ pub const KEYS_ROOM: f32 = win.KEYS_ROOM
 pub const KEYS_TOP: f32 = win.KEYS_TOP
 pub const KEY_W: f32 = win.KEY_W
 pub const KEY_H: f32 = win.KEY_H
-/// The app's edge in the header, shared by the keys and the content beside them.
-pub const HEAD_EDGE: f32 = win.EDGE
 
 priv const ICON_SIZE: f32 = 24.0
 priv const APART: f32 = 10.0
 priv const CUT_H: f32 = 20.0
-priv const NAME: ui.Font = ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
 priv const FILM_NAME: ui.Font = ui.Font.sized(14.5, ui.FACE_SEMIBOLD)
 priv const SAYS: ui.Font = ui.Font.sized(13.0, ui.FACE_REGULAR)
 
@@ -56,18 +53,7 @@ priv fn cut_line(mut v: ui.View<Msg>, key: str, hair: f32) {
 
 /// A film's name in the bar and on its page: the file name without its extension.
 pub fn top_film_name(path: str) -> str {
-    let name = media.file_name(path)
-    let n = name.len()
-    let i = n
-    while i > 0u64 {
-        let b = name.byte(i - 1u64)
-        if b == '.' {
-            if i > 1u64 { return name[0..i - 1u64].clone() }
-            return name.clone()
-        }
-        i -= 1u64
-    }
-    name
+    film_short_name(path)
 }
 
 /// The Shelf's film page when one is open: its place in `s.films`.
@@ -134,10 +120,9 @@ priv fn top_more_face(mut v: ui.View<Msg>) {
 priv fn top_more_key(mut v: ui.View<Msg>) {
     v.stack("more", ui.Box { w: .Fixed(BUTTON_H), h: .Fixed(BUTTON_H) }) { mut v =>
         let hit_id = v.scope_id().child("hit")
-        let hit = v.style(ui.Style {
+        v.button_box("hit", "More", .Fill, .Fill, v.style(ui.Style {
             font: ui.Font.sized(0.0, 0u8), focus_for: hit_id, ..key_glass(8.0)
-        })
-        v.button_box("hit", "More", .Fill, .Fill, hit, .OpenMenu { menu: .More { at: [0.0, 0.0, BUTTON_H, BUTTON_H] } })
+        }), .OpenMenu { menu: .More { at: [0.0, 0.0, BUTTON_H, BUTTON_H] } })
         v.on_input({ move e => match e.kind {
             .Down { button, .. } => if button == .Left {
                 .Send(.OpenMenu { menu: .More { at: [e.rect.x, e.rect.y, e.rect.w, e.rect.h] } })

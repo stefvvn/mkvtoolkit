@@ -51,6 +51,25 @@ pub fn resolve_place(saved: Rect, areas: [Rect], dpi: u32) -> Option<Rect> {
 
 const MAX_AREAS: u64 = 16
 
+/// The saved rectangle can be on a different monitor from the primary taskbar.
+priv fn workspace_offset(rect: [i32]) -> (i32, i32) needs { Os, std.Unsafe } {
+    let monitor = Api.monitor_from_rect(rect, 2u32)
+    if monitor == 0 { return (0, 0) }
+    let info = Api.calloc(1, SIZEOF_MONITORINFO)
+    if info == 0 { return (0, 0) }
+    defer Api.mem_free(info)
+    wr32(info, 0, SIZEOF_MONITORINFO.to_u32())
+    if Api.monitor_info(monitor, info) == 0 { return (0, 0) }
+    let x = load_i32(info, MONITORINFO_rcWork) - load_i32(info, MONITORINFO_rcMonitor)
+    let y = load_i32(info, MONITORINFO_rcWork + 4) - load_i32(info, MONITORINFO_rcMonitor + 4)
+    (x, y)
+}
+
+/// A workspace rectangle moved to screen coordinates.
+priv fn from_workspace(r: Rect, offset: (i32, i32)) -> Rect {
+    Rect { x: r.x + offset.0, y: r.y + offset.1, w: r.w, h: r.h }
+}
+
 priv fn load_i32(p: u64, off: u64) -> i32 needs { std.Unsafe } {
     std.ffi.Ptr.from_raw<i32>(p + off).read()
 }
@@ -131,7 +150,8 @@ pub fn capture(hwnd: u64) -> Option<(Rect, bool)> needs { Os, std.Unsafe } {
         let w = right - left
         let h = bottom - top
         if w <= 0 || h <= 0 { return .None }
-        return .Some((Rect { x: left, y: top, w, h }, maximised))
+        let rect = from_workspace(Rect { x: left, y: top, w, h }, workspace_offset([left, top, right, bottom]))
+        return .Some((rect, maximised))
     }
     let r: [i32; 4] = [0, 0, 0, 0]
     if Api.window_rect(hwnd, mut r) == 0 { return .None }

@@ -64,17 +64,17 @@ test "window memory round trip keeps layout and place, and the original still re
             maximised: true,
             last_update_check: .Some(1_700_000_000i64),
         }
-        save_settings_with_window(path.clone(), cfg.clone(), tv_ok, output, mem.clone())
-        let back = load_window(path.clone())
+        save_settings_with_window(path, cfg, tv_ok, output, mem)
+        let back = load_window(path)
         assert back.layout == .Workbench
         assert mt_place_eq(back.place, mem.place)
         assert back.maximised
         assert back.last_update_check == .Some(1_700_000_000i64)
-        assert load_config(path.clone()).ffmpeg == cfg.ffmpeg
-        assert load_config(path.clone()).ffprobe == cfg.ffprobe
-        assert load_output(path.clone()).folder == "D:\\Out"
-        assert load_tv(path.clone()).video.len() == 1 && load_tv(path.clone()).video[0] == "hevc"
-        let text = std.sys.Fs.read_text(path.clone())?
+        assert load_config(path).ffmpeg == cfg.ffmpeg
+        assert load_config(path).ffprobe == cfg.ffprobe
+        assert load_output(path).folder == "D:\\Out"
+        assert load_tv(path).video.len() == 1 && load_tv(path).video[0] == "hevc"
+        let text = std.sys.Fs.read_text(path)?
         assert text.contains("\"window\": {")
         assert text.contains("\"layout\": \"workbench\"")
         assert text.contains("\"last_update_check\": 1700000000")
@@ -83,16 +83,16 @@ test "window memory round trip keeps layout and place, and the original still re
 
         // The original still reads the two paths from the file that has our window key.
         let marker = t.join("marker.txt")?
-        mt_read_with_original(path.clone(), marker.clone())?
+        mt_read_with_original(path, marker)?
         let seen = std.sys.Fs.read_text(marker)?
         assert seen == "${cfg.ffmpeg}\n${cfg.ffprobe}"
 
         // A file written by the original has no window key and is read as before.
-        mt_save_original(path.clone(), marker.clone())?
-        let from_old = load_config(path.clone())
+        mt_save_original(path, marker)?
+        let from_old = load_config(path)
         assert from_old.ffmpeg == "C:\\Old\\ffmpeg.exe"
         assert from_old.ffprobe == "C:\\Old\\ffprobe.exe"
-        let old_mem = load_window(path.clone())
+        let old_mem = load_window(path)
         assert old_mem.layout == .Shelf
         assert old_mem.place.is_none() && !old_mem.maximised && old_mem.last_update_check.is_none()
     }
@@ -104,27 +104,27 @@ test "missing and damaged window values fall back alone and old keys are read pa
         defer std.r#test.TempDir.close_quiet(move t)
         let path = t.join("cfg.json")?
         // Missing file: every value is the default.
-        let empty = load_window(path.clone())
+        let empty = load_window(path)
         assert empty.layout == .Shelf
         assert empty.place.is_none() && !empty.maximised && empty.last_update_check.is_none()
 
         // The keys of 0.1.0's window object are read past; the layout falls back on its own.
         std.sys.write_text(path,
             r#"{"ffmpeg":"C:\\f.exe","ffprobe":"C:\\p.exe","window":{"page":"crop","audio_action":"replace","details_open":false,"crop_exact":true,"console_open":true,"x":"a","y":5,"width":-1,"height":700,"maximised":"yes","last_update_check":-5,"extra":[1,2]}}"#)?
-        let old = load_window(path.clone())
+        let old = load_window(path)
         assert old.layout == .Shelf
         assert old.place.is_none() && !old.maximised && old.last_update_check.is_none()
 
         std.sys.write_text(path,
             r#"{"window":{"layout":"sideways","maximised":"yes","last_update_check":-5,"extra":[1,2]}}"#)?
-        let one = load_window(path.clone())
+        let one = load_window(path)
         assert one.layout == .Shelf && !one.maximised && one.last_update_check.is_none()
         assert one.place.is_none()
 
         // One wrong place coordinate drops only the place; the valid rest stays.
         std.sys.write_text(path,
             r#"{"window":{"layout":"workbench","x":-100,"y":50,"width":"q","height":700,"maximised":true,"last_update_check":42}}"#)?
-        let two = load_window(path.clone())
+        let two = load_window(path)
         assert two.layout == .Workbench
         assert two.place.is_none()
         assert two.maximised
@@ -132,11 +132,11 @@ test "missing and damaged window values fall back alone and old keys are read pa
 
         // window is not an object, or the file is broken: defaults.
         std.sys.write_text(path, r#"{"window":[1,2],"ffmpeg":"C:\\f.exe"}"#)?
-        assert load_window(path.clone()).layout == .Shelf
+        assert load_window(path).layout == .Shelf
         std.sys.write_text(path, "{")?
-        assert load_window(path.clone()).layout == .Shelf
+        assert load_window(path).layout == .Shelf
         std.sys.write_text(path, r#"{"window":{"layout":"workbench","x":1.5,"y":2,"width":800,"height":700}}"#)?
-        let frac = load_window(path.clone())
+        let frac = load_window(path)
         assert frac.layout == .Workbench
         assert frac.place.is_none()
     }
@@ -154,8 +154,8 @@ test "new window restores the layout and place, with no files or run" {
             maximised: true,
             last_update_check: .Some(1234i64),
         }
-        save_settings_with_window(path.clone(), cfg.clone(), media.TvFormats {}, media.Saving {}, mem)
-        let a = new_app(cfg, path.clone(), true)
+        save_settings_with_window(path, cfg, media.TvFormats {}, media.Saving {}, mem)
+        let a = new_app(cfg, path, true)
         assert a.s.layout == .Workbench
         assert a.s.films.len() == 0 && a.s.open.is_none() && a.s.busy == .Idle
         assert a.s.window_memory.place is .Some(r) && r.x == 130 && r.w == 1000
@@ -180,8 +180,8 @@ test "Save writes the layout and place and Reset leaves the place alone" {
         let _ = state_on(mut s, .SaveSettings)
         assert s.form.tone == .Good
         // The folder is made on the first write.
-        assert mt_exists(path.clone())
-        let got = load_window(path.clone())
+        assert mt_exists(path)
+        let got = load_window(path)
         assert got.layout == .Workbench
         assert got.place is .Some(r) && r.x == -500 && r.w == 900
         assert got.maximised && got.last_update_check == .Some(555i64)
@@ -191,11 +191,11 @@ test "Save writes the layout and place and Reset leaves the place alone" {
         s.window_memory.maximised = false
         s.config_path = path.clone()
         let _ = state_on(mut s, .ResetSettings)
-        let after = load_window(path.clone())
+        let after = load_window(path)
         assert after.place is .Some(r) && r.x == 12 && r.y == 34 && !after.maximised
         assert after.last_update_check == .Some(555i64)
-        assert load_config(path.clone()).ffmpeg == DEFAULT_FFMPEG
-        assert load_output(path.clone()).folder == ""
+        assert load_config(path).ffmpeg == DEFAULT_FFMPEG
+        assert load_output(path).folder == ""
     }
 }
 
@@ -212,23 +212,23 @@ test "closing writes the memory and found PATH programs stay unsaved until Save"
         s.layout = .Workbench
         s.window_memory.place = .Some(win.Rect { x: 5, y: 6, w: 820, h: 780 })
         save_on_close(s)
-        assert mt_exists(path.clone())
-        assert !config_has_programs(path.clone())
-        let only = load_window(path.clone())
+        assert mt_exists(path)
+        assert !config_has_programs(path)
+        let only = load_window(path)
         assert only.layout == .Workbench
         assert only.place is .Some(r) && r.x == 5
         // Save & Apply writes the programs once the user asks for it.
         let _ = state_on(mut s, .OpenSettings)
         let _ = state_on(mut s, .SaveSettings)
-        assert config_has_programs(path.clone())
-        assert load_config(path.clone()).ffmpeg == "C:\\OnPath\\ffmpeg.exe"
+        assert config_has_programs(path)
+        assert load_config(path).ffmpeg == "C:\\OnPath\\ffmpeg.exe"
         // A normal close writes the whole config with its window key.
         let path2 = t.join("second\\.mkvtoolkit_config.json")?
         let s2 = State { config: Config { ffmpeg: "C:\\f.exe", ffprobe: "C:\\p.exe" }, config_path: path2.clone() }
         s2.window_memory.place = .Some(win.Rect { x: 1, y: 2, w: 700, h: 650 })
         save_on_close(s2)
-        assert config_has_programs(path2.clone())
-        assert load_window(path2.clone()).place is .Some(_)
+        assert config_has_programs(path2)
+        assert load_window(path2).place is .Some(_)
     }
 }
 
@@ -244,12 +244,12 @@ test "typed but unsaved paths are not written on closing, and a failed write is 
         s.form.ffprobe.set("C:\\Typed\\unsaved-ffprobe.exe")
         s.layout = .Workbench
         save_on_close(s)
-        let back = load_config(path.clone())
+        let back = load_config(path)
         assert back.ffmpeg == saved.ffmpeg && back.ffprobe == saved.ffprobe
-        assert load_window(path.clone()).layout == .Workbench
+        assert load_window(path).layout == .Workbench
         // Writing where a file blocks the folder fails quietly.
         let blocker = t.join("blocker")?
-        std.sys.write_text(blocker.clone(), "")?
+        std.sys.write_text(blocker, "")?
         let blocked = t.join("blocker\\cfg.json")?
         let s2 = State { config: saved, config_path: blocked }
         save_on_close(s2)
@@ -262,14 +262,14 @@ test "an installed copy shows its manifest version and a plain copy the source v
         defer std.r#test.TempDir.close_quiet(move t)
         let root = t.join("MKVToolkit")?
         let cur = t.join("MKVToolkit\\current")?
-        std.sys.Fs.make_dir_all(cur.clone())?
+        std.sys.Fs.make_dir_all(cur)?
         let program = t.join("MKVToolkit\\current\\MKVToolkit.exe")?
         let sq = t.join("MKVToolkit\\current\\sq.version")?
         let update = t.join("MKVToolkit\\Update.exe")?
-        std.sys.write_text(program.clone(), "")?
+        std.sys.write_text(program, "")?
         std.sys.write_text(update, "")?
         std.sys.write_text(sq, "<package><version>0.1.7</version></package>")?
-        assert read_installed_version(program.clone()) is .Some("0.1.7")
+        assert read_installed_version(program) is .Some("0.1.7")
         assert shown_version(true, .Some("0.1.7")) == "0.1.7"
         assert shown_version(false, .Some("0.1.7")) == APP_VERSION
         assert shown_version(true, .None) == APP_VERSION
@@ -286,15 +286,18 @@ test "startup finds programs on PATH only when no config names them and the defa
         let t = std.r#test.TempDir.with_prefix("t24path")?
         defer std.r#test.TempDir.close_quiet(move t)
         let bin = t.join("bin")?
-        std.sys.Fs.make_dir_all(bin.clone())?
+        std.sys.Fs.make_dir_all(bin)?
         let ffmpeg = t.join("bin\\ffmpeg.exe")?
         let ffprobe = t.join("bin\\ffprobe.exe")?
-        std.sys.write_text(ffmpeg.clone(), "")?
-        std.sys.write_text(ffprobe.clone(), "")?
+        std.sys.write_text(ffmpeg, "")?
+        std.sys.write_text(ffprobe, "")?
         let path_env = "C:\\NoSuch;\"${bin}\";"
         let defaults = Config { ffmpeg: DEFAULT_FFMPEG, ffprobe: DEFAULT_FFPROBE }
 
-        let on_path = startup_programs(false, defaults.clone(), false, path_env.clone(), { p => mt_exists(p) })
+        let on_path = resolve_tools(SettingsFile {}, path_env, { p => p == ffmpeg || p == ffprobe })
+        let partial = resolve_tools(SettingsFile { ffmpeg: .Some("mine.exe") }, path_env, { p => p == ffprobe })
+        assert partial.config.ffmpeg == "mine.exe" && partial.config.ffprobe == ffprobe
+        assert partial.from_path && !partial.open_settings
         assert on_path.from_path && on_path.status == "" && !on_path.open_settings
         assert on_path.config.ffmpeg == ffmpeg && on_path.config.ffprobe == ffprobe
 
@@ -387,4 +390,19 @@ test "quiet check runs at most once a calendar day for an installed copy" {
     assert !quiet_check_due(false, .None, start)
     assert !quiet_check_due(false, .Some(start - day), start)
     assert quiet_check_due(true, .Some(start + day), start)
+}
+
+test "closing keeps partially configured tools without saving PATH guesses" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("partialtools")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("settings.json")?
+        std.sys.write_text(path, r#"{"ffmpeg":"custom.exe"}"#)?
+        let s = State {
+            config: Config { ffmpeg: "custom.exe", ffprobe: "guessed.exe" },
+            config_path: path.clone(), config_programs_unsaved: true,
+        }
+        save_on_close(s)
+        assert load_config(path).ffmpeg == "custom.exe" && !config_has_programs(path)
+    }
 }

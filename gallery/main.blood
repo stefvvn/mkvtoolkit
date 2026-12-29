@@ -63,29 +63,29 @@ priv fn gallery_ink(r: u64) -> app.Ink {
     match r % 4u64 { 0u64 => .Good, 1u64 => .Warning, 2u64 => .Bad, _ => .Text }
 }
 
-priv fn gallery_cols() -> [app.TableCol; 4] {
+priv fn gallery_cols() -> [TableCol; 4] {
     [
-        app.TableCol { title: "Source", weight: 1.6 },
-        app.TableCol { title: "Tracks", weight: 0.8 },
-        app.TableCol { title: "Output", weight: 1.5 },
-        app.TableCol { title: "Status", weight: 0.8 },
+        TableCol { title: "Source", weight: 1.6 },
+        TableCol { title: "Tracks", weight: 0.8 },
+        TableCol { title: "Output", weight: 1.5 },
+        TableCol { title: "Status", weight: 0.8 },
     ]
 }
 
-priv fn gallery_tabs() -> [app.TabEntry; 4] {
+priv fn gallery_tabs() -> [TabEntry; 4] {
     [
-        app.TabEntry { key: "tab-audio", label: "Audio" },
-        app.TabEntry { key: "tab-crop", label: "Crop" },
-        app.TabEntry { key: "tab-subtitle", label: "Subtitle" },
-        app.TabEntry { key: "tab-combined", label: "Combined" },
+        TabEntry { key: "tab-audio", label: "Audio" },
+        TabEntry { key: "tab-crop", label: "Crop" },
+        TabEntry { key: "tab-subtitle", label: "Subtitle" },
+        TabEntry { key: "tab-combined", label: "Combined" },
     ]
 }
 
-priv fn gallery_long_tabs() -> [app.TabEntry; 3] {
+priv fn gallery_long_tabs() -> [TabEntry; 3] {
     [
-        app.TabEntry { key: "tab-long-1", label: G_LONG },
-        app.TabEntry { key: "tab-long-2", label: "日本語の字幕" },
-        app.TabEntry { key: "tab-long-3", label: "" },
+        TabEntry { key: "tab-long-1", label: G_LONG },
+        TabEntry { key: "tab-long-2", label: "日本語の字幕" },
+        TabEntry { key: "tab-long-3", label: "" },
     ]
 }
 
@@ -107,8 +107,8 @@ priv fn gallery_main(s: GalleryState, mut v: ui.View<GalleryMsg>) {
                     v.row("btnrow", ui.Box { gap: 10.0, align: .Center }) { mut v =>
                         app.wide_button(mut v, "g-glass", "Glass", .Glass, 106.0, .NoOp)
                         app.wide_button(mut v, "g-blood", "\u{25b6}  Convert audio", .Blood, 158.0, .NoOp)
-                        app.wide_button(mut v, "g-lit", "Lit", .Lit, 86.0, .NoOp)
-                        app.wide_button(mut v, "g-danger", "Cancel", .Danger, 96.0, .NoOp)
+                        legacy_wide_button(mut v, "g-lit", "Lit", .Lit, 86.0, .NoOp)
+                        legacy_wide_button(mut v, "g-danger", "Cancel", .Danger, 96.0, .NoOp)
                     }
                     v.row("btnrow2", ui.Box { gap: 10.0, align: .Center }) { mut v =>
                         app.wide_button(mut v, "g-long", G_LONG, .Glass, 272.0, .NoOp)
@@ -117,39 +117,39 @@ priv fn gallery_main(s: GalleryState, mut v: ui.View<GalleryMsg>) {
                     }
 
                     gallery_label(mut v, "lbl-choices", "RADIO AND CHECK ROWS")
-                    app.radio_row(mut v, "g-radio-1", "Replace audio stream", true, .NoOp, true, 480.0)
-                    app.radio_row(mut v, "g-radio-2", "Add as a new track", false, .NoOp, true, 480.0)
-                    app.radio_row(mut v, "g-radio-3", "Remove all audio (off)", false, .NoOp, false, 480.0)
-                    app.check_row(mut v, "g-check-1", "Keep every stream", true, .NoOp, true, 480.0)
-                    app.check_row(mut v, "g-check-2", "Convert text subtitles to SRT", false, .NoOp, true, 480.0)
-                    app.check_row(mut v, "g-check-3", "Disabled row", true, .NoOp, false, 480.0)
+                    app.radio_row(mut v, "g-radio-1", "Replace audio stream", true, .NoOp, .Enabled, 480.0)
+                    app.radio_row(mut v, "g-radio-2", "Add as a new track", false, .NoOp, .Enabled, 480.0)
+                    app.radio_row(mut v, "g-radio-3", "Remove all audio (off)", false, .NoOp, .Disabled, 480.0)
+                    app.check_row(mut v, "g-check-1", "Keep every stream", true, .NoOp, .Enabled, 480.0)
+                    app.check_row(mut v, "g-check-2", "Convert text subtitles to SRT", false, .NoOp, .Enabled, 480.0)
+                    app.check_row(mut v, "g-check-3", "Disabled row", true, .NoOp, .Disabled, 480.0)
 
                     gallery_label(mut v, "lbl-tabs", "TABS AND CHIPS")
-                    app.tab_bar(mut v, "g-tabs", 480.0, gallery_tabs(), 0, { _i => .NoOp })
-                    app.tab_bar(mut v, "g-tabs-long", 480.0, gallery_long_tabs(), 1, { _i => .NoOp })
-                    app.chips(mut v, "g-chips", ["Low", "Medium", "High", "Same as source"], 2, { _i => .NoOp }, true, 480.0)
-                    app.tab_bar(mut v, "g-tabs-off", 480.0, gallery_tabs(), 0, { _i => .NoOp }, false)
-                    app.chips(mut v, "g-chips-off", ["Low", "Medium", "High"], 1, { _i => .NoOp }, false, 480.0)
+                    tab_bar(mut v, "g-tabs", 480.0, gallery_tabs(), 0, { _i => .NoOp })
+                    tab_bar(mut v, "g-tabs-long", 480.0, gallery_long_tabs(), 1, { _i => .NoOp })
+                    chips(mut v, "g-chips", ["Low", "Medium", "High", "Same as source"], 2, { _i => .NoOp }, true, 480.0)
+                    tab_bar(mut v, "g-tabs-off", 480.0, gallery_tabs(), 0, { _i => .NoOp }, false)
+                    chips(mut v, "g-chips-off", ["Low", "Medium", "High"], 1, { _i => .NoOp }, false, 480.0)
 
                     gallery_label(mut v, "lbl-flags", "FLAGS AND PROGRESS")
                     v.row("flags1", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                        app.flag(mut v, "g-f1", "H.264", .Video)
-                        app.flag(mut v, "g-f2", "DTS 5.1", .Audio)
-                        app.flag(mut v, "g-f3", "ASS", .Subtitle)
-                        app.flag(mut v, "g-f4", "HDR", .Warning)
-                        app.flag(mut v, "g-f5", "Ready", .Good)
-                        app.flag(mut v, "g-f6", "Failed", .Bad)
+                        flag(mut v, "g-f1", "H.264", .Video)
+                        flag(mut v, "g-f2", "DTS 5.1", .Audio)
+                        flag(mut v, "g-f3", "ASS", .Subtitle)
+                        flag(mut v, "g-f4", "HDR", .Warning)
+                        flag(mut v, "g-f5", "Ready", .Good)
+                        flag(mut v, "g-f6", "Failed", .Bad)
                     }
                     v.row("flags2", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                        app.flag(mut v, "g-f7", G_LONG, .Warning, 220.0)
-                        app.flag(mut v, "g-f8", "日本語の字幕", .Video, 160.0)
-                        app.flag(mut v, "g-f9", "", .Muted, 40.0)
+                        flag(mut v, "g-f7", G_LONG, .Warning, 220.0)
+                        flag(mut v, "g-f8", "日本語の字幕", .Video, 160.0)
+                        flag(mut v, "g-f9", "", .Muted, 40.0)
                     }
                     v.col("progresses", ui.Box { gap: 8.0 }) { mut v =>
-                        app.progress(mut v, "g-p1", 480.0, 0.66, .Blue)
+                        progress(mut v, "g-p1", 480.0, 0.66, .Blue)
                         v.row("prow", ui.Box { gap: 16.0, align: .Center }) { mut v =>
-                            app.progress(mut v, "g-p2", 232.0, 0.25, .Green)
-                            app.progress(mut v, "g-p3", 232.0, 0.90, .Red)
+                            progress(mut v, "g-p2", 232.0, 0.25, .Green)
+                            progress(mut v, "g-p3", 232.0, 0.90, .Red)
                         }
                     }
 
@@ -172,7 +172,7 @@ priv fn gallery_main(s: GalleryState, mut v: ui.View<GalleryMsg>) {
                 }
                 v.col("right", ui.Box { w: .Fixed(480.0), gap: 10.0 }) { mut v =>
                     gallery_label(mut v, "lbl-table", "TABLE  ·  5,000 ROWS, ONLY THE VISIBLE ONES DRAWN")
-                    let _ = app.table(mut v, "g-table", 480.0, 180.0, gallery_cols(), 5000u64, gallery_cell, gallery_ink, .Some(1u64), s.table_scroll, { _r => .Pick(_r) }, { dy, _most => .Some(.ScrollTable(dy)) })
+                    let _ = table(mut v, "g-table", 480.0, 180.0, gallery_cols(), 5000u64, gallery_cell, gallery_ink, .Some(1u64), s.table_scroll, { _r => .Pick(_r) }, { dy, _most => .Some(.ScrollTable(dy)) })
                     gallery_label(mut v, "lbl-console", "CONSOLE  ·  WRAPS AND STAYS AT THE END")
                     let _ = app.console(mut v, "g-console", 480.0, 220.0, s.lines.view_of(), s.console_state, { dy, _most => .Some(.ScrollConsole(dy)) })
                     gallery_label(mut v, "lbl-timeline", "TIMELINE  ·  TWO GRIPS")
@@ -181,9 +181,9 @@ priv fn gallery_main(s: GalleryState, mut v: ui.View<GalleryMsg>) {
                     app.timeline(mut v, "g-timeline-off", app.Range { total: 125.0, start: 12.0, end: 70.0 }, 480.0, { _e, _s => .NoOp }, false, s.fill)
                     app.card(mut v, "g-card", "FILE DETAILS", 480.0, |mut v| {
                         v.row("d1", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                            app.flag(mut v, "g-df1", "HDR", .Warning)
-                            app.flag(mut v, "g-df2", "EAC3 candidate", .Audio)
-                            app.flag(mut v, "g-df3", "Convert to SRT", .Subtitle)
+                            flag(mut v, "g-df1", "HDR", .Warning)
+                            flag(mut v, "g-df2", "EAC3 candidate", .Audio)
+                            flag(mut v, "g-df3", "Convert to SRT", .Subtitle)
                         }
                         v.text("d2", "1920×1080 · 23.976 fps · 2:04:31 · 8.4 GB", v.style(app.text_style(12.5, ui.FACE_REGULAR, app.text_ink())))
                         v.text("d3", "A very long path segment that ends in a quiet ellipsis when it does not fit", v.style(app.text_style(12.0, ui.FACE_REGULAR, app.muted())))
@@ -425,7 +425,7 @@ priv fn gallery_states(s: GalleryState, mut v: ui.View<GalleryMsg>) {
                         app.MenuRow { key: "menu-2", label: "Remove", on: false, danger: true, line_before: true, msg: GalleryMsg.Pick(2u64) },
                     ]
                     v.row("c${i}", ui.Box { w: .Fixed(190.0) }) { mut v =>
-                        app.menu_preview(mut v, key, 190.0, rows, states[i], 0u64)
+                        menu_preview(mut v, key, 190.0, rows, states[i], 0u64)
                     }
                 }
             }
@@ -440,19 +440,19 @@ priv fn gallery_question(_s: GalleryState, mut v: ui.View<GalleryMsg>) {
             v.text("title", "MKV Toolkit", v.style(app.text_style(20.0, ui.FACE_SEMIBOLD, app.text_ink())))
             v.text("sub", "The page waits under the sheet.", v.style(app.text_style(12.0, ui.FACE_REGULAR, app.muted())))
         }
-        app.question(mut v, "Run 3 file(s)?", app.QUESTION_W, .NoOp, |mut v| {
+        app.question(mut v, "Run 3 file(s)?", GAL_QUESTION_W, .NoOp, |mut v| {
             v.text("lead", "Dry Run is off, so ffmpeg will write three outputs beside their sources.", v.style(app.text_style(13.0, ui.FACE_REGULAR, app.text_ink())))
             v.col("jobs", ui.Box { gap: 4.0 }) { mut v =>
                 v.row("j1", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    app.flag(mut v, "j1f", "Ready", .Good)
+                    flag(mut v, "j1f", "Ready", .Good)
                     v.text("j1t", "episode-01.mkv", v.style(app.text_style(12.0, ui.FACE_MONO, app.text_ink())))
                 }
                 v.row("j2", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    app.flag(mut v, "j2f", "Ready", .Good)
+                    flag(mut v, "j2f", "Ready", .Good)
                     v.text("j2t", "日本語のアニメ第01話.mkv", v.style(app.text_style(12.0, ui.FACE_MONO, app.text_ink())))
                 }
                 v.row("j3", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    app.flag(mut v, "j3f", "Skipped", .Warning)
+                    flag(mut v, "j3f", "Skipped", .Warning)
                     v.text("j3t", "episode-03.mkv  ·  Output already exists", v.style(app.text_style(12.0, ui.FACE_MONO, app.muted())))
                 }
             }
@@ -492,8 +492,8 @@ priv fn gallery_hear(mut s: GalleryState, move m: GalleryMsg) {
             s.range = app.with_handle(s.range, if end { app.Handle.End } else { app.Handle.Start }, seconds)
         }
         .ScrollTable(dy) => {
-            let seen = app.table_seen(5000u64, 180.0, 0.0)
-            s.table_scroll = app.table_scroll(s.table_scroll, dy, seen.most)
+            let seen = table_seen(5000u64, 180.0, 0.0)
+            s.table_scroll = table_scroll(s.table_scroll, dy, seen.most)
         }
         .ScrollConsole(dy) => {
             s.console_state = app.console_scrolled(s.console_state, dy, 90000.0)
@@ -539,18 +539,6 @@ priv fn gallery_h(screen: u64) -> f32 {
     else { 1080.0 }
 }
 
-priv fn gallery_upload(host: u64, png: [u8]) -> ui.ImageId needs { ui.WindowHost } {
-    if host == 0u64 { return ui.ImageId.none() }
-    let decoded: Option<image.Image> = try {
-        .Some(image.decode(png, image.Caps {})?)
-    } catch {
-        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => Option<image.Image>.None
-    }
-    let .Some(pic) = decoded else { return ui.ImageId.none() }
-    let id = ui.WindowHost.image(host, 0u64, pic.pixels.view_of(), pic.w.to_u64(), pic.h.to_u64())
-    ui.ImageId { raw: id.to_u32() }
-}
-
 priv fn gallery_shot(screen: u64, scale: ui.BackingScale, path: str) -> bool needs { ui.WindowHost } {
     let hint = if screen == 2u64 {
         let h = app.note(.Some(app.Tip { said: G_TIP, at: [24.0, 63.0, 132.0, 32.0] }), 0u64)
@@ -578,51 +566,21 @@ priv fn gallery_shot(screen: u64, scale: ui.BackingScale, path: str) -> bool nee
         n += 1u32
     }
     let host = r.window_handle(ui.app.MAIN)
-    let bytes = std.bytes.of_str(path)
-    let wrote = ui.WindowHost.screenshot(host, bytes.view_of())
+    let wrote = gallery_wrote(host, path)
     r.close()
-    ok && wrote != 0u64
-}
-
-const G_WIN_FORMAT: str = "E:\\DoVi Scripts\\tools\\ffmpeg.exe"
-const G_WIN_PROBE: str = "E:\\DoVi Scripts\\tools\\ffprobe.exe"
-
-struct WinShot {
-    s: app.State
-    w: f32 = 820.0
-    h: f32 = 780.0
-}
-
-priv fn gwin_base() -> app.State {
-    app.State {
-        config: app.Config { ffmpeg: G_WIN_FORMAT, ffprobe: G_WIN_PROBE }
-        config_path: "C:\\Temp\\.mkvtoolkit_config.json"
-        form: app.SettingsForm {
-            ffmpeg: ui.TextField { value: G_WIN_FORMAT }
-            ffprobe: ui.TextField { value: G_WIN_PROBE }
-        }
-    }
+    ok && wrote
 }
 
 priv fn gwin_state(id: u64) -> app.State {
-    let s = gwin_base()
-    if id == 0u64 { return s }
-    if id == 1u64 {
+    let s = gallery_real_state()
+    if id == 1u64 || id == 2u64 {
         s.modal = .Settings
-        return s
+        if id == 2u64 {
+            s.update = app.UpdateState {
+                installed: true, version: "0.1.0", found: .Some(gallery_release())
+            }
+        }
     }
-    let found = app.Release {
-        version: "0.1.7",
-        file: "MKVToolkit-0.1.7-full.nupkg",
-        size: 12_345_678u64,
-        sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    }
-    if id == 2u64 {
-        s.modal = .Settings
-        s.update = app.UpdateState { installed: true, version: "0.1.0", found: .Some(found) }
-        return s
-    }
-    s.modal = .Alert { title: "Probe Error", text: "Could not read file:\nBad probe data" }
     s
 }
 
@@ -634,27 +592,8 @@ priv fn gwin_name(id: u64) -> str {
     }
 }
 
-priv fn gwin_shot(id: u64, w: f32, h: f32, scale: ui.BackingScale, path: str) -> bool needs { ui.WindowHost } {
-    let shot = WinShot { s: gwin_state(id), w, h }
-    let r = ui.app.Runner.open_headless<ui.app.Main, app.Msg>(scale)
-    r.set_idle_wait_ms(10u64)
-    let st = shot
-    let n: u32 = 0u32
-    let ok = true
-    while n < 4u32 {
-        let on = r.next(mut st, { ws, mut sh => sh.window_with(ui.app.MAIN, "MKV Toolkit", ui.app.WindowSpec {
-            kind: .Standard { initial_size: ui.app.Size { w: ws.w, h: ws.h }, visible: true }
-            capacity: 4096u64
-        }) }, { _, ws, mut v => app.draw(ws.s, mut v) }, { mut _ws, move _m, mut _c => {} })
-        if !on { ok = false; break }
-        r.invalidate(ui.app.MAIN)
-        n += 1u32
-    }
-    let host = r.window_handle(ui.app.MAIN)
-    let bytes = std.bytes.of_str(path)
-    let wrote = ui.WindowHost.screenshot(host, bytes.view_of())
-    r.close()
-    ok && wrote != 0u64
+priv fn gwin_shot(id: u64, w: f32, h: f32, path: str) -> bool needs { ui.WindowHost } {
+    page_shot(gwin_state(id), .Window, w, h, path)
 }
 
 /// The page of controls and the windows without films.
@@ -676,9 +615,10 @@ priv fn control_pages(out: str) -> bool needs { ui.WindowHost, std.sys.Host } {
     ok = gallery_shot(6u64, .Retina2x, "${out}\\states-2x.png") && ok
     for id in 0..3u64 {
         let name = gwin_name(id)
-        ok = gwin_shot(id, 700.0, 650.0, .Scale1x, "${out}\\${name}-700x650.png") && ok
-        ok = gwin_shot(id, 820.0, 780.0, .Scale1x, "${out}\\${name}-820x780.png") && ok
-        ok = gwin_shot(id, 1600.0, 900.0, .Scale1x, "${out}\\${name}-1600x900.png") && ok
+        for size in gallery_sizes() {
+            let (label, w, h) = size
+            ok = gwin_shot(id, w, h, "${out}\\${name}-${label}.png") && ok
+        }
     }
     ok
 }

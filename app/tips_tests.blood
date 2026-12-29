@@ -33,6 +33,37 @@ test "a tip stays inside the window at both edges and below when there is no roo
     assert y3 <= 600.0
 }
 
+test "a tip cut short by the window height ends its last line in an ellipsis" {
+    let said = "first line\nsecond line\nthird line\nx\nfifth line\nsixth line"
+    let board = TipBoard { hint: Hint {
+        tip: .Some(one_tip(said, [10.0, 10.0, 80.0, 30.0])),
+        since_ns: 0u64, hushed: false, shown: true
+    } }
+    let scene = ui.Scene.open<TipMsg>(4096, 360.0, 95.0)
+    scene.prefer(.Instant)
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(board, mut sh, ui.OutlineText {}, tip_draw)
+    let label = ui.key("root").child("tip").child("label")
+    let .Some(short) = scene.rect_of(label.child("line3")) else { assert false; return }
+    assert scene.rect_of(label.child("line4")) is .None
+    // Line 3 is "x" and fits the tooltip width, but the vertical cut adds the ellipsis, making it wider.
+    let plain = TipBoard { hint: Hint {
+        tip: .Some(one_tip("x", [10.0, 10.0, 80.0, 30.0])),
+        since_ns: 0u64, hushed: false, shown: true
+    } }
+    let ref_scene = ui.Scene.open<TipMsg>(4096, 360.0, 95.0)
+    ref_scene.prefer(.Instant)
+    ref_scene.invalidate()
+    let sh2 = ui.Window.headless(.Dark)
+    let _ = ref_scene.step_with(plain, mut sh2, ui.OutlineText {}, tip_draw)
+    let .Some(only) = ref_scene.rect_of(ui.key("root").child("tip").child("label").child("line0")) else {
+        assert false
+        return
+    }
+    assert short.w > only.w + 1.0
+}
+
 // ---- Headless drawing ---------------------------------------------------------
 
 @derive(Copy) enum TipMsg { See { x: f32, y: f32, w: f32, len: u64 }, Gone }

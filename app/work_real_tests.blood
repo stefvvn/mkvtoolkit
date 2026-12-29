@@ -152,13 +152,13 @@ priv fn wr_convert_live(
             live_run(args, total, job, on_line, on_pct, cancelled) },
         { p => live_exists(p) },
         { p => live_size(p) },
-        { p => live_remove(p) },
+        { p => remove_file(p) },
         { f => live_folder_problem(f) },
         { f => win.free_space(f) },
         { p, a, c, k => look_keyframe(p, a, c, k) },
         { => live_clock_ms() },
-        { path, out, video, image =>
-            keep_mastering(keep_cfg, Option<str>.None, path, out, video, image) })
+        { path, out, video, image, cancelled =>
+            keep_mastering(keep_cfg, MkvPlaces {}, path, out, video, image, cancelled) })
     outbox.with_mutex { mut v => std.mem.take(mut v) }
 }
 
@@ -380,13 +380,13 @@ priv fn wr_convert_live_full(
             live_run(args, total, job, on_line, on_pct, cancelled) },
         { p => live_exists(p) },
         { p => live_size(p) },
-        { p => live_remove(p) },
+        { p => remove_file(p) },
         { f => live_folder_problem(f) },
         { _f => Option<u64>.Some(0u64) },
         { p, a, c, k => look_keyframe(p, a, c, k) },
         { => live_clock_ms() },
-        { path, out, video, image =>
-            keep_mastering(keep_cfg, Option<str>.None, path, out, video, image) })
+        { path, out, video, image, cancelled =>
+            keep_mastering(keep_cfg, MkvPlaces {}, path, out, video, image, cancelled) })
     outbox.with_mutex { mut v => std.mem.take(mut v) }
 }
 
@@ -565,13 +565,13 @@ test "real short output from a stand-in ffmpeg fails the check, is kept and name
                 wr_copy_run(short_path.clone(), args, total, job, on_line, on_pct) },
             { p => live_exists(p) },
             { p => live_size(p) },
-            { p => live_remove(p) },
+            { p => remove_file(p) },
             { f => live_folder_problem(f) },
             { f => win.free_space(f) },
             { p, a, c, k => look_keyframe(p, a, c, k) },
             { => live_clock_ms() },
-            { path, out, video, image =>
-                keep_mastering(keep_cfg, Option<str>.None, path, out, video, image) })
+            { path, out, video, image, cancelled =>
+                keep_mastering(keep_cfg, MkvPlaces {}, path, out, video, image, cancelled) })
         let events = outbox.with_mutex { mut v => std.mem.take(mut v) }
         let why = wr_film_why(events.view_of(), 125u64, .Failed)
         assert why == "Output is incomplete: 0:00:01 instead of 0:00:04"
@@ -711,9 +711,10 @@ priv fn wr_c_free(
 priv fn wr_c_keep(
     h: std.sync.Shared<std.sync.Mutex<WrCancelState>>,
     cfg: Config, path: str, out: str, video: media.Stream, image: bool,
+    cancelled: () -> bool,
 ) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
     h.with_mutex { mut s => s.keep_called = true }
-    let line = keep_mastering(cfg, Option<str>.None, path, out, video, image)
+    let line = keep_mastering(cfg, MkvPlaces {}, path, out, video, image, cancelled)
     if wr_c_step(h) == "mastering" { wr_c_trigger(h) }
     line
 }
@@ -774,12 +775,13 @@ priv fn wr_convert_cancelling(
             wr_c_run(hr, args, total, job, on_line, on_pct, cancelled) },
         { p => live_exists(p) },
         { p => wr_c_size(hs, p) },
-        { p => live_remove(p) },
+        { p => remove_file(p) },
         { f => live_folder_problem(f) },
         { f => wr_c_free(hf, f) },
         { p, a, c, k => look_keyframe(p, a, c, k) },
         { => live_clock_ms() },
-        { path, out, video, image => wr_c_keep(hkeep, keep_cfg.clone(), path, out, video, image) })
+        { path, out, video, image, cancelled =>
+            wr_c_keep(hkeep, keep_cfg.clone(), path, out, video, image, cancelled) })
     outbox.with_mutex { mut v => std.mem.take(mut v) }
 }
 

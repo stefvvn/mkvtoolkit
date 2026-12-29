@@ -42,7 +42,6 @@ priv fn st_effect_tag(e: Effect) -> str {
         .LoadPreview { .. } => "load-preview"
         .DropFile { .. } => "drop-file"
         .OpenUrl { .. } => "open-url"
-        .FocusBrowse => "focus-browse"
         .ScrollSettings => "scroll-settings"
         .SaveWindow => "save-window"
     }
@@ -137,9 +136,9 @@ test "settings follow the original buttons, save and verify, and save reaches th
 
         // OpenSettings is off while another panel is open.
         let _ = state_on(mut s, .CloseModal)
-        s.modal = .Alert { title: "No file", text: "Please open an MKV file first." }
+        s.modal = .Commands
         let _ = state_on(mut s, .OpenSettings)
-        assert s.modal is .Alert { .. }
+        assert s.modal is .Commands
     }
 }
 
@@ -152,36 +151,36 @@ test "TV format check boxes edit the settings form, save with the config, and re
         s.config_path = cfg_path.clone()
         // Toggling is off while Settings is closed.
         let _ = state_on(mut s, .ToggleTv { group: .Video, codec: "mpeg2video" })
-        assert !tv_on(s.form.tv.clone(), .Video, "mpeg2video")
-        assert !tv_on(s.tv.clone(), .Video, "mpeg2video")
+        assert !tv_on(s.form.tv, .Video, "mpeg2video")
+        assert !tv_on(s.tv, .Video, "mpeg2video")
 
         let _ = state_on(mut s, .OpenSettings)
-        assert s.modal is .Settings && tv_on(s.form.tv.clone(), .Video, "h264")
+        assert s.modal is .Settings && tv_on(s.form.tv, .Video, "h264")
         let _ = state_on(mut s, .ToggleTv { group: .Video, codec: "mpeg2video" })
-        assert tv_on(s.form.tv.clone(), .Video, "mpeg2video")
-        assert !tv_on(s.tv.clone(), .Video, "mpeg2video") // applied on Save only
+        assert tv_on(s.form.tv, .Video, "mpeg2video")
+        assert !tv_on(s.tv, .Video, "mpeg2video") // applied on Save only
         // E-AC-3 cannot be unticked, and ASS/SSA moves together.
         let audio_before = s.form.tv.clone()
         let _ = state_on(mut s, .ToggleTv { group: .Audio, codec: "eac3" })
-        assert tv_on(s.form.tv.clone(), .Audio, "eac3")
+        assert tv_on(s.form.tv, .Audio, "eac3")
         assert s.form.tv.audio.len() == audio_before.audio.len()
         let _ = state_on(mut s, .ToggleTv { group: .Subs, codec: "ass" })
-        assert !tv_on(s.form.tv.clone(), .Subs, "ass")
+        assert !tv_on(s.form.tv, .Subs, "ass")
         let _ = state_on(mut s, .ToggleTv { group: .Subs, codec: "ass" })
-        assert tv_on(s.form.tv.clone(), .Subs, "ass")
+        assert tv_on(s.form.tv, .Subs, "ass")
         assert s.form.tv.subs.contains("ssa")
 
         let _ = state_on(mut s, .SaveSettings)
         assert s.form.tone == .Good
-        assert tv_on(s.tv.clone(), .Video, "mpeg2video")
-        assert tv_on(s.tv.clone(), .Subs, "ass")
+        assert tv_on(s.tv, .Video, "mpeg2video")
+        assert tv_on(s.tv, .Subs, "ass")
         let stored = load_tv(cfg_path)
         assert tv_on(stored, .Video, "mpeg2video") && stored.subs.contains("ssa")
 
         // Reset restores the starting formats in the form, state and file.
         let _ = state_on(mut s, .ResetSettings)
-        assert !tv_on(s.form.tv.clone(), .Video, "mpeg2video")
-        assert !tv_on(s.tv.clone(), .Video, "mpeg2video")
+        assert !tv_on(s.form.tv, .Video, "mpeg2video")
+        assert !tv_on(s.tv, .Video, "mpeg2video")
         assert !load_tv(cfg_path).video.contains("mpeg2video")
         let _ = state_on(mut s, .CloseModal)
     }

@@ -7,6 +7,7 @@ namespace win
 pub const IFileOpenDialog_Show: u64 = 3
 pub const IFileDialog_SetFileTypes: u64 = 4
 pub const IFileOpenDialog_SetOptions: u64 = 9
+pub const IFileDialog_GetOptions: u64 = 10
 pub const IFileDialog_SetTitle: u64 = 17
 pub const IFileOpenDialog_GetResult: u64 = 20
 pub const IFileOpenDialog_GetResults: u64 = 27
@@ -19,7 +20,6 @@ pub const IShellItem_GetDisplayName: u64 = 5
 
 pub const CLSID_FileOpenDialog: Guid = Guid { lo: 0x4ddee88adc1c5a9cu64, hi: 0xf7ae202af860a1a5u64 }
 pub const IID_IFileOpenDialog: Guid = Guid { lo: 0x4768d4add57c7288u64, hi: 0x60d93295969d02beu64 }
-pub const IID_IShellItemArray: Guid = Guid { lo: 0x456f1f85b63ea76du64, hi: 0x8b85fa9e15489ca1u64 }
 
 // ITaskbarList3, for the progress on a window's taskbar button.
 pub const CLSID_TaskbarList: Guid = Guid { lo: 0x11d0fd6d56fdf344u64, hi: 0x90a0c99760008a95u64 }

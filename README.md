@@ -145,8 +145,9 @@ Output names:
   FFmpeg build works for everything else.
 - **MKVToolNix** (optional): after burning a subtitle into an HDR10 film,
   `mkvpropedit` writes back mastering and light-level data that FFmpeg drops. It
-  is looked for beside FFmpeg, in a `mkvtoolnix` folder beside it, and in the
-  default MKVToolNix install folder. Without it, the log says the data was lost.
+  is looked for beside FFmpeg, in a `mkvtoolnix` folder beside it, in the
+  MKVToolNix folders under Program Files and Program Files (x86), then on
+  `PATH`. Without it, the log says the data was lost.
 - **Windows 10 or 11** (x64).
 
 FFmpeg is not bundled. Set its path and FFprobe's in **Settings**, or write them
@@ -162,9 +163,12 @@ in `.mkvtoolkit_config.json`:
 A plain copy reads `.mkvtoolkit_config.json` beside `mkvtoolkit.exe` (not in the
 current folder); an installed copy keeps it in
 `%APPDATA%\MKV Toolkit\.mkvtoolkit_config.json`, so an update does not replace
-it. Missing or unreadable values fall back to the defaults shown in Settings.
-On a new computer with no settings, `ffmpeg.exe` and `ffprobe.exe` are looked for
-on `PATH`, and Settings opens so you can choose them.
+it. If `APPDATA` is unavailable, the installed copy uses the file beside the
+program. The window and command line both keep explicit tool paths and look
+for unconfigured tools at their default locations and on `PATH`. If discovery
+fails, the window opens Settings. Saving the window layout keeps any paths you
+entered and leaves automatically discovered paths out of the file. Settings
+writes replace the previous file atomically.
 
 ## Settings
 
@@ -196,8 +200,10 @@ once a calendar day for the release feed at
 a plain copy does not check by itself. A newer version is offered in the bar and
 in Settings. **Check for updates** asks at once and says when there is nothing
 newer or why the check failed. Nothing is downloaded until **Update to …** is
-clicked; then the full package is fetched from the GitHub release, its size and
-SHA-256 are checked, and `Update.exe` installs it and starts the program again.
+clicked. The app downloads the package to a temporary file, verifies its size
+and SHA-256, then starts `Update.exe` to install it and restart the program.
+Packages over 256 MiB are rejected. If the updater cannot start, the window
+stays open and shows the error.
 Updates are off during a run. Requests use HTTPS and carry only the user agent
 `MKV-Toolkit`; they send nothing about your files or computer.
 
@@ -238,7 +244,7 @@ blood lint
 blood test
 blood build app.main -o out/mkvtoolkit.exe --release
 python tools/icon.py
-python tools/finish.py out/mkvtoolkit.exe "MKV Toolkit" "0.2.1"
+python tools/finish.py out/mkvtoolkit.exe "MKV Toolkit" "0.2.2"
 ```
 
 `bash tools/check.sh` runs the checks, lint, all tests, the release build,
@@ -254,30 +260,33 @@ python tools/finish.py out/mkvtoolkit.exe "MKV Toolkit" "0.2.1"
 
 Publishing a release is the owner's decision. The program reads the release feed
 from GitHub at `stefvvn/mkvtoolkit`. To make one, from a clean branch that passes
-`bash tools/check.sh`, pick the next version, set `APP_VERSION` in
-`app/update.blood` to it, and run:
+`bash tools/check.sh`, set `APP_VERSION` in `app/update.blood` to the
+release version. Use that same version in the packaging command. For example,
+to package 0.2.2 run
 
 ```sh
-bash tools/pack.sh 0.1.0 dist/0.1.0
+bash tools/pack.sh 0.2.2 dist/0.2.2
 ```
 
-The script builds and finishes `app`, copies `vcruntime140.dll` from the Visual
-Studio redistributable, and runs Velopack's `vpk` (from `PATH`, or from the NuGet
-cache through `dotnet tool exec`). `dist/0.1.0/release` then holds:
+The script builds and finishes `app`, includes both licence files, copies
+`vcruntime140.dll` from the Visual Studio redistributable, and runs Velopack's `vpk` (from `PATH`, or from the NuGet
+cache through `dotnet tool exec`). `dist/0.2.2/release` then holds:
 
 - `MKVToolkit-Setup.exe`, the installer (per user, no administrator rights,
   Start menu entry)
-- `MKVToolkit-0.1.0-full.nupkg`, the package for an installed copy
+- `MKVToolkit-0.2.2-full.nupkg`, the package for an installed copy
 - `releases.win.json`, the feed the app reads
 
 Builds are unsigned, so SmartScreen warns. FFmpeg is not packed. Publishing means
-tagging the commit `v0.1.0`, creating a draft GitHub release with those three
+tagging the commit `v0.2.2`, creating a draft GitHub release with those three
 files and the note "This update is unsigned.", and publishing it as the latest
 release. Nothing in this repository publishes, tags or uploads by itself.
 Velopack starts the program with `--veloapp-…` around an install; those
 arguments end the program at once with code 0.
 
 ## Licences
+
+MKV Toolkit is available under the [MIT licence](LICENSE).
 
 Parts of this program are adapted from Phial (formerly Vial) under the MIT
 licence; the notices are in [LICENSE-THIRD-PARTY.md](LICENSE-THIRD-PARTY.md).
