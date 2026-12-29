@@ -4,16 +4,16 @@ test "file dialog filters carry each kind and pattern as UTF-16" {
     provide { std.Unsafe } { provide { Os } {
         let kinds = [("MKV files", "*.mkv"), ("All video", "*.mkv;*.mp4;*.avi;*.ts")]
         let filters = build_filters(kinds)
-        assert filters.count == 2 && filters.items != 0 && filters.texts.len() == 4
-        assert narrow_at(rd64(filters.items, 0)) == "MKV files"
-        assert narrow_at(rd64(filters.items, 8)) == "*.mkv"
-        assert narrow_at(rd64(filters.items, 16)) == "All video"
-        assert narrow_at(rd64(filters.items, 24)) == "*.mkv;*.mp4;*.avi;*.ts"
+        assert filters.count == 2 && !filters.items.is_null() && filters.texts.len() == 4
+        assert utf16_nul_at(Mem { at: filters.items.read_u64(0) }) == "MKV files"
+        assert utf16_nul_at(Mem { at: filters.items.read_u64(8) }) == "*.mkv"
+        assert utf16_nul_at(Mem { at: filters.items.read_u64(16) }) == "All video"
+        assert utf16_nul_at(Mem { at: filters.items.read_u64(24) }) == "*.mkv;*.mp4;*.avi;*.ts"
         free_filters(move filters)
 
         let none: [(str, str)] = []
         let empty = build_filters(none)
-        assert empty.count == 0 && empty.items == 0 && empty.texts.len() == 0
+        assert empty.count == 0 && empty.items.is_null() && empty.texts.len() == 0
         free_filters(move empty)
     } }
 }
@@ -43,16 +43,20 @@ pub fn fake_release(_me: u64) -> i32 { 0 }
 
 @c_fn("mkv_win_fake_count")
 pub fn fake_count(me: u64, out: u64) -> i32 {
-    provide { std.Unsafe } { wr64(out, 0, rd64(me, 8)); 0 }
+    provide { std.Unsafe } {
+        Mem { at: out }.write_u64(0, Mem { at: me }.read_u64(8))
+        0
+    }
 }
 
 @c_fn("mkv_win_fake_item_at")
 pub fn fake_item_at(me: u64, i: u64, out: u64) -> i32 {
     provide { std.Unsafe } {
-        if i >= rd64(me, 8) { return -1 }
-        let items = rd64(me, 16)
-        let item = std.ffi.Ptr.from_raw<u64>(items).read_at(i)
-        wr64(out, 0, item)
+        let object = Mem { at: me }
+        if i >= object.read_u64(8) { return -1 }
+        let items = object.read_u64(16)
+        let item = Mem { at: items }.read_u64(i * 8)
+        Mem { at: out }.write_u64(0, item)
         0
     }
 }
@@ -60,9 +64,9 @@ pub fn fake_item_at(me: u64, i: u64, out: u64) -> i32 {
 @c_fn("mkv_win_fake_display")
 pub fn fake_display(me: u64, _sigdn: u64, out: u64) -> i32 {
     provide { std.Unsafe } {
-        let name = rd64(me, 8)
+        let name = Mem { at: me }.read_u64(8)
         if name == 0 { return -1 }
-        wr64(out, 0, name)
+        Mem { at: out }.write_u64(0, name)
         0
     }
 }
@@ -70,7 +74,8 @@ pub fn fake_display(me: u64, _sigdn: u64, out: u64) -> i32 {
 @c_fn("mkv_win_dialog_test_get_options")
 pub fn dialog_test_get_options(me: u64, out: u64) -> i32 {
     provide { std.Unsafe } {
-        wr32(out, 0, rd64(me, 8).to_u32())
+        let value = Mem { at: me }.read_u64(8).to_u32()
+        Mem { at: out }.write_u32(0, value)
         0
     }
 }
@@ -78,7 +83,7 @@ pub fn dialog_test_get_options(me: u64, out: u64) -> i32 {
 @c_fn("mkv_win_dialog_test_set_options")
 pub fn dialog_test_set_options(me: u64, value: u64) -> i32 {
     provide { std.Unsafe } {
-        wr64(me, 16, value)
+        Mem { at: me }.write_u64(16, value)
         0
     }
 }
@@ -99,16 +104,16 @@ priv fn long_dialog_path() -> str {
 
 test "dialog options add to the defaults Windows already set" {
     provide { std.Unsafe } { provide { Os, DialogTestGetOptions, DialogTestSetOptions } {
-        let vt = zalloc(11 * 8)
-        wr64(vt, IFileDialog_GetOptions * 8, DialogTestGetOptions.address().raw())
-        wr64(vt, IFileOpenDialog_SetOptions * 8, DialogTestSetOptions.address().raw())
-        let dialog = zalloc(24)
-        wr64(dialog, 0, vt)
-        wr64(dialog, 8, 0x21)
-        add_options(dialog, 0x1048)
-        assert rd64(dialog, 16) == 0x1069
-        Api.mem_free(dialog)
-        Api.mem_free(vt)
+        let vt = Mem.zeroed(11 * 8)
+        vt.write_u64(IFILE_DIALOG_GET_OPTIONS * 8, DialogTestGetOptions.address().raw())
+        vt.write_u64(IFILE_DIALOG_SET_OPTIONS * 8, DialogTestSetOptions.address().raw())
+        let dialog = Mem.zeroed(24)
+        dialog.write_u64(0, vt.at)
+        dialog.write_u64(8, 0x21)
+        add_options(Com { at: dialog.at }, 0x1048)
+        assert dialog.read_u64(16) == 0x1069
+        dialog.free()
+        vt.free()
     } }
 }
 
@@ -116,34 +121,35 @@ test "dialog options add to the defaults Windows already set" {
 test "dialog multi results are collected, cleaned and released" {
     provide { std.Unsafe } { provide { Os, FakeRelease, FakeCount, FakeItemAt, FakeDisplay } {
         let release_addr = FakeRelease.address().raw()
-        let array_vt = zalloc(10 * 8)
-        wr64(array_vt, 2 * 8, release_addr)
-        wr64(array_vt, 7 * 8, FakeCount.address().raw())
-        wr64(array_vt, 8 * 8, FakeItemAt.address().raw())
-        let item_vt = zalloc(6 * 8)
-        wr64(item_vt, 2 * 8, release_addr)
-        wr64(item_vt, 5 * 8, FakeDisplay.address().raw())
+        let array_vt = Mem.zeroed(10 * 8)
+        array_vt.write_u64(2 * 8, release_addr)
+        array_vt.write_u64(7 * 8, FakeCount.address().raw())
+        array_vt.write_u64(8 * 8, FakeItemAt.address().raw())
+        let item_vt = Mem.zeroed(6 * 8)
+        item_vt.write_u64(2 * 8, release_addr)
+        item_vt.write_u64(5 * 8, FakeDisplay.address().raw())
 
         let paths = ["C:/one.mkv", "C:/動画/日本語.mkv", long_dialog_path()]
-        let items = zalloc(paths.len() * 8)
+        let items = Mem.zeroed(paths.len() * 8)
         let i: u64 = 0
         for path in paths {
-            let units = wide(path)
-            let name = Api.co_task_alloc(units.len() * 2)
+            let units = utf16(path)
+            let name = Ole.co_task_mem_alloc(units.len() * 2)
             assert name != 0
-            for j in 0..units.len() { wr16(name, j * 2, units[j]) }
-            let item = zalloc(16)
-            wr64(item, 0, item_vt)
-            wr64(item, 8, name)
-            wr64(items, i * 8, item)
+            let name_mem = Mem { at: name }
+            for j in 0..units.len() { name_mem.write_u16(j * 2, units[j]) }
+            let item = Mem.zeroed(16)
+            item.write_u64(0, item_vt.at)
+            item.write_u64(8, name)
+            items.write_u64(i * 8, item.at)
             i += 1
         }
-        let array = zalloc(24)
-        wr64(array, 0, array_vt)
-        wr64(array, 8, paths.len())
-        wr64(array, 16, items)
+        let array = Mem.zeroed(24)
+        array.write_u64(0, array_vt.at)
+        array.write_u64(8, paths.len())
+        array.write_u64(16, items.at)
 
-        let got = paths_from_array(array)
+        let got = paths_from_array(Com { at: array.at })
         assert got.len() == 3
         assert got[0] == "C:\\one.mkv"
         assert got[1] == "C:\\動画\\日本語.mkv"
@@ -151,12 +157,12 @@ test "dialog multi results are collected, cleaned and released" {
         assert got[2].len() > 260
 
         for k in 0..3 {
-            let item = rd64(items, k * 8)
-            Api.mem_free(item)
+            let item = items.read_u64(k * 8)
+            Mem { at: item }.free()
         }
-        Api.mem_free(items)
-        Api.mem_free(array)
-        Api.mem_free(array_vt)
-        Api.mem_free(item_vt)
+        items.free()
+        array.free()
+        array_vt.free()
+        item_vt.free()
     } }
 }

@@ -87,9 +87,9 @@ test "replace order names every failure and leaves a complete file with its plac
 }
 
 test "the Recycle Bin operation asks for undo and a warning before a permanent delete" {
-    let flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING
-    assert flags & FOF_ALLOWUNDO != 0u32
-    assert flags & FOF_NOCONFIRMATION != 0u32
-    assert flags & FOF_WANTNUKEWARNING != 0u32
-    assert FOF_WANTNUKEWARNING == 0x4000u32
+    let flags = FILE_OPERATION_ALLOW_UNDO | FILE_OPERATION_NO_CONFIRMATION | FILE_OPERATION_WARN_PERMANENT
+    assert flags & FILE_OPERATION_ALLOW_UNDO != 0u32
+    assert flags & FILE_OPERATION_NO_CONFIRMATION != 0u32
+    assert flags & FILE_OPERATION_WARN_PERMANENT != 0u32
+    assert FILE_OPERATION_WARN_PERMANENT == 0x4000u32
 }

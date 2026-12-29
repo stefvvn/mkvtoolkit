@@ -1,85 +1,104 @@
-// Adapted from Phial (MIT); see LICENSE-THIRD-PARTY.md.
-/// The open-file dialog: several files, several filters, and long paths.
+/// The Windows file and folder dialogs, and opening paths in Explorer.
 namespace win
+
+pub const CLSID_FILE_OPEN_DIALOG: Guid =
+    Guid.of(0xdc1c5a9c, 0xe88a, 0x4dde, 0xa5a160f82a20aef7)
+pub const IID_IFILE_OPEN_DIALOG: Guid =
+    Guid.of(0xd57c7288, 0xd4ad, 0x4768, 0xbe029d969532d960)
+
+// IModalWindow, IFileDialog and IFileOpenDialog vtable slots.
+const IMODAL_WINDOW_SHOW: u64 = 3
+const IFILE_DIALOG_SET_FILE_TYPES: u64 = 4
+const IFILE_DIALOG_SET_OPTIONS: u64 = 9
+const IFILE_DIALOG_GET_OPTIONS: u64 = 10
+const IFILE_DIALOG_SET_TITLE: u64 = 17
+const IFILE_DIALOG_GET_RESULT: u64 = 20
+const IFILE_OPEN_DIALOG_GET_RESULTS: u64 = 27
+
+// IShellItem and IShellItemArray vtable slots.
+const ISHELL_ITEM_GET_DISPLAY_NAME: u64 = 5
+const ISHELL_ITEM_ARRAY_GET_COUNT: u64 = 7
+const ISHELL_ITEM_ARRAY_GET_ITEM_AT: u64 = 8
+
+/// SIGDN_FILESYSPATH: the item's path on a file system, not bounded by MAX_PATH.
+const SHELL_DISPLAY_NAME_FILE_SYSTEM_PATH: u64 = 0x8005_8000
+
+// FOS_* file open dialog options.
+const FILE_OPEN_PICK_FOLDERS: u64 = 0x20
+const FILE_OPEN_FORCE_FILESYSTEM: u64 = 0x40
+const FILE_OPEN_ALLOW_MULTI_SELECT: u64 = 0x200
+const FILE_OPEN_PATH_MUST_EXIST: u64 = 0x800
+const FILE_OPEN_FILE_MUST_EXIST: u64 = 0x1000
+const FILE_OPEN_NO_CHANGE_DIR: u64 = 0x8
 
 /// COMDLG_FILTERSPEC entries and the UTF-16 strings they point at.
 pub struct FilterSpec {
-    items: u64
-    texts: Vec<u64>
+    items: Mem
+    texts: Vec<Mem>
     count: u32
 }
 
-/// UTF-16 in memory of its own, freed with `mem_free`.
-priv fn text_memory(text: str) -> u64 needs { Os, std.Unsafe } {
-    let units = wide(text)
-    let p = zalloc(units.len() * 2)
-    if p == 0 { return 0 }
-    for i in 0..units.len() { wr16(p, i * 2, units[i]) }
-    p
+priv fn free_filter_parts(items: Mem, move texts: Vec<Mem>) needs { Api } {
+    items.free()
+    for text in move texts { text.free() }
 }
 
-priv fn free_filter_parts(items: u64, move texts: Vec<u64>) needs { Os } {
-    if items != 0 { Api.mem_free(items) }
-    for p in move texts {
-        if p != 0 { Api.mem_free(p) }
-    }
-}
-
-priv fn free_filters(move f: FilterSpec) needs { Os } {
+priv fn free_filters(move f: FilterSpec) needs { Api } {
     free_filter_parts(f.items, move f.texts)
 }
 
 /// Builds COMDLG_FILTERSPECs: each kind and its pattern are separate NUL-terminated UTF-16 strings.
-priv fn build_filters(kinds: [(str, str)]) -> FilterSpec needs { Os, std.Unsafe } {
-    let texts: Vec<u64> = []
-    if kinds.len() == 0 { return FilterSpec { items: 0, texts, count: 0 } }
-    let items = Api.calloc(kinds.len(), 16)
-    if items == 0 { return FilterSpec { items: 0, texts, count: 0 } }
+priv fn build_filters(kinds: [(str, str)]) -> FilterSpec needs { Api, std.Unsafe } {
+    let texts: Vec<Mem> = []
+    if kinds.len() == 0 { return FilterSpec { items: Mem.null(), texts, count: 0 } }
+    let items = Mem.zeroed(kinds.len() * 16)
+    if items.is_null() { return FilterSpec { items: Mem.null(), texts, count: 0 } }
     let i: u64 = 0
     for pair in kinds {
-        let name = text_memory(pair.0)
-        let pattern = text_memory(pair.1)
-        if name == 0 || pattern == 0 {
-            if name != 0 { Api.mem_free(name) }
-            if pattern != 0 { Api.mem_free(pattern) }
+        let name = utf16_memory(pair.0)
+        let pattern = utf16_memory(pair.1)
+        if name.is_null() || pattern.is_null() {
+            name.free()
+            pattern.free()
             free_filter_parts(items, move texts)
-            return FilterSpec { items: 0, texts: [], count: 0 }
+            return FilterSpec { items: Mem.null(), texts: [], count: 0 }
         }
         texts.push(name)
         texts.push(pattern)
-        wr64(items, i * 16, name)
-        wr64(items, i * 16 + 8, pattern)
+        let entry = items.offset(i * 16)
+        entry.write_u64(0, name.at)
+        entry.write_u64(8, pattern.at)
         i += 1
     }
     FilterSpec { items, texts, count: kinds.len().to_u32() }
 }
 
-/// D16: the file dialog's paths have backslashes everywhere.
+/// The file dialog's paths have backslashes everywhere.
 priv fn clean_path(path: str) -> str { path.replace("/", "\\") }
 
-priv fn item_path(item: u64) -> str needs { Os, std.Unsafe } {
-    if item == 0 { return "" }
+priv fn item_path(item: Com) -> str needs { Os, std.Unsafe } {
+    if item.is_null() { return "" }
     let name: u64 = 0
-    // SIGDN_FILESYSPATH. The name is NUL-terminated and not limited to MAX_PATH.
-    let hr = Call.out2(method(item, IShellItem_GetDisplayName), item, 0x8005_8000, mut name)
+    let hr = item.out1(ISHELL_ITEM_GET_DISPLAY_NAME, SHELL_DISPLAY_NAME_FILE_SYSTEM_PATH, mut name)
     if name == 0 { return "" }
-    let path = if hr < 0 { "" } else { clean_path(narrow_at(name)) }
-    Api.co_free(name)
+    let path = if hr < 0 { "" } else { clean_path(utf16_nul_at(Mem { at: name })) }
+    Ole.co_task_mem_free(name)
     path
 }
 
 /// Reads each IShellItem of a multi-file result and releases it on every path.
-priv fn paths_from_array(array: u64) -> Vec<str> needs { Os, std.Unsafe } {
+priv fn paths_from_array(array: Com) -> Vec<str> needs { Os, std.Unsafe } {
     let out: Vec<str> = []
-    if array == 0 { return out }
+    if array.is_null() { return out }
     let count: u64 = 0
-    if Call.out1(method(array, IShellItemArray_GetCount), array, mut count) < 0 { return out }
+    if array.out0(ISHELL_ITEM_ARRAY_GET_COUNT, mut count) < 0 { return out }
     for i in 0..count {
         let item: u64 = 0
-        let hr = Call.out2(method(array, IShellItemArray_GetItemAt), array, i, mut item)
+        let hr = array.out1(ISHELL_ITEM_ARRAY_GET_ITEM_AT, i, mut item)
         if item != 0 {
-            let path = if hr < 0 { "" } else { item_path(item) }
-            release(item)
+            let object = Com { at: item }
+            let path = if hr < 0 { "" } else { item_path(object) }
+            object.release()
             if path.len() > 0 { out.push(path) }
         }
     }
@@ -87,83 +106,81 @@ priv fn paths_from_array(array: u64) -> Vec<str> needs { Os, std.Unsafe } {
 }
 
 /// Adds the dialog's own default options to what this call wants instead of overwriting them.
-priv fn add_options(d: u64, wanted: u64) needs { Os, std.Unsafe } {
+priv fn add_options(dialog: Com, wanted: u64) needs { Os, std.Unsafe } {
     let current: u64 = 0
-    let hr = Call.out1(method(d, IFileDialog_GetOptions), d, mut current)
+    let hr = dialog.out0(IFILE_DIALOG_GET_OPTIONS, mut current)
     let defaults = if hr >= 0 { current & 0xffff_ffffu64 } else { 0u64 }
-    let _ = Call.i1(method(d, IFileOpenDialog_SetOptions), d, defaults | wanted)
+    let _ = dialog.call1(IFILE_DIALOG_SET_OPTIONS, defaults | wanted)
+}
+
+/// Creates, sets up and shows one file dialog, then reads the paths the user picked.
+priv fn choose(
+    owner: u64,
+    title: str,
+    kinds: [(str, str)],
+    options: u64,
+    many: bool,
+) -> Vec<str> needs { Os, std.Unsafe } {
+    let entered = enter_com()
+    defer leave_com(entered)
+    let dialog = try { create(CLSID_FILE_OPEN_DIALOG, IID_IFILE_OPEN_DIALOG, "open the file dialog")? } catch {
+        Error { .. } => return []
+    }
+    defer dialog.release()
+    let title_mem = utf16_memory(title)
+    defer title_mem.free()
+    let filters = build_filters(kinds)
+    defer free_filters(move filters)
+    if !title_mem.is_null() { let _ = dialog.call1(IFILE_DIALOG_SET_TITLE, title_mem.at) }
+    if filters.count > 0 {
+        let _ = dialog.call2(IFILE_DIALOG_SET_FILE_TYPES, filters.count.to_u64(), filters.items.at)
+    }
+    add_options(dialog, options)
+    if dialog.call1(IMODAL_WINDOW_SHOW, owner) != 0 { return [] }
+    if many {
+        let array: u64 = 0
+        let hr = dialog.out0(IFILE_OPEN_DIALOG_GET_RESULTS, mut array)
+        if array == 0 { return [] }
+        let object = Com { at: array }
+        if hr < 0 { object.release(); return [] }
+        let paths = paths_from_array(object)
+        object.release()
+        paths
+    } else {
+        let item: u64 = 0
+        let hr = dialog.out0(IFILE_DIALOG_GET_RESULT, mut item)
+        if item == 0 { return [] }
+        let object = Com { at: item }
+        if hr < 0 { object.release(); return [] }
+        let path = item_path(object)
+        object.release()
+        let out: Vec<str> = []
+        if path.len() > 0 { out.push(path) }
+        out
+    }
 }
 
 /// Asks for files with the given (kind, pattern) filters. Empty when the user changes their mind.
 pub fn pick_files(owner: u64, title: str, kinds: [(str, str)], many: bool) -> Vec<str> needs { Os, std.Unsafe } {
-    let entered = enter_com()
-    defer leave_com(entered)
-    let d = try { create(CLSID_FileOpenDialog, IID_IFileOpenDialog, "open the file picker")? } catch { Error { .. } => return [] }
-    defer release(d)
-    let title_p = text_memory(title)
-    defer { if title_p != 0 { Api.mem_free(title_p) } }
-    let filters = build_filters(kinds)
-    defer free_filters(move filters)
-    if title_p != 0 { let _ = Call.i1(method(d, IFileDialog_SetTitle), d, title_p) }
-    if filters.count > 0 {
-        let _ = Call.i2(method(d, IFileDialog_SetFileTypes), d, filters.count.to_u64(), filters.items)
-    }
     // Keep the dialog's defaults and add FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR,
     // and FOS_ALLOWMULTISELECT when asked.
-    add_options(d, 0x1048u64 | (if many { 0x200u64 } else { 0u64 }))
-    if Call.i1(method(d, IFileOpenDialog_Show), d, owner) != 0 { return [] }
-    let out: Vec<str> = []
-    if many {
-        let array: u64 = 0
-        let hr = Call.out1(method(d, IFileOpenDialog_GetResults), d, mut array)
-        if array == 0 { return out }
-        if hr < 0 {
-            release(array)
-            return out
-        }
-        let paths = paths_from_array(array)
-        release(array)
-        return paths
-    }
-    let item: u64 = 0
-    let hr = Call.out1(method(d, IFileOpenDialog_GetResult), d, mut item)
-    if item == 0 { return out }
-    if hr < 0 {
-        release(item)
-        return out
-    }
-    let path = item_path(item)
-    release(item)
-    if path.len() > 0 { out.push(path) }
-    out
+    let options = FILE_OPEN_FORCE_FILESYSTEM | FILE_OPEN_FILE_MUST_EXIST | FILE_OPEN_NO_CHANGE_DIR
+        | (if many { FILE_OPEN_ALLOW_MULTI_SELECT } else { 0u64 })
+    choose(owner, title, kinds, options, many)
 }
 
 /// FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR.
-priv fn folder_options() -> u64 { 0x868 }
+priv fn folder_options() -> u64 {
+    FILE_OPEN_PICK_FOLDERS | FILE_OPEN_FORCE_FILESYSTEM | FILE_OPEN_PATH_MUST_EXIST | FILE_OPEN_NO_CHANGE_DIR
+}
 
 /// Asks for a folder. `.None` when the user changes their mind.
 pub fn pick_folder(owner: u64, title: str) -> Option<str> needs { Os, std.Unsafe } {
-    let entered = enter_com()
-    defer leave_com(entered)
-    let d = try { create(CLSID_FileOpenDialog, IID_IFileOpenDialog, "open the folder picker")? } catch {
-        Error { .. } => { return .None }
-    }
-    defer release(d)
-    let title_p = text_memory(title)
-    defer { if title_p != 0 { Api.mem_free(title_p) } }
-    if title_p != 0 { let _ = Call.i1(method(d, IFileDialog_SetTitle), d, title_p) }
-    add_options(d, folder_options())
-    if Call.i1(method(d, IFileOpenDialog_Show), d, owner) != 0 { return .None }
-    let item: u64 = 0
-    let hr = Call.out1(method(d, IFileOpenDialog_GetResult), d, mut item)
-    if item == 0 { return .None }
-    if hr < 0 {
-        release(item)
-        return .None
-    }
-    let path = item_path(item)
-    release(item)
-    if path.len() > 0 { .Some(path) } else { .None }
+    let kinds: [(str, str)] = []
+    let paths = choose(owner, title, kinds, folder_options(), false)
+    if paths.len() == 0 { return .None }
+    let path = paths[0].clone()
+    .Some(path)
 }
 
 /// What Explorer is given to show `path` in its folder with the file selected. Explorer wants
@@ -176,7 +193,10 @@ priv fn explorer_select_args(path: str) -> str {
 /// Opens a file, folder or program the way Explorer would.
 pub fn open_path(path: str, args: str) -> bool needs { Os } {
     if path.len() == 0 { return false }
-    let r = Api.shell_execute(0, wide("open").view_of(), wide(path).view_of(), wide(args).view_of(), 0, 5)
+    let operation = utf16("open")
+    let file = utf16(path)
+    let parameters = utf16(args)
+    let r = Shell.shell_execute_w(0, operation.view_of(), file.view_of(), parameters.view_of(), 0, 5)
     r > 32
 }
 

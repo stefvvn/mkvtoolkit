@@ -242,7 +242,7 @@ test "N3 main holds the close during a run, focuses Keep converting, and Stop an
         f.stage = .Running
         a.s.films.push(f)
         assert turn(mut r, mut a, d)
-        let _ = win.Api.post_message(a.window, 0x10, 0, 0)
+        let _ = win.Windows.post_message_w(a.window, 0x10, 0, 0)
         for _ in 0..4u64 {
             if a.s.modal is .Closing { break }
             let _ = turn(mut r, mut a, d)

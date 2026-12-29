@@ -493,7 +493,7 @@ priv fn new_app(cfg: Config, cfg_path: str, visible: bool) -> App needs { std.sy
 priv fn App.sync_window(mut a: App) needs { win.Os, std.sys.Fs, std.sys.Clock } {
     if a.window == 0u64 { return }
     let hair = win.hair(a.window)
-    let maximised = win.Api.is_zoomed(a.window) != 0
+    let maximised = win.Windows.is_zoomed(a.window) != 0
     if hair != a.s.hair || maximised != a.s.maximised {
         a.hear(.WindowLook { hair, maximised })
     }

@@ -20,12 +20,13 @@ test "clipboard memory block holds bytes until freed" {
         let bytes: [u8; 5] = [1, 2, 3, 4, 5]
         let memory = memory_block(bytes)
         assert memory != 0
-        let p = Api.global_lock(memory)
+        let p = Clipboard.global_lock(memory)
         assert p != 0
+        let block = Mem { at: p }
         for i in 0..5 {
-            assert std.ffi.Ptr.from_raw<u8>(p).read_at(i) == bytes[i]
+            assert block.read_u8(i) == bytes[i]
         }
-        let _ = Api.global_unlock(memory)
-        let _ = Api.global_free(memory)
+        let _ = Clipboard.global_unlock(memory)
+        let _ = Clipboard.global_free(memory)
     } }
 }

@@ -12,16 +12,16 @@ priv const TEST_WHEEL: [u16; 13] = [77, 107, 118, 84, 101, 115, 116, 87, 104, 10
 pub fn test_old_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 {
     provide { std.Unsafe } { provide { Os } {
         if msg == TEST_PING {
-            let _ = Api.set_prop(hwnd, TEST_PING_W, w)
-            let _ = Api.set_prop(hwnd, TEST_PING_L, l)
-            let _ = Api.set_prop(hwnd, TEST_TURN, turn_of(hwnd))
+            let _ = Windows.set_prop_w(hwnd, TEST_PING_W, w)
+            let _ = Windows.set_prop_w(hwnd, TEST_PING_L, l)
+            let _ = Windows.set_prop_w(hwnd, TEST_TURN, turn_of(hwnd))
             return TEST_PING_RETURN
         }
         if msg == 0x20a {
-            let _ = Api.set_prop(hwnd, TEST_WHEEL, w)
+            let _ = Windows.set_prop_w(hwnd, TEST_WHEEL, w)
             return TEST_WHEEL_RETURN
         }
-        Api.def_window_proc(hwnd, msg, w, l)
+        Windows.def_window_proc_w(hwnd, msg, w, l)
     } }
 }
 
@@ -32,21 +32,21 @@ priv shareable extern service OldProc {
 
 /// A hidden window (style 0, never shown) with the test's old procedure.
 priv fn test_window() -> u64 needs { Os, std.Unsafe, OldProc } {
-    let instance = Api.module_handle(0)
-    let class = wide("MkvWinTestHidden")
+    let instance = Process.get_module_handle_w(0)
+    let class = utf16("MkvWinTestHidden")
     // The class name must outlive the class registration.
-    let name = zalloc(class.len() * 2)
-    for i in 0..class.len() { wr16(name, i * 2, class[i]) }
-    let c = zalloc(SIZEOF_WNDCLASSEXW)
-    wr32(c, 0, SIZEOF_WNDCLASSEXW.to_u32())
-    wr64(c, WNDCLASSEXW_lpfnWndProc, OldProc.address().raw())
-    wr64(c, WNDCLASSEXW_hInstance, instance)
-    wr64(c, WNDCLASSEXW_lpszClassName, name)
-    let _ = Api.register_class(c)
-    Api.mem_free(c)
-    Api.mem_free(name)
-    let title = wide("mkvWinTest")
-    Api.create_window(0, class.view_of(), title.view_of(), 0, 0, 0, 100, 100, 0, 0, instance, 0)
+    let name = Mem.zeroed(class.len() * 2)
+    for i in 0..class.len() { name.write_u16(i * 2, class[i]) }
+    let c = Mem.zeroed(WINDOW_CLASS_BYTES)
+    c.write_u32(0, WINDOW_CLASS_BYTES.to_u32())
+    c.write_u64(WINDOW_CLASS_WNDPROC, OldProc.address().raw())
+    c.write_u64(WINDOW_CLASS_INSTANCE, instance)
+    c.write_u64(WINDOW_CLASS_NAME, name.at)
+    let _ = Windows.register_class_ex_w(c.at)
+    c.free()
+    name.free()
+    let title = utf16("mkvWinTest")
+    Windows.create_window_ex_w(0, class.view_of(), title.view_of(), 0, 0, 0, 100, 100, 0, 0, instance, 0)
 }
 
 /// A WM_DROPFILES handle carrying `paths`, allocated the way the shell allocates one.
@@ -55,7 +55,7 @@ priv fn drop_block(paths: [str]) -> u64 needs { Os, std.Unsafe } {
     let header: [u8; 20] = [20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]
     for b in header { bytes.push(b) }
     for path in paths {
-        for unit in wide(path) {
+        for unit in utf16(path) {
             bytes.push((unit & 0xff).to_u8())
             bytes.push((unit >> 8).to_u8())
         }
@@ -63,15 +63,16 @@ priv fn drop_block(paths: [str]) -> u64 needs { Os, std.Unsafe } {
     // The list ends with one more NUL after the last path's own NUL.
     bytes.push(0)
     bytes.push(0)
-    let memory = Api.global_alloc(2, bytes.len())
+    let memory = Clipboard.global_alloc(GMEM_MOVEABLE, bytes.len())
     if memory == 0 { return 0 }
-    let p = Api.global_lock(memory)
+    let p = Clipboard.global_lock(memory)
     if p == 0 {
-        let _ = Api.global_free(memory)
+        let _ = Clipboard.global_free(memory)
         return 0
     }
-    let _ = Api.copy_in(p, bytes.view_of(), bytes.len())
-    let _ = Api.global_unlock(memory)
+    let block = Mem { at: p }
+    for i in 0..bytes.len() { block.write_u8(i, bytes[i]) }
+    let _ = Clipboard.global_unlock(memory)
     memory
 }
 
@@ -97,18 +98,18 @@ test "unhandled messages and the wheel reach the old procedure" {
         let hwnd = test_window()
         assert hwnd != 0
         watch_window(hwnd)
-        let r = Api.send_message(hwnd, TEST_PING, 0xabcd, 0x1234)
+        let r = Windows.send_message_w(hwnd, TEST_PING, 0xabcd, 0x1234)
         assert r == TEST_PING_RETURN
-        assert Api.get_prop(hwnd, TEST_PING_W) == 0xabcd
-        assert Api.get_prop(hwnd, TEST_PING_L) == 0x1234
+        assert Windows.get_prop_w(hwnd, TEST_PING_W) == 0xabcd
+        assert Windows.get_prop_w(hwnd, TEST_PING_L) == 0x1234
 
-        let r2 = Api.send_message(hwnd, 0x20a, (15u64 << 16) | 4, 0)
+        let r2 = Windows.send_message_w(hwnd, 0x20a, (15u64 << 16) | 4, 0)
         assert r2 == TEST_WHEEL_RETURN
-        assert Api.get_prop(hwnd, TEST_WHEEL) == (60u64 << 16) | 4
-        let r3 = Api.send_message(hwnd, 0x20a, ((0x10000u64 - 120) << 16) | 2, 0)
+        assert Windows.get_prop_w(hwnd, TEST_WHEEL) == (60u64 << 16) | 4
+        let r3 = Windows.send_message_w(hwnd, 0x20a, ((0x10000u64 - 120) << 16) | 2, 0)
         assert r3 == TEST_WHEEL_RETURN
-        assert Api.get_prop(hwnd, TEST_WHEEL) == ((0x10000u64 - 480) << 16) | 2
-        let _ = Api.destroy_window(hwnd)
+        assert Windows.get_prop_w(hwnd, TEST_WHEEL) == ((0x10000u64 - 480) << 16) | 2
+        let _ = Windows.destroy_window(hwnd)
     } }
 }
 
@@ -120,7 +121,7 @@ test "a drop of three paths keeps Japanese and very long names in order" {
         let paths = ["C:\\plain.mkv", "C:\\動画\\日本語.mkv", long_test_path()]
         let drop = drop_block(paths)
         assert drop != 0
-        let _ = Api.send_message(hwnd, 0x233, drop, 0)
+        let _ = Windows.send_message_w(hwnd, 0x233, drop, 0)
         let got = take_dropped(hwnd)
         assert got.len() == 3
         assert got[0] == "C:\\plain.mkv"
@@ -128,7 +129,7 @@ test "a drop of three paths keeps Japanese and very long names in order" {
         assert got[2] == long_test_path()
         assert got[2].len() > 260
         assert take_dropped(hwnd).len() == 0
-        let _ = Api.destroy_window(hwnd)
+        let _ = Windows.destroy_window(hwnd)
     } }
 }
 
@@ -140,8 +141,8 @@ test "two drops collect in order and take_dropped empties the collection" {
         let first = drop_block(["C:\\one.mkv", "C:\\two.mkv"])
         let second = drop_block(["C:\\three.mkv"])
         assert first != 0 && second != 0
-        let _ = Api.send_message(hwnd, 0x233, first, 0)
-        let _ = Api.send_message(hwnd, 0x233, second, 0)
+        let _ = Windows.send_message_w(hwnd, 0x233, first, 0)
+        let _ = Windows.send_message_w(hwnd, 0x233, second, 0)
         let got = take_dropped(hwnd)
         assert got.len() == 3
         assert got[0] == "C:\\one.mkv"
@@ -149,7 +150,7 @@ test "two drops collect in order and take_dropped empties the collection" {
         assert got[2] == "C:\\three.mkv"
         assert take_dropped(hwnd).len() == 0
         assert take_dropped(hwnd).len() == 0
-        let _ = Api.destroy_window(hwnd)
+        let _ = Windows.destroy_window(hwnd)
     } }
 }
 
@@ -159,22 +160,22 @@ test "a right click is kept with its place until it is asked for" {
         assert hwnd != 0
         watch_window(hwnd)
         assert take_right(hwnd) is .None
-        let scale = std.num.max(Api.window_dpi(hwnd), 96).to_f32() / 96.0
-        let _ = Api.send_message(hwnd, 0x205, 0, 60 << 16 | 90)
+        let scale = std.num.max(Windows.get_dpi_for_window(hwnd), 96).to_f32() / 96.0
+        let _ = Windows.send_message_w(hwnd, 0x205, 0, 60 << 16 | 90)
         let .Some(at) = take_right(hwnd) else { assert false; return }
         assert std.f32.abs(at.0 * scale - 90.0) < 0.01 && std.f32.abs(at.1 * scale - 60.0) < 0.01
         assert take_right(hwnd) is .None
         // In the very corner, where the place is nothing but zeros.
-        let _ = Api.send_message(hwnd, 0x205, 0, 0)
+        let _ = Windows.send_message_w(hwnd, 0x205, 0, 0)
         assert take_right(hwnd) == .Some((0.0, 0.0))
         // To the left of or above the primary screen the coordinates are negative.
-        let _ = Api.send_message(hwnd, 0x205, 0, joined(-300, -20))
+        let _ = Windows.send_message_w(hwnd, 0x205, 0, joined(-300, -20))
         let .Some(off) = take_right(hwnd) else { assert false; return }
         assert std.f32.abs(off.0 * scale + 300.0) < 0.01 && std.f32.abs(off.1 * scale + 20.0) < 0.01
         // Pressed only: nothing yet.
-        let _ = Api.send_message(hwnd, 0x204, 2, 60 << 16 | 90)
+        let _ = Windows.send_message_w(hwnd, 0x204, 2, 60 << 16 | 90)
         assert take_right(hwnd) is .None
-        let _ = Api.destroy_window(hwnd)
+        let _ = Windows.destroy_window(hwnd)
     } }
 }
 
@@ -184,22 +185,22 @@ test "header and turn properties are removed when a window is finished" {
         assert hwnd != 0
         watch_window(hwnd)
         set_top(hwnd, [0.0, 10.0, 20.0, 30.0], true)
-        let _ = Api.set_prop(hwnd, wide("MkvTurn").view_of(), 99)
-        let _ = Api.set_prop(hwnd, wide("MkvWaits").view_of(), 5)
+        let _ = Windows.set_prop_w(hwnd, utf16("MkvTurn").view_of(), 99)
+        let _ = Windows.set_prop_w(hwnd, utf16("MkvWaits").view_of(), 5)
         set_run_on(hwnd, true)
-        let _ = Api.send_message(hwnd, 0x10, 0, 0)
-        assert Api.is_window(hwnd) != 0 && take_close(hwnd)
-        assert Api.get_prop(hwnd, wide("MkvTop").view_of()) != 0
-        assert Api.get_prop(hwnd, wide("MkvTurn").view_of()) != 0
-        assert Api.get_prop(hwnd, wide("MkvDropState").view_of()) != 0
-        assert Api.get_prop(hwnd, wide("MkvRun").view_of()) != 0
+        let _ = Windows.send_message_w(hwnd, 0x10, 0, 0)
+        assert Windows.is_window(hwnd) != 0 && take_close(hwnd)
+        assert Windows.get_prop_w(hwnd, utf16("MkvTop").view_of()) != 0
+        assert Windows.get_prop_w(hwnd, utf16("MkvTurn").view_of()) != 0
+        assert Windows.get_prop_w(hwnd, utf16("MkvDropState").view_of()) != 0
+        assert Windows.get_prop_w(hwnd, utf16("MkvRun").view_of()) != 0
         let _ = finish_window(hwnd, 0, 0)
-        assert Api.get_prop(hwnd, wide("MkvTop").view_of()) == 0
-        assert Api.get_prop(hwnd, wide("MkvTurn").view_of()) == 0
-        assert Api.get_prop(hwnd, wide("MkvWaits").view_of()) == 0
-        assert Api.get_prop(hwnd, wide("MkvDropState").view_of()) == 0
-        assert Api.get_prop(hwnd, wide("MkvRun").view_of()) == 0
-        let _ = Api.destroy_window(hwnd)
+        assert Windows.get_prop_w(hwnd, utf16("MkvTop").view_of()) == 0
+        assert Windows.get_prop_w(hwnd, utf16("MkvTurn").view_of()) == 0
+        assert Windows.get_prop_w(hwnd, utf16("MkvWaits").view_of()) == 0
+        assert Windows.get_prop_w(hwnd, utf16("MkvDropState").view_of()) == 0
+        assert Windows.get_prop_w(hwnd, utf16("MkvRun").view_of()) == 0
+        let _ = Windows.destroy_window(hwnd)
     } }
 }
 
@@ -210,21 +211,21 @@ test "a close during a run is held back once, while shutdown messages are not" {
         watch_window(hwnd)
         set_run_on(hwnd, true)
         assert !take_close(hwnd)
-        assert Api.send_message(hwnd, 0x10, 0, 0) == 0
-        assert Api.is_window(hwnd) != 0
+        assert Windows.send_message_w(hwnd, 0x10, 0, 0) == 0
+        assert Windows.is_window(hwnd) != 0
         assert take_close(hwnd) && !take_close(hwnd)
         // WM_QUERYENDSESSION and WM_ENDSESSION go straight through while a run is on.
-        assert Api.send_message(hwnd, 0x11, 0, 0) != 0
-        let _ = Api.send_message(hwnd, 0x16, 0, 0)
-        assert Api.is_window(hwnd) != 0
+        assert Windows.send_message_w(hwnd, 0x11, 0, 0) != 0
+        let _ = Windows.send_message_w(hwnd, 0x16, 0, 0)
+        assert Windows.is_window(hwnd) != 0
         // close_window clears the run mark and posts a close that is no longer held back.
         close_window(hwnd)
-        assert Api.get_prop(hwnd, wide("MkvRun").view_of()) == 0
-        assert Api.get_prop(hwnd, wide("MkvClose").view_of()) == 0
+        assert Windows.get_prop_w(hwnd, utf16("MkvRun").view_of()) == 0
+        assert Windows.get_prop_w(hwnd, utf16("MkvClose").view_of()) == 0
         assert !take_close(hwnd)
         // The hidden window has no message loop here, so send the close directly to end it.
-        let _ = Api.send_message(hwnd, 0x10, 0, 0)
-        assert Api.is_window(hwnd) == 0
+        let _ = Windows.send_message_w(hwnd, 0x10, 0, 0)
+        assert Windows.is_window(hwnd) == 0
     } }
 }
 
@@ -236,8 +237,8 @@ test "a close without a run is not held back" {
         set_run_on(hwnd, true)
         set_run_on(hwnd, false)
         assert !take_close(hwnd)
-        let _ = Api.send_message(hwnd, 0x10, 0, 0)
-        assert Api.is_window(hwnd) == 0
+        let _ = Windows.send_message_w(hwnd, 0x10, 0, 0)
+        assert Windows.is_window(hwnd) == 0
     } }
 }
 
@@ -248,17 +249,24 @@ test "back comes from a mouse's side button and from a keyboard's key, once, and
         watch_window(hwnd)
         assert !take_back(hwnd)
         // WM_XBUTTONUP of the first side button, with Ctrl held.
-        assert Api.send_message(hwnd, 0x20c, 1 << 16 | 8, 0) == 1
+        assert Windows.send_message_w(hwnd, 0x20c, 1 << 16 | 8, 0) == 1
         assert take_back(hwnd) && !take_back(hwnd)
         // The second one means "forward".
-        let _ = Api.send_message(hwnd, 0x20c, 2 << 16, 0)
+        let _ = Windows.send_message_w(hwnd, 0x20c, 2 << 16, 0)
         assert !take_back(hwnd)
         // WM_APPCOMMAND, from a key and from a mouse; 2 is "forward".
-        assert Api.send_message(hwnd, 0x319, hwnd, 1 << 16) == 1
+        assert Windows.send_message_w(hwnd, 0x319, hwnd, 1 << 16) == 1
         assert take_back(hwnd)
-        assert Api.send_message(hwnd, 0x319, hwnd, 0x8001 << 16) == 1
+        assert Windows.send_message_w(hwnd, 0x319, hwnd, 0x8001 << 16) == 1
         assert take_back(hwnd)
         assert !is_back(0x319, hwnd, 2 << 16) && !is_back(0x20b, 1 << 16, 0)
-        let _ = Api.destroy_window(hwnd)
+        let _ = Windows.destroy_window(hwnd)
     } }
+}
+
+test "window class and structure sizes and offsets follow the Windows headers" {
+    assert WINDOW_CLASS_BYTES == 80
+    assert WINDOW_CLASS_WNDPROC == 8 && WINDOW_CLASS_INSTANCE == 24 && WINDOW_CLASS_NAME == 64
+    assert WINDOW_PLACEMENT_BYTES == 44 && WINDOW_PLACEMENT_SHOW_CMD == 8 && WINDOW_PLACEMENT_NORMAL_RECT == 28
+    assert MONITOR_INFO_BYTES == 40 && MONITOR_INFO_RECT_MONITOR == 4 && MONITOR_INFO_RECT_WORK == 20
 }

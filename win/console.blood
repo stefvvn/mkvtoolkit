@@ -16,23 +16,23 @@ pub fn start_console() -> Option<CodePages> needs { Os } {
 
 priv fn is_console(which: i32) -> bool needs { Os } {
     let mode: u32 = 0
-    Api.get_console_mode(Api.get_std_handle(which), mut mode) != 0
+    Console.get_console_mode(Console.get_std_handle(which), mut mode) != 0
 }
 
 priv fn use_utf8() -> Option<CodePages> needs { Os } {
-    let old = CodePages { input: Api.get_console_cp(), output: Api.get_console_output_cp() }
+    let old = CodePages { input: Console.get_console_cp(), output: Console.get_console_output_cp() }
     // Zero means that there is no console.
     if old.input == 0 || old.output == 0 { return .None }
-    let _ = Api.set_console_output_cp(CP_UTF8)
-    let _ = Api.set_console_cp(CP_UTF8)
+    let _ = Console.set_console_output_cp(CP_UTF8)
+    let _ = Console.set_console_cp(CP_UTF8)
     .Some(old)
 }
 
 /// Puts the console's code pages back.
 pub fn end_console(before: Option<CodePages>) needs { Os } {
     if before is .Some(old) {
-        let _ = Api.set_console_output_cp(old.output)
-        let _ = Api.set_console_cp(old.input)
+        let _ = Console.set_console_output_cp(old.output)
+        let _ = Console.set_console_cp(old.input)
     }
 }
 
@@ -42,8 +42,8 @@ pub fn end_console(before: Option<CodePages>) needs { Os } {
 pub fn leave_console() needs { Os, std.sys.Env } {
     if std.os.args().len() > 0 { return }
     let list = [0u32, 0u32]
-    let n = Api.get_console_process_list(mut list, 2)
+    let n = Console.get_console_process_list(mut list, 2)
     if n == 1 {
-        let _ = Api.free_console()
+        let _ = Console.free_console()
     }
 }

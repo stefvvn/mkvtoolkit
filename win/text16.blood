@@ -1,0 +1,63 @@
+/// UTF-16 text for Windows calls.
+namespace win
+
+/// `s` as UTF-16 code units with a NUL terminator.
+pub fn utf16(s: str) -> Vec<u16> {
+    let units = std.utf16.utf8_to_utf16(s)
+    units.push(0)
+    units
+}
+
+/// The text in `units` before the first NUL.
+pub fn from_utf16(units: [u16]) -> str {
+    let n: u64 = 0
+    while n < units.len() && units[n] != 0 { n += 1 }
+    std.utf16.utf16_to_utf8_lossy(units[0..n])
+}
+
+/// `count` UTF-16 code units at `m`, as UTF-8.
+pub fn utf16_at(m: Mem, count: u64) -> str needs { std.Unsafe } {
+    if m.is_null() || count == 0 { return "" }
+    let units = Vec.with_capacity<u16>(count)
+    for i in 0..count { units.push(m.read_u16(i * 2)) }
+    std.utf16.utf16_to_utf8_lossy(units.view_of())
+}
+
+/// The NUL-terminated UTF-16 text at `m`, with no fixed length limit.
+pub fn utf16_nul_at(m: Mem) -> str needs { std.Unsafe } {
+    if m.is_null() { return "" }
+    let units: Vec<u16> = []
+    let i: u64 = 0
+    while m.read_u16(i * 2) != 0 {
+        units.push(m.read_u16(i * 2))
+        i += 1
+    }
+    std.utf16.utf16_to_utf8_lossy(units.view_of())
+}
+
+/// Writes `s` as NUL-terminated UTF-16 into a field of `max` units at `m`. When the text has to
+/// be cut in a surrogate pair, the high half is left out instead of standing alone.
+pub fn write_utf16(m: Mem, s: str, max: u64) needs { std.Unsafe } {
+    if m.is_null() || max == 0 { return }
+    let units = std.utf16.utf8_to_utf16(s)
+    let cut = std.num.min(units.len(), max - 1)
+    let n = if cut > 0 && cut < units.len() && high_surrogate(units[cut - 1]) && low_surrogate(units[cut]) {
+        cut - 1
+    } else {
+        cut
+    }
+    for i in 0..n { m.write_u16(i * 2, units[i]) }
+    m.write_u16(n * 2, 0)
+}
+
+priv fn high_surrogate(unit: u16) -> bool { unit >= 0xd800 && unit <= 0xdbff }
+priv fn low_surrogate(unit: u16) -> bool { unit >= 0xdc00 && unit <= 0xdfff }
+
+/// NUL-terminated UTF-16 `s` in zeroed memory of its own; null when Windows cannot give it.
+pub fn utf16_memory(s: str) -> Mem needs { Api, std.Unsafe } {
+    let units = utf16(s)
+    let m = Mem.zeroed(units.len() * 2)
+    if m.is_null() { return m }
+    for i in 0..units.len() { m.write_u16(i * 2, units[i]) }
+    m
+}

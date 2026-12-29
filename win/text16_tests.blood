@@ -1,0 +1,39 @@
+namespace win
+
+test "text at an address reads a given length and up to a NUL with no limit" {
+    provide { std.Unsafe } { provide { Api } {
+        let long = "C:\\"
+        for i in 0..20 { long.push("0123456789abcdefghijklmnopqrstuvwxyz") }
+        let memory = utf16_memory(long)
+        assert !memory.is_null()
+        assert utf16_nul_at(memory) == long
+        assert utf16_nul_at(memory).len() > 260
+        let short = utf16_memory("日本語")
+        assert utf16_at(short, 1) == "日" && utf16_at(short, 2) == "日本" && utf16_at(short, 3) == "日本語"
+        assert utf16_at(Mem.null(), 4) == "" && utf16_at(short, 0) == ""
+        assert utf16_nul_at(Mem.null()) == ""
+        memory.free()
+        short.free()
+    } }
+}
+
+test "writing UTF-16 into a fixed field cuts after a whole character" {
+    provide { std.Unsafe } { provide { Api } {
+        let text = ""
+        for i in 0..62u64 { text.push("a") }
+        text.push("🎬")
+        let field = Mem.zeroed(64 * 2)
+        write_utf16(field, text, 64)
+        assert field.read_u16(62 * 2) == 0
+        for i in 0..62u64 { assert field.read_u16(i * 2) == 97 }
+
+        let exact = ""
+        for i in 0..61u64 { exact.push("a") }
+        exact.push("🎬")
+        write_utf16(field, exact, 64)
+        assert field.read_u16(61 * 2) == 0xd83c
+        assert field.read_u16(62 * 2) == 0xdfac
+        assert field.read_u16(63 * 2) == 0
+        field.free()
+    } }
+}

@@ -1,29 +1,140 @@
 namespace win
 
 test "utf-16 text round trip keeps empty, Japanese and outside-BMP characters" {
-    let empty = wide("")
+    let empty = utf16("")
     assert empty.len() == 1 && empty[0] == 0
-    assert narrow(empty.view_of()) == ""
+    assert from_utf16(empty.view_of()) == ""
 
-    let jp = wide("日本語")
-    assert narrow(jp.view_of()) == "日本語"
+    let jp = utf16("日本語")
+    assert from_utf16(jp.view_of()) == "日本語"
     assert jp.len() == 4 && jp[3] == 0
 
-    let film = wide("🎬 café")
-    assert narrow(film.view_of()) == "🎬 café"
+    let film = utf16("🎬 café")
+    assert from_utf16(film.view_of()) == "🎬 café"
     assert film.len() == 8 && film[7] == 0
 }
 
-test "narrow reads a missing end and stops at the first NUL" {
+test "from_utf16 reads a missing end and stops at the first NUL" {
     let no_end: [u16; 2] = [0x65, 0x66]
-    assert narrow(no_end) == "ef"
+    assert from_utf16(no_end) == "ef"
     let ended: [u16; 4] = [0x65, 0, 0x66, 0]
-    assert narrow(ended) == "e"
+    assert from_utf16(ended) == "e"
     let none: [u16; 0] = []
-    assert narrow(none) == ""
+    assert from_utf16(none) == ""
 }
 
 test "a COM start is left again for S_OK and S_FALSE, not for failure" {
     assert com_entered(0) && com_entered(1)
     assert !com_entered(-1) && !com_entered(-2147221008)
+}
+
+test "guids written as their text parts have the Windows memory layout" {
+    assert Guid.of(0xd57c7288, 0xd4ad, 0x4768, 0xbe029d969532d960)
+        == Guid { lo: 0x4768d4add57c7288, hi: 0x60d93295969d02be }
+    // {DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7}
+    assert CLSID_FILE_OPEN_DIALOG == Guid { lo: 0x4ddee88adc1c5a9c, hi: 0xf7ae202af860a1a5 }
+    // {ea1afb91-9e28-4b86-90e9-9e9f8a5eefaf}
+    assert IID_ITASKBAR_LIST3 == Guid { lo: 0x4b869e28ea1afb91, hi: 0xafef5e8a9f9ee990 }
+    // {3ad05575-8857-4850-9277-11b85bdb8e09}
+    assert CLSID_FILE_OPERATION == Guid { lo: 0x485088573ad05575, hi: 0x098edb5bb8117792 }
+    // {947aab5f-0a5c-4c13-b4d6-4bf7836fc9f8}
+    assert IID_IFILE_OPERATION == Guid { lo: 0x4c130a5c947aab5f, hi: 0xf8c96f83f74bd6b4 }
+    // {43826d1e-e718-42ee-bc55-a1e261c37bfe}
+    assert IID_ISHELL_ITEM == Guid { lo: 0x42eee71843826d1e, hi: 0xfe7bc361e2a155bc }
+}
+
+@c_fn("mkv_win_com_test_zero")
+pub fn com_test_zero(me: u64) -> i32 {
+    provide { std.Unsafe } { Mem { at: me }.write_u64(8, 1); 0 }
+}
+
+@c_fn("mkv_win_com_test_one")
+pub fn com_test_one(me: u64, a: u64) -> i32 {
+    provide { std.Unsafe } { Mem { at: me }.write_u64(16, a); 0 }
+}
+
+@c_fn("mkv_win_com_test_two")
+pub fn com_test_two(me: u64, a: u64, b: u64) -> i32 {
+    provide { std.Unsafe } {
+        let m = Mem { at: me }
+        m.write_u64(24, a)
+        m.write_u64(32, b)
+        0
+    }
+}
+
+@c_fn("mkv_win_com_test_three")
+pub fn com_test_three(me: u64, a: u64, b: u64, c: u64) -> i32 {
+    provide { std.Unsafe } {
+        let m = Mem { at: me }
+        m.write_u64(40, a)
+        m.write_u64(48, b)
+        m.write_u64(56, c)
+        0
+    }
+}
+
+@c_fn("mkv_win_com_test_out_zero")
+pub fn com_test_out_zero(_me: u64, out: u64) -> i32 {
+    provide { std.Unsafe } { Mem { at: out }.write_u64(0, 0xabc); 0 }
+}
+
+@c_fn("mkv_win_com_test_out_one")
+pub fn com_test_out_one(me: u64, a: u64, out: u64) -> i32 {
+    provide { std.Unsafe } {
+        Mem { at: me }.write_u64(16, a)
+        Mem { at: out }.write_u64(0, a + 5)
+        0
+    }
+}
+
+@c_fn("mkv_win_com_test_release")
+pub fn com_test_release(me: u64) -> i32 {
+    provide { std.Unsafe } { Mem { at: me }.write_u64(8, 0x99); 0 }
+}
+
+priv shareable extern service ComTestZero { @c_symbol("mkv_win_com_test_zero") fn address() -> std.ffi.CFn<fn(u64) -> i32>; }
+priv shareable extern service ComTestOne { @c_symbol("mkv_win_com_test_one") fn address() -> std.ffi.CFn<fn(u64, u64) -> i32>; }
+priv shareable extern service ComTestTwo { @c_symbol("mkv_win_com_test_two") fn address() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>; }
+priv shareable extern service ComTestThree { @c_symbol("mkv_win_com_test_three") fn address() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> i32>; }
+priv shareable extern service ComTestOutZero { @c_symbol("mkv_win_com_test_out_zero") fn address() -> std.ffi.CFn<fn(u64, u64) -> i32>; }
+priv shareable extern service ComTestOutOne { @c_symbol("mkv_win_com_test_out_one") fn address() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>; }
+priv shareable extern service ComTestRelease { @c_symbol("mkv_win_com_test_release") fn address() -> std.ffi.CFn<fn(u64) -> i32>; }
+
+test "COM objects are called through their vtable slots and released" {
+    provide { std.Unsafe } { provide {
+        Api, Call, ComTestZero, ComTestOne, ComTestTwo, ComTestThree,
+        ComTestOutZero, ComTestOutOne, ComTestRelease,
+    } {
+        let vt = Mem.zeroed(9 * 8)
+        let obj = Mem.zeroed(64)
+        assert !vt.is_null() && !obj.is_null()
+        vt.write_u64(2 * 8, ComTestRelease.address().raw())
+        vt.write_u64(3 * 8, ComTestZero.address().raw())
+        vt.write_u64(4 * 8, ComTestOne.address().raw())
+        vt.write_u64(5 * 8, ComTestTwo.address().raw())
+        vt.write_u64(6 * 8, ComTestThree.address().raw())
+        vt.write_u64(7 * 8, ComTestOutZero.address().raw())
+        vt.write_u64(8 * 8, ComTestOutOne.address().raw())
+        obj.write_u64(0, vt.at)
+        let c = Com { at: obj.at }
+        assert !c.is_null() && Com { at: 0 }.is_null()
+
+        assert c.call0(3) == 0 && obj.read_u64(8) == 1
+        assert c.call1(4, 0x44) == 0 && obj.read_u64(16) == 0x44
+        assert c.call2(5, 0x55, 0x66) == 0
+        assert obj.read_u64(24) == 0x55 && obj.read_u64(32) == 0x66
+        assert c.call3(6, 0x77, 0x88, 0x99) == 0
+        assert obj.read_u64(40) == 0x77 && obj.read_u64(48) == 0x88 && obj.read_u64(56) == 0x99
+
+        let got: u64 = 0
+        assert c.out0(7, mut got) == 0 && got == 0xabc
+        let sent: u64 = 0
+        assert c.out1(8, 0x20, mut sent) == 0 && sent == 0x25 && obj.read_u64(16) == 0x20
+
+        c.release()
+        assert obj.read_u64(8) == 0x99
+        vt.free()
+        obj.free()
+    } }
 }

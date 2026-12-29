@@ -30,7 +30,7 @@ pub fn key_tip(key: win.TopKey, maximised: bool) -> str {
 
 /// The icon at the start of the header, 24 x 24, loaded when the window has a picture.
 pub fn load_icon(host: u64, hwnd: u64) -> ui.ImageId needs { win.Os, ui.WindowHost } {
-    let scale = std.num.max(win.Api.window_dpi(hwnd), 96).to_f32() / 96.0
+    let scale = std.num.max(win.Windows.get_dpi_for_window(hwnd), 96).to_f32() / 96.0
     let png = if scale <= 1.0 { ICON_24[..] } else if scale <= 1.5 { ICON_40[..] } else { ICON_48[..] }
     let decoded: Option<image.Image> = try {
         .Some(image.decode(png, image.Caps {})?)

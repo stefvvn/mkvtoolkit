@@ -254,7 +254,7 @@ priv fn hidden_read_close(d: Desks, cfg: Config, cfg_path: str, sample: str) -> 
             step = 1u64
         } else if step == 1u64 {
             if !d.at_work() && a.s.films.len() == 1u64 && a.s.films[0].probe is .Some(_) {
-                let _ = win.Api.post_message(a.window, 0x10, 0, 0)
+                let _ = win.Windows.post_message_w(a.window, 0x10, 0, 0)
                 step = 2u64
             }
         }

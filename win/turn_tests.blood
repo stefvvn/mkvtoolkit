@@ -21,24 +21,24 @@ test "a move waits for the program and is then handed on with what the timer nee
         assert hwnd != 0
         watch_window(hwnd)
         assert !loop_waits(hwnd) && turn_of(hwnd) == 0
-        assert Api.send_message(hwnd, WM_SYSCOMMAND, 0xf010, 0x0002_0001) == 0
+        assert Windows.send_message_w(hwnd, WM_SYSCOMMAND, 0xf010, 0x0002_0001) == 0
         assert loop_waits(hwnd)
-        assert Api.get_prop(hwnd, WAITS) == 0x112 | 0xf010 << 16 | 0x0002_0001 << 32
+        assert Windows.get_prop_w(hwnd, WAITS) == 0x112 | 0xf010 << 16 | 0x0002_0001 << 32
         // Forgotten, not started: without a turn there is nothing to draw with.
         run_waiting(hwnd, 0, 0)
         assert !loop_waits(hwnd)
 
         // A message without a loop stands in for the move, which would take the user's pointer.
-        let _ = Api.set_prop(hwnd, WAITS, TEST_PING.to_u64() | 0x1234 << 16 | 0x5678 << 32)
+        let _ = Windows.set_prop_w(hwnd, WAITS, TEST_PING.to_u64() | 0x1234 << 16 | 0x5678 << 32)
         run_waiting(hwnd, 77, 0)
-        assert Api.get_prop(hwnd, TEST_PING_W) == 0x1234 && Api.get_prop(hwnd, TEST_PING_L) == 0x5678
-        assert Api.get_prop(hwnd, TEST_TURN) == 77
+        assert Windows.get_prop_w(hwnd, TEST_PING_W) == 0x1234 && Windows.get_prop_w(hwnd, TEST_PING_L) == 0x5678
+        assert Windows.get_prop_w(hwnd, TEST_TURN) == 77
         assert !loop_waits(hwnd) && turn_of(hwnd) == 0
         // While Windows' loop runs nothing waits.
-        let _ = Api.set_prop(hwnd, TURN, 77)
+        let _ = Windows.set_prop_w(hwnd, TURN, 77)
         assert !hold_loop(hwnd, WM_NCLBUTTONDOWN, 2, 0)
-        let _ = Api.remove_prop(hwnd, TURN)
-        let _ = Api.destroy_window(hwnd)
+        let _ = Windows.remove_prop_w(hwnd, TURN)
+        let _ = Windows.destroy_window(hwnd)
     } }
 }
 
@@ -48,13 +48,13 @@ test "a window is found by its title, and only when it is this program's" {
         let other = own_window_of("MkvWinTestHidden", "mkvWinTest")
         // Tests beside this one have such windows too.
         let pid: u32 = 0
-        let _ = Api.window_process(other, mut pid)
-        assert other != 0 && pid == Api.process_id()
+        let _ = Windows.get_window_thread_process_id(other, mut pid)
+        assert other != 0 && pid == Process.get_current_process_id()
         assert own_window_of("MkvWinTestHidden", "another title") == 0
         // Windows' own taskbar belongs to Explorer.
         assert own_window_of("Shell_TrayWnd", "") == 0
         let (w, h) = points(hwnd)
         assert w >= 0.0 && h >= 0.0
-        let _ = Api.destroy_window(hwnd)
+        let _ = Windows.destroy_window(hwnd)
     } }
 }

@@ -1,6 +1,30 @@
 /// Progress on a window's taskbar button, and flashing the button until the window is in front.
 namespace win
 
+pub const CLSID_TASKBAR_LIST: Guid =
+    Guid.of(0x56fdf344, 0xfd6d, 0x11d0, 0x958a006097c9a090)
+pub const IID_ITASKBAR_LIST3: Guid =
+    Guid.of(0xea1afb91, 0x9e28, 0x4b86, 0x90e99e9f8a5eefaf)
+
+// ITaskbarList3 vtable slots (ITaskbarList starts at 3, ITaskbarList2 adds 8).
+const ITASKBAR_LIST3_HR_INIT: u64 = 3
+const ITASKBAR_LIST3_SET_PROGRESS_VALUE: u64 = 9
+const ITASKBAR_LIST3_SET_PROGRESS_STATE: u64 = 10
+
+const FLASHW_STOP: u32 = 0
+/// FLASHW_ALL: the caption and the taskbar button.
+const FLASHW_ALL: u32 = 3
+/// FLASHW_TIMERNOFG: keep flashing until the window is brought to the front.
+const FLASHW_TIMERNOFG: u32 = 12
+
+// FLASHWINFO fields on 64-bit Windows.
+const FLASH_INFO_BYTES: u64 = 32
+const FLASH_INFO_OFFSET_SIZE: u64 = 0
+const FLASH_INFO_OFFSET_HWND: u64 = 8
+const FLASH_INFO_OFFSET_FLAGS: u64 = 16
+const FLASH_INFO_OFFSET_COUNT: u64 = 20
+const FLASH_INFO_OFFSET_TIMEOUT: u64 = 24
+
 /// What a window's taskbar button shows: a part of a whole, a failure, or nothing.
 @derive(Copy, Eq) pub enum TaskProgress {
     Off
@@ -9,19 +33,19 @@ namespace win
 }
 
 /// `ITaskbarList3`. Open once and keep until the program ends.
-@derive(Copy) pub struct Taskbar { priv list: u64, priv entered: bool }
+@derive(Copy) pub struct Taskbar { priv list: Com, priv entered: bool }
 
 /// Creates the taskbar COM object. `.None` on a Windows without a taskbar.
 pub fn Taskbar.open() -> Option<Taskbar> needs { Os, std.Unsafe } {
     let entered = enter_com()
-    let list = try { create(CLSID_TaskbarList, IID_ITaskbarList3, "open the taskbar")? } catch {
+    let list = try { create(CLSID_TASKBAR_LIST, IID_ITASKBAR_LIST3, "open the taskbar")? } catch {
         Error { .. } => {
             leave_com(entered)
             return .None
         }
     }
-    if Call.i0(method(list, ITaskbarList3_HrInit), list) < 0 {
-        release(list)
+    if list.call0(ITASKBAR_LIST3_HR_INIT) < 0 {
+        list.release()
         leave_com(entered)
         return .None
     }
@@ -39,11 +63,11 @@ priv fn taskbar_state(progress: TaskProgress) -> u32 {
 
 /// Shows the value, the error colour or turns progress off.
 pub fn Taskbar.show(t: Taskbar, hwnd: u64, progress: TaskProgress) -> bool needs { Os, std.Unsafe } {
-    if t.list == 0 || hwnd == 0 { return false }
-    let state = Call.i2(method(t.list, ITaskbarList3_SetProgressState), t.list, hwnd, taskbar_state(progress).to_u64())
+    if t.list.is_null() || hwnd == 0 { return false }
+    let state = t.list.call2(ITASKBAR_LIST3_SET_PROGRESS_STATE, hwnd, taskbar_state(progress).to_u64())
     match progress {
         .Value { done, total } => {
-            let value = Call.i3(method(t.list, ITaskbarList3_SetProgressValue), t.list, hwnd, done, total)
+            let value = t.list.call3(ITASKBAR_LIST3_SET_PROGRESS_VALUE, hwnd, done, total)
             state >= 0 && value >= 0
         }
         _ => state >= 0,
@@ -51,38 +75,31 @@ pub fn Taskbar.show(t: Taskbar, hwnd: u64, progress: TaskProgress) -> bool needs
 }
 
 pub fn Taskbar.close(t: Taskbar) needs { Os, std.Unsafe } {
-    if t.list != 0 { release(t.list) }
+    if !t.list.is_null() { t.list.release() }
     leave_com(t.entered)
 }
 
-priv const FLASHW_STOP: u32 = 0
-/// FLASHW_ALL: the caption and the taskbar button.
-priv const FLASHW_ALL: u32 = 3
-/// FLASHW_TIMERNOFG: keep flashing until the window is brought to the front.
-priv const FLASHW_TIMERNOFG: u32 = 12
-priv const FLASHWINFO_BYTES: u64 = 32
-
 priv fn flash_info(hwnd: u64, flags: u32, count: u32) -> bool needs { Os, std.Unsafe } {
-    let info = Api.calloc(1, FLASHWINFO_BYTES)
-    if info == 0 { return false }
-    defer Api.mem_free(info)
-    wr32(info, 0, FLASHWINFO_BYTES.to_u32())
-    wr64(info, 8, hwnd)
-    wr32(info, 16, flags)
-    wr32(info, 20, count)
-    wr32(info, 24, 0)
-    let _ = Api.flash_window_ex(info)
+    let info = Mem.zeroed(FLASH_INFO_BYTES)
+    if info.is_null() { return false }
+    defer info.free()
+    info.write_u32(FLASH_INFO_OFFSET_SIZE, FLASH_INFO_BYTES.to_u32())
+    info.write_u64(FLASH_INFO_OFFSET_HWND, hwnd)
+    info.write_u32(FLASH_INFO_OFFSET_FLAGS, flags)
+    info.write_u32(FLASH_INFO_OFFSET_COUNT, count)
+    info.write_u32(FLASH_INFO_OFFSET_TIMEOUT, 0)
+    let _ = Windows.flash_window_ex(info.at)
     true
 }
 
 /// Flashes the window and its taskbar button until it comes to the front.
 pub fn flash(hwnd: u64) -> bool needs { Os, std.Unsafe } {
-    if hwnd == 0 || Api.is_window(hwnd) == 0 { return false }
+    if hwnd == 0 || Windows.is_window(hwnd) == 0 { return false }
     flash_info(hwnd, FLASHW_ALL | FLASHW_TIMERNOFG, 0)
 }
 
 /// Stops a flash that is still going.
 pub fn stop_flash(hwnd: u64) -> bool needs { Os, std.Unsafe } {
-    if hwnd == 0 || Api.is_window(hwnd) == 0 { return false }
+    if hwnd == 0 || Windows.is_window(hwnd) == 0 { return false }
     flash_info(hwnd, FLASHW_STOP, 0)
 }

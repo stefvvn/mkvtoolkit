@@ -2,6 +2,27 @@
 /// another file and never going on unless the source is gone.
 namespace win
 
+pub const CLSID_FILE_OPERATION: Guid =
+    Guid.of(0x3ad05575, 0x8857, 0x4850, 0x927711b85bdb8e09)
+pub const IID_IFILE_OPERATION: Guid =
+    Guid.of(0x947aab5f, 0x0a5c, 0x4c13, 0xb4d64bf7836fc9f8)
+pub const IID_ISHELL_ITEM: Guid =
+    Guid.of(0x43826d1e, 0xe718, 0x42ee, 0xbc55a1e261c37bfe)
+
+// IFileOperation vtable slots.
+const IFILE_OPERATION_SET_OPERATION_FLAGS: u64 = 5
+const IFILE_OPERATION_SET_OWNER_WINDOW: u64 = 9
+const IFILE_OPERATION_DELETE_ITEM: u64 = 18
+const IFILE_OPERATION_PERFORM_OPERATIONS: u64 = 21
+const IFILE_OPERATION_GET_ANY_OPERATIONS_ABORTED: u64 = 22
+
+// FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING.
+/// Let the Recycle Bin take the file and skip per-file questions.
+pub const FILE_OPERATION_ALLOW_UNDO: u32 = 0x0040
+pub const FILE_OPERATION_NO_CONFIRMATION: u32 = 0x0010
+/// Ask before a delete that cannot be undone.
+pub const FILE_OPERATION_WARN_PERMANENT: u32 = 0x4000
+
 /// The name the new file gets for a source: the source without its extension and `.mkv`.
 pub fn replace_name(source: str) -> str {
     let n = source.len()
@@ -75,30 +96,31 @@ pub fn recycle(owner: u64, path: str) -> bool needs { Os, std.Unsafe } {
     if path.len() == 0 { return false }
     let entered = enter_com()
     defer leave_com(entered)
-    let op = try { create(CLSID_FileOperation, IID_IFileOperation, "open the Recycle Bin")? } catch {
+    let op = try { create(CLSID_FILE_OPERATION, IID_IFILE_OPERATION, "open the Recycle Bin")? } catch {
         Error { .. } => return false,
     }
-    defer release(op)
-    let flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING
-    if Call.i1(method(op, IFileOperation_SetOperationFlags), op, flags.to_u64()) < 0 { return false }
-    if owner != 0 { let _ = Call.i1(method(op, IFileOperation_SetOwnerWindow), op, owner) }
+    defer op.release()
+    let flags = FILE_OPERATION_ALLOW_UNDO | FILE_OPERATION_NO_CONFIRMATION | FILE_OPERATION_WARN_PERMANENT
+    if op.call1(IFILE_OPERATION_SET_OPERATION_FLAGS, flags.to_u64()) < 0 { return false }
+    if owner != 0 { let _ = op.call1(IFILE_OPERATION_SET_OWNER_WINDOW, owner) }
     let item: u64 = 0
-    let path_w = wide(path)
-    let made_item = Api.shell_item_from_parsing_name(path_w.view_of(), 0, [IID_IShellItem], mut item)
+    let path_w = utf16(path)
+    let made_item = Shell.sh_create_item_from_parsing_name(path_w.view_of(), 0, [IID_ISHELL_ITEM], mut item)
     if made_item < 0 || item == 0 { return false }
-    defer release(item)
-    if Call.i2(method(op, IFileOperation_DeleteItem), op, item, 0) < 0 { return false }
-    if Call.i0(method(op, IFileOperation_PerformOperations), op) < 0 { return false }
+    let object = Com { at: item }
+    defer object.release()
+    if op.call2(IFILE_OPERATION_DELETE_ITEM, object.at, 0) < 0 { return false }
+    if op.call0(IFILE_OPERATION_PERFORM_OPERATIONS) < 0 { return false }
     // Windows writes a 32-bit BOOL into the low half of the slot.
     let any_aborted: u64 = 0
-    if Call.out1(method(op, IFileOperation_GetAnyOperationsAborted), op, mut any_aborted) < 0 { return false }
+    if op.out0(IFILE_OPERATION_GET_ANY_OPERATIONS_ABORTED, mut any_aborted) < 0 { return false }
     (any_aborted & 0xffff_ffffu64) == 0u64
 }
 
 /// Moves `from` to `to` only when nothing is at `to` (`MoveFileExW` without the replace flag).
 pub fn rename_no_replace(from: str, to: str) -> bool needs { Api } {
     if from.len() == 0 || to.len() == 0 { return false }
-    let from_w = wide(from)
-    let to_w = wide(to)
-    Api.move_file(from_w.view_of(), to_w.view_of(), 0) != 0
+    let from_w = utf16(from)
+    let to_w = utf16(to)
+    Files.move_file_ex_w(from_w.view_of(), to_w.view_of(), 0) != 0
 }

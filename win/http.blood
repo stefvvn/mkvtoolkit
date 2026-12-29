@@ -32,7 +32,7 @@ pub fn https_parts(url: str) -> Option<(str, str)> {
 /// Windows' own curl by its full path, so that no other `curl.exe` on the PATH is started.
 priv fn curl_program() -> str needs { Api } {
     let units: [u16; 260] = [0; 260]
-    let n = Api.system_folder(mut units, 260).to_u64()
+    let n = Files.get_system_directory_w(mut units, 260).to_u64()
     if n == 0 || n >= 260 { return "C:\\Windows\\System32\\curl.exe" }
     "${std.utf16.utf16_to_utf8_lossy(units[0..n])}\\curl.exe"
 }

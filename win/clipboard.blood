@@ -1,11 +1,14 @@
-// Adapted from Phial (MIT); see LICENSE-THIRD-PARTY.md.
-/// The clipboard text block.
+/// Text on the clipboard.
 namespace win
+
+priv const GMEM_MOVEABLE: u32 = 2
+/// CF_UNICODETEXT.
+priv const CF_UNICODETEXT: u32 = 13
 
 /// UTF-16LE bytes with the NUL terminator that CF_UNICODETEXT needs.
 priv fn clipboard_text_bytes(text: str) -> Vec<u8> {
     let bytes: Vec<u8> = []
-    for unit in wide(text) {
+    for unit in utf16(text) {
         bytes.push((unit & 0xff).to_u8())
         bytes.push((unit >> 8).to_u8())
     }
@@ -13,29 +16,34 @@ priv fn clipboard_text_bytes(text: str) -> Vec<u8> {
 }
 
 /// A movable global memory block holding `bytes`, or 0 when Windows will not make one.
-priv fn memory_block(bytes: [u8]) -> u64 needs { Os } {
-    let memory = Api.global_alloc(2, bytes.len())
+priv fn memory_block(bytes: [u8]) -> u64 needs { Api, std.Unsafe } {
+    let memory = Clipboard.global_alloc(GMEM_MOVEABLE, bytes.len())
     if memory == 0 { return 0 }
-    let p = Api.global_lock(memory)
+    let p = Clipboard.global_lock(memory)
     if p == 0 {
-        let _ = Api.global_free(memory)
+        let _ = Clipboard.global_free(memory)
         return 0
     }
-    let _ = Api.copy_in(p, bytes, bytes.len())
-    let _ = Api.global_unlock(memory)
+    let block = Mem { at: p }
+    for i in 0..bytes.len() { block.write_u8(i, bytes[i]) }
+    let _ = Clipboard.global_unlock(memory)
     memory
 }
 
 /// Puts words on the clipboard. False when Windows would not have them.
-pub fn copy_text(text: str) -> bool needs { Os } {
-    // The memory first: what is on the clipboard now is only given up when there is something to take its place.
+pub fn copy_text(text: str) -> bool needs { Api, std.Unsafe } {
+    // The memory first: what is on the clipboard now is only given up when there is something to
+    // take its place.
     let memory = memory_block(clipboard_text_bytes(text).view_of())
     if memory == 0 { return false }
-    if Api.clipboard_open(0) == 0 { let _ = Api.global_free(memory); return false }
-    let _ = Api.clipboard_empty()
-    // CF_UNICODETEXT. The clipboard owns the memory once it has taken it; until then it is ours.
-    let done = Api.clipboard_set(13, memory) != 0
-    if !done { let _ = Api.global_free(memory) }
-    let _ = Api.clipboard_close()
+    if Clipboard.open_clipboard(0) == 0 {
+        let _ = Clipboard.global_free(memory)
+        return false
+    }
+    let _ = Clipboard.empty_clipboard()
+    // The clipboard owns the memory once it has taken it; until then it is ours.
+    let done = Clipboard.set_clipboard_data(CF_UNICODETEXT, memory) != 0
+    if !done { let _ = Clipboard.global_free(memory) }
+    let _ = Clipboard.close_clipboard()
     done
 }

@@ -1,4 +1,6 @@
-/// `win`: Win32 and COM from Blood. No C: COM methods are called through their vtable slots (`sdk.blood`).
+/// `win`: the Windows side of the toolkit, from Win32 and COM in Blood itself. Raw memory is `Mem`,
+/// UTF-16 is in `text16.blood`, COM objects are `Com`, and the Windows functions are grouped into
+/// the small services gathered by the `Api` bundle.
 Package {
     name: "win"
     ffi: Ffi {

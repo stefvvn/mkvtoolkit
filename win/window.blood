@@ -1,17 +1,36 @@
-// Adapted from Phial (MIT); see LICENSE-THIRD-PARTY.md.
 /// The procedure in front of the window: dropped files, the faster wheel, the one bar and the title colour.
 namespace win
 
+/// WNDCLASSEXW layout on 64-bit Windows.
+pub const WINDOW_CLASS_BYTES: u64 = 80
+pub const WINDOW_CLASS_WNDPROC: u64 = 8
+pub const WINDOW_CLASS_INSTANCE: u64 = 24
+pub const WINDOW_CLASS_NAME: u64 = 64
+
+/// LoadImageW kind and flag, and the stock application icon.
+pub const LOAD_IMAGE_ICON: u32 = 1
+pub const LOAD_IMAGE_SHARED: u32 = 0x8000
+pub const IDI_APPLICATION: u64 = 32512
+
 priv const WM_NCDESTROY: u32 = 0x82
 priv const WM_CLOSE: u32 = 0x10
+priv const WM_SETICON: u32 = 0x80
 priv const WM_MOUSEWHEEL: u32 = 0x20a
 priv const WM_DROPFILES: u32 = 0x233
 priv const WM_RBUTTONUP: u32 = 0x205
 priv const WM_XBUTTONUP: u32 = 0x20c
 priv const WM_APPCOMMAND: u32 = 0x319
 /// The toolkit's own wake message; a drop posts it so the loop returns without polling.
-priv const WAKE: u32 = 0x8001
+pub const WAKE: u32 = 0x8001
 priv const FASTER: i32 = 4
+priv const GWL_WNDPROC: i32 = -4
+priv const DWMWA_CAPTION_COLOR: u32 = 35
+priv const WM_APPCOMMAND_BACK: u64 = 1
+
+priv const SM_CXICON: i32 = 11
+priv const SM_CXSMICON: i32 = 49
+priv const ICON_SMALL: u64 = 0
+priv const ICON_BIG: u64 = 1
 
 /// NUL-terminated UTF-16 names for the window properties that survive calls without a global.
 priv const WNDPROC: [u16; 14] = [77, 107, 118, 87, 105, 110, 100, 111, 119, 80, 114, 111, 99, 0]
@@ -31,9 +50,11 @@ priv const NODE_UNITS: u64 = 16
 /// The signed wheel turn in the high word, four times as far. Multiplying the raw delta keeps the
 /// fractional steps a touchpad sends; only the top of the signed 16-bit range is clamped.
 priv fn faster(w: u64) -> u64 {
-    let raw = (w >> 16 & 0xffff).to_i32()
-    let turn = std.num.clamp((if raw >= 0x8000 { raw - 0x10000 } else { raw }) * FASTER, -32_760, 32_760)
-    w & 0xffff | (if turn < 0 { turn + 0x10000 } else { turn }).to_u64() << 16
+    let raw = ((w >> 16) & 0xffff).to_i32()
+    let delta = if raw >= 0x8000 { raw - 0x10000 } else { raw }
+    let turn = std.num.clamp(delta * FASTER, -32_760, 32_760)
+    let high = (if turn < 0 { turn + 0x10000 } else { turn }).to_u64()
+    (w & 0xffff) | high << 16
 }
 
 @c_fn("mkv_win_window_proc")
@@ -49,33 +70,34 @@ pub shareable extern service WindowProc {
 pub fn watch_window(hwnd: u64) needs { Os, WindowProc } {
     if hwnd == 0 { return }
     // Already watching this window: keep the first procedure in front.
-    if Api.get_prop(hwnd, WNDPROC) != 0 { return }
-    let _ = Api.drag_accept_files(hwnd, 1)
-    let state = Api.calloc(1, STATE_BYTES)
-    if state == 0 { return }
-    Api.initialize_critical_section(state)
+    if Windows.get_prop_w(hwnd, WNDPROC) != 0 { return }
+    Shell.drag_accept_files(hwnd, 1)
+    let state = Mem.zeroed(STATE_BYTES)
+    if state.is_null() { return }
+    Process.initialize_critical_section(state.at)
     // The properties go first: messages arrive as soon as the procedure changes.
-    let _ = Api.set_prop(hwnd, DROPS, state)
-    let _ = Api.set_prop(hwnd, WNDPROC, Api.window_long(hwnd, -4))
-    let _ = Api.set_window_long(hwnd, -4, WindowProc.address().raw())
+    let _ = Windows.set_prop_w(hwnd, DROPS, state.at)
+    let _ = Windows.set_prop_w(hwnd, WNDPROC, Windows.get_window_long_ptr_w(hwnd, GWL_WNDPROC))
+    let _ = Windows.set_window_long_ptr_w(hwnd, GWL_WNDPROC, WindowProc.address().raw())
 }
 
 /// The paths dropped since the last call, in the order Windows gave them; empties the collection.
 pub fn take_dropped(hwnd: u64) -> Vec<str> needs { Os, std.Unsafe } {
     let out: Vec<str> = []
     if hwnd == 0 { return out }
-    let state = Api.get_prop(hwnd, DROPS)
-    if state == 0 { return out }
-    Api.enter_critical_section(state)
-    let head = rd64(state, STATE_HEAD)
-    wr64(state, STATE_HEAD, 0)
-    Api.leave_critical_section(state)
+    let state = Mem { at: Windows.get_prop_w(hwnd, DROPS) }
+    if state.is_null() { return out }
+    Process.enter_critical_section(state.at)
+    let head = state.read_u64(STATE_HEAD)
+    state.write_u64(STATE_HEAD, 0)
+    Process.leave_critical_section(state.at)
     let cur = head
     while cur != 0 {
-        let next = rd64(cur, NODE_NEXT)
-        let len = rd64(cur, NODE_LEN)
-        out.push(utf16_at(cur + NODE_UNITS, len))
-        Api.mem_free(cur)
+        let node = Mem { at: cur }
+        let next = node.read_u64(NODE_NEXT)
+        let len = node.read_u64(NODE_LEN)
+        out.push(utf16_at(node.offset(NODE_UNITS), len))
+        node.free()
         cur = next
     }
     // Nodes were pushed to the front, so the list held each drop in reverse.
@@ -85,10 +107,10 @@ pub fn take_dropped(hwnd: u64) -> Vec<str> needs { Os, std.Unsafe } {
 
 priv fn answer(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { Os, std.Unsafe } {
     if msg == WM_NCDESTROY { return finish_window(hwnd, w, l) }
-    let old = Api.get_prop(hwnd, WNDPROC)
-    if msg == WM_CLOSE && Api.get_prop(hwnd, RUN) != 0 {
-        let _ = Api.set_prop(hwnd, CLOSE_ASK, 1)
-        let _ = Api.post_message(hwnd, WAKE, 0, 0)
+    let old = Windows.get_prop_w(hwnd, WNDPROC)
+    if msg == WM_CLOSE && Windows.get_prop_w(hwnd, RUN) != 0 {
+        let _ = Windows.set_prop_w(hwnd, CLOSE_ASK, 1)
+        let _ = Windows.post_message_w(hwnd, WAKE, 0, 0)
         return 0
     }
     if msg == WM_DROPFILES {
@@ -97,23 +119,23 @@ priv fn answer(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { Os, std.Unsaf
     }
     if msg == WM_MOUSEWHEEL {
         let turned = faster(w)
-        if old != 0 { return Api.call_window_proc(old, hwnd, msg, turned, l) }
-        return Api.def_window_proc(hwnd, msg, turned, l)
+        if old != 0 { return Windows.call_window_proc_w(old, hwnd, msg, turned, l) }
+        return Windows.def_window_proc_w(hwnd, msg, turned, l)
     }
     if msg == WM_RBUTTONUP {
         // The bit above the place tells a click in the corner from none.
-        let _ = Api.set_prop(hwnd, RIGHT, l & 0xffff_ffff | 1 << 32)
-        let _ = Api.post_message(hwnd, WAKE, 0, 0)
+        let _ = Windows.set_prop_w(hwnd, RIGHT, l & 0xffff_ffff | 1u64 << 32)
+        let _ = Windows.post_message_w(hwnd, WAKE, 0, 0)
     }
     if is_back(msg, w, l) {
-        let _ = Api.set_prop(hwnd, BACK, 1)
-        let _ = Api.post_message(hwnd, WAKE, 0, 0)
+        let _ = Windows.set_prop_w(hwnd, BACK, 1)
+        let _ = Windows.post_message_w(hwnd, WAKE, 0, 0)
         // Both are answered with 1 by who used them; otherwise Windows makes a command of the button.
         return 1
     }
     if hold_loop(hwnd, msg, w, l) { return 0 }
     if top_proc(old, hwnd, msg, w, l) is .Some(answer) { return answer }
-    if old != 0 { Api.call_window_proc(old, hwnd, msg, w, l) } else { Api.def_window_proc(hwnd, msg, w, l) }
+    if old != 0 { Windows.call_window_proc_w(old, hwnd, msg, w, l) } else { Windows.def_window_proc_w(hwnd, msg, w, l) }
 }
 
 /// The side button of a mouse that means "back", let go; or a keyboard's key for it, which only comes as a
@@ -121,107 +143,112 @@ priv fn answer(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { Os, std.Unsaf
 priv fn is_back(msg: u32, w: u64, l: u64) -> bool {
     if msg == WM_XBUTTONUP { return w >> 16 & 0xffff == 1 }
     // The upper four bits say where it comes from.
-    msg == WM_APPCOMMAND && l >> 16 & 0x0fff == 1
+    msg == WM_APPCOMMAND && l >> 16 & 0x0fff == WM_APPCOMMAND_BACK
 }
 
 /// Whether "back" was pressed since the last call. The toolkit does not know of it.
-pub fn take_back(hwnd: u64) -> bool needs { Os } { hwnd != 0 && Api.remove_prop(hwnd, BACK) != 0 }
+pub fn take_back(hwnd: u64) -> bool needs { Os } { hwnd != 0 && Windows.remove_prop_w(hwnd, BACK) != 0 }
 
 /// N3: says whether a run is on, so a request to close is held back while it is.
 pub fn set_run_on(hwnd: u64, on: bool) needs { Os } {
     if hwnd == 0 { return }
     if on {
-        let _ = Api.set_prop(hwnd, RUN, 1)
+        let _ = Windows.set_prop_w(hwnd, RUN, 1)
     } else {
-        let _ = Api.remove_prop(hwnd, RUN)
+        let _ = Windows.remove_prop_w(hwnd, RUN)
     }
 }
 
 /// Whether closing was asked for during a run since the last call.
-pub fn take_close(hwnd: u64) -> bool needs { Os } { hwnd != 0 && Api.remove_prop(hwnd, CLOSE_ASK) != 0 }
+pub fn take_close(hwnd: u64) -> bool needs { Os } { hwnd != 0 && Windows.remove_prop_w(hwnd, CLOSE_ASK) != 0 }
 
 /// N3: clears the run mark and asks Windows to close the window, without asking again.
 pub fn close_window(hwnd: u64) needs { Os } {
     if hwnd == 0 { return }
-    let _ = Api.remove_prop(hwnd, RUN)
-    let _ = Api.remove_prop(hwnd, CLOSE_ASK)
-    let _ = Api.post_message(hwnd, WM_CLOSE, 0, 0)
+    let _ = Windows.remove_prop_w(hwnd, RUN)
+    let _ = Windows.remove_prop_w(hwnd, CLOSE_ASK)
+    let _ = Windows.post_message_w(hwnd, WM_CLOSE, 0, 0)
 }
 
 /// Where the right button was let go since the last call, in the toolkit's points. The toolkit does not
 /// hear that button.
 pub fn take_right(hwnd: u64) -> Option<(f32, f32)> needs { Os } {
     if hwnd == 0 { return .None }
-    let l = Api.remove_prop(hwnd, RIGHT)
-    if l == 0 { return .None }
-    let scale = std.num.max(Api.window_dpi(hwnd), 96).to_f32() / 96.0
-    let at = both(l)
+    let packed = Windows.remove_prop_w(hwnd, RIGHT)
+    if packed == 0 { return .None }
+    let dpi = std.num.max(Windows.get_dpi_for_window(hwnd), 96).to_f32()
+    let scale = dpi / 96.0
+    let at = both(packed)
     .Some((at[0].to_f32() / scale, at[1].to_f32() / scale))
 }
 
 priv fn collect_drop(hwnd: u64, drop: u64) needs { Os, std.Unsafe } {
-    let state = Api.get_prop(hwnd, DROPS)
-    let count = Api.drag_query_file(drop, 0xffff_ffff, 0, 0)
-    if state != 0 {
+    let state = Mem { at: Windows.get_prop_w(hwnd, DROPS) }
+    let count = Shell.drag_query_file_w(drop, 0xffff_ffff, 0, 0)
+    if !state.is_null() {
         let i: u32 = 0
         while i < count {
             // Ask for the length first so paths longer than MAX_PATH fit too.
-            let len = Api.drag_query_file(drop, i, 0, 0)
+            let len = Shell.drag_query_file_w(drop, i, 0, 0)
             if len > 0 {
-                let node = Api.calloc(1, NODE_UNITS + (len.to_u64() + 1) * 2)
-                if node != 0 {
-                    let got = Api.drag_query_file(drop, i, node + NODE_UNITS, len + 1)
+                let node = Mem.zeroed(NODE_UNITS + (len.to_u64() + 1) * 2)
+                if !node.is_null() {
+                    let got = Shell.drag_query_file_w(drop, i, node.at + NODE_UNITS, len + 1)
                     if got > 0 {
-                        wr64(node, NODE_LEN, got.to_u64())
-                        Api.enter_critical_section(state)
-                        let head = rd64(state, STATE_HEAD)
-                        wr64(node, NODE_NEXT, head)
-                        wr64(state, STATE_HEAD, node)
-                        Api.leave_critical_section(state)
-                    } else { Api.mem_free(node) }
+                        node.write_u64(NODE_LEN, got.to_u64())
+                        Process.enter_critical_section(state.at)
+                        let head = state.read_u64(STATE_HEAD)
+                        node.write_u64(NODE_NEXT, head)
+                        state.write_u64(STATE_HEAD, node.at)
+                        Process.leave_critical_section(state.at)
+                    } else { node.free() }
                 }
             }
             i += 1
         }
     }
-    Api.drag_finish(drop)
-    let _ = Api.post_message(hwnd, WAKE, 0, 0)
+    Shell.drag_finish(drop)
+    let _ = Windows.post_message_w(hwnd, WAKE, 0, 0)
 }
 
 priv fn finish_window(hwnd: u64, w: u64, l: u64) -> u64 needs { Os, std.Unsafe } {
-    let _ = Api.remove_prop(hwnd, WAITS)
-    let _ = Api.remove_prop(hwnd, TOP_PROPERTY)
-    let _ = Api.remove_prop(hwnd, TURN)
-    let _ = Api.remove_prop(hwnd, BACK)
-    let _ = Api.remove_prop(hwnd, RIGHT)
-    let _ = Api.remove_prop(hwnd, RUN)
-    let _ = Api.remove_prop(hwnd, CLOSE_ASK)
-    let old = Api.remove_prop(hwnd, WNDPROC)
-    let state = Api.remove_prop(hwnd, DROPS)
-    if state != 0 {
-        Api.enter_critical_section(state)
-        let head = rd64(state, STATE_HEAD)
-        wr64(state, STATE_HEAD, 0)
-        Api.leave_critical_section(state)
+    let _ = Windows.remove_prop_w(hwnd, WAITS)
+    let _ = Windows.remove_prop_w(hwnd, TOP_PROPERTY)
+    let _ = Windows.remove_prop_w(hwnd, TURN)
+    let _ = Windows.remove_prop_w(hwnd, BACK)
+    let _ = Windows.remove_prop_w(hwnd, RIGHT)
+    let _ = Windows.remove_prop_w(hwnd, RUN)
+    let _ = Windows.remove_prop_w(hwnd, CLOSE_ASK)
+    let old = Windows.remove_prop_w(hwnd, WNDPROC)
+    let state = Mem { at: Windows.remove_prop_w(hwnd, DROPS) }
+    if !state.is_null() {
+        Process.enter_critical_section(state.at)
+        let head = state.read_u64(STATE_HEAD)
+        state.write_u64(STATE_HEAD, 0)
+        Process.leave_critical_section(state.at)
         let cur = head
         while cur != 0 {
-            let next = rd64(cur, NODE_NEXT)
-            Api.mem_free(cur)
+            let node = Mem { at: cur }
+            let next = node.read_u64(NODE_NEXT)
+            node.free()
             cur = next
         }
-        Api.delete_critical_section(state)
-        Api.mem_free(state)
+        Process.delete_critical_section(state.at)
+        state.free()
     }
     if old != 0 {
-        let _ = Api.set_window_long(hwnd, -4, old)
-        Api.call_window_proc(old, hwnd, WM_NCDESTROY, w, l)
-    } else { Api.def_window_proc(hwnd, WM_NCDESTROY, w, l) }
+        let _ = Windows.set_window_long_ptr_w(hwnd, GWL_WNDPROC, old)
+        Windows.call_window_proc_w(old, hwnd, WM_NCDESTROY, w, l)
+    } else { Windows.def_window_proc_w(hwnd, WM_NCDESTROY, w, l) }
 }
 
 /// Colours a window's title bar, `0xrrggbb`. Windows 10 cannot, and leaves it as it is.
 pub fn set_title_colour(hwnd: u64, colour: u32) needs { Os } {
-    let bgr = (colour & 0xff) << 16 | colour & 0xff00 | colour >> 16
-    let _ = Api.window_attribute(hwnd, 35, mut bgr, 4)
+    let red = colour >> 16 & 0xff
+    let green = colour >> 8 & 0xff
+    let blue = colour & 0xff
+    let bgr: u32 = blue << 16 | green << 8 | red
+    let _ = Windows.dwm_set_window_attribute(hwnd, DWMWA_CAPTION_COLOR, mut bgr, 4)
 }
 
 /// This program's own window of the toolkit; 0 when there is none. The toolkit's handle is a number of
@@ -229,26 +256,25 @@ pub fn set_title_colour(hwnd: u64, colour: u32) needs { Os } {
 pub fn own_window(title: str) -> u64 needs { Os } { own_window_of("BloodUiWindowClass", title) }
 
 priv fn own_window_of(class: str, title: str) -> u64 needs { Os } {
-    let me = Api.process_id()
-    let (class_w, title_w) = (wide(class), wide(title))
+    let me = Process.get_current_process_id()
+    let class_text = utf16(class)
+    let title_text = utf16(title)
     let hwnd: u64 = 0
     loop {
-        hwnd = Api.find_window(0, hwnd, class_w.view_of(), title_w.view_of())
+        hwnd = Windows.find_window_ex_w(0, hwnd, class_text.view_of(), title_text.view_of())
         if hwnd == 0 { return 0 }
         let pid: u32 = 0
-        let _ = Api.window_process(hwnd, mut pid)
+        let _ = Windows.get_window_thread_process_id(hwnd, mut pid)
         if pid == me { return hwnd }
     }
 }
 
 /// Gives a window the program's own icon, for its title bar and the taskbar, each in its own size.
 pub fn set_window_icon(hwnd: u64) needs { Os } {
-    let dpi = std.num.max(Api.window_dpi(hwnd), 96)
-    // SM_CXSMICON for ICON_SMALL, SM_CXICON for ICON_BIG.
-    for (which, metric) in [(0u64, 49i32), (1u64, 11i32)] {
-        let size = Api.metric_for_dpi(metric, dpi)
-        // IMAGE_ICON, LR_SHARED: Windows frees it with the program.
-        let icon = Api.load_image(Api.module_handle(0), 1, 1, size, size, 0x8000)
-        if icon != 0 { let _ = Api.send_message(hwnd, 0x80, which, icon) }
+    let dpi = std.num.max(Windows.get_dpi_for_window(hwnd), 96)
+    for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+        let size = Windows.get_system_metrics_for_dpi(metric, dpi)
+        let icon = Windows.load_image_w(Process.get_module_handle_w(0), 1, LOAD_IMAGE_ICON, size, size, LOAD_IMAGE_SHARED)
+        if icon != 0 { let _ = Windows.send_message_w(hwnd, WM_SETICON, which, icon) }
     }
 }

@@ -1,0 +1,61 @@
+/// Raw memory at an address, with typed fields at byte offsets.
+namespace win
+
+/// One address in memory. Offsets count bytes from it.
+@derive(Copy, Eq) pub struct Mem { pub at: u64 }
+
+/// The null address.
+pub fn Mem.null() -> Mem { Mem { at: 0 } }
+
+pub fn Mem.is_null(m: Mem) -> bool { m.at == 0 }
+
+/// The address `bytes` further on.
+pub fn Mem.offset(m: Mem, bytes: u64) -> Mem { Mem { at: m.at + bytes } }
+
+/// Zeroed memory of `bytes` bytes; null when Windows cannot give it.
+pub fn Mem.zeroed(bytes: u64) -> Mem needs { Api } { Mem { at: Memory.calloc(1, bytes) } }
+
+/// Hands the memory back; a null address is ignored.
+pub fn Mem.free(m: Mem) needs { Api } {
+    if !m.is_null() { Memory.free(m.at) }
+}
+
+pub fn Mem.read_u8(m: Mem, offset: u64) -> u8 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u8>(m.at + offset).read()
+}
+
+pub fn Mem.write_u8(m: Mem, offset: u64, value: u8) needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<u8>(m.at + offset).write(value)
+}
+
+pub fn Mem.read_u16(m: Mem, offset: u64) -> u16 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u16>(m.at + offset).read()
+}
+
+pub fn Mem.write_u16(m: Mem, offset: u64, value: u16) needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<u16>(m.at + offset).write(value)
+}
+
+pub fn Mem.read_u32(m: Mem, offset: u64) -> u32 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u32>(m.at + offset).read()
+}
+
+pub fn Mem.write_u32(m: Mem, offset: u64, value: u32) needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<u32>(m.at + offset).write(value)
+}
+
+pub fn Mem.read_i32(m: Mem, offset: u64) -> i32 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<i32>(m.at + offset).read()
+}
+
+pub fn Mem.write_i32(m: Mem, offset: u64, value: i32) needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<i32>(m.at + offset).write(value)
+}
+
+pub fn Mem.read_u64(m: Mem, offset: u64) -> u64 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u64>(m.at + offset).read()
+}
+
+pub fn Mem.write_u64(m: Mem, offset: u64, value: u64) needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<u64>(m.at + offset).write(value)
+}

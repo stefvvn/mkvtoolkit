@@ -1,0 +1,25 @@
+namespace win
+
+test "memory reads and writes typed fields at byte offsets" {
+    provide { std.Unsafe } { provide { Api } {
+        assert Mem.null().is_null()
+        let m = Mem.zeroed(32)
+        assert !m.is_null()
+        m.write_u8(0, 0xab)
+        m.write_u16(2, 0x1234)
+        m.write_u32(4, 0x89ab_cdef)
+        m.write_i32(8, -123_456)
+        m.write_u64(16, 0x0123_4567_89ab_cdef)
+        assert m.read_u8(0) == 0xab
+        assert m.read_u16(2) == 0x1234
+        assert m.read_u32(4) == 0x89ab_cdef
+        assert m.read_i32(8) == -123_456
+        assert m.read_u64(16) == 0x0123_4567_89ab_cdef
+        assert m.read_u32(0) == 0x1234_00ab
+        let shifted = m.offset(16)
+        assert shifted.at == m.at + 16 && shifted.read_u64(0) == m.read_u64(16)
+        m.free()
+        // Freeing null is ignored.
+        Mem.null().free()
+    } }
+}

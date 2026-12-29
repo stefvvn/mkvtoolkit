@@ -34,46 +34,46 @@ priv fn has_loop(msg: u32, w: u64) -> bool {
 
 /// Keeps a message that would start a loop for later. False while such a loop runs: then all goes on.
 priv fn hold_loop(hwnd: u64, msg: u32, w: u64, l: u64) -> bool needs { Os } {
-    if !has_loop(msg, w) || Api.get_prop(hwnd, TURN) != 0 { return false }
-    let _ = Api.set_prop(hwnd, WAITS, msg.to_u64() | (w & 0xffff) << 16 | (l & 0xffff_ffff) << 32)
+    if !has_loop(msg, w) || Windows.get_prop_w(hwnd, TURN) != 0 { return false }
+    let _ = Windows.set_prop_w(hwnd, WAITS, msg.to_u64() | (w & 0xffff) << 16 | (l & 0xffff_ffff) << 32)
     // The toolkit must end its turn to let it start.
-    let _ = Api.post_message(hwnd, WAKE, 0, 0)
+    let _ = Windows.post_message_w(hwnd, WAKE, 0, 0)
     true
 }
 
-pub fn loop_waits(hwnd: u64) -> bool needs { Os } { hwnd != 0 && Api.get_prop(hwnd, WAITS) != 0 }
+pub fn loop_waits(hwnd: u64) -> bool needs { Os } { hwnd != 0 && Windows.get_prop_w(hwnd, WAITS) != 0 }
 
 /// Hands Windows what waits, and comes back when its loop has ended. Meanwhile `tick`, a TIMERPROC, is
 /// called every few milliseconds on this thread, and finds `turn` with `turn_of`. With 0 for `turn` it is forgotten.
 pub fn run_waiting(hwnd: u64, turn: u64, tick: u64) needs { Os } {
-    let what = Api.remove_prop(hwnd, WAITS)
+    let what = Windows.remove_prop_w(hwnd, WAITS)
     if what == 0 || turn == 0 { return }
     let (msg, w, l) = ((what & 0xffff).to_u32(), what >> 16 & 0xffff, what >> 32)
     // The button may be up again already, and then Windows would wait for it forever.
-    if msg == WM_NCLBUTTONDOWN && Api.key_state(1) >= 0 { return }
-    let _ = Api.set_prop(hwnd, TURN, turn)
-    let _ = Api.set_timer(hwnd, CLOCK, 15, tick)
+    if msg == WM_NCLBUTTONDOWN && Windows.get_key_state(1) >= 0 { return }
+    let _ = Windows.set_prop_w(hwnd, TURN, turn)
+    let _ = Windows.set_timer(hwnd, CLOCK, 15, tick)
     // Windows waits half a second for the pointer to move before its loop starts, and hears nothing else
     // until then.
     if msg == WM_NCLBUTTONDOWN && w != 3 {
         let at = [signed(l & 0xffff), signed(l >> 16 & 0xffff)]
-        let _ = Api.to_client(hwnd, mut at)
-        let _ = Api.post_message(hwnd, WM_MOUSEMOVE, 1, (at[0] & 0xffff).to_u64() | (at[1] & 0xffff).to_u64() << 16)
+        let _ = Windows.screen_to_client(hwnd, mut at)
+        let _ = Windows.post_message_w(hwnd, WM_MOUSEMOVE, 1, (at[0] & 0xffff).to_u64() | (at[1] & 0xffff).to_u64() << 16)
     }
-    let _ = Api.call_window_proc(Api.window_long(hwnd, -4), hwnd, msg, w, l)
-    let _ = Api.kill_timer(hwnd, CLOCK)
-    let _ = Api.remove_prop(hwnd, TURN)
+    let _ = Windows.call_window_proc_w(Windows.get_window_long_ptr_w(hwnd, -4), hwnd, msg, w, l)
+    let _ = Windows.kill_timer(hwnd, CLOCK)
+    let _ = Windows.remove_prop_w(hwnd, TURN)
 }
 
 /// What `run_waiting` was given; 0 when it does not run.
-pub fn turn_of(hwnd: u64) -> u64 needs { Os } { Api.get_prop(hwnd, TURN) }
+pub fn turn_of(hwnd: u64) -> u64 needs { Os } { Windows.get_prop_w(hwnd, TURN) }
 
 priv fn signed(n: u64) -> i32 { if n >= 0x8000 { n.to_i32() - 0x10000 } else { n.to_i32() } }
 
 /// How large the inside of the window is, in the toolkit's points.
 pub fn points(hwnd: u64) -> (f32, f32) needs { Os } {
     let size = [0i32, 0, 0, 0]
-    let _ = Api.client_rect(hwnd, mut size)
-    let scale = std.num.max(Api.window_dpi(hwnd), 96).to_f32() / 96.0
+    let _ = Windows.get_client_rect(hwnd, mut size)
+    let scale = std.num.max(Windows.get_dpi_for_window(hwnd), 96).to_f32() / 96.0
     (std.f32.round(size[2].to_f32() / scale), std.f32.round(size[3].to_f32() / scale))
 }

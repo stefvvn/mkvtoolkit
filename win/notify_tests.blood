@@ -2,21 +2,21 @@ namespace win
 
 test "a notification hands Windows a title, one text and the click callback" {
     provide { std.Unsafe } { provide { Os } {
-        let data = Api.calloc(1, SIZEOF_NOTIFYICONDATAW)
-        assert data != 0
+        let data = Mem.zeroed(NOTIFY_DATA_BYTES)
+        assert !data.is_null()
         fill_notice(data, 0x1234, 0x5678, "MKV Toolkit", "3 completed, 1 failed")
-        assert rd32(data, 0) == 976
-        assert rd64(data, 8) == 0x1234
-        assert rd32(data, NOTIFYICONDATAW_uID) == 1
-        assert rd32(data, NOTIFYICONDATAW_uFlags) == 0x17
-        assert rd32(data, NOTIFYICONDATAW_uCallbackMessage) == NOTIFY_CALLBACK
-        assert rd64(data, NOTIFYICONDATAW_hIcon) == 0x5678
-        assert narrow_at(data + NOTIFYICONDATAW_szTip) == "MKV Toolkit"
-        assert narrow_at(data + NOTIFYICONDATAW_szInfoTitle) == "MKV Toolkit"
-        assert narrow_at(data + NOTIFYICONDATAW_szInfo) == "3 completed, 1 failed"
-        assert rd32(data, NOTIFYICONDATAW_uVersion) == 10_000
-        assert rd32(data, NOTIFYICONDATAW_dwInfoFlags) == 1
-        Api.mem_free(data)
+        assert data.read_u32(NOTIFY_DATA_SIZE) == 976
+        assert data.read_u64(NOTIFY_DATA_HWND) == 0x1234
+        assert data.read_u32(NOTIFY_DATA_ID) == 1
+        assert data.read_u32(NOTIFY_DATA_FLAGS) == 0x17
+        assert data.read_u32(NOTIFY_DATA_CALLBACK) == NOTIFY_CALLBACK
+        assert data.read_u64(NOTIFY_DATA_ICON) == 0x5678
+        assert utf16_nul_at(data.offset(NOTIFY_DATA_TIP)) == "MKV Toolkit"
+        assert utf16_nul_at(data.offset(NOTIFY_DATA_INFO_TITLE)) == "MKV Toolkit"
+        assert utf16_nul_at(data.offset(NOTIFY_DATA_INFO)) == "3 completed, 1 failed"
+        assert data.read_u32(NOTIFY_DATA_VERSION) == 10_000
+        assert data.read_u32(NOTIFY_DATA_INFO_FLAGS) == 1
+        data.free()
     } }
 }
 
@@ -26,12 +26,12 @@ test "a long notification title and text are cut to the Windows limits" {
         for i in 0..70u64 { title.push("a") }
         let text = ""
         for i in 0..300u64 { text.push("b") }
-        let data = Api.calloc(1, SIZEOF_NOTIFYICONDATAW)
-        assert data != 0
+        let data = Mem.zeroed(NOTIFY_DATA_BYTES)
+        assert !data.is_null()
         fill_notice(data, 1, 2, title, text)
-        assert narrow_at(data + NOTIFYICONDATAW_szInfoTitle).len() == 63
-        assert narrow_at(data + NOTIFYICONDATAW_szInfo).len() == 255
-        Api.mem_free(data)
+        assert utf16_nul_at(data.offset(NOTIFY_DATA_INFO_TITLE)).len() == 63
+        assert utf16_nul_at(data.offset(NOTIFY_DATA_INFO)).len() == 255
+        data.free()
     } }
 }
 
@@ -40,46 +40,52 @@ test "a truncated notification title does not keep half a surrogate pair" {
         let title = ""
         for i in 0..62u64 { title.push("a") }
         title.push("🎬")
-        let data = Api.calloc(1, TITLE_UNITS * 2)
-        assert data != 0
-        put_units(data, title, TITLE_UNITS)
-        let units = std.ffi.Ptr.from_raw<u16>(data)
-        for i in 0..62u64 { assert units.read_at(i) == 97 }
-        assert units.read_at(62) == 0
-        Api.mem_free(data)
+        let data = Mem.zeroed(TITLE_UNITS * 2)
+        assert !data.is_null()
+        write_utf16(data, title, TITLE_UNITS)
+        for i in 0..62u64 { assert data.read_u16(i * 2) == 97 }
+        assert data.read_u16(62 * 2) == 0
+        data.free()
 
         // The same pair fits exactly when one fewer character comes before it.
         let exact = ""
         for i in 0..61u64 { exact.push("a") }
         exact.push("🎬")
-        let fit = Api.calloc(1, TITLE_UNITS * 2)
-        assert fit != 0
-        put_units(fit, exact, TITLE_UNITS)
-        let fit_units = std.ffi.Ptr.from_raw<u16>(fit)
-        assert fit_units.read_at(61) == 0xd83c && fit_units.read_at(62) == 0xdfac && fit_units.read_at(63) == 0
-        Api.mem_free(fit)
+        let fit = Mem.zeroed(TITLE_UNITS * 2)
+        assert !fit.is_null()
+        write_utf16(fit, exact, TITLE_UNITS)
+        assert fit.read_u16(61 * 2) == 0xd83c && fit.read_u16(62 * 2) == 0xdfac && fit.read_u16(63 * 2) == 0
+        fit.free()
     } }
 }
 
 test "a notification click is remembered and close removes its hidden window" {
     provide { std.Unsafe } { provide { Os, NotifyProc } {
         let .Some(n) = Notifier.open() else { assert false; return }
-        assert n.window != 0 && Api.is_window(n.window) != 0
+        assert n.window != 0 && Windows.is_window(n.window) != 0
         assert !n.take_clicked()
-        let _ = Api.send_message(n.window, NOTIFY_CALLBACK, 0, 0x405)
+        let _ = Windows.send_message_w(n.window, NOTIFY_CALLBACK, 0, 0x405)
         assert n.take_clicked()
         assert !n.take_clicked()
-        let _ = Api.send_message(n.window, NOTIFY_CALLBACK, 0, 0x404)
+        let _ = Windows.send_message_w(n.window, NOTIFY_CALLBACK, 0, 0x404)
         assert !n.take_clicked()
         assert !in_front(0)
-        assert in_front(n.window) == (Api.foreground_window() == n.window)
+        assert in_front(n.window) == (Windows.get_foreground_window() == n.window)
         assert !bring_to_front(0)
         n.close()
-        assert Api.is_window(n.window) == 0
+        assert Windows.is_window(n.window) == 0
         // The class name was freed after registration; another notifier still opens and closes.
         let .Some(again) = Notifier.open() else { assert false; return }
-        assert again.window != 0 && Api.is_window(again.window) != 0
+        assert again.window != 0 && Windows.is_window(again.window) != 0
         again.close()
-        assert Api.is_window(again.window) == 0
+        assert Windows.is_window(again.window) == 0
     } }
+}
+
+test "notification data layout matches the Windows headers" {
+    assert NOTIFY_DATA_BYTES == 976
+    assert NOTIFY_DATA_SIZE == 0 && NOTIFY_DATA_HWND == 8
+    assert NOTIFY_DATA_ID == 16 && NOTIFY_DATA_FLAGS == 20 && NOTIFY_DATA_CALLBACK == 24
+    assert NOTIFY_DATA_ICON == 32 && NOTIFY_DATA_TIP == 40 && NOTIFY_DATA_INFO == 304
+    assert NOTIFY_DATA_VERSION == 816 && NOTIFY_DATA_INFO_TITLE == 820 && NOTIFY_DATA_INFO_FLAGS == 948
 }

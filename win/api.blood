@@ -1,126 +1,166 @@
-// Adapted from Phial (MIT); see LICENSE-THIRD-PARTY.md.
-/// The Win32 functions and vtable calls used by `win`. Pointers and handles are plain `u64`
-/// addresses; `@ptr [u16]` arguments are NUL-terminated UTF-16 (`win.wide`).
+/// The Windows functions `win` calls. Pointers and handles are plain `u64` addresses; `@ptr [u16]`
+/// parameters are NUL-terminated UTF-16 strings.
 namespace win
 
 @target(os: "windows")
-pub shareable extern service Api {
-    // memory
-    fn calloc(n: u64, size: u64) -> u64 = "calloc";
-    fn mem_free(p: u64) = "free";
-    fn copy_in(dst: u64, @ptr src: [u8], n: u64) -> u64 = "memcpy";
-    fn wcslen(p: u64) -> u64 = "wcslen";
+pub shareable extern service Memory {
+    fn calloc(count: u64, size: u64) -> u64 = "calloc";
+    fn free(memory: u64) = "free";
+}
 
-    // windows and messages
-    fn register_class(class: u64) -> u32 = "RegisterClassExW";
-    fn create_window(ex: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, instance: u64, param: u64) -> u64 = "CreateWindowExW";
+@target(os: "windows")
+pub shareable extern service Windows {
+    fn register_class_ex_w(window_class: u64) -> u16 = "RegisterClassExW";
+    fn create_window_ex_w(
+        ex_style: u32,
+        @ptr class_name: [u16],
+        @ptr window_name: [u16],
+        style: u32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        owner: u64,
+        menu: u64,
+        instance: u64,
+        param: u64,
+    ) -> u64 = "CreateWindowExW";
     fn destroy_window(hwnd: u64) -> i32 = "DestroyWindow";
-    fn def_window_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 = "DefWindowProcW";
-    fn post_message(hwnd: u64, msg: u32, w: u64, l: u64) -> i32 = "PostMessageW";
-    fn send_message(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 = "SendMessageW";
-    fn window_long(hwnd: u64, index: i32) -> u64 = "GetWindowLongPtrW";
-    fn set_window_long(hwnd: u64, index: i32, value: u64) -> u64 = "SetWindowLongPtrW";
-    fn call_window_proc(old: u64, hwnd: u64, msg: u32, w: u64, l: u64) -> u64 = "CallWindowProcW";
-    fn window_attribute(hwnd: u64, which: u32, mut value: u32, bytes: u32) -> i32 = "DwmSetWindowAttribute";
-    fn set_prop(hwnd: u64, @ptr name: [u16], value: u64) -> i32 = "SetPropW";
-    fn remove_prop(hwnd: u64, @ptr name: [u16]) -> u64 = "RemovePropW";
-    fn get_prop(hwnd: u64, @ptr name: [u16]) -> u64 = "GetPropW";
-    fn module_handle(name: u64) -> u64 = "GetModuleHandleW";
-    fn find_window(parent: u64, after: u64, @ptr class: [u16], @ptr title: [u16]) -> u64 = "FindWindowExW";
-    fn window_process(hwnd: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId";
-    fn process_id() -> u32 = "GetCurrentProcessId";
-    fn window_dpi(hwnd: u64) -> u32 = "GetDpiForWindow";
-    fn metric_for_dpi(index: i32, dpi: u32) -> i32 = "GetSystemMetricsForDpi";
-    fn load_image(module: u64, name: u64, kind: u32, w: i32, h: i32, flags: u32) -> u64 = "LoadImageW";
-    fn client_rect(hwnd: u64, @ptr mut rect: [i32]) -> i32 = "GetClientRect";
-    fn window_rect(hwnd: u64, @ptr mut rect: [i32]) -> i32 = "GetWindowRect";
-    fn window_placement(hwnd: u64, placement: u64) -> i32 = "GetWindowPlacement";
-    fn monitor_info(monitor: u64, info: u64) -> i32 = "GetMonitorInfoW";
+    fn def_window_proc_w(hwnd: u64, msg: u32, w_param: u64, l_param: u64) -> u64 = "DefWindowProcW";
+    fn post_message_w(hwnd: u64, msg: u32, w_param: u64, l_param: u64) -> i32 = "PostMessageW";
+    fn send_message_w(hwnd: u64, msg: u32, w_param: u64, l_param: u64) -> u64 = "SendMessageW";
+    fn get_window_long_ptr_w(hwnd: u64, index: i32) -> u64 = "GetWindowLongPtrW";
+    fn set_window_long_ptr_w(hwnd: u64, index: i32, new_value: u64) -> u64 = "SetWindowLongPtrW";
+    fn call_window_proc_w(prev_proc: u64, hwnd: u64, msg: u32, w_param: u64, l_param: u64) -> u64 = "CallWindowProcW";
+    fn dwm_set_window_attribute(hwnd: u64, attribute: u32, mut value: u32, size: u32) -> i32 = "DwmSetWindowAttribute";
+    fn set_prop_w(hwnd: u64, @ptr name: [u16], data: u64) -> i32 = "SetPropW";
+    fn remove_prop_w(hwnd: u64, @ptr name: [u16]) -> u64 = "RemovePropW";
+    fn get_prop_w(hwnd: u64, @ptr name: [u16]) -> u64 = "GetPropW";
+    fn find_window_ex_w(parent: u64, child_after: u64, @ptr class_name: [u16], @ptr window_name: [u16]) -> u64 = "FindWindowExW";
+    fn get_window_thread_process_id(hwnd: u64, mut process_id: u32) -> u32 = "GetWindowThreadProcessId";
+    fn get_dpi_for_window(hwnd: u64) -> u32 = "GetDpiForWindow";
+    fn get_system_metrics_for_dpi(index: i32, dpi: u32) -> i32 = "GetSystemMetricsForDpi";
+    fn load_image_w(instance: u64, name: u64, kind: u32, width: i32, height: i32, flags: u32) -> u64 = "LoadImageW";
+    fn get_client_rect(hwnd: u64, @ptr mut rect: [i32]) -> i32 = "GetClientRect";
+    fn get_window_rect(hwnd: u64, @ptr mut rect: [i32]) -> i32 = "GetWindowRect";
+    fn set_window_pos(hwnd: u64, insert_after: u64, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32 = "SetWindowPos";
+    fn screen_to_client(hwnd: u64, @ptr mut point: [i32]) -> i32 = "ScreenToClient";
+    fn get_cursor_pos(@ptr mut point: [i32]) -> i32 = "GetCursorPos";
+    fn track_mouse_event(@ptr mut event: [u64]) -> i32 = "TrackMouseEvent";
+    fn get_key_state(key: i32) -> i16 = "GetKeyState";
+    fn set_timer(hwnd: u64, event_id: u64, elapsed_ms: u32, timer_proc: u64) -> u64 = "SetTimer";
+    fn kill_timer(hwnd: u64, event_id: u64) -> i32 = "KillTimer";
+    fn flash_window_ex(info: u64) -> i32 = "FlashWindowEx";
+    fn get_foreground_window() -> u64 = "GetForegroundWindow";
+    fn is_iconic(hwnd: u64) -> i32 = "IsIconic";
+    fn is_zoomed(hwnd: u64) -> i32 = "IsZoomed";
+    fn is_window(hwnd: u64) -> i32 = "IsWindow";
+    fn show_window(hwnd: u64, command: i32) -> i32 = "ShowWindow";
+    fn set_foreground_window(hwnd: u64) -> i32 = "SetForegroundWindow";
+    fn load_icon_w(instance: u64, name: u64) -> u64 = "LoadIconW";
+}
+
+@target(os: "windows")
+pub shareable extern service Screens {
+    fn get_window_placement(hwnd: u64, placement: u64) -> i32 = "GetWindowPlacement";
+    fn get_monitor_info_w(monitor: u64, info: u64) -> i32 = "GetMonitorInfoW";
     fn monitor_from_rect(@ptr rect: [i32], flags: u32) -> u64 = "MonitorFromRect";
-    fn set_window_pos(hwnd: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos";
-    fn enum_display_monitors(hdc: u64, clip: u64, proc_: u64, data: u64) -> i32 = "EnumDisplayMonitors";
-    fn to_client(hwnd: u64, @ptr mut point: [i32]) -> i32 = "ScreenToClient";
-    fn cursor_pos(@ptr mut point: [i32]) -> i32 = "GetCursorPos";
-    fn track_mouse(@ptr mut event: [u64]) -> i32 = "TrackMouseEvent";
-    fn rect_from(@ptr mut out: [i32], rect: u64, bytes: u64) -> u64 = "memmove";
-    fn rect_to(rect: u64, @ptr from: [i32], bytes: u64) -> u64 = "memmove";
-    fn key_state(key: i32) -> i16 = "GetKeyState";
-    fn set_timer(hwnd: u64, id: u64, ms: u32, proc_: u64) -> u64 = "SetTimer";
-    fn kill_timer(hwnd: u64, id: u64) -> i32 = "KillTimer";
+    fn enum_display_monitors(hdc: u64, clip: u64, enum_proc: u64, data: u64) -> i32 = "EnumDisplayMonitors";
+}
 
-    // drag and drop
+@target(os: "windows")
+pub shareable extern service Shell {
     fn drag_accept_files(hwnd: u64, accept: i32) = "DragAcceptFiles";
-    fn drag_query_file(drop: u64, index: u32, path: u64, len: u32) -> u32 = "DragQueryFileW";
+    fn drag_query_file_w(drop: u64, file_index: u32, path: u64, length: u32) -> u32 = "DragQueryFileW";
     fn drag_finish(drop: u64) = "DragFinish";
+    fn shell_notify_icon_w(message: u32, data: u64) -> i32 = "Shell_NotifyIconW";
+    fn shell_execute_w(
+        hwnd: u64,
+        @ptr operation: [u16],
+        @ptr file: [u16],
+        @ptr parameters: [u16],
+        directory: u64,
+        show: i32,
+    ) -> u64 = "ShellExecuteW";
+    fn sh_create_item_from_parsing_name(
+        @ptr path: [u16],
+        bind_context: u64,
+        @ptr iid: [Guid],
+        mut out: u64,
+    ) -> i32 = "SHCreateItemFromParsingName";
+}
 
-    // clipboard, critical sections and console
-    fn clipboard_open(hwnd: u64) -> i32 = "OpenClipboard";
-    fn clipboard_empty() -> i32 = "EmptyClipboard";
-    fn clipboard_set(format: u32, memory: u64) -> u64 = "SetClipboardData";
-    fn clipboard_close() -> i32 = "CloseClipboard";
+@target(os: "windows")
+pub shareable extern service Clipboard {
+    fn open_clipboard(hwnd: u64) -> i32 = "OpenClipboard";
+    fn empty_clipboard() -> i32 = "EmptyClipboard";
+    fn set_clipboard_data(format: u32, memory: u64) -> u64 = "SetClipboardData";
+    fn close_clipboard() -> i32 = "CloseClipboard";
     fn global_alloc(flags: u32, bytes: u64) -> u64 = "GlobalAlloc";
     fn global_lock(memory: u64) -> u64 = "GlobalLock";
     fn global_unlock(memory: u64) -> i32 = "GlobalUnlock";
     fn global_free(memory: u64) -> u64 = "GlobalFree";
-    fn initialize_critical_section(section: u64) = "InitializeCriticalSection";
-    fn enter_critical_section(section: u64) = "EnterCriticalSection";
-    fn leave_critical_section(section: u64) = "LeaveCriticalSection";
-    fn delete_critical_section(section: u64) = "DeleteCriticalSection";
+}
+
+@target(os: "windows")
+pub shareable extern service Console {
     fn get_std_handle(which: i32) -> u64 = "GetStdHandle";
     fn get_console_mode(handle: u64, mut mode: u32) -> i32 = "GetConsoleMode";
     fn get_console_cp() -> u32 = "GetConsoleCP";
     fn get_console_output_cp() -> u32 = "GetConsoleOutputCP";
-    fn set_console_cp(cp: u32) -> i32 = "SetConsoleCP";
-    fn set_console_output_cp(cp: u32) -> i32 = "SetConsoleOutputCP";
+    fn set_console_cp(code_page: u32) -> i32 = "SetConsoleCP";
+    fn set_console_output_cp(code_page: u32) -> i32 = "SetConsoleOutputCP";
     fn get_console_process_list(@ptr mut list: [u32], count: u32) -> u32 = "GetConsoleProcessList";
     fn free_console() -> i32 = "FreeConsole";
-    fn temp_path(units: u32, @ptr mut path: [u16]) -> u32 = "GetTempPathW";
+}
 
-    fn disk_free_space(@ptr folder: [u16], mut free: u64, mut total: u64, mut all_free: u64) -> i32 = "GetDiskFreeSpaceExW";
-
-    // taskbar, notifications and the shell
-    fn system_folder(@ptr mut path: [u16], units: u32) -> u32 = "GetSystemDirectoryW";
-    fn flash_window_ex(info: u64) -> i32 = "FlashWindowEx";
-    fn foreground_window() -> u64 = "GetForegroundWindow";
-    fn is_iconic(hwnd: u64) -> i32 = "IsIconic";
-    fn is_zoomed(hwnd: u64) -> i32 = "IsZoomed";
-    fn is_window(hwnd: u64) -> i32 = "IsWindow";
-    fn show_window(hwnd: u64, cmd: i32) -> i32 = "ShowWindow";
-    fn set_foreground(hwnd: u64) -> i32 = "SetForegroundWindow";
-    fn notify_icon(op: u32, data: u64) -> i32 = "Shell_NotifyIconW";
-    fn load_icon(module: u64, name: u64) -> u64 = "LoadIconW";
-    fn shell_execute(hwnd: u64, @ptr verb: [u16], @ptr file: [u16], @ptr args: [u16], dir: u64, show: i32) -> u64 = "ShellExecuteW";
-
-    // COM
-    fn co_initialize(reserved: u64, mode: u32) -> i32 = "CoInitializeEx";
-    fn co_uninitialize() = "CoUninitialize";
-    fn co_create(@ptr clsid: [Guid], outer: u64, ctx: u32, @ptr iid: [Guid], mut out: u64) -> i32 = "CoCreateInstance";
-    fn co_free(p: u64) = "CoTaskMemFree";
-    fn co_task_alloc(bytes: u64) -> u64 = "CoTaskMemAlloc";
-
-    // keeping the PC awake and replacing a file without overwriting another
+@target(os: "windows")
+pub shareable extern service Process {
+    fn get_module_handle_w(module_name: u64) -> u64 = "GetModuleHandleW";
+    fn get_current_process_id() -> u32 = "GetCurrentProcessId";
     fn set_thread_execution_state(flags: u32) -> u32 = "SetThreadExecutionState";
-    fn move_file(@ptr from: [u16], @ptr to: [u16], flags: u32) -> i32 = "MoveFileExW";
-    fn shell_item_from_parsing_name(@ptr path: [u16], ctx: u64, @ptr iid: [Guid], mut out: u64) -> i32 = "SHCreateItemFromParsingName";
+    fn initialize_critical_section(section: u64) = "InitializeCriticalSection";
+    fn enter_critical_section(section: u64) = "EnterCriticalSection";
+    fn leave_critical_section(section: u64) = "LeaveCriticalSection";
+    fn delete_critical_section(section: u64) = "DeleteCriticalSection";
 }
 
-/// Calls through a function pointer: `fp` is the method's address and `me` its object. Integers
-/// of any width cross in 64-bit slots, as the Windows x64 calling convention allows.
-pub shareable extern service Call {
-    @indirect fn i0(fp: u64, me: u64) -> i32;
-    @indirect fn i1(fp: u64, me: u64, a: u64) -> i32;
-    @indirect fn i2(fp: u64, me: u64, a: u64, b: u64) -> i32;
-    @indirect fn i3(fp: u64, me: u64, a: u64, b: u64, c: u64) -> i32;
-    @indirect fn out1(fp: u64, me: u64, mut out: u64) -> i32;
-    @indirect fn out2(fp: u64, me: u64, a: u64, mut out: u64) -> i32;
+@target(os: "windows")
+pub shareable extern service Ole {
+    fn co_initialize_ex(reserved: u64, mode: u32) -> i32 = "CoInitializeEx";
+    fn co_uninitialize() = "CoUninitialize";
+    fn co_create_instance(
+        @ptr clsid: [Guid],
+        outer: u64,
+        context: u32,
+        @ptr iid: [Guid],
+        mut out: u64,
+    ) -> i32 = "CoCreateInstance";
+    fn co_task_mem_free(memory: u64) = "CoTaskMemFree";
+    fn co_task_mem_alloc(bytes: u64) -> u64 = "CoTaskMemAlloc";
 }
 
+@target(os: "windows")
+pub shareable extern service Files {
+    fn get_temp_path_w(length: u32, @ptr mut path: [u16]) -> u32 = "GetTempPathW";
+    fn get_system_directory_w(@ptr mut path: [u16], length: u32) -> u32 = "GetSystemDirectoryW";
+    fn get_disk_free_space_ex_w(
+        @ptr folder: [u16],
+        mut free_for_caller: u64,
+        mut total_bytes: u64,
+        mut total_free: u64,
+    ) -> i32 = "GetDiskFreeSpaceExW";
+    fn move_file_ex_w(@ptr from: [u16], @ptr to: [u16], flags: u32) -> i32 = "MoveFileExW";
+}
+
+pub bundle Api = { Memory, Windows, Screens, Shell, Clipboard, Console, Process, Ole, Files }
 pub bundle Os = { Api, Call }
 
-/// The folder Windows uses for temporary files, with its trailing separator. `.None` when Windows fails or the path does not fit.
+/// The folder Windows uses for temporary files, with its trailing separator. `.None` when Windows
+/// fails or the path does not fit.
 pub fn temp_dir() -> Option<str> needs { Api } {
     let units: [u16; 1024] = [0; 1024]
-    let n = Api.temp_path(1024, mut units).to_u64()
+    let n = Files.get_temp_path_w(1024, mut units).to_u64()
     if n == 0 || n >= 1024 { return .None }
     .Some(std.utf16.utf16_to_utf8_lossy(units[0..n]))
 }

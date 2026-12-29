@@ -10,5 +10,5 @@ pub fn awake_flags(on: bool) -> u32 {
 
 /// Turns the system-required state on or off for the calling thread.
 pub fn keep_awake(on: bool) -> bool needs { Os } {
-    Api.set_thread_execution_state(awake_flags(on)) != 0
+    Process.set_thread_execution_state(awake_flags(on)) != 0
 }

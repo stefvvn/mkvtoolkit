@@ -2,7 +2,7 @@ namespace win
 
 @c_fn("mkv_win_taskbar_test_proc")
 pub fn taskbar_test_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 {
-    provide { std.Unsafe } { provide { Os } { Api.def_window_proc(hwnd, msg, w, l) } }
+    provide { std.Unsafe } { provide { Os } { Windows.def_window_proc_w(hwnd, msg, w, l) } }
 }
 
 priv shareable extern service TaskbarTestProc {
@@ -12,19 +12,20 @@ priv shareable extern service TaskbarTestProc {
 
 /// A hidden window (never shown) of the test's own.
 priv fn taskbar_test_window() -> u64 needs { Os, std.Unsafe, TaskbarTestProc } {
-    let instance = Api.module_handle(0)
-    let class = wide("MkvWinTaskbarTestHidden")
-    let name = zalloc(class.len() * 2)
-    for i in 0..class.len() { wr16(name, i * 2, class[i]) }
-    let c = zalloc(SIZEOF_WNDCLASSEXW)
-    wr32(c, 0, SIZEOF_WNDCLASSEXW.to_u32())
-    wr64(c, WNDCLASSEXW_lpfnWndProc, TaskbarTestProc.address().raw())
-    wr64(c, WNDCLASSEXW_hInstance, instance)
-    wr64(c, WNDCLASSEXW_lpszClassName, name)
-    let _ = Api.register_class(c)
-    Api.mem_free(c)
-    Api.mem_free(name)
-    Api.create_window(0, class.view_of(), wide("mkvTaskbarTest").view_of(), 0, 0, 0, 100, 100, 0, 0, instance, 0)
+    let instance = Process.get_module_handle_w(0)
+    let class = utf16("MkvWinTaskbarTestHidden")
+    let name = Mem.zeroed(class.len() * 2)
+    for i in 0..class.len() { name.write_u16(i * 2, class[i]) }
+    let c = Mem.zeroed(WINDOW_CLASS_BYTES)
+    c.write_u32(0, WINDOW_CLASS_BYTES.to_u32())
+    c.write_u64(WINDOW_CLASS_WNDPROC, TaskbarTestProc.address().raw())
+    c.write_u64(WINDOW_CLASS_INSTANCE, instance)
+    c.write_u64(WINDOW_CLASS_NAME, name.at)
+    let _ = Windows.register_class_ex_w(c.at)
+    c.free()
+    name.free()
+    let title = utf16("mkvTaskbarTest")
+    Windows.create_window_ex_w(0, class.view_of(), title.view_of(), 0, 0, 0, 100, 100, 0, 0, instance, 0)
 }
 
 test "taskbar progress maps to green, red and off" {
@@ -38,7 +39,7 @@ test "taskbar shows a value, the error state and off on a hidden window" {
         let hwnd = taskbar_test_window()
         assert hwnd != 0
         let .Some(tb) = Taskbar.open() else {
-            let _ = Api.destroy_window(hwnd)
+            let _ = Windows.destroy_window(hwnd)
             assert false
             return
         }
@@ -47,7 +48,7 @@ test "taskbar shows a value, the error state and off on a hidden window" {
         assert tb.show(hwnd, .Off)
         assert !tb.show(0, .Value { done: 1, total: 2 })
         tb.close()
-        let _ = Api.destroy_window(hwnd)
+        let _ = Windows.destroy_window(hwnd)
     } }
 }
 
@@ -55,19 +56,19 @@ test "taskbar COM initialization is balanced between open and close" {
     provide { std.Unsafe } { provide { Os, TaskbarTestProc } {
         let hwnd = taskbar_test_window()
         assert hwnd != 0
-        let probe = Api.co_initialize(0, 2)
-        if probe >= 0 { Api.co_uninitialize() }
+        let probe = Ole.co_initialize_ex(0, 2)
+        if probe >= 0 { Ole.co_uninitialize() }
         let .Some(tb) = Taskbar.open() else {
-            let _ = Api.destroy_window(hwnd)
+            let _ = Windows.destroy_window(hwnd)
             assert false
             return
         }
         assert tb.show(hwnd, .Off)
         tb.close()
-        let after = Api.co_initialize(0, 2)
+        let after = Ole.co_initialize_ex(0, 2)
         if probe == 0 { assert after == 0 }
-        if after >= 0 { Api.co_uninitialize() }
-        let _ = Api.destroy_window(hwnd)
+        if after >= 0 { Ole.co_uninitialize() }
+        let _ = Windows.destroy_window(hwnd)
     } }
 }
 
@@ -79,7 +80,15 @@ test "flashing a hidden window starts and stops without showing anything" {
         assert stop_flash(hwnd)
         assert !flash(0)
         assert !stop_flash(0)
-        let _ = Api.destroy_window(hwnd)
+        let _ = Windows.destroy_window(hwnd)
         assert !flash(hwnd)
     } }
+}
+
+test "taskbar and flash structures match the Windows headers" {
+    assert FLASH_INFO_BYTES == 32
+    assert FLASH_INFO_OFFSET_SIZE == 0 && FLASH_INFO_OFFSET_HWND == 8 && FLASH_INFO_OFFSET_FLAGS == 16
+    assert FLASH_INFO_OFFSET_COUNT == 20 && FLASH_INFO_OFFSET_TIMEOUT == 24
+    assert ITASKBAR_LIST3_HR_INIT == 3 && ITASKBAR_LIST3_SET_PROGRESS_VALUE == 9
+    assert ITASKBAR_LIST3_SET_PROGRESS_STATE == 10
 }
