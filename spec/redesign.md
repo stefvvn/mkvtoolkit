@@ -2,6 +2,7 @@
 
 The window of 0.1.0 is the original's with Phial's materials: 17 actions as radio buttons, one choice for all files, a RESULT box, a review,
 a console. The owner chose a new one on 2026-12-28 from three mockups: **Shelf** and **Workbench**, both, with a switch in Settings.
+`spec/improvements.md` (N1 to N21, 2026-12-29) holds later changes to the requirements below and wins where it differs.
 
 This file is the authority for tasks T24 to T35. Where it differs from `SPEC.md` it wins; `SPEC.md` sections 1, 4 and 6 (purpose,
 facts, rules for subagents) hold as they are. The old window can be read with `git show v0.1.0:app/<file>`.
@@ -53,6 +54,7 @@ things; where this text says otherwise, the text counts. The film pictures in th
    ffmpeg writes neither into an MKV file and would give up on the whole film. Burn is only offered for subtitles ffmpeg knows.
 8. `tv_plan(probe, tv)` is F7's repair: tracks the TV does not play become E-AC-3 or SRT, all others are kept; the star stays where the file has its default, or goes to the first sound track.
 9. `tidy_plan` makes any plan hold these rules and the file's number of tracks. Whoever changes a plan calls it.
+Later changes: `spec/improvements.md` N5 to N8, N10 and N11 (twins, stereo formats, picture to HEVC, track rules, 1024 kbps, lost height sound).
 
 ### R2. One plan, one command
 
@@ -72,6 +74,7 @@ things; where this text says otherwise, the text counts. The film pictures in th
    F4 holds: skip or number, all names of one film with the same number, never overwrite.
 4. **Why a film cannot be converted** (`Check.why`), the first that is true: "Nothing is left of the film"; "The end must be after the start"; "The end is past the end of the film"; "There is no picture
    to burn subtitles into"; "<name> is already there"; "Another film on the list makes <name>". F7.3's warnings and "Dolby Vision is lost when the picture is encoded" are warnings.
+Later changes: `spec/improvements.md` N1, N4 and N15 (part files, failure reasons, Converted).
 
 ### R3. The same choice for other films
 
@@ -97,6 +100,7 @@ things; where this text says otherwise, the text counts. The film pictures in th
    - "Reading": not read yet.
 4. New TV formats in Settings give every film a new plan, but those changed by hand.
 5. The open film, the scroll place and the menu survive a change of the list when their film is still there. A film that could not be read says so on its card; no panel opens for it.
+Later changes: `spec/improvements.md` N2, N3, N4, N9, N13, N15, N17 and N18 (awake, closing question, logs, replacing the original, folding and search, reading four at a time, one film after another).
 
 ### R5. What the window says of a film (`media.film_words`)
 
@@ -110,6 +114,7 @@ things; where this text says otherwise, the text counts. The film pictures in th
 1. A film with nothing to do and a warning, such as a picture the TV does not play, is left out, and the warning is its reason.
 2. Codec names come from `codec_label`, but DTS and TrueHD say more when ffprobe's `profile` does: "DTS-HD", "DTS:X", "TrueHD Atmos". `Stream.profile` is new.
 3. One is "1 track", more are "2 tracks". Languages by their English names; an unknown one is "Track 2".
+Later changes: `spec/improvements.md` N5, N7, N8, N11 and N15.
 
 ### R6. Shelf
 
@@ -120,6 +125,7 @@ things; where this text says otherwise, the text counts. The film pictures in th
    more room, the rest stays. Escape, the back key and the mouse's back button return to where the list was.
 4. **Nothing added** (`shelf-empty.png`): "Drop your films here", "You'll see which ones your TV can't play, and why.", key "Choose films". Workbench shows the same.
 5. While files are dragged over the window nothing changes: the toolkit does not hear of them.
+Later changes: `spec/improvements.md` N12, N13 and N14.
 
 ### R7. Workbench
 
@@ -129,6 +135,7 @@ things; where this text says otherwise, the text counts. The film pictures in th
    Below, the title and body of R5 in one line of at most two. Then a table "In the film → In the new file": star, language and title, codec, arrow (gold when something changes), what is made. Then the cut strip. All of it scrolls together if it has to.
 3. The picker's words differ from the Shelf's, since they stand under "In the new file": Same, E-AC-3 5.1, Both, Left out; SRT, Burnt in, Same + file.
 4. One film on the list, or none open: the first is shown, and stays the one that is shown when it changes its group.
+Later changes: `spec/improvements.md` N12, N13, N14 and N16.
 
 ### R8. The cut strip, in both layouts
 
@@ -137,6 +144,7 @@ things; where this text says otherwise, the text counts. The film pictures in th
 3. Fast says in a second line that is always reserved: "Really starts at 0:11:58, 2 s earlier" with the key "Start there" (F1.2). Exact and burn show the quality field in its place, with the tip of 0.1.0.
 4. 150 ms after a grip or a field came to rest, the film's picture shows that place: the end's when the end was moved last. Every other picture of a film, on a card, in the rail and on the page of one without a cut, is taken a tenth into it, ten minutes at most, since a film begins with black.
 5. A film without a length has no tube: the row says "This film does not say how long it is", and the fields still work.
+Later changes: `spec/improvements.md` N7 and N12.
 
 ### R9. Menus
 
@@ -147,6 +155,7 @@ One menu at a time, in a sheet beside what was pressed, inside the window. Arrow
 2. **A film**: Open · Convert only this film · For my TV again · Leave the picture out (with a tick) · Show in folder (the new file once there is one) · Take off the list.
 3. **Where** (footer): Beside each film · the chosen folder · Choose a folder…. It counts at once and is remembered.
 4. **More** (⋯ in the bar): Show the commands · Show the log · Take all films off the list.
+Later changes: `spec/improvements.md` N7 and N9.
 
 ### R10. Bar and footer
 
@@ -166,6 +175,7 @@ One menu at a time, in a sheet beside what was pressed, inside the window. Arrow
 4. The worker reads each film again first. Other tracks than planned for: Failed, "The film was changed since it was read".
 5. F2, F4.4, F10, F11, F12, T12's mastering data and D15 hold. F11's count of tracks comes from the plan.
 6. The log keeps its lines ("=== [1/3] Processing: … ===", the command, ffmpeg's lines, "✅ Checked: …"), but is only seen when asked for.
+Later changes: `spec/improvements.md` N1, N3, N4, N9 and N18.
 
 ### R12. Settings
 
@@ -173,6 +183,7 @@ One menu at a time, in a sheet beside what was pressed, inside the window. Arrow
    A press changes the window behind the panel at once and is remembered at once, whatever is done with the panel. Default: Shelf. The open film, plans, scroll place and a run stay as they are.
 2. The Output card keeps "If the file is there: Skip | Add a number"; the folder is in the footer now. The other cards stay.
 3. `window` in the config: `layout` ("shelf", "workbench"), place, maximised, last_update_check. Old keys are read past and not written again; `output.folder` stays where it is.
+Later changes: `spec/improvements.md` N6, N8 and N10.
 
 ---
 

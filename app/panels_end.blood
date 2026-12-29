@@ -52,6 +52,11 @@ pub fn replace_title(n: u64) -> str {
     if n == 1u64 { "Replace the original?" } else { "Replace ${n} originals?" }
 }
 
+pub fn replace_text(n: u64) -> str {
+    if n == 1u64 { "The original goes to the Recycle Bin and the new file gets its name." }
+    else { "The originals go to the Recycle Bin and the new files get their names." }
+}
+
 pub fn replace_first_focus_id() -> ui.Id {
     ui.key("root").child("question").child("place").child("panel").child("modal")
         .child("replace_buttons").child("cancel_replace").child("hit")
@@ -94,7 +99,7 @@ pub fn replace_modal(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {
     let width = std.num.min(560.0, win_w - 48.0)
     let inner = std.num.max(width - 44.0, 100.0)
     let count = s.swaps.len()
-    let text = "The original goes to the Recycle Bin and the new file gets its name."
+    let text = replace_text(count)
     let cancel_w = app.button_width(mut v, "Cancel")
     let replace_w = app.button_width(mut v, "Replace")
     let names = Vec.new<str>()

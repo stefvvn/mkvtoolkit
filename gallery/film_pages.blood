@@ -103,66 +103,35 @@ priv fn fpg_probe_many() -> media.Probe {
     media.Probe { streams, size: .Some("19756849562"), duration: .Some("6372") }
 }
 
-priv fn fpg_film(
-    id: u64, path: str, probe: media.Probe, plan: media.FilmPlan, stage: app.Stage, by_hand: bool,
-) -> app.Film {
-    let tv = media.TvFormats {}
-    let outs = media.film_outs(path.clone(), probe.clone(), plan.clone(), tv.clone(), media.Saving {}, { _p => false })
-    let check = media.Check {}
-    let words = media.film_words(probe, plan, tv, check, by_hand)
-    let group: app.Group = if media.work_of(probe, plan) == .Nothing { .Plays } else { .Convert }
-    app.Film {
-        id, path: path.clone(), stage, group, probe: .Some(probe.clone()), plan: plan.clone(), by_hand,
-        outs, words, check
-    }
-}
-
-priv fn fpg_apply_fields(mut s: app.State, f: u64) {
-    let total = app.film_total(s.films[f])
-    let plan = s.films[f].plan.clone()
-    s.keyframe = app.KeyframeState {}
-    s.picture_end = false
-    s.range = app.Range { total, start: 0.0, end: total }
-    s.cq.set(plan.cq)
-    match plan.cut {
-        .Some(c) => {
-            s.start.set(c.start)
-            s.end.set(c.end)
-            let a = media.parse_time(c.start) ?? 0.0
-            let b = media.parse_time(c.end) ?? total
-            let a0 = std.num.max(a, 0.0)
-            let b0 = std.num.max(b, 0.0)
-            if total > 0.0 {
-                s.range.start = std.num.min(a0, total)
-                s.range.end = std.num.min(b0, total)
-            } else {
-                s.range.start = a0
-                s.range.end = b0
-            }
-        }
-        .None => {
-            s.start.set("00:00:00")
-            s.end.set(if total > 0.0 { media.hms(total) } else { "" })
-        }
-    }
-    s.fields_of = s.films[f].id
-}
-
 priv fn fpg_base() -> app.State {
     gallery_plain_state("C:\\Temp\\.mkvtoolkit_config.json")
 }
 
-priv fn fpg_state(screen: u64, w: f32, h: f32) -> app.State {
-    let _ = w
-    let _ = h
+priv fn fpg_load(probe: media.Probe, path: str) -> app.State needs { std.sys.Fs } {
     let s = fpg_base()
+    let e = Vec.new<GalEntry>()
+    e.push(gal_ready(path, probe))
+    gallery_load(mut s, e)
+    s
+}
+
+priv fn fpg_fast_cut(mut s: app.State, id: u64) needs { std.sys.Fs } {
+    let start_len = s.start.value.len()
+    gallery_send(mut s, .EditStart { change: gallery_type("00:08:00", start_len) })
+    let end_len = s.end.value.len()
+    gallery_send(mut s, .EditEnd { change: gallery_type("00:54:00", end_len) })
+    gallery_send(mut s, .FlashOver { flash: .Keyframe })
+    gallery_event(mut s, .KeyframeIs { id, at: 480.0, starts: .Some(478.0) })
+}
+
+priv fn fpg_state(screen: u64) -> app.State needs { std.sys.Fs } {
     if screen == FPG_UNREADABLE {
-        let film = gallery_bad_film(1u64, "C:\\Films\\Broken file.mkv",
-            "Cannot inspect file: invalid data found when processing input")
-        s.films = [film]
-        s.open = .Some(1u64)
-        s.shown = 1u64
-        s.next_id = 2u64
+        let s = fpg_base()
+        let e = Vec.new<GalEntry>()
+        e.push(gal_unreadable("C:\\Films\\Broken file.mkv", "Invalid data found when processing input"))
+        gallery_load(mut s, e)
+        gallery_send(mut s, .Open { id: 1u64 })
+        s.films[0].picture = app.FilmPicture { never: true }
         return s
     }
     let probe = if screen == FPG_MANY {
@@ -176,64 +145,66 @@ priv fn fpg_state(screen: u64, w: f32, h: f32) -> app.State {
     } else {
         fpg_probe_main()
     }
-    let plan = media.tv_plan(probe, media.TvFormats {})
-    let by_hand = screen == FPG_ENCODE || screen == FPG_BYHAND
-    if screen == FPG_FAST || screen == FPG_TABLE {
-        plan.cut = .Some(media.Cut { start: "00:08:00", end: "00:54:00", exact: false })
+    let s = fpg_load(probe, "C:\\Films\\Sintel.mkv")
+    gallery_send(mut s, .Open { id: 1u64 })
+    gallery_answer_picture(mut s)
+    if screen == FPG_OPEN {
+        gallery_send(mut s, .OpenCut { id: 1u64 })
+    } else if screen == FPG_FAST || screen == FPG_TABLE {
+        fpg_fast_cut(mut s, 1u64)
     } else if screen == FPG_EXACT {
-        plan.cut = .Some(media.Cut { start: "00:08:00", end: "00:54:00", exact: true })
-        plan.cq = "18"
+        gallery_send(mut s, .EditStart { change: gallery_type("00:08:00", s.start.value.len()) })
+        gallery_send(mut s, .EditEnd { change: gallery_type("00:54:00", s.end.value.len()) })
+        gallery_send(mut s, .PickCut { exact: true })
+        gallery_send(mut s, .EditCq { change: gallery_type("18", s.cq.value.len()) })
+        gallery_send(mut s, .DragTime { end: false, seconds: 480.0 })
     } else if screen == FPG_BURN {
-        plan.subs[1] = media.SubDo.Burn
-        plan = media.tidy_plan(probe, plan)
+        gallery_send(mut s, .DoSub { id: 1u64, track: 1u64, what: .Burn })
     } else if screen == FPG_ENCODE {
-        plan.encode = true
-        plan.cq = "18"
-        plan = media.tidy_plan(probe, plan)
+        gallery_send(mut s, .ToggleEncode { id: 1u64 })
+        gallery_send(mut s, .EditCq { change: gallery_type("18", s.cq.value.len()) })
     } else if screen == FPG_BYHAND {
-        plan.audio[0] = media.AudioDo.Both
-        plan = media.tidy_plan(probe, plan)
-    }
-    let stage = if screen == FPG_RUNNING {
-        app.Stage.Running
+        gallery_send(mut s, .DoAudio { id: 1u64, track: 0u64, what: .Both })
+    } else if screen == FPG_RUNNING {
+        gallery_send(mut s, .ConvertOne { id: 1u64 })
+        gallery_running(mut s, 1u64, 41.0, 720.0, 3.4)
     } else if screen == FPG_FAILED {
-        app.Stage.Failed
-    } else {
-        app.Stage.Ready
+        gallery_send(mut s, .ConvertOne { id: 1u64 })
+        let why = media.failure_reason(["[h264 @ 0x7f2a1c] No space left on device", "Conversion failed!"])
+        gallery_failed(mut s, 1u64, why)
+        gallery_event(mut s, .Finished { cancelled: false })
     }
-    let film = fpg_film(1u64, "C:\\Films\\Sintel.mkv", probe, plan, stage, by_hand)
+    gallery_pictures(mut s)
     if screen == FPG_NOPICTURE {
-        film.picture.never = true
-    }
-    if screen == FPG_RUNNING {
-        film.percent = 41.0
-        film.left = .Some(720.0)
-        film.speed = .Some(3.4)
-    }
-    if screen == FPG_FAILED {
-        film.why = "ffmpeg exited with code 1: Invalid data found when processing input"
-    }
-    s.films = [film]
-    s.open = .Some(1u64)
-    s.shown = 1u64
-    s.next_id = 2u64
-    if screen == FPG_RUNNING {
-        s.busy = .Running
-        s.run = [1u64]
-    } else if screen == FPG_FAILED {
-        s.busy = .Idle
-        s.run = [1u64]
-    }
-    fpg_apply_fields(mut s, 0u64)
-    if screen == FPG_OPEN { s.cut_open = 1u64 }
-    if screen == FPG_FAST || screen == FPG_TABLE {
-        s.keyframe = app.KeyframeState { id: 1u64, at: 480.0, starts: .Some(478.0) }
-        s.picture_end = true
-    }
-    if screen == FPG_EXACT || screen == FPG_BURN {
-        s.picture_end = false
+        s.films[0].picture = app.FilmPicture { never: true }
     }
     s
+}
+
+priv fn fpg_all_states() -> Vec<(str, app.State)> needs { std.sys.Fs } {
+    let screens: [(u64, str); 15] = [
+        (FPG_MAIN, "film-main"),
+        (FPG_OPEN, "film-open"),
+        (FPG_FAST, "film-fast"),
+        (FPG_EXACT, "film-exact"),
+        (FPG_BURN, "film-burn"),
+        (FPG_ENCODE, "film-encode"),
+        (FPG_BYHAND, "film-byhand"),
+        (FPG_MANY, "film-many"),
+        (FPG_NOLENGTH, "film-nolength"),
+        (FPG_NOPICTURE, "film-nopicture"),
+        (FPG_ONLYPICTURE, "film-onlypicture"),
+        (FPG_UNREADABLE, "film-unreadable"),
+        (FPG_RUNNING, "film-running"),
+        (FPG_FAILED, "film-failed"),
+        (FPG_TABLE, "film-table"),
+    ]
+    let out = Vec.new<(str, app.State)>()
+    for entry in screens {
+        let (screen, name) = entry
+        out.push((name.clone(), fpg_state(screen)))
+    }
+    out
 }
 
 priv fn fpg_table_draw(ws: PageShot, mut v: ui.View<app.Msg>) {
@@ -253,13 +224,13 @@ priv fn fpg_table_draw(ws: PageShot, mut v: ui.View<app.Msg>) {
 
 priv fn fpg_shot(
     screen: u64, w: f32, h: f32, path: str,
-) -> bool needs { ui.WindowHost } {
+) -> bool needs { ui.WindowHost, std.sys.Fs } {
     let kind = if screen == FPG_TABLE { PageKind.Tracks } else { PageKind.Film }
-    page_shot(fpg_state(screen, w, h), kind, w, h, path)
+    page_shot(fpg_state(screen), kind, w, h, path)
 }
 
 /// Writes every picture of one film's page and of the 560 pt table into `out`.
-pub fn film_pages(out: str) -> bool needs { ui.WindowHost } {
+pub fn film_pages(out: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
     let screens: [(u64, str); 15] = [
         (FPG_MAIN, "film-main"),
         (FPG_OPEN, "film-open"),

@@ -47,7 +47,7 @@ A task fills the stubs it owns. Only the orchestrator changes the types; if one 
 
 **N9. The new file can take its source's place.** Only ever when asked.
 - Offered for a Done film whose plan has no cut and keeps the picture, whose new film is on the source's drive and is still there: in the film's menu "Replace the original…", and in More "Replace the originals…" for all such films. Not during a run.
-- `Modal.Replace`: title "Replace the original?" or "Replace 3 originals?"; text "The original goes to the Recycle Bin and the new file gets its name." Up to five names, then "and 4 more". Keys "Cancel" (focus) and "Replace".
+- `Modal.Replace`: title "Replace the original?" or "Replace 3 originals?"; text "The original goes to the Recycle Bin and the new file gets its name.", with several "The originals go to the Recycle Bin and the new files get their names." Up to five names, then "and 4 more". Keys "Cancel" (focus) and "Replace".
 - For each: check that both files are there and that the wanted name (`<source without extension>.mkv`) is free or the source itself; source to the Recycle Bin with `IFileOperation` (`FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING`: Windows itself asks before it would delete for good); go on only when it is gone and nothing was aborted; rename the new file without replacing anything. Any failure leaves the new file as it is and says why.
 - Afterwards the film's `path` and `outs.film` are the new path, `replaced` is true, badge "Done", line "In the original's place, 17.9 GB". It is not offered again.
 

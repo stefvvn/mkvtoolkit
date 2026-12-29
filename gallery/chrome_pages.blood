@@ -1,5 +1,6 @@
 /// The chrome pages for `tools/shots.py`: the real window of the app drawn with realistic films
-/// for the bar, the footer, every menu, the panels and the go key in each state.
+/// built through its own messages and worker events, for the bar, the footer, every menu, the
+/// panels and the go key in each state.
 namespace gallery
 
 priv fn cp_probe(audios: [str], subs: [str], duration: str) -> media.Probe {
@@ -11,8 +12,10 @@ priv fn cp_probe(audios: [str], subs: [str], duration: str) -> media.Probe {
     let ix = 1u64
     for codec in audios {
         let title = if codec == "dts" { "DTS-HD MA 5.1" } else { "" }
+        let profile = if codec == "dts" { "DTS-HD MA" } else { "" }
         streams.push(media.Stream {
-            index: ix, kind: "audio", codec: .Some(codec.clone()), channels: .Some(6u64), language: "eng", title
+            index: ix, kind: "audio", codec: .Some(codec.clone()), channels: .Some(6u64), language: "eng",
+            title, profile
         })
         ix += 1u64
     }
@@ -29,125 +32,87 @@ priv fn cp_base_state() -> app.State {
     s
 }
 
-/// A film whose names, check, words and group come from its plan, as the state makes them.
-priv fn cp_film(id: u64, path: str, probe: media.Probe, tv: media.TvFormats, saving: media.Saving) -> app.Film {
-    let plan = media.tv_plan(probe, tv)
-    let outs = media.film_outs(path.clone(), probe.clone(), plan.clone(), tv.clone(), saving.clone(), { _p => false })
-    let check = media.film_check(path.clone(), probe.clone(), plan.clone(), tv.clone(), outs.clone(), { _p => false }, { _p => false })
-    let words = media.film_words(probe, plan, tv, check, false)
-    let work = media.work_of(probe, plan)
-    let group = if work == .Nothing { app.Group.Plays } else { app.Group.Convert }
-    app.Film {
-        id, path: path.clone(), stage: .Ready, group, probe: .Some(probe.clone()), plan, outs, check, words
-    }
-}
-
-priv fn cp_refilm(
-    id: u64, path: str, probe: media.Probe, plan: media.FilmPlan, by_hand: bool,
-    tv: media.TvFormats, saving: media.Saving,
-) -> app.Film {
-    let tidy = media.tidy_plan(probe, plan)
-    let outs = media.film_outs(path.clone(), probe.clone(), tidy.clone(), tv.clone(), saving.clone(), { _p => false })
-    let check = media.film_check(path.clone(), probe.clone(), tidy.clone(), tv.clone(), outs.clone(), { _p => false }, { _p => false })
-    let words = media.film_words(probe, tidy, tv, check, by_hand)
-    let work = media.work_of(probe, tidy)
-    let group = if work == .Nothing { app.Group.Plays } else { app.Group.Convert }
-    app.Film {
-        id, path: path.clone(), stage: .Ready, group, probe: .Some(probe.clone()), plan: tidy, by_hand, outs, check, words
-    }
-}
-
-priv fn cp_add(mut s: app.State, id: u64, path: str, probe: media.Probe) {
-    let tv = s.tv.clone()
-    let saving = s.saving.clone()
-    let f = cp_film(id, path, probe, tv, saving)
-    s.films.push(f)
-}
-
-priv fn cp_add_ref(mut s: app.State, id: u64, path: str, probe: media.Probe, plan: media.FilmPlan, by_hand: bool) {
-    let tv = s.tv.clone()
-    let saving = s.saving.clone()
-    let f = cp_refilm(id, path, probe, plan, by_hand, tv, saving)
-    s.films.push(f)
-}
-
 /// Five films like the mockup: three need converting and two play.
-priv fn cp_films5() -> app.State {
+priv fn cp_films5() -> app.State needs { std.sys.Fs } {
     let s = cp_base_state()
-    cp_add(mut s, 1u64, "C:\\Videos\\Sintel.mkv", cp_probe(["dts"], ["hdmv_pgs_subtitle"], "6372"))
-    cp_add(mut s, 2u64, "C:\\Videos\\Tears of Steel.mkv", cp_probe(["truehd"], [], "7120"))
-    cp_add(mut s, 3u64, "C:\\Videos\\Cosmos Laundromat.mkv", cp_probe(["flac", "opus"], [], "3127"))
-    cp_add(mut s, 4u64, "C:\\Videos\\Big Buck Bunny.mkv", cp_probe(["ac3"], [], "5465"))
-    cp_add(mut s, 5u64, "C:\\Videos\\Spring.mkv", cp_probe(["ac3"], [], "7473"))
-    s.next_id = 6u64
+    let e = Vec.new<GalEntry>()
+    e.push(gal_ready("C:\\Videos\\Sintel.mkv", cp_probe(["dts"], ["hdmv_pgs_subtitle"], "6372")))
+    e.push(gal_ready("C:\\Videos\\Tears of Steel.mkv", cp_probe(["truehd"], [], "7120")))
+    e.push(gal_ready("C:\\Videos\\Cosmos Laundromat.mkv", cp_probe(["flac", "opus"], [], "3127")))
+    e.push(gal_ready("C:\\Videos\\Big Buck Bunny.mkv", cp_probe(["ac3"], [], "5465")))
+    e.push(gal_ready("C:\\Videos\\Spring.mkv", cp_probe(["ac3"], [], "7473")))
+    gallery_load(mut s, e)
+    gallery_pictures(mut s)
     s
 }
 
-priv fn cp_run_state(cancelling: bool) -> app.State {
+priv fn cp_run_state(cancelling: bool) -> app.State needs { std.sys.Fs } {
     let s = cp_base_state()
-    cp_add(mut s, 1u64, "C:\\Videos\\Sintel.mkv", cp_probe(["dts"], [], "6372"))
-    cp_add(mut s, 2u64, "C:\\Videos\\Tears of Steel.mkv", cp_probe(["dts"], [], "6372"))
-    cp_add(mut s, 3u64, "C:\\Videos\\Cosmos Laundromat.mkv", cp_probe(["dts"], [], "6372"))
-    s.next_id = 4u64
-    s.run = [1u64, 2u64, 3u64]
-    s.busy = if cancelling { .Cancelling } else { .Running }
-    s.films[0].stage = .Done
-    s.films[0].percent = 100.0
-    s.films[1].stage = .Running
-    s.films[1].percent = 41.0
-    s.films[1].left = .Some(720.0)
-    s.films[1].speed = .Some(3.4)
-    s.films[2].stage = .Waiting
+    let e = Vec.new<GalEntry>()
+    e.push(gal_ready("C:\\Videos\\Sintel.mkv", cp_probe(["dts"], [], "6372")))
+    e.push(gal_ready("C:\\Videos\\Tears of Steel.mkv", cp_probe(["dts"], [], "6372")))
+    e.push(gal_ready("C:\\Videos\\Cosmos Laundromat.mkv", cp_probe(["dts"], [], "6372")))
+    gallery_load(mut s, e)
+    gallery_send(mut s, .ConvertAll)
+    gallery_done(mut s, 1u64, 19_219_978_649u64)
+    gallery_running(mut s, 2u64, 41.0, 720.0, 3.4)
+    if cancelling { gallery_send(mut s, .Cancel) }
+    gallery_pictures(mut s)
     s
 }
 
-priv fn cp_files_only_state() -> app.State {
+priv fn cp_files_only_state() -> app.State needs { std.sys.Fs } {
     let s = cp_base_state()
-    let plan = media.FilmPlan { audio: [.Keep], subs: [.File], first_audio: .Some(0u64), first_sub: .None }
-    cp_add_ref(mut s, 1u64, "C:\\Videos\\Sintel.mkv", cp_probe(["ac3"], ["subrip"], "6372"), plan, true)
-    cp_add_ref(mut s, 2u64, "C:\\Videos\\Spring.mkv", cp_probe(["ac3"], ["subrip"], "7473"), plan, true)
-    s.next_id = 3u64
+    let e = Vec.new<GalEntry>()
+    e.push(gal_ready("C:\\Videos\\Sintel.mkv", cp_probe(["ac3"], ["subrip"], "6372")))
+    e.push(gal_ready("C:\\Videos\\Spring.mkv", cp_probe(["ac3"], ["subrip"], "7473")))
+    gallery_load(mut s, e)
+    gallery_send(mut s, .DoSub { id: 1u64, track: 0u64, what: .File })
+    gallery_send(mut s, .DoSub { id: 2u64, track: 0u64, what: .File })
+    gallery_pictures(mut s)
     s
 }
 
-priv fn cp_reading_state() -> app.State {
+priv fn cp_reading_state() -> app.State needs { std.sys.Fs } {
     let s = cp_base_state()
-    s.films.push(gallery_reading_film(1u64, "C:\\Videos\\Sintel.mkv"))
-    s.next_id = 2u64
+    let e = Vec.new<GalEntry>()
+    e.push(gal_reading("C:\\Videos\\Sintel.mkv"))
+    gallery_load(mut s, e)
     s
 }
 
-priv fn cp_nothing_state() -> app.State {
+priv fn cp_nothing_state() -> app.State needs { std.sys.Fs } {
     let s = cp_base_state()
-    cp_add(mut s, 1u64, "C:\\Videos\\Big Buck Bunny.mkv", cp_probe(["ac3"], ["subrip"], "5465"))
-    cp_add(mut s, 2u64, "C:\\Videos\\Spring.mkv", cp_probe(["ac3"], [], "7473"))
-    s.next_id = 3u64
+    let e = Vec.new<GalEntry>()
+    e.push(gal_ready("C:\\Videos\\Big Buck Bunny.mkv", cp_probe(["ac3"], ["subrip"], "5465")))
+    e.push(gal_ready("C:\\Videos\\Spring.mkv", cp_probe(["ac3"], [], "7473")))
+    gallery_load(mut s, e)
+    gallery_pictures(mut s)
     s
 }
 
-priv fn cp_done_state() -> app.State {
+priv fn cp_done_state() -> app.State needs { std.sys.Fs } {
     let s = cp_base_state()
-    let tv = s.tv.clone()
-    let saving = s.saving.clone()
-    let f = cp_film(1u64, "C:\\Videos\\Sintel.mkv", cp_probe(["dts"], [], "6372"), tv, saving)
-    f.stage = .Done
-    f.percent = 100.0
-    f.outs.film = .Some("C:\\Videos\\Sintel.tv.mkv")
-    s.films.push(f)
-    s.next_id = 2u64
-    s.run = [1u64]
+    let e = Vec.new<GalEntry>()
+    e.push(gal_ready("C:\\Videos\\Sintel.mkv", cp_probe(["dts"], [], "6372")))
+    gallery_load(mut s, e)
+    gallery_send(mut s, .ConvertOne { id: 1u64 })
+    gallery_done(mut s, 1u64, 19_219_978_649u64)
+    gallery_event(mut s, .Finished { cancelled: false })
+    gallery_pictures(mut s)
     s
 }
 
-priv fn cp_long_state() -> app.State {
+priv fn cp_long_state() -> app.State needs { std.sys.Fs } {
     let folder = "C:\\Users\\Someone\\Videos\\A very long folder name with spaces and caf\u{e9} that must be shortened \u{65e5}\u{672c}\u{8a9e}\u{306e}\u{9577}\u{3044}\u{30d5}\u{30a9}\u{30eb}\u{30c0}\u{540d}"
     let name = "A very long film name that cannot fit in the bar or the footer \u{65e5}\u{672c}\u{8a9e}\u{306e}\u{9577}\u{3044}\u{6620}\u{753b}\u{306e}\u{540d}\u{524d}.mkv"
     let s = cp_base_state()
-    s.saving.folder = folder.clone()
-    let path = "${folder}\\${name}"
-    cp_add(mut s, 1u64, path, cp_probe(["dts"], ["subrip"], "6372"))
-    s.next_id = 2u64
-    s.open = .Some(1u64)
+    gallery_send(mut s, .ChosenFolder { path: folder.clone() })
+    let e = Vec.new<GalEntry>()
+    e.push(gal_ready("${folder}\\${name}", cp_probe(["dts"], ["subrip"], "6372")))
+    gallery_load(mut s, e)
+    gallery_send(mut s, .Open { id: 1u64 })
+    gallery_pictures(mut s)
     s
 }
 
@@ -222,17 +187,19 @@ priv fn cp_settings_scrolled_shot(
     wrote
 }
 
-priv fn cp_commands_state() -> app.State {
+priv fn cp_commands_state() -> app.State needs { std.sys.Fs } {
     let s = cp_base_state()
-    cp_add(mut s, 1u64, "C:\\Videos\\Sintel.mkv", cp_probe(["dts"], ["hdmv_pgs_subtitle"], "6372"))
-    cp_add(mut s, 2u64, "C:\\Videos\\Tears of Steel.mkv", cp_probe(["truehd", "ac3"], [], "7120"))
-    cp_add(mut s, 3u64, "C:\\Videos\\Cosmos Laundromat.mkv", cp_probe(["flac", "opus"], ["ass"], "3127"))
-    s.next_id = 4u64
-    s.modal = .Commands
+    let e = Vec.new<GalEntry>()
+    e.push(gal_ready("C:\\Videos\\Sintel.mkv", cp_probe(["dts"], ["hdmv_pgs_subtitle"], "6372")))
+    e.push(gal_ready("C:\\Videos\\Tears of Steel.mkv", cp_probe(["truehd"], [], "7120")))
+    e.push(gal_ready("C:\\Videos\\Cosmos Laundromat.mkv", cp_probe(["flac", "opus"], ["ass"], "3127")))
+    gallery_load(mut s, e)
+    gallery_send(mut s, .OpenCommands)
+    gallery_pictures(mut s)
     s
 }
 
-priv fn cp_log_state() -> app.State {
+priv fn cp_log_state() -> app.State needs { std.sys.Fs } {
     let s = cp_base_state()
     for i in 0..5000u64 {
         let sec = i % 60u64
@@ -240,13 +207,118 @@ priv fn cp_log_state() -> app.State {
         s.log.push("[${i / 60u64}:${ss}] ffmpeg frame= ${i % 100u64} fps=24 time=00:00:${ss} speed=3.4x")
     }
     s.log.push("Done. The output is beside the source file and the log stays at its end until the reader scrolls up.")
-    s.modal = .Log
+    gallery_send(mut s, .OpenLog)
     s
 }
 
-priv fn cp_update_state() -> app.State {
+priv fn cp_update_state() -> app.State needs { std.sys.Fs } {
     let s = cp_films5()
-    s.update.found = .Some(gallery_release())
+    gallery_event(mut s, .UpdateIs { asked: false, to: .Some(gallery_release()), why: "" })
+    s
+}
+
+priv fn cp_menu_sound_state() -> app.State needs { std.sys.Fs } {
+    let s = cp_films5()
+    gallery_send(mut s, .Open { id: 1u64 })
+    gallery_send(mut s, .OpenMenu { menu: .Track { id: 1u64, sub: false, track: 0u64, at: [14.0, 58.0, 136.0, 30.0] } })
+    s
+}
+
+priv fn cp_menu_subtitle_state() -> app.State needs { std.sys.Fs } {
+    let s = cp_base_state()
+    let e = Vec.new<GalEntry>()
+    e.push(gal_ready("C:\\Videos\\L'\u{e9}pisode.mkv", cp_probe(["dts"], ["ass"], "6372")))
+    gallery_load(mut s, e)
+    gallery_send(mut s, .DoSub { id: 1u64, track: 0u64, what: .Burn })
+    gallery_send(mut s, .Open { id: 1u64 })
+    gallery_send(mut s, .OpenMenu { menu: .Track { id: 1u64, sub: true, track: 0u64, at: [670.0, 58.0, 136.0, 30.0] } })
+    gallery_pictures(mut s)
+    s
+}
+
+priv fn cp_menu_film_state() -> app.State needs { std.sys.Fs } {
+    let s = cp_films5()
+    gallery_send(mut s, .TogglePicture { id: 1u64 })
+    gallery_send(mut s, .OpenMenu { menu: .OfFilm { id: 1u64, at: [14.0, 700.0, 0.0, 0.0] } })
+    s
+}
+
+/// A finished film on the same drive as its new file: its menu offers HEVC and replacing the source.
+priv fn cp_menu_film_done_state(root: str) -> app.State needs { std.sys.Fs } {
+    let dir = gallery_path(root, "menu-film-done")
+    gallery_dir(dir)
+    let source = gallery_path(dir, "Sintel.mkv")
+    gallery_touch(source.clone())
+    let s = cp_base_state()
+    let e = Vec.new<GalEntry>()
+    e.push(gal_ready(source, cp_probe(["dts"], ["hdmv_pgs_subtitle"], "6372")))
+    gallery_load(mut s, e)
+    match s.films[0u64].outs.film {
+        .Some(made) => gallery_touch(made),
+        .None => {}
+    }
+    gallery_send(mut s, .ConvertOne { id: 1u64 })
+    gallery_done(mut s, 1u64, 19_219_978_649u64)
+    gallery_event(mut s, .Finished { cancelled: false })
+    gallery_send(mut s, .Open { id: 1u64 })
+    gallery_send(mut s, .OpenMenu { menu: .OfFilm { id: 1u64, at: [14.0, 700.0, 0.0, 0.0] } })
+    gallery_pictures(mut s)
+    s
+}
+
+priv fn cp_menu_where_state() -> app.State needs { std.sys.Fs } {
+    let s = cp_films5()
+    gallery_send(mut s, .ChosenFolder { path: "C:\\Users\\Someone\\Videos\\Films" })
+    gallery_send(mut s, .OpenMenu { menu: .Where { at: [806.0, 700.0, 0.0, 0.0] } })
+    s
+}
+
+priv fn cp_menu_more_state() -> app.State needs { std.sys.Fs } {
+    let s = cp_films5()
+    gallery_send(mut s, .OpenMenu { menu: .More { at: [806.0, 700.0, 0.0, 0.0] } })
+    s
+}
+
+/// N3: closing the window while two films are unfinished.
+priv fn cp_closing_state() -> app.State needs { std.sys.Fs } {
+    let s = cp_run_state(false)
+    gallery_send(mut s, .AskClose)
+    s
+}
+
+/// N9: seven finished films that can take their sources' places.
+priv fn cp_replace_state(root: str) -> app.State needs { std.sys.Fs } {
+    let dir = gallery_path(root, "replace7")
+    gallery_dir(dir)
+    let names = [
+        "Sintel.mkv", "Tears of Steel.mkv", "Cosmos Laundromat.mkv", "Big Buck Bunny.mkv",
+        "Spring.mkv", "Elephants Dream.mkv", "Agent 327.mkv",
+    ]
+    let e = Vec.new<GalEntry>()
+    for i in 0..names.len() {
+        let path = gallery_path(dir, names[i])
+        gallery_touch(path.clone())
+        if i % 2u64 == 0u64 {
+            e.push(gal_ready(path, cp_probe(["dts"], [], "6372")))
+        } else {
+            e.push(gal_ready(path, cp_probe(["truehd"], [], "7120")))
+        }
+    }
+    let s = cp_base_state()
+    gallery_load(mut s, e)
+    for i in 0..s.films.len() {
+        match s.films[i].outs.film {
+            .Some(made) => gallery_touch(made),
+            .None => {}
+        }
+    }
+    gallery_send(mut s, .ConvertAll)
+    for i in 0..7u64 {
+        gallery_done(mut s, i + 1u64, 18_000_000_000u64 + i * 100_000_000u64)
+    }
+    gallery_event(mut s, .Finished { cancelled: false })
+    gallery_send(mut s, .AskReplace { id: .None })
+    gallery_pictures(mut s)
     s
 }
 
@@ -254,46 +326,61 @@ priv fn cp_shot(move s: app.State, w: f32, h: f32, path: str) -> bool needs { ui
     page_shot(move s, .Chrome, w, h, path)
 }
 
+priv fn cp_all_states(root: str) -> Vec<(str, app.State)> needs { std.sys.Fs } {
+    let out = Vec.new<(str, app.State)>()
+    out.push(("chrome-menu-sound", cp_menu_sound_state()))
+    out.push(("chrome-menu-subtitle", cp_menu_subtitle_state()))
+    out.push(("chrome-menu-film", cp_menu_film_state()))
+    out.push(("chrome-menu-film-done", cp_menu_film_done_state(root)))
+    out.push(("chrome-menu-where", cp_menu_where_state()))
+    out.push(("chrome-menu-more", cp_menu_more_state()))
+    out.push(("chrome-go-films", cp_films5()))
+    out.push(("chrome-go-one", cp_films5()))
+    out.push(("chrome-go-files", cp_files_only_state()))
+    out.push(("chrome-go-reading", cp_reading_state()))
+    out.push(("chrome-go-nothing", cp_nothing_state()))
+    out.push(("chrome-go-run", cp_run_state(false)))
+    out.push(("chrome-go-cancelling", cp_run_state(true)))
+    out.push(("chrome-go-show", cp_done_state()))
+    out.push(("chrome-settings-shelf", cp_settings_state(.Shelf)))
+    out.push(("chrome-settings-shelf-tv", cp_settings_tv_state(.Shelf)))
+    out.push(("chrome-settings-shelf-tracks", cp_settings_tracks_state(.Shelf, false)))
+    out.push(("chrome-settings-shelf-unknown", cp_settings_tracks_state(.Shelf, true)))
+    out.push(("chrome-settings-workbench", cp_settings_state(.Workbench)))
+    out.push(("chrome-settings-workbench-tv", cp_settings_tv_state(.Workbench)))
+    out.push(("chrome-settings-workbench-tracks", cp_settings_tracks_state(.Workbench, false)))
+    out.push(("chrome-settings-workbench-unknown", cp_settings_tracks_state(.Workbench, true)))
+    out.push(("chrome-commands", cp_commands_state()))
+    out.push(("chrome-log", cp_log_state()))
+    out.push(("chrome-update", cp_update_state()))
+    out.push(("chrome-long", cp_long_state()))
+    out.push(("chrome-closing", cp_closing_state()))
+    out.push(("chrome-replace-originals", cp_replace_state(root)))
+    out
+}
+
 /// Every chrome picture, written into `out`.
-pub fn chrome_shots(out: str) -> bool needs { ui.WindowHost, std.sys.Host } {
+pub fn chrome_shots(out: str) -> bool needs { ui.WindowHost, std.sys.Host, std.sys.Fs } {
+    let root = gallery_path(out, "_scratch_chrome")
     let ok = true
 
     // Menus, each at a corner of the window.
-    let menu_sound = cp_films5()
-    menu_sound.open = .Some(1u64)
-    menu_sound.menu = .Track { id: 1u64, sub: false, track: 0u64, at: [14.0, 58.0, 136.0, 30.0] }
-    ok = cp_shot(menu_sound, 820.0, 780.0, "${out}\\chrome-menu-sound-820x780.png") && ok
-
-    let s_sub = cp_base_state()
-    cp_add(mut s_sub, 1u64, "C:\\Videos\\L'\u{e9}pisode.mkv", cp_probe(["dts"], ["ass"], "6372"))
-    s_sub.films[0].plan.subs[0] = .Burn
-    s_sub.films[0].by_hand = true
-    s_sub.open = .Some(1u64)
-    s_sub.menu = .Track { id: 1u64, sub: true, track: 0u64, at: [670.0, 58.0, 136.0, 30.0] }
-    ok = cp_shot(s_sub, 820.0, 780.0, "${out}\\chrome-menu-subtitle-820x780.png") && ok
-
-    let menu_film = cp_films5()
-    menu_film.films[0].by_hand = true
-    menu_film.films[0].plan.picture = false
-    menu_film.menu = .OfFilm { id: 1u64, at: [14.0, 700.0, 0.0, 0.0] }
-    ok = cp_shot(menu_film, 820.0, 780.0, "${out}\\chrome-menu-film-820x780.png") && ok
-
-    let menu_where = cp_films5()
-    menu_where.saving.folder = "C:\\Users\\Someone\\Videos\\Films"
-    menu_where.menu = .Where { at: [806.0, 700.0, 0.0, 0.0] }
-    ok = cp_shot(menu_where, 820.0, 780.0, "${out}\\chrome-menu-where-820x780.png") && ok
-
-    let menu_more = cp_films5()
-    menu_more.menu = .More { at: [806.0, 700.0, 0.0, 0.0] }
-    ok = cp_shot(menu_more, 820.0, 780.0, "${out}\\chrome-menu-more-820x780.png") && ok
+    ok = cp_shot(cp_menu_sound_state(), 820.0, 780.0, "${out}\\chrome-menu-sound-820x780.png") && ok
+    ok = cp_shot(cp_menu_subtitle_state(), 820.0, 780.0, "${out}\\chrome-menu-subtitle-820x780.png") && ok
+    ok = cp_shot(cp_menu_film_state(), 820.0, 780.0, "${out}\\chrome-menu-film-820x780.png") && ok
+    ok = cp_shot(cp_menu_film_done_state(root), 820.0, 780.0, "${out}\\chrome-menu-film-done-820x780.png") && ok
+    ok = cp_shot(cp_menu_where_state(), 820.0, 780.0, "${out}\\chrome-menu-where-820x780.png") && ok
+    ok = cp_shot(cp_menu_more_state(), 820.0, 780.0, "${out}\\chrome-menu-more-820x780.png") && ok
 
     // The go key in each state.
     ok = cp_shot(cp_films5(), 820.0, 780.0, "${out}\\chrome-go-films-820x780.png") && ok
     ok = cp_shot(cp_films5(), 1600.0, 900.0, "${out}\\chrome-go-films-1600x900.png") && ok
     let one = cp_base_state()
-    cp_add(mut one, 1u64, "C:\\Videos\\Sintel.mkv", cp_probe(["dts"], ["hdmv_pgs_subtitle"], "6372"))
-    one.next_id = 2u64
-    one.open = .Some(1u64)
+    let one_e = Vec.new<GalEntry>()
+    one_e.push(gal_ready("C:\\Videos\\Sintel.mkv", cp_probe(["dts"], ["hdmv_pgs_subtitle"], "6372")))
+    gallery_load(mut one, one_e)
+    gallery_send(mut one, .Open { id: 1u64 })
+    gallery_pictures(mut one)
     ok = cp_shot(one, 820.0, 780.0, "${out}\\chrome-go-one-820x780.png") && ok
     ok = cp_shot(cp_files_only_state(), 820.0, 780.0, "${out}\\chrome-go-files-820x780.png") && ok
     ok = cp_shot(cp_reading_state(), 820.0, 780.0, "${out}\\chrome-go-reading-820x780.png") && ok
@@ -329,5 +416,8 @@ pub fn chrome_shots(out: str) -> bool needs { ui.WindowHost, std.sys.Host } {
     ok = cp_shot(cp_log_state(), 820.0, 780.0, "${out}\\chrome-log-820x780.png") && ok
     ok = cp_shot(cp_update_state(), 700.0, 650.0, "${out}\\chrome-update-700x650.png") && ok
     ok = cp_shot(cp_long_state(), 700.0, 650.0, "${out}\\chrome-long-700x650.png") && ok
+    ok = cp_shot(cp_closing_state(), 820.0, 780.0, "${out}\\chrome-closing-820x780.png") && ok
+    ok = cp_shot(cp_replace_state(root), 820.0, 780.0, "${out}\\chrome-replace-originals-820x780.png") && ok
+    let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
     ok
 }

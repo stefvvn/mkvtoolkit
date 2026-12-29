@@ -15,14 +15,16 @@ media/   pure code: no files, no processes, no window
   command.blood     CLI audio and crop commands, as_logged, as_copied
   burn.blood        CQ parsing, burn filter chains, NVENC/HDR flags
   exact.blood       keyframe/time helpers for fast and exact cuts
-  film.blood        tv_plan, tidy_plan, plan_like, names and checks
+  film.blood        tv_plan, tidy_plan, plan_like, can_encode, names and checks
   film_command.blood   film_command, stream maps and subtitle outputs
-  tv.blood          what the TV plays, warnings, find_track
+  tv.blood          what the TV plays, twins, warnings, find_track
+  languages.blood   language codes and names for the track rules
+  failure.blood     failure_reason from ffmpeg's last lines
   words.blood       film_words, film_facts, track names/codecs and picker words
   picture.blood     picture_command (one frame for cards and the film page)
   preview.blood     burn preview packet scan, search state and preview_command
   mastering.blood   frame_data, functions and mastering_command (mkvpropedit)
-  outputs.blood     free_outputs, in_folder, numbered names
+  outputs.blood     free_outputs, in_folder, numbered names, part_name
   pace.blood        speed and time-left lines from ffmpeg
   verify.blood      Expected, Verdict and verify
   argv.blood        command line parser (parse_args -> Cli)
@@ -30,7 +32,7 @@ media/   pure code: no files, no processes, no window
   golden_data_*_tests.blood   generated golden constants (see below)
 win/     Win32, COM, dialogs, clipboard, console, drops, disk, HTTP, notifications
   api, com, sdk, window, turn, place, clipboard, console, dialog,
-  disk, http, process, notify, taskbar, top, package
+  disk, http, process, notify, taskbar, top, package, awake, recycle
 app/     window, state, worker, command line
   types.blood       app State/Film/Msg/Effect and config types
   main.blood        entry, window loop and events
@@ -38,8 +40,10 @@ app/     window, state, worker, command line
   pictures.blood    uploaded picture cache
   work.blood        worker loop and request dispatch
   convert.blood, work_live.blood   conversion steps and platform calls
-  work_helpers.blood, work_names.blood   reading, pictures, output names and free space
+  work_helpers.blood, work_names.blood   reading, probe cache, pictures, output names, free space
   run.blood         run_command and outcome/exit handling
+  run_log.blood     run log files and the 30 newest
+  probe_cache.blood probe entries under the settings folder
   files.blood       shared path and file helpers
   gather.blood      dropped or picked files and folders, own outputs
   look.blood        looks up keyframes and burn previews without changing the file
@@ -47,10 +51,13 @@ app/     window, state, worker, command line
   state_films.blood state_films, plans, groups, checks and words
   state_look.blood  what the second worker is asked for
   state_run.blood   run order, stages, taskbar and notification
+  state_list.blood  folds and search in the film list
+  state_page.blood  cut strip open and picture encode toggles
+  state_end.blood   closing, replacing the original, log folder
   enabled.blood     what can be pressed, go key, list and footer words
   film.blood, film_parts.blood   one film's page, tracks table and cut strip
   shelf.blood, workbench.blood   the two layouts
-  top.blood, foot.blood, menus.blood, panels.blood   bar, footer, menus, sheets
+  top.blood, foot.blood, menus.blood, panels.blood, panels_end.blood   bar, footer, menus, sheets
   parts.blood, skin.blood, timeline.blood, tips.blood, focus.blood   controls and drawing
   settings.blood, preview_state.blood, memory.blood, config.blood   settings and remembered values
   update.blood, updates_ui.blood, mastering.blood   updates and HDR metadata after a burn
@@ -58,13 +65,15 @@ app/     window, state, worker, command line
   view.blood        bar, body, footer, menu, panel, keys and tip together
   drag.blood, fill_data.blood, icon_data.blood, package.blood
   (tests: *_tests.blood, work_convert_tests, work_new_tests, work_real_tests,
-   run_through_tests, state_*_tests, controls_tests, film_parts_tests)
+   run_through_tests, state_*_tests, controls_tests, film_parts_tests,
+   end_tests, run_log_tests, probe_cache_tests)
 gallery/ gallery entry for tools/shots.py: main, shelf_pages, film_pages,
-         workbench_pages, chrome_pages, common, preview_png, legacy, package
+         workbench_pages, chrome_pages, common, preview_png, legacy, legacy_tests,
+         pages_tests, package
 tools/   check.sh, golden.py, samples.py, shots.py, fill.py, icon.py, finish.py, pack.sh, release.py, release_tests.py
 reference/mkvtoolkit.py   the original, never edited
-spec/    contract/, probes/, mockups/, harness.py, redesign.md, ...
-docs/    shelf.png, film.png, workbench.png (README pictures)
+spec/    contract/, probes/, mockups/, harness.py, redesign.md, improvements.md, ...
+docs/    shelf.png, film.png, workbench.png, replace.png (README pictures)
 ```
 
 Two workers are routed by `Desks` in `app/desks.blood`: the work desk converts, updates and checks; the look desk gathers, reads films, takes pictures/keyframes and makes burn previews, so the window stays live during a run. `Desks.tell` routes an `Ask` by kind, `Kill`/`KillLook` stop the right desk, and the state has at most one look ask in flight.
@@ -91,7 +100,7 @@ Naming in `app`: `f` is always a place in `s.films` (`0..s.films.len()`), `id` i
 - ffmpeg / ffprobe: `E:\DoVi Scripts\tools\ffmpeg.exe` and `...\ffprobe.exe` (quote the space). Never write there. `mkvmerge` in `E:\DoVi Scripts\tools\mkvtoolnix\mkvmerge.exe` is only used by `tools/samples.py` for the HDR10 mastering sample.
 - Blood 0.0.21: `blood guide language|std|testing|packages|effects|traps`, `blood check --all-errors`, `blood lint`, `blood test`, `blood build`.
 - One test: `blood test 'film names follow R2 and File extensions' --engine native` (use the test name from a `test "..."` line; a `media.` prefix also works).
-- Pictures: `& '...\python.exe' tools/shots.py --out E:/mkvtoolkit-test/<your-folder>` builds `gallery.main`, draws all 126 headless PNGs at 700x650, 820x780, 1600x900 and 1x/2x, and checks their sizes. The folder is created or reused.
+- Pictures: `& '...\python.exe' tools/shots.py --out E:/mkvtoolkit-test/<your-folder>` builds `gallery.main`, draws all 176 headless PNGs at 700x650, 820x780, 1600x900 and 1x/2x, and checks their sizes. The folder is created or reused.
 - Samples: `& '...\python.exe' tools/samples.py <folder>` makes nine 3-second MKVs and checks them with ffprobe; it exits non-zero on any difference. `05 HDR10 Mastering L'Écran.mkv` needs `mkvmerge`; sample 09 needs a Windows TTF and attaches it as a font.
 
 ## Golden data
@@ -136,4 +145,6 @@ Cases are JSON objects with a unique `name`; `result` is the original's output (
 
 - `media.cq_of` clamps with `max(0, min(51, int(text)))` and returns 15 only when parsing fails (`-1` -> 0, `52` -> 51, `" 7 "` -> 7, `"15.5"`/`""` -> 15).
 - A stream without `codec_name` is shown as `?`; it has no File/Burn/ToSrt choice and is copied when kept. Extract is not a separate mode any more: saved subtitles are `File` tracks of the film plan, named `.ass` for ASS/SSA, `.srt` for text, `.sup` for PGS, `.mks` with `-f matroska` for DVD/DVB.
+- Films are written under `<final>.mkvtoolkit-part`, checked, then renamed; a failed check keeps the part file and says so in the reason, while cancel and ffmpeg errors delete parts. Failure reasons come from `media.failure_reason`; run logs are in `<settings folder>\logs` (30 newest kept) and probes in `<settings folder>\cache\probes` (5000 entries).
+- Gallery page films are built only through `app.State.on` events and messages (`gallery/common.blood` helpers), checked by `gallery/pages_tests.blood`. Scratch files for Converted and Replace live in `_scratch_<group>` beside the shot output while a group runs and are removed at its end. A Convert film fixture must not carry a TV-playable twin (N5), or its badge says Plays and the gallery test fails.
 - `fill_data.blood` is generated by `tools/fill.py` from `spec/mockups/fill.png`; `icon_data.blood` by `tools/icon.py`. Do not edit either by hand.

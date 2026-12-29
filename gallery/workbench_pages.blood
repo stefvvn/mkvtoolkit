@@ -15,10 +15,20 @@ priv fn wb_video_1080() -> media.Stream {
     }
 }
 
-priv fn wb_stream_audio(index: u64, codec: str, channels: u64, language: str, title: str, profile: str = "") -> media.Stream {
+priv fn wb_video_vp9_ten() -> media.Stream {
+    media.Stream {
+        index: 0u64, kind: "video", codec: .Some("vp9"), width: .Some(1920), height: .Some(1080),
+        pix_fmt: "yuv420p10le", color_transfer: "bt709", color_primaries: "bt709", color_space: "bt709"
+    }
+}
+
+priv fn wb_stream_audio(
+    index: u64, codec: str, channels: u64, language: str, title: str, profile: str = "",
+    default: bool = false,
+) -> media.Stream {
     media.Stream {
         index, kind: "audio", codec: .Some(codec.clone()), channels: .Some(channels),
-        language: language.clone(), title: title.clone(), profile: profile.clone()
+        language: language.clone(), title: title.clone(), profile: profile.clone(), is_default: default
     }
 }
 
@@ -29,7 +39,7 @@ priv fn wb_stream_sub(index: u64, codec: str, language: str, title: str) -> medi
 priv fn wb_probe_sintel() -> media.Probe {
     let streams = Vec.new<media.Stream>()
     streams.push(wb_video_4k())
-    streams.push(wb_stream_audio(1u64, "dts", 6u64, "eng", "DTS-HD MA 5.1", "DTS-HD MA"))
+    streams.push(wb_stream_audio(1u64, "dts", 6u64, "eng", "DTS-HD MA 5.1", "DTS-HD MA", true))
     streams.push(wb_stream_audio(2u64, "ac3", 6u64, "jpn", "AC-3 5.1"))
     streams.push(wb_stream_audio(3u64, "ac3", 2u64, "eng", "Commentary"))
     streams.push(wb_stream_sub(4u64, "hdmv_pgs_subtitle", "eng", ""))
@@ -37,18 +47,18 @@ priv fn wb_probe_sintel() -> media.Probe {
     media.Probe { streams, size: .Some("19756849561"), duration: .Some("6372.0") }
 }
 
+/// TrueHD without an AC-3 twin, so it is converted to E-AC-3.
 priv fn wb_probe_tears() -> media.Probe {
     let streams = Vec.new<media.Stream>()
     streams.push(wb_video_1080())
-    streams.push(wb_stream_audio(1u64, "truehd", 8u64, "eng", "TrueHD"))
-    streams.push(wb_stream_audio(2u64, "ac3", 6u64, "eng", "AC-3 5.1"))
+    streams.push(wb_stream_audio(1u64, "truehd", 8u64, "eng", "TrueHD", "", true))
     media.Probe { streams, size: .Some("6979321856"), duration: .Some("734.0") }
 }
 
 priv fn wb_probe_cosmos() -> media.Probe {
     let streams = Vec.new<media.Stream>()
     streams.push(wb_video_1080())
-    streams.push(wb_stream_audio(1u64, "flac", 8u64, "eng", "FLAC 7.1"))
+    streams.push(wb_stream_audio(1u64, "flac", 8u64, "eng", "FLAC 7.1", "", true))
     streams.push(wb_stream_audio(2u64, "opus", 2u64, "eng", "Commentary"))
     streams.push(wb_stream_sub(3u64, "subrip", "eng", ""))
     media.Probe { streams, size: .Some("2254857830"), duration: .Some("720.0") }
@@ -57,216 +67,201 @@ priv fn wb_probe_cosmos() -> media.Probe {
 priv fn wb_probe_bunny() -> media.Probe {
     let streams = Vec.new<media.Stream>()
     streams.push(wb_video_1080())
-    streams.push(wb_stream_audio(1u64, "ac3", 6u64, "eng", "AC-3 5.1"))
+    streams.push(wb_stream_audio(1u64, "ac3", 6u64, "eng", "AC-3 5.1", "", true))
     media.Probe { streams, size: .Some("1288490189"), duration: .Some("596.0") }
 }
 
 priv fn wb_probe_spring() -> media.Probe {
     let streams = Vec.new<media.Stream>()
     streams.push(wb_video_1080())
-    streams.push(wb_stream_audio(1u64, "ac3", 2u64, "eng", "AC-3 2.0"))
+    streams.push(wb_stream_audio(1u64, "ac3", 2u64, "eng", "AC-3 2.0", "", true))
     media.Probe { streams, size: .Some("650117120"), duration: .Some("480.0") }
 }
 
-priv fn wb_film(
-    id: u64, path: str, probe: media.Probe, tv: media.TvFormats,
-    plan_in: Option<media.FilmPlan>, by_hand: bool,
-) -> app.Film {
-    let plan = match plan_in {
-        .Some(p) => media.tidy_plan(probe, p),
-        .None => media.tv_plan(probe, tv),
-    }
-    let check = media.Check {}
-    let words = media.film_words(probe, plan, tv, check, by_hand)
-    let work = media.work_of(probe, plan)
-    let group = if by_hand { app.Group.Convert } else if work == .Nothing { app.Group.Plays } else { app.Group.Convert }
-    app.Film {
-        id, path: path.clone(), stage: .Ready, group, probe: .Some(probe.clone()), plan, by_hand,
-        outs: media.Outs {}, check, words,
-    }
+/// A film the TV cannot play and nothing to fix: Left out because of the picture.
+priv fn wb_probe_leftout() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(wb_video_vp9_ten())
+    streams.push(wb_stream_audio(1u64, "ac3", 6u64, "eng", "AC-3 5.1", "", true))
+    media.Probe { streams, size: .Some("950117120"), duration: .Some("480.0") }
 }
 
-priv fn wb_converted_film(
-    id: u64, path: str, probe: media.Probe, tv: media.TvFormats, out_name: str,
-) -> app.Film {
-    let f = wb_film(id, path, probe, tv, .None, false)
-    f.group = .Converted
-    let why = "${out_name} is already there"
-    f.check = media.Check { why: why.clone(), warning: "", there: true }
-    f.words = media.Words {
-        badge: "Converted", line: why, title: "Already converted", body: "No new file is needed."
-    }
-    f
+priv fn wb_entries_looks(dir: str) -> Vec<GalEntry> needs { std.sys.Fs } {
+    gallery_dir(dir)
+    let e = Vec.new<GalEntry>()
+    e.push(gal_ready("C:\\Films\\Sintel.mkv", wb_probe_sintel()))
+    e.push(gal_ready("C:\\Films\\Tears of Steel.mkv", wb_probe_tears()))
+    e.push(gal_ready("C:\\Films\\Cosmos Laundromat.mkv", wb_probe_cosmos()))
+    e.push(gal_ready("C:\\Films\\Big Buck Bunny.mkv", wb_probe_bunny()))
+    e.push(gal_ready("C:\\Films\\Spring.mkv", wb_probe_spring()))
+    let p6 = gallery_path(dir, "Elephants Dream.mkv")
+    gallery_touch(media.beside(p6.clone(), ".tv.mkv"))
+    e.push(gal_ready(p6, wb_probe_sintel()))
+    let p7 = gallery_path(dir, "Agent 327.mkv")
+    gallery_touch(media.beside(p7.clone(), ".tv.mkv"))
+    e.push(gal_ready(p7, wb_probe_sintel()))
+    e
 }
 
-priv fn wb_looks_state() -> app.State {
+priv fn wb_looks_state(dir: str) -> app.State needs { std.sys.Fs } {
     let s = gallery_real_state(.Workbench)
-    let tv = media.TvFormats {}
-    s.films.push(wb_film(1u64, "C:\\Films\\Sintel.mkv", wb_probe_sintel(), tv, .None, false))
-    s.films.push(wb_film(2u64, "C:\\Films\\Tears of Steel.mkv", wb_probe_tears(), tv, .None, false))
-    s.films.push(wb_film(3u64, "C:\\Films\\Cosmos Laundromat.mkv", wb_probe_cosmos(), tv, .None, false))
-    s.films.push(wb_film(4u64, "C:\\Films\\Big Buck Bunny.mkv", wb_probe_bunny(), tv, .None, false))
-    s.films.push(wb_film(5u64, "C:\\Films\\Spring.mkv", wb_probe_spring(), tv, .None, false))
-    s.films.push(wb_converted_film(6u64, "C:\\Films\\Elephants Dream.mkv", wb_probe_bunny(), tv, "Elephants Dream.tv.mkv"))
-    s.films.push(wb_converted_film(7u64, "C:\\Films\\Agent 327.mkv", wb_probe_spring(), tv, "Agent 327.tv.mkv"))
-    s.next_id = 8u64
+    gallery_load(mut s, wb_entries_looks(dir))
     s
 }
 
-priv fn wb_look_search_state(query: str) -> app.State {
-    let s = wb_looks_state()
-    let tv = media.TvFormats {}
+priv fn wb_look_search_state(dir: str, query: str) -> app.State needs { std.sys.Fs } {
+    let s = wb_looks_state(dir)
+    gallery_dir(dir)
     let names = [
         "Caminandes.mkv", "Hero.mkv", "Coffee Run.mkv", "Charge.mkv",
         "Sprite Fright.mkv", "Wing It.mkv", "Spring Again.mkv", "Glass Half.mkv",
     ]
+    let e = Vec.new<GalEntry>()
     for i in 0..names.len() {
-        let id = 8u64 + i
-        let path = "C:\\Films\\${names[i]}"
         if i % 3u64 == 1u64 {
-            let out_name = media.file_name(media.beside(path, ".tv.mkv"))
-            s.films.push(wb_converted_film(id, path, wb_probe_bunny(), tv, out_name))
+            let path = gallery_path(dir, names[i])
+            gallery_touch(media.beside(path.clone(), ".tv.mkv"))
+            e.push(gal_ready(path, wb_probe_sintel()))
         } else if i % 3u64 == 0u64 {
-            s.films.push(wb_film(id, path, wb_probe_bunny(), tv, .None, false))
+            e.push(gal_ready("C:\\Films\\${names[i]}", wb_probe_bunny()))
         } else {
-            s.films.push(wb_film(id, path, wb_probe_sintel(), tv, .None, false))
+            e.push(gal_ready("C:\\Films\\${names[i]}", wb_probe_sintel()))
         }
     }
-    s.next_id = 16u64
-    s.searching = true
-    s.search.set(query)
-    s.folds = app.Folds { plays: .Some(true), converted: .Some(true) }
-    s.open = .Some(1u64)
+    gallery_load_more(mut s, e)
+    gallery_send(mut s, .OpenSearch)
+    gallery_send(mut s, .EditSearch { change: gallery_type(query, 0u64) })
     s
 }
 
-priv fn wb_page_state(page: u64) -> app.State {
+priv fn wb_page_state(page: u64, dir: str) -> app.State needs { std.sys.Fs } {
     let s = gallery_real_state(.Workbench)
-    let tv = media.TvFormats {}
     if page == 0u64 {
         // The mockup's five films.
-        s.films.push(wb_film(1u64, "C:\\Films\\Sintel.mkv", wb_probe_sintel(), tv, .None, false))
-        s.films.push(wb_film(2u64, "C:\\Films\\Tears of Steel.mkv", wb_probe_tears(), tv, .None, false))
-        s.films.push(wb_film(3u64, "C:\\Films\\Cosmos Laundromat.mkv", wb_probe_cosmos(), tv, .None, false))
-        s.films.push(wb_film(4u64, "C:\\Films\\Big Buck Bunny.mkv", wb_probe_bunny(), tv, .None, false))
-        s.films.push(wb_film(5u64, "C:\\Films\\Spring.mkv", wb_probe_spring(), tv, .None, false))
-        s.open = .Some(1u64)
+        let e = Vec.new<GalEntry>()
+        e.push(gal_ready("C:\\Films\\Sintel.mkv", wb_probe_sintel()))
+        e.push(gal_ready("C:\\Films\\Tears of Steel.mkv", wb_probe_tears()))
+        e.push(gal_ready("C:\\Films\\Cosmos Laundromat.mkv", wb_probe_cosmos()))
+        e.push(gal_ready("C:\\Films\\Big Buck Bunny.mkv", wb_probe_bunny()))
+        e.push(gal_ready("C:\\Films\\Spring.mkv", wb_probe_spring()))
+        gallery_load(mut s, e)
+        gallery_send(mut s, .Open { id: 1u64 })
+        gallery_pictures(mut s)
         return s
     }
     if page == 1u64 {
-        s.films.push(wb_film(1u64, "C:\\Films\\Sintel.mkv", wb_probe_sintel(), tv, .None, false))
+        let e = Vec.new<GalEntry>()
+        e.push(gal_ready("C:\\Films\\Sintel.mkv", wb_probe_sintel()))
+        gallery_load(mut s, e)
+        gallery_send(mut s, .Open { id: 1u64 })
+        gallery_pictures(mut s)
         return s
     }
     if page == 2u64 {
-        // Many films, scrolled half way, with both groups in sight.
-        let conv = wb_probe_sintel()
-        let plays = wb_probe_bunny()
+        // Many films, with both groups open and the rail scrolled half way.
+        let e = Vec.new<GalEntry>()
         for i in 1u64..=60u64 {
             let path = "C:\\Films\\Episode ${i} - The Long Journey Home.mkv"
             if i % 2u64 == 1u64 {
-                s.films.push(wb_film(i, path, conv, tv, .None, false))
+                e.push(gal_ready(path, wb_probe_sintel()))
             } else {
-                s.films.push(wb_film(i, path, plays, tv, .None, false))
+                e.push(gal_ready(path, wb_probe_bunny()))
             }
         }
-        s.open = .Some(57u64)
+        gallery_load(mut s, e)
+        gallery_send(mut s, .ToggleGroup { group: .Plays })
+        gallery_send(mut s, .Open { id: 57u64 })
         s.list_scroll = 1200.0
+        gallery_pictures(mut s)
         return s
     }
     if page == 3u64 {
-        // Every stage at once, as in a run.
-        let running = wb_film(1u64, "C:\\Films\\Running Film.mkv", wb_probe_sintel(), tv, .None, false)
-        running.stage = .Running
-        running.percent = 47.0
-        running.group = .Convert
-        let waiting = wb_film(2u64, "C:\\Films\\Waiting Film.mkv", wb_probe_sintel(), tv, .None, false)
-        waiting.stage = .Waiting
-        waiting.group = .Convert
-        let done = wb_film(3u64, "C:\\Films\\Done Film.mkv", wb_probe_tears(), tv, .None, false)
-        done.stage = .Done
-        done.group = .Convert
-        done.outs = media.Outs { film: .Some("C:\\Films\\Done Film.tv.mkv") }
-        done.wrote = .Some(17_840_000_000u64)
-        let failed = wb_film(4u64, "C:\\Films\\Failed Film.mkv", wb_probe_sintel(), tv, .None, false)
-        failed.stage = .Failed
-        failed.group = .Convert
-        failed.why = "The film was changed since it was read"
-        let cancelled = wb_film(5u64, "C:\\Films\\Cancelled Film.mkv", wb_probe_cosmos(), tv, .None, false)
-        cancelled.why = "Cancelled"
-        cancelled.group = .Convert
-        let ready = wb_film(6u64, "C:\\Films\\Ready Film.mkv", wb_probe_sintel(), tv, .None, false)
-        let plays = wb_film(7u64, "C:\\Films\\Plays Film.mkv", wb_probe_bunny(), tv, .None, false)
-        plays.picture.never = true
-        let bad = gallery_bad_film(8u64, "C:\\Films\\Unreadable Film.mkv", "Invalid data found when processing input")
-        let reading = gallery_reading_film(9u64, "C:\\Films\\Reading Film.mkv")
-        s.films.push(running)
-        s.films.push(waiting)
-        s.films.push(done)
-        s.films.push(failed)
-        s.films.push(cancelled)
-        s.films.push(ready)
-        s.films.push(plays)
-        s.films.push(bad)
-        s.films.push(reading)
-        s.open = .Some(4u64)
-        s.busy = .Running
-        s.run = [1u64, 2u64, 3u64, 4u64]
+        // One run: done and failed first, then the film at work and the one waiting.
+        let entries = Vec.new<GalEntry>()
+        entries.push(gal_ready("C:\\Films\\Done Film.mkv", wb_probe_tears()))
+        entries.push(gal_ready("C:\\Films\\Failed Film.mkv", wb_probe_sintel()))
+        entries.push(gal_ready("C:\\Films\\Running Film.mkv", wb_probe_sintel()))
+        entries.push(gal_ready("C:\\Films\\Waiting Film.mkv", wb_probe_sintel()))
+        entries.push(gal_ready("C:\\Films\\Plays Film.mkv", wb_probe_bunny()))
+        gallery_load(mut s, entries)
+        gallery_send(mut s, .ConvertAll)
+        gallery_done(mut s, 1u64, 17_840_000_000u64)
+        gallery_failed(mut s, 2u64, media.failure_reason(["[h264 @ 0x7f2a1c] No space left on device", "Conversion failed!"]))
+        gallery_running(mut s, 3u64, 47.0, 720.0, 3.4)
+        let more = Vec.new<GalEntry>()
+        more.push(gal_ready("C:\\Films\\Ready Film.mkv", wb_probe_sintel()))
+        more.push(gal_unreadable("C:\\Films\\Unreadable Film.mkv", "Invalid data found when processing input"))
+        more.push(gal_reading("C:\\Films\\Reading Film.mkv"))
+        gallery_load_more(mut s, more)
+        gallery_send(mut s, .Open { id: 2u64 })
+        gallery_pictures(mut s)
+        s.films[4].picture = app.FilmPicture { never: true }
         return s
     }
     if page == 4u64 {
-        // Long Japanese names.
-        s.films.push(wb_film(
-            1u64, "C:\\Videos\\日本語のアニメーション映画 とても長いタイトル 第1話 特別版 [BluRay 2160p HDR10].mkv",
-            wb_probe_sintel(), tv, .None, false))
-        s.films.push(wb_film(
-            2u64, "C:\\Videos\\日本語の字幕と音声のテスト 第二部 コレクターズエディション.mkv",
-            wb_probe_bunny(), tv, .None, false))
-        s.films.push(wb_film(
-            3u64, "C:\\Videos\\春の短い映画 日本語タイトル.mkv",
-            wb_probe_spring(), tv, .None, false))
-        s.open = .Some(1u64)
+        let e = Vec.new<GalEntry>()
+        e.push(gal_ready(
+            "C:\\Videos\\日本語のアニメーション映画 とても長いタイトル 第1話 特別版 [BluRay 2160p HDR10].mkv",
+            wb_probe_sintel()))
+        e.push(gal_ready(
+            "C:\\Videos\\日本語の字幕と音声のテスト 第二部 コレクターズエディション.mkv",
+            wb_probe_bunny()))
+        e.push(gal_ready(
+            "C:\\Videos\\春の短い映画 日本語タイトル.mkv",
+            wb_probe_spring()))
+        gallery_load(mut s, e)
+        gallery_send(mut s, .ToggleGroup { group: .Plays })
+        gallery_send(mut s, .Open { id: 1u64 })
+        gallery_pictures(mut s)
         return s
     }
     if page == 5u64 {
-        // A film changed by hand: the first sound track is kept and also added as E-AC-3.
-        let probe = wb_probe_sintel()
-        let mut_plan = media.tv_plan(probe, tv)
-        mut_plan.audio[0] = media.AudioDo.Both
-        let f = wb_film(1u64, "C:\\Films\\Sintel.mkv", probe, tv, .Some(mut_plan), true)
-        s.films.push(f)
-        s.open = .Some(1u64)
+        let e = Vec.new<GalEntry>()
+        e.push(gal_ready("C:\\Films\\Sintel.mkv", wb_probe_sintel()))
+        gallery_load(mut s, e)
+        gallery_send(mut s, .Open { id: 1u64 })
+        gallery_send(mut s, .DoAudio { id: 1u64, track: 0u64, what: .Both })
+        gallery_pictures(mut s)
         return s
     }
     if page == 7u64 {
-        // Both folding headings folded by default while films need converting.
-        let s2 = wb_looks_state()
-        s2.folds = app.Folds {}
-        s2.open = .Some(1u64)
-        return s2
+        let state = wb_looks_state(dir)
+        gallery_send(mut state, .Open { id: 1u64 })
+        gallery_pictures(mut state)
+        return state
     }
     if page == 8u64 {
-        let s2 = wb_looks_state()
-        s2.folds = app.Folds { plays: .Some(false), converted: .Some(false) }
-        s2.open = .Some(1u64)
-        return s2
+        let state = wb_looks_state(dir)
+        gallery_send(mut state, .ToggleGroup { group: .Plays })
+        gallery_send(mut state, .ToggleGroup { group: .Converted })
+        gallery_send(mut state, .Open { id: 1u64 })
+        gallery_pictures(mut state)
+        return state
     }
     if page == 9u64 {
-        return wb_look_search_state("e")
+        let state = wb_look_search_state(dir, "e")
+        gallery_send(mut state, .Open { id: 1u64 })
+        gallery_pictures(mut state)
+        return state
     }
     if page == 10u64 {
-        let s2 = wb_look_search_state("zzzz")
-        s2.open = .None
-        return s2
+        let state = wb_look_search_state(dir, "zzzz")
+        gallery_pictures(mut state)
+        return state
     }
     if page == 11u64 {
-        let s2 = wb_looks_state()
-        s2.folds = app.Folds { plays: .Some(true), converted: .Some(false) }
-        s2.open = .Some(6u64)
-        return s2
+        let state = wb_looks_state(dir)
+        gallery_send(mut state, .ToggleGroup { group: .Converted })
+        gallery_send(mut state, .Open { id: 6u64 })
+        gallery_pictures(mut state)
+        return state
     }
     // An unreadable film, picked.
-    s.films.push(gallery_bad_film(1u64, "C:\\Films\\Broken.mkv", "Invalid data found when processing input"))
-    s.open = .Some(1u64)
+    let e = Vec.new<GalEntry>()
+    e.push(gal_unreadable("C:\\Films\\Broken.mkv", "Invalid data found when processing input"))
+    gallery_load(mut s, e)
+    gallery_send(mut s, .Open { id: 1u64 })
+    gallery_pictures(mut s)
     s
 }
 
@@ -282,31 +277,38 @@ priv fn wb_page_name(page: u64) -> str {
         7u64 => "folded"
         8u64 => "unfolded"
         9u64 => "search"
-        10u64 => "search-none"
+        10u64 => "search-none",
         _ => "converted",
     }
 }
 
-priv fn wb_shot(
-    page: u64, w: f32, h: f32, path: str,
-) -> bool needs { ui.WindowHost } {
-    let s = wb_page_state(page)
-    if app.open_place(s) is .Some(shown) {
-        if shown < s.films.len() { fpg_apply_fields(mut s, shown) }
+priv fn wb_all_states(root: str) -> Vec<(str, app.State)> needs { std.sys.Fs } {
+    let out = Vec.new<(str, app.State)>()
+    for page in 0..12u64 {
+        let name = wb_page_name(page)
+        let dir = gallery_path(root, name)
+        out.push((name, wb_page_state(page, dir)))
     }
-    page_shot(move s, .Workbench, w, h, path)
+    out
+}
+
+priv fn wb_shot(page: u64, w: f32, h: f32, path: str, root: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    let dir = gallery_path(root, wb_page_name(page))
+    page_shot(wb_page_state(page, dir), .Workbench, w, h, path)
 }
 
 /// Builds the Workbench page pictures into `out` for `tools/shots.py`.
-pub fn shoot_workbench(out: str) -> bool needs { ui.WindowHost } {
+pub fn shoot_workbench(out: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    let root = gallery_path(out, "_scratch_workbench")
     let ok = true
     for page in 0..12u64 {
         let name = wb_page_name(page)
         for size in gallery_sizes() {
             let (label, w, h) = size
-            ok = wb_shot(page, w, h, "${out}\\workbench-${name}-${label}.png") && ok
+            ok = wb_shot(page, w, h, "${out}\\workbench-${name}-${label}.png", root) && ok
         }
     }
-    ok = wb_shot(0u64, 2560.0, 1300.0, "${out}\\workbench-mockup-2560x1300.png") && ok
+    ok = wb_shot(0u64, 2560.0, 1300.0, "${out}\\workbench-mockup-2560x1300.png", root) && ok
+    let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
     ok
 }

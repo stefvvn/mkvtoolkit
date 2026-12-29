@@ -6,6 +6,7 @@ Port `reference/mkvtoolkit.py` (3637 lines: a Tkinter window, a command line, a 
 The work is cut into tasks T1 to T23 that can each be given to a subagent. Section 8 has their order.
 
 **The window is being designed anew.** `spec/redesign.md` has the requirements and tasks T24 to T35; where it differs from this file, it wins.
+`spec/improvements.md` (N1 to N21, 2026-12-29) holds later changes and wins where it differs from this file.
 
 **How to read this**
 
@@ -86,6 +87,8 @@ Each id is checked by T11. "Golden" means compared with output of the Python ori
 
 ### Running
 
+Later changes: `spec/improvements.md` N1 to N4, N17 and N18 (part files, staying awake, closing question, failure reasons and logs, reading four at a time, one film after another).
+
 - **R1** Jobs run one after the other in the order of the list. Skipped ones are passed over. Each file is probed again
   when its turn comes. `py:3056-3526`
 - **R2** Every log line, status text, job state and closing message is as in the original (golden transcript).
@@ -151,7 +154,7 @@ the user chooses otherwise. Built after T11a. The command line stays as it is.
 - **F6** An installer, and updates from inside the app, as Phial has them.
 
 Also agreed on 2026-12-27, after the owner said that the original was written haphazardly. These do change what the app does at the
-start, and go before W5, W6, W9, W10 and W17 where they differ. What the original could do must stay possible.
+start, and go before W5, W6, W9, W10 and W17 where they differ. What the original could do must stay possible. Later changes: `spec/improvements.md` N1 to N21.
 
 - **F7** "Make it play on my TV": the formats the TV plays are set once; each file shows what will not play; one choice repairs exactly that.
 - **F8** A chosen track is found again in the other files by its language, not by its number.
@@ -587,6 +590,7 @@ names that keyframe in 0.05 s, also in the middle of 480 MB.
 3. Exact: `hevc_nvenc` with the pixel format, colour tags and options that burning uses (one place for both), a CQ field, all else copied, also
    a cover picture (`-c:v` would encode that too, and fail); mastering data by T12; the Dolby Vision warning. Tried: 7 s to 12 s gives 5.000 s. The RESULT text says "Video: re-encode HEVC (NVENC)".
 4. No video chosen: the choice is off and nothing is looked up.
+Later change: `spec/improvements.md` N12 (the cut strip's one row until it is opened, and the quality field).
 - **Accept when** real cuts of both kinds, also of 10 bit HDR10, start where the window said, to one frame.
 
 **F3. Preview of a burn.** Tried, 0.2 to 0.5 s:
@@ -632,6 +636,7 @@ names that keyframe in 0.05 s, also in the middle of 480 MB.
 7. On another computer the default programs (`py:37-38`) do not exist. If there is no config and they are missing, `ffmpeg.exe` and `ffprobe.exe` are looked for on the
    `PATH`. If that fails too, the status says so and Settings opens with the first Browse. ffmpeg is not packed: it would be 200 MB, and its licence asks for more.
 8. An uninstall removes the program and its settings folder, and nothing else.
+Later changes: `spec/improvements.md` N2, N3, N4, N9 and N17 (awake, closing question, logs, replacing the original, reading four at a time and the probe cache).
 - **Accept when** the feed, versions and names are tested without a network (a newer, an older, an equal version, a damaged list, a file with
   another hash, a name with `..`), and an install, an update from one version to the next with settings kept, and an uninstall
   were done for real, by the orchestrator with the owner's word, since they change this computer. Publishing a release is the owner's decision.
@@ -651,6 +656,7 @@ names that keyframe in 0.05 s, also in the middle of 480 MB.
 4. A file in which nothing would be converted and nothing else is asked for is skipped: "Already plays on your TV". With warnings only, "Nothing here can be converted for your TV".
 5. With both actions ForTv the output is `<name>.tv.mkv`. RESULT names what is converted and what stays.
 6. Convert starts with both actions on ForTv. The details card marks each track that does not play.
+Later changes: `spec/improvements.md` N5 to N8, N10, N11, N15 and N16 (twins, stereo formats, picture to HEVC, track rules, 1024 kbps, lost height sound, clearer words, wide Workbench).
 
 **F8. Tracks by language.** The choice is made on the first file. In another file the track is `media.find_track(first, here, track)`:
 1. The same number, when `same_track` holds. Else among the tracks of the same language the best by: the same title; the same codec; as many channels; at last the first of
@@ -661,6 +667,7 @@ names that keyframe in 0.05 s, also in the middle of 480 MB.
 **F9. Several files and folders.** Browse, drop and "Add" give any number of paths to the worker (`Ask.Gather`), which opens folders (with their
 folders, sorted by name as Explorer does, numbers by value), keeps `.mkv .mp4 .avi .ts`, leaves out doubles and the app's own outputs of a file that is also there, and answers once.
 At most 2000 files; more is said. Nothing usable: the status says so and nothing changes. New files are added to the list; those that are Completed leave it then.
+Later changes: `spec/improvements.md` N13, N14, N15 and N17 (folding and search, Undo my changes, Converted, reading four at a time).
 
 **F10. Queue.** The list shows from the first file on. Each row has ✕, "Clear" empties it, "Retry n failed" checks and runs those that failed or were not run.
 Not during a run. The progress is on the taskbar button (green, red after a failure, off afterwards). When a run ends while the window is not in front, the button
@@ -672,8 +679,10 @@ flashes and a Windows notification says "3 completed, 1 failed"; a click brings 
 2. Afterwards ffprobe reads the output. The number of video, audio and subtitle tracks must be the planned one and the length within 2 s or 1 % of the source's, the larger; for a
    fast crop it may be longer by what F1 found. If not, the job is Failed with "Output is incomplete: 0:43:10 instead of 1:02:05", and **the file is kept**, since the check may be
    wrong. A source without a length is only checked for tracks. The log says "✅ Checked: 1:02:05, 1 video, 2 audio, 1 subtitle".
+Later changes: `spec/improvements.md` N1 and N4 (part files and failure reasons).
 
 **F12. Bit rates.** E-AC-3 is made with 128k for one channel, 256k for two, 640k for 5.1. `media.eac3_bitrate(channels)`. A golden case it touches gets D23.
+Later changes: `spec/improvements.md` N6 and N10 (stereo formats and 1024 kbps for lossless 5.1 sound).
 
 **F13. Two pages.** Convert has two groups: audio (ForTv, then "Leave as it is" and the seven actions) and subtitles (ForTv, then "Leave as they are" and the six
 actions). Crop stays as it is. The tabs of the original live on beneath: `media.settled(options)` says which of them a page amounts to, so that the

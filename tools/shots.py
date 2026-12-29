@@ -54,6 +54,7 @@ CHROME = [
     "chrome-menu-sound-820x780.png",
     "chrome-menu-subtitle-820x780.png",
     "chrome-menu-film-820x780.png",
+    "chrome-menu-film-done-820x780.png",
     "chrome-menu-where-820x780.png",
     "chrome-menu-more-820x780.png",
     "chrome-go-films-820x780.png",
@@ -79,6 +80,8 @@ CHROME = [
     "chrome-log-820x780.png",
     "chrome-update-700x650.png",
     "chrome-long-700x650.png",
+    "chrome-closing-820x780.png",
+    "chrome-replace-originals-820x780.png",
 ]
 SHOTS = SHOTS + CHROME
 
@@ -135,6 +138,8 @@ def main() -> int:
                 failed = run.returncode
         if failed:
             return failed
+        for scratch in out.glob("_scratch_*"):
+            shutil.rmtree(scratch, ignore_errors=True)
         missing = [name for name in SHOTS if not (out / name).exists()]
         if missing:
             sys.stderr.write("missing pictures: " + ", ".join(missing) + "\n")

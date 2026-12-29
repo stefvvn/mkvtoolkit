@@ -380,7 +380,8 @@ test "N9 the replace question names up to five films then says how many more" {
     let panel = ui.key("root").child("question").child("place").child("panel")
     assert scene.a11y.speak(panel.child("head").child("title")).contains("Replace 7 originals?")
     let body = panel.child("modal")
-    assert scene.a11y.speak(body.child("replace_text")).contains("The original goes to the Recycle Bin and the new file gets its name.")
+    assert scene.a11y.speak(body.child("replace_text")).contains("The originals go to the Recycle Bin and the new files get their names.")
+    assert replace_text(1u64) == "The original goes to the Recycle Bin and the new file gets its name."
     let names = body.child("replace_names")
     assert scene.rect_of(names.child("name_0")).is_some()
     assert scene.rect_of(names.child("name_4")).is_some()

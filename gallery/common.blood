@@ -60,19 +60,191 @@ priv fn gallery_release() -> app.Release {
     }
 }
 
-priv fn gallery_bad_film(id: u64, path: str, why: str) -> app.Film {
-    app.Film {
-        id, path: path.clone(), stage: .Unreadable, group: .LeftOut, why: why.clone(),
-        words: media.Words {
-            badge: "Left out", line: why.clone(), title: why.clone(),
-            body: "This file could not be read."
-        },
-        check: media.Check { why: why.clone(), warning: "" },
+pub const GAL_PIC_MARK: f64 = 12345.0
+
+/// Joins a plain name onto a folder without doubling a separator.
+pub fn gallery_path(base: str, name: str) -> str {
+    if base.is_empty() { return name.clone() }
+    let last = base.byte(base.len() - 1u64)
+    if last == '\\' || last == '/' { "${base}${name}" } else { "${base}\\${name}" }
+}
+
+pub fn gallery_dir(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.make_dir_all(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
     }
 }
 
-priv fn gallery_reading_film(id: u64, path: str) -> app.Film {
-    app.Film { id, path: path.clone(), stage: .Reading, group: .Reading }
+/// Makes an empty file, standing for a source or an output that is on disk.
+pub fn gallery_touch(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.write_text(path, "")?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// One film to put on the list through the state's own messages and worker answers.
+pub struct GalEntry {
+    pub path: str
+    /// `Some` is a probe the reader found; `None` with `leave` is still being read.
+    pub probe: Option<media.Probe>,
+    /// Why a probe failed, when `probe` is `None` and it is not left reading.
+    pub why: str,
+    pub leave: bool,
+}
+
+pub fn gal_ready(path: str, probe: media.Probe) -> GalEntry {
+    GalEntry { path: path.clone(), probe: .Some(probe.clone()), why: "", leave: false }
+}
+
+pub fn gal_unreadable(path: str, why: str) -> GalEntry {
+    GalEntry { path: path.clone(), probe: .None, why: why.clone(), leave: false }
+}
+
+pub fn gal_reading(path: str) -> GalEntry {
+    GalEntry { path: path.clone(), probe: .None, why: "", leave: true }
+}
+
+pub fn gallery_send(mut s: app.State, move msg: app.Msg) needs { std.sys.Fs } {
+    let _ = app.State.on(mut s, move msg)
+}
+
+pub fn gallery_event(mut s: app.State, move event: app.Event) needs { std.sys.Fs } {
+    let _ = app.State.on(mut s, .From { event })
+}
+
+pub fn gallery_type(text: str, old_len: u64) -> ui.FieldChange {
+    ui.FieldChange {
+        operation: .Type,
+        selection: ui.FieldSelection { anchor: 0u64, caret: old_len },
+        text: text.clone(),
+    }
+}
+
+priv fn gal_find_id(ids: [u64], id: u64) -> u64 {
+    for i in 0..ids.len() {
+        if ids[i] == id { return i }
+    }
+    std.u64.MAX
+}
+
+priv fn gal_answer(mut s: app.State, entries: Vec<GalEntry>, k: u64, id: u64) needs { std.sys.Fs } {
+    let probe_opt = entries[k].probe.clone()
+    match probe_opt {
+        .Some(probe) => {
+            let _ = app.State.on(mut s, .From { event: .Read { id, probe } })
+        }
+        .None => {
+            let why = entries[k].why.clone()
+            let _ = app.State.on(mut s, .From { event: .NotRead { id, why } })
+        }
+    }
+}
+
+/// Adds films and answers the reader's asks in batches, as the look desk does. A film with
+/// `leave` is not answered, so the page shows it still Reading.
+pub fn gallery_load(mut s: app.State, entries: Vec<GalEntry>) needs { std.sys.Fs } {
+    let paths = Vec.new<str>()
+    for e in entries { paths.push(e.path.clone()) }
+    let _ = app.State.on(mut s, .From { event: .Gathered { files: paths, why: "" } })
+    gallery_feed_reads(mut s, entries)
+}
+
+/// The same after the list already holds films: the new ones go on its end.
+pub fn gallery_load_more(mut s: app.State, entries: Vec<GalEntry>) needs { std.sys.Fs } {
+    let paths = Vec.new<str>()
+    for e in entries { paths.push(e.path.clone()) }
+    let _ = app.State.on(mut s, .From { event: .Gathered { files: paths, why: "" } })
+    gallery_feed_reads(mut s, entries)
+}
+
+priv fn gallery_feed_reads(mut s: app.State, entries: Vec<GalEntry>) needs { std.sys.Fs } {
+    let n = entries.len()
+    if n == 0u64 { return }
+    let base = s.films.len() - n
+    let ids = Vec.new<u64>()
+    for i in 0..n { ids.push(s.films[base + i].id) }
+    let answered = Vec.new<bool>()
+    for _ in 0..n { answered.push(false) }
+    let steps = 0u64
+    while steps < 400u64 {
+        steps += 1u64
+        match s.looking {
+            .Reads { batch } => {
+                let batch_ids = s.batch.clone()
+                let any_leave = false
+                for id in batch_ids {
+                    let k = gal_find_id(ids.view_of(), id)
+                    if k >= n || answered[k] || ids[k] != id { continue }
+                    if entries[k].leave {
+                        any_leave = true
+                        continue
+                    }
+                    gal_answer(mut s, entries, k, id)
+                    answered[k] = true
+                }
+                if any_leave { break }
+                let _ = app.State.on(mut s, .From { event: .ReadsOver { batch } })
+            }
+            .Read { id } => {
+                let k = gal_find_id(ids.view_of(), id)
+                if k >= n || ids[k] != id || answered[k] || entries[k].leave { break }
+                gal_answer(mut s, entries, k, id)
+                answered[k] = true
+            }
+            .Picture { id, at } => {
+                let _ = app.State.on(mut s, .From { event: .NoPicture { id, at } })
+            }
+            .Keyframe { id, at } => {
+                let _ = app.State.on(mut s, .From { event: .KeyframeIs { id, at, starts: .Some(at) } })
+            }
+            _ => break,
+        }
+    }
+}
+
+/// The app's own run events, in the order the work desk sends them.
+pub fn gallery_done(mut s: app.State, id: u64, bytes: u64) needs { std.sys.Fs } {
+    gallery_event(mut s, .FilmIs { id, stage: .Running, why: "" })
+    gallery_event(mut s, .Wrote { id, bytes })
+    gallery_event(mut s, .Percent { id, percent: 100.0 })
+    gallery_event(mut s, .FilmIs { id, stage: .Done, why: "" })
+}
+
+pub fn gallery_failed(mut s: app.State, id: u64, why: str) needs { std.sys.Fs } {
+    gallery_event(mut s, .FilmIs { id, stage: .Running, why: "" })
+    gallery_event(mut s, .FilmIs { id, stage: .Failed, why: why.clone() })
+}
+
+pub fn gallery_running(mut s: app.State, id: u64, percent: f64, left: f64, speed: f64) needs { std.sys.Fs } {
+    gallery_event(mut s, .FilmIs { id, stage: .Running, why: "" })
+    gallery_event(mut s, .Percent { id, percent })
+    gallery_event(mut s, .Pace { id, left: .Some(left), speed: .Some(speed) })
+}
+
+/// Answers an open picture look with no picture, as the worker does when the film has none.
+/// Gallery pages put their sample frame in later, so a later frame can still be shown.
+pub fn gallery_answer_picture(mut s: app.State) needs { std.sys.Fs } {
+    let look = s.looking
+    match look {
+        .Picture { id, at } => gallery_event(mut s, .NoPicture { id, at }),
+        .Keyframe { id, at } => gallery_event(mut s, .KeyframeIs { id, at, starts: .Some(at) }),
+        _ => {}
+    }
+}
+
+/// Gives films with a probe the placeholder picture that the gallery fills with its sample frame.
+pub fn gallery_pictures(mut s: app.State) {
+    for i in 0..s.films.len() {
+        if s.films[i].probe is .Some(_) && s.films[i].stage != .Unreadable {
+            s.films[i].picture = app.FilmPicture { at: GAL_PIC_MARK, loading: true }
+        }
+    }
 }
 
 @derive(Copy, Eq) enum PageKind { Window, Chrome, Shelf, Workbench, Film, Tracks }
@@ -84,6 +256,8 @@ priv fn page_images(mut s: app.State, kind: PageKind, host: u64) needs { ui.Wind
     s.fill = gallery_upload(host, app.FILL_PNG[..])
     if kind == .Chrome {
         s.icon = gallery_upload(host, app.ICON_24[..])
+        let image = gallery_upload(host, PREVIEW_PNG[..])
+        sp_put_pictures(mut s, image)
         return
     }
     let image = gallery_upload(host, PREVIEW_PNG[..])

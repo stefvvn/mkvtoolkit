@@ -1,0 +1,91 @@
+/// Every picture's state is checked against what the app itself computes from each film's plan.
+namespace gallery
+
+priv fn pages_base_group(f: app.Film) -> app.Group {
+    let .Some(probe) = f.probe else { return f.group }
+    if f.stage == .Reading { return .Reading }
+    if f.stage == .Unreadable { return .LeftOut }
+    let work = media.work_of(probe, f.plan.clone())
+    if f.check.there { return .Converted }
+    if f.by_hand { return .Convert }
+    if work != .Nothing {
+        if f.check.why.is_empty() { return .Convert }
+        return .LeftOut
+    }
+    if f.check.why.is_empty() && f.check.warning.is_empty() { return .Plays }
+    .LeftOut
+}
+
+priv fn pages_check_film(s: app.State, f: app.Film, where: str) needs { std.test.Asserts } {
+    if f.stage == .Reading {
+        assert f.group == .Reading
+        assert f.words.badge.is_empty()
+        return
+    }
+    if f.stage == .Unreadable {
+        assert f.group == .LeftOut
+        std.test.assert_eq_str("${where} unreadable badge", f.words.badge, "Left out")
+        std.test.assert_eq_str("${where} unreadable line", f.words.line, f.why)
+        std.test.assert_eq_str("${where} unreadable title", f.words.title, f.why)
+        std.test.assert_eq_str("${where} unreadable body", f.words.body, "This file could not be read.")
+        return
+    }
+    let .Some(probe) = f.probe else { assert false; return }
+    let tidy = media.tidy_plan(probe, f.plan.clone())
+    assert media.same_plan(f.plan, tidy)
+    let words = media.film_words(probe, f.plan.clone(), s.tv.clone(), f.check.clone(), f.by_hand)
+    std.test.assert_eq_str("${where}: badge of ${f.path}", f.words.badge, words.badge)
+    std.test.assert_eq_str("${where}: line of ${f.path}", f.words.line, words.line)
+    std.test.assert_eq_str("${where}: title of ${f.path}", f.words.title, words.title)
+    std.test.assert_eq_str("${where}: body of ${f.path}", f.words.body, words.body)
+    let expect = pages_base_group(f.clone())
+    match f.stage {
+        .Waiting | .Running | .Done | .Failed => assert f.group == expect,
+        _ => assert f.group == expect,
+    }
+    if f.group == .Convert {
+        // A finished-by-itself plan must not stand in Needs converting saying Plays.
+        assert f.words.badge != "Plays"
+    }
+    if f.group == .Plays {
+        assert media.work_of(probe, f.plan.clone()) == .Nothing
+        assert f.words.badge == "Plays"
+    }
+    if f.group == .Converted {
+        assert f.check.there && f.words.badge == "Converted"
+    }
+}
+
+priv fn pages_check_state(s: app.State, where: str) needs { std.test.Asserts } {
+    for f in s.films { pages_check_film(s, f.clone(), where) }
+}
+
+test "gallery page states compute every film's group, badge and words through the app" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("gallerypages")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path().clone()
+        let checked = 0u64
+        for item in sp_all_states(root.clone(), 820.0, 780.0) {
+            let (name, s) = item
+            pages_check_state(s, "shelf ${name}")
+            checked += 1u64
+        }
+        for item in wb_all_states(root.clone()) {
+            let (name, s) = item
+            pages_check_state(s, "workbench ${name}")
+            checked += 1u64
+        }
+        for item in fpg_all_states() {
+            let (name, s) = item
+            pages_check_state(s, "film ${name}")
+            checked += 1u64
+        }
+        for item in cp_all_states(root.clone()) {
+            let (name, s) = item
+            pages_check_state(s, "chrome ${name}")
+            checked += 1u64
+        }
+        assert checked >= 4u64
+    }
+}

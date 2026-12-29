@@ -1,129 +1,191 @@
-/// The Shelf pages of the gallery: the real window over States of realistic films, used by
-/// `tools/shots.py` to compare the layout with the mockups.
+/// The Shelf pages of the gallery: the real window over States built through the app's own
+/// messages and worker events, used by `tools/shots.py` to compare the layout with the mockups.
 namespace gallery
 
-const SP_PIC_MARK: f64 = 12345.0
-
-priv fn sp_probe(duration: str, size: str) -> media.Probe {
-    let streams: Vec<media.Stream> = [
-        media.Stream { index: 0u64, kind: "video", codec: .Some("hevc"), width: .Some(3840), height: .Some(2160), pix_fmt: "yuv420p10le" },
-        media.Stream { index: 1u64, kind: "audio", codec: .Some("dts"), channels: .Some(6), language: "eng", profile: "DTS-HD MA" },
-    ]
-    media.Probe { streams: streams, size: .Some(size.clone()), duration: .Some(duration.clone()) }
-}
-
-priv fn sp_words(badge: str, line: str) -> media.Words {
-    media.Words { badge: badge.clone(), line: line.clone(), title: "", body: "" }
-}
-
-priv fn sp_film(
-    id: u64, path: str, stage: app.Stage, group: app.Group, duration: str, size: str,
-    move words: media.Words, picture: bool,
-) -> app.Film {
-    let pic = if picture { app.FilmPicture { at: SP_PIC_MARK, loading: true } } else { app.FilmPicture {} }
-    app.Film {
-        id: id, path: path.clone(), stage: stage, group: group,
-        probe: .Some(sp_probe(duration, size)),
-        words,
-        picture: pic,
+priv fn sp_video4k() -> media.Stream {
+    media.Stream {
+        index: 0u64, kind: "video", codec: .Some("hevc"), width: .Some(3840), height: .Some(2160),
+        pix_fmt: "yuv420p10le", color_transfer: "smpte2084", color_primaries: "bt2020",
+        color_space: "bt2020nc"
     }
 }
 
-priv fn sp_set_done(mut f: app.Film, out: str, bytes: u64) {
-    f.stage = .Done
-    f.outs = media.Outs { film: .Some(out.clone()), files: [] }
-    f.wrote = .Some(bytes)
+priv fn sp_video1080() -> media.Stream {
+    media.Stream {
+        index: 0u64, kind: "video", codec: .Some("h264"), width: .Some(1920), height: .Some(1080),
+        pix_fmt: "yuv420p", color_transfer: "bt709", color_primaries: "bt709", color_space: "bt709"
+    }
+}
+
+priv fn sp_video_vp9_ten() -> media.Stream {
+    media.Stream {
+        index: 0u64, kind: "video", codec: .Some("vp9"), width: .Some(1920), height: .Some(1080),
+        pix_fmt: "yuv420p10le", color_transfer: "bt709", color_primaries: "bt709", color_space: "bt709"
+    }
+}
+
+priv fn sp_audio(
+    index: u64, codec: str, channels: u64, lang: str, title: str, profile: str, default: bool,
+) -> media.Stream {
+    media.Stream {
+        index, kind: "audio", codec: .Some(codec.clone()), channels: .Some(channels),
+        language: lang.clone(), title: title.clone(), profile: profile.clone(), is_default: default
+    }
+}
+
+priv fn sp_sub(index: u64, codec: str, lang: str, title: str, default: bool) -> media.Stream {
+    media.Stream {
+        index, kind: "subtitle", codec: .Some(codec.clone()), language: lang.clone(),
+        title: title.clone(), is_default: default
+    }
+}
+
+/// The film of `docs/film.png`: one DTS-HD track becomes E-AC-3.
+priv fn sp_probe_sintel() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(sp_video4k())
+    streams.push(sp_audio(1u64, "dts", 6u64, "eng", "", "DTS-HD MA", true))
+    streams.push(sp_sub(2u64, "hdmv_pgs_subtitle", "eng", "", true))
+    streams.push(sp_sub(3u64, "ass", "eng", "Signs", false))
+    streams.push(sp_sub(4u64, "subrip", "jpn", "", false))
+    media.Probe { streams, size: .Some("19500000000"), duration: .Some("6372") }
+}
+
+priv fn sp_probe_tears() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(sp_video1080())
+    streams.push(sp_audio(1u64, "truehd", 8u64, "eng", "", "", true))
+    media.Probe { streams, size: .Some("12300000000"), duration: .Some("7120") }
+}
+
+priv fn sp_probe_cosmos() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(sp_video1080())
+    streams.push(sp_audio(1u64, "flac", 8u64, "eng", "", "", true))
+    streams.push(sp_audio(2u64, "opus", 2u64, "eng", "Commentary", "", false))
+    media.Probe { streams, size: .Some("4500000000"), duration: .Some("3127") }
+}
+
+priv fn sp_probe_plays(channels: u64, duration: str, size: str) -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(sp_video1080())
+    streams.push(sp_audio(1u64, "ac3", channels, "eng", "", "", true))
+    media.Probe { streams, size: .Some(size.clone()), duration: .Some(duration.clone()) }
+}
+
+/// A picture the TV does not play and nothing else to do: Left out with that reason.
+priv fn sp_probe_warning() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(sp_video_vp9_ten())
+    streams.push(sp_audio(1u64, "ac3", 6u64, "eng", "", "", true))
+    streams.push(sp_sub(2u64, "subrip", "eng", "", true))
+    media.Probe { streams, size: .Some("4500000000"), duration: .Some("3127") }
+}
+
+/// Sound and subtitles that both need work, so the long line wraps.
+priv fn sp_probe_long_line() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(sp_video1080())
+    streams.push(sp_audio(1u64, "dts", 6u64, "eng", "", "DTS-HD MA", true))
+    streams.push(sp_audio(2u64, "truehd", 6u64, "eng", "", "", false))
+    streams.push(sp_sub(3u64, "webvtt", "eng", "", true))
+    media.Probe { streams, size: .Some("19500000000"), duration: .Some("6372") }
 }
 
 priv fn sp_base() -> app.State {
     gallery_plain_state("")
 }
 
-priv fn sp_films_state() -> app.State {
+priv fn sp_entries_films5() -> Vec<GalEntry> {
+    let e = Vec.new<GalEntry>()
+    e.push(gal_ready("C:\\Films\\Sintel.mkv", sp_probe_sintel()))
+    e.push(gal_ready("C:\\Films\\Tears of Steel.mkv", sp_probe_tears()))
+    e.push(gal_ready("C:\\Films\\Cosmos Laundromat.mkv", sp_probe_cosmos()))
+    e.push(gal_ready("C:\\Films\\Big Buck Bunny.mkv", sp_probe_plays(6u64, "5465", "7800000000")))
+    e.push(gal_ready("C:\\Films\\Spring.mkv", sp_probe_plays(2u64, "7473", "9200000000")))
+    e
+}
+
+priv fn sp_films_state() -> app.State needs { std.sys.Fs } {
     let s = sp_base()
-    s.films.push(sp_film(1u64, "C:\\Films\\Sintel.mkv", .Ready, .Convert, "6372", "19500000000", sp_words("DTS-HD", "Sound becomes E-AC-3 5.1"), true))
-    s.films.push(sp_film(2u64, "C:\\Films\\Tears of Steel.mkv", .Ready, .Convert, "7120", "12300000000", sp_words("TrueHD", "Sound becomes E-AC-3 5.1"), true))
-    s.films.push(sp_film(3u64, "C:\\Films\\Cosmos Laundromat.mkv", .Ready, .Convert, "3127", "4500000000", sp_words("FLAC, Opus", "2 tracks become E-AC-3"), true))
-    s.films.push(sp_film(4u64, "C:\\Films\\Big Buck Bunny.mkv", .Ready, .Plays, "5465", "7800000000", sp_words("Plays", "Nothing to do"), true))
-    s.films.push(sp_film(5u64, "C:\\Films\\Spring.mkv", .Ready, .Plays, "7473", "9200000000", sp_words("Plays", "Nothing to do"), true))
-    s.next_id = 6u64
+    gallery_load(mut s, sp_entries_films5())
     s
 }
 
-priv fn sp_converting_state() -> app.State {
-    let s = sp_films_state()
-    let first = s.films[0u64].clone()
-    sp_set_done(mut first, "C:\\Films\\Sintel.tv.mkv", 19_219_978_649u64)
-    s.films[0u64] = first
-    s.films[1u64].stage = .Running
-    s.films[1].percent = 41.0
-    s.films[2].stage = .Waiting
-    s.run = [1u64, 2u64, 3u64]
-    s.busy = .Running
-    s
-}
-
-priv fn sp_one_state() -> app.State {
+priv fn sp_converting_state() -> app.State needs { std.sys.Fs } {
     let s = sp_base()
-    s.films.push(sp_film(1u64, "C:\\Films\\Sintel.mkv", .Ready, .Convert, "6372", "19500000000", sp_words("DTS-HD", "Sound becomes E-AC-3 5.1"), true))
-    s.next_id = 2u64
+    gallery_load(mut s, sp_entries_films5())
+    gallery_send(mut s, .ConvertAll)
+    gallery_done(mut s, 1u64, 19_219_978_649u64)
+    gallery_running(mut s, 2u64, 41.0, 720.0, 3.4)
     s
 }
 
-priv fn sp_many_state(win_w: f32, win_h: f32) -> app.State {
+priv fn sp_one_state() -> app.State needs { std.sys.Fs } {
+    let s = sp_base()
+    let e = Vec.new<GalEntry>()
+    e.push(gal_ready("C:\\Films\\Sintel.mkv", sp_probe_sintel()))
+    gallery_load(mut s, e)
+    s
+}
+
+priv fn sp_many_state(win_w: f32, win_h: f32) -> app.State needs { std.sys.Fs } {
     let s = sp_base()
     let names = ["Sintel", "Tears of Steel", "Cosmos Laundromat", "Big Buck Bunny", "Spring", "Elephants Dream", "Agent 327", "Caminandes", "Hero", "Coffee Run", "Charge", "Sprite Fright", "Wing It", "Spring Again", "Glass Half", "Agent 327 Operation", "Barber Shop", "Cosmos Laundromat 2", "Sintel Extra", "Tears of Steel Extra", "Big Buck Extra", "Spring Extra", "Elephants Dream Extra", "Caminandes Extra"]
+    let e = Vec.new<GalEntry>()
     for i in 0..names.len() {
-        let id = i + 1u64
         let path = "C:\\Films\\${names[i]}.mkv"
         if i < 9u64 {
-            s.films.push(sp_film(id, path, .Ready, .Convert, "6372", "19500000000", sp_words("DTS-HD", "Sound becomes E-AC-3 5.1"), true))
+            e.push(gal_ready(path, sp_probe_sintel()))
         } else if i < 18u64 {
-            s.films.push(sp_film(id, path, .Ready, .Plays, "5465", "7800000000", sp_words("Plays", "Nothing to do"), true))
+            e.push(gal_ready(path, sp_probe_plays(6u64, "5465", "7800000000")))
         } else {
-            s.films.push(sp_film(id, path, .Ready, .LeftOut, "3127", "4500000000", sp_words("Left out", "Output already exists"), true))
+            e.push(gal_ready(path, sp_probe_warning()))
         }
     }
-    s.next_id = names.len() + 1u64
-    s.list_scroll = sp_half(s, win_w, win_h)
-    s
-}
-
-priv fn sp_half(s: app.State, win_w: f32, win_h: f32) -> f32 {
+    gallery_load(mut s, e)
+    gallery_send(mut s, .ToggleGroup { group: .Plays })
     let body_w = std.num.max(win_w - 2.0 * app.EDGE, 80.0)
     let body_h = std.num.max(win_h - app.HEADER_H - app.FOOT_H, 80.0)
     let content = app.shelf_content_height(s, body_w)
     let most = std.num.max(content - body_h, 0.0)
-    most * 0.5
-}
-
-priv fn sp_stages_state() -> app.State {
-    let s = sp_base()
-    s.films.push(gallery_reading_film(1u64, "C:\\Films\\Reading.mkv"))
-    s.films.push(gallery_bad_film(2u64, "C:\\Films\\Broken.mkv", "Could not read the file"))
-    s.films.push(sp_film(3u64, "C:\\Films\\Big Buck Bunny.mkv", .Ready, .Convert, "6372", "19500000000", sp_words("DTS-HD", "Sound becomes E-AC-3 5.1"), true))
-    s.films.push(sp_film(4u64, "C:\\Films\\Tears of Steel.mkv", .Waiting, .Convert, "7120", "12300000000", sp_words("TrueHD", "Sound becomes E-AC-3 5.1"), true))
-    let running = sp_film(5u64, "C:\\Films\\Cosmos Laundromat.mkv", .Running, .Convert, "3127", "4500000000", sp_words("FLAC, Opus", "2 tracks become E-AC-3"), true)
-    running.percent = 41.0
-    s.films.push(running)
-    let done = sp_film(6u64, "C:\\Films\\Sintel.mkv", .Done, .Convert, "6372", "19500000000", sp_words("DTS-HD", "Sound becomes E-AC-3 5.1"), true)
-    sp_set_done(mut done, "C:\\Films\\Sintel.tv.mkv", 19_219_978_649u64)
-    s.films.push(done)
-    let failed = sp_film(7u64, "C:\\Films\\Elephants Dream.mkv", .Failed, .Convert, "5465", "7800000000", sp_words("DTS-HD", "Sound becomes E-AC-3 5.1"), true)
-    failed.why = "The film was changed since it was read"
-    s.films.push(failed)
-    let cancelled = sp_film(8u64, "C:\\Films\\Agent 327.mkv", .Ready, .Convert, "7473", "9200000000", sp_words("TrueHD", "Sound becomes E-AC-3 5.1"), true)
-    cancelled.why = "Cancelled"
-    s.films.push(cancelled)
-    s.films.push(sp_film(9u64, "C:\\Films\\Spring.mkv", .Ready, .Plays, "5465", "7800000000", sp_words("Plays", "Nothing to do"), true))
-    let left_out = sp_film(10u64, "C:\\Films\\Glass Half.mkv", .Ready, .LeftOut, "3127", "4500000000", sp_words("Left out", "Output already exists"), true)
-    left_out.why = "Output already exists"
-    s.films.push(left_out)
-    s.next_id = 11u64
+    gallery_send(mut s, .Saw { seen: app.Seen { most } })
+    gallery_send(mut s, .ScrollList { dy: most * 0.5 })
     s
 }
 
-priv fn sp_japanese_state() -> app.State {
+priv fn sp_failed_reason() -> str {
+    media.failure_reason(["[h264 @ 0x7f2a1c] No space left on device", "Conversion failed!"])
+}
+
+priv fn sp_stages_state(dir: str) -> app.State needs { std.sys.Fs } {
+    let s = sp_base()
+    gallery_dir(dir)
+    let entries = Vec.new<GalEntry>()
+    entries.push(gal_ready("C:\\Films\\Sintel.mkv", sp_probe_sintel()))
+    entries.push(gal_ready("C:\\Films\\Elephants Dream.mkv", sp_probe_sintel()))
+    entries.push(gal_ready("C:\\Films\\Tears of Steel.mkv", sp_probe_tears()))
+    entries.push(gal_ready("C:\\Films\\Cosmos Laundromat.mkv", sp_probe_cosmos()))
+    entries.push(gal_ready("C:\\Films\\Spring.mkv", sp_probe_plays(2u64, "5465", "7800000000")))
+    entries.push(gal_ready("C:\\Films\\Glass Half.mkv", sp_probe_warning()))
+    gallery_load(mut s, entries)
+    gallery_send(mut s, .ToggleGroup { group: .Plays })
+    gallery_send(mut s, .ConvertAll)
+    gallery_done(mut s, 1u64, 19_219_978_649u64)
+    gallery_failed(mut s, 2u64, sp_failed_reason())
+    gallery_running(mut s, 3u64, 41.0, 720.0, 3.4)
+    let more = Vec.new<GalEntry>()
+    more.push(gal_ready("C:\\Films\\Ready Film.mkv", sp_probe_sintel()))
+    let converted = gallery_path(dir, "Already Converted.mkv")
+    gallery_touch(media.beside(converted.clone(), ".tv.mkv"))
+    more.push(gal_ready(converted, sp_probe_sintel()))
+    more.push(gal_unreadable("C:\\Films\\Broken.mkv", "Invalid data found when processing input"))
+    more.push(gal_reading("C:\\Films\\Reading.mkv"))
+    gallery_load_more(mut s, more)
+    s
+}
+
+priv fn sp_japanese_state() -> app.State needs { std.sys.Fs } {
     let s = sp_base()
     let names = [
         "日本語のアニメーション映画 とても長いタイトル 第1話 [Blu-ray 1080p 完全版].mkv",
@@ -133,116 +195,126 @@ priv fn sp_japanese_state() -> app.State {
         "短い名前.mkv",
         "宇宙よりも遠い場所 第12話 日本語の長いファイル名と長い説明.mkv",
     ]
+    let e = Vec.new<GalEntry>()
     for i in 0..names.len() {
-        let id = i + 1u64
         let path = "C:\\Films\\${names[i]}"
-        let line = "2 tracks become E-AC-3 and the picture is left out and subtitles become SRT"
         if i < 3u64 {
-            s.films.push(sp_film(id, path, .Ready, .Convert, "6372", "19500000000", sp_words("DTS-HD", line), true))
+            e.push(gal_ready(path, sp_probe_long_line()))
         } else {
-            s.films.push(sp_film(id, path, .Ready, .Plays, "5465", "7800000000", sp_words("Plays", "Nothing to do"), true))
+            e.push(gal_ready(path, sp_probe_plays(6u64, "5465", "7800000000")))
         }
     }
-    s.next_id = names.len() + 1u64
+    gallery_load(mut s, e)
+    gallery_send(mut s, .ToggleGroup { group: .Plays })
     s
 }
 
-priv fn sp_no_pictures_state() -> app.State {
+priv fn sp_no_pictures_state() -> app.State needs { std.sys.Fs } {
     let s = sp_base()
+    let e = Vec.new<GalEntry>()
     for i in 0..8u64 {
-        let id = i + 1u64
-        let path = "C:\\Films\\No picture ${id}.mkv"
+        let path = "C:\\Films\\No picture ${i + 1u64}.mkv"
         if i % 2u64 == 0u64 {
-            let f = sp_film(id, path, .Ready, if i < 4u64 { .Convert } else { .Plays }, "6372", "19500000000",
-                sp_words(if i < 4u64 { "DTS-HD" } else { "Plays" }, if i < 4u64 { "Sound becomes E-AC-3 5.1" } else { "Nothing to do" }), false)
-            f.picture.never = true
-            s.films.push(f)
+            if i < 4u64 {
+                let p = if i == 0u64 { sp_probe_sintel() } else { sp_probe_tears() }
+                e.push(gal_ready(path, p))
+            } else {
+                e.push(gal_ready(path, sp_probe_plays(6u64, "6372", "19500000000")))
+            }
         } else {
-            let f = sp_film(id, path, .Ready, if i < 4u64 { .Convert } else { .Plays }, "5465", "7800000000",
-                sp_words(if i < 4u64 { "TrueHD" } else { "Plays" }, if i < 4u64 { "Sound becomes E-AC-3 5.1" } else { "Nothing to do" }), false)
-            s.films.push(f)
+            if i < 4u64 {
+                e.push(gal_ready(path, sp_probe_tears()))
+            } else {
+                e.push(gal_ready(path, sp_probe_plays(2u64, "5465", "7800000000")))
+            }
         }
     }
-    s.next_id = 9u64
+    gallery_load(mut s, e)
+    gallery_send(mut s, .ToggleGroup { group: .Plays })
     s
 }
 
-priv fn sp_converted_film(id: u64, path: str) -> app.Film {
-    let out_name = media.file_name(media.beside(path, ".tv.mkv"))
-    let why = "${out_name} is already there"
-    let f = sp_film(id, path, .Ready, .Converted, "3127", "4500000000",
-        sp_words("Converted", why), true)
-    f.check = media.Check { why: why, warning: "", there: true }
-    f
-}
-
-priv fn sp_looks_state() -> app.State {
+priv fn sp_looks_state(dir: str) -> app.State needs { std.sys.Fs } {
     let s = sp_base()
-    s.films.push(sp_film(1u64, "C:\\Films\\Sintel.mkv", .Ready, .Convert, "6372", "19500000000", sp_words("DTS-HD", "Sound becomes E-AC-3 5.1"), true))
-    s.films.push(sp_film(2u64, "C:\\Films\\Tears of Steel.mkv", .Ready, .Convert, "7120", "12300000000", sp_words("TrueHD", "Sound becomes E-AC-3 5.1"), true))
-    s.films.push(sp_film(3u64, "C:\\Films\\Cosmos Laundromat.mkv", .Ready, .Convert, "3127", "4500000000", sp_words("FLAC, Opus", "2 tracks become E-AC-3"), true))
-    s.films.push(sp_film(4u64, "C:\\Films\\Big Buck Bunny.mkv", .Ready, .Plays, "5465", "7800000000", sp_words("Plays", "Nothing to do"), true))
-    s.films.push(sp_film(5u64, "C:\\Films\\Spring.mkv", .Ready, .Plays, "7473", "9200000000", sp_words("Plays", "Nothing to do"), true))
-    s.films.push(sp_converted_film(6u64, "C:\\Films\\Elephants Dream.mkv"))
-    s.films.push(sp_converted_film(7u64, "C:\\Films\\Agent 327.mkv"))
-    s.next_id = 8u64
+    gallery_dir(dir)
+    let e = Vec.new<GalEntry>()
+    e.push(gal_ready("C:\\Films\\Sintel.mkv", sp_probe_sintel()))
+    e.push(gal_ready("C:\\Films\\Tears of Steel.mkv", sp_probe_tears()))
+    e.push(gal_ready("C:\\Films\\Cosmos Laundromat.mkv", sp_probe_cosmos()))
+    e.push(gal_ready("C:\\Films\\Big Buck Bunny.mkv", sp_probe_plays(6u64, "5465", "7800000000")))
+    e.push(gal_ready("C:\\Films\\Spring.mkv", sp_probe_plays(2u64, "7473", "9200000000")))
+    let p6 = gallery_path(dir, "Elephants Dream.mkv")
+    gallery_touch(media.beside(p6.clone(), ".tv.mkv"))
+    e.push(gal_ready(p6, sp_probe_sintel()))
+    let p7 = gallery_path(dir, "Agent 327.mkv")
+    gallery_touch(media.beside(p7.clone(), ".tv.mkv"))
+    e.push(gal_ready(p7, sp_probe_sintel()))
+    gallery_load(mut s, e)
     s
 }
 
-priv fn sp_search_state(query: str) -> app.State {
-    let s = sp_looks_state()
+priv fn sp_search_state(dir: str, query: str) -> app.State needs { std.sys.Fs } {
+    let s = sp_looks_state(dir)
+    gallery_dir(dir)
     let more = [
         "Caminandes.mkv", "Hero.mkv", "Coffee Run.mkv", "Charge.mkv",
         "Sprite Fright.mkv", "Wing It.mkv", "Spring Again.mkv", "Glass Half.mkv",
     ]
+    let e = Vec.new<GalEntry>()
     for i in 0..more.len() {
-        let id = 8u64 + i
-        let path = "C:\\Films\\${more[i]}"
-        let group: app.Group = if i % 3u64 == 0u64 { .Plays } else if i % 3u64 == 1u64 { .Converted } else { .Convert }
-        if group == .Converted {
-            s.films.push(sp_converted_film(id, path))
+        let group: u64 = if i % 3u64 == 0u64 { 1u64 } else if i % 3u64 == 1u64 { 2u64 } else { 0u64 }
+        if group == 2u64 {
+            let path = gallery_path(dir, more[i])
+            gallery_touch(media.beside(path.clone(), ".tv.mkv"))
+            e.push(gal_ready(path, sp_probe_sintel()))
+        } else if group == 1u64 {
+            e.push(gal_ready("C:\\Films\\${more[i]}", sp_probe_plays(6u64, "5465", "7800000000")))
         } else {
-            let play = group == .Plays
-            s.films.push(sp_film(id, path, .Ready, group, "5465", "7800000000",
-                sp_words(if play { "Plays" } else { "DTS-HD" }, if play { "Nothing to do" } else { "Sound becomes E-AC-3 5.1" }), true))
+            e.push(gal_ready("C:\\Films\\${more[i]}", sp_probe_sintel()))
         }
     }
-    s.next_id = 16u64
-    s.searching = true
-    s.search.set(query)
-    // Folded before the search; typing opens them.
-    s.folds = app.Folds { plays: .Some(true), converted: .Some(true) }
+    gallery_load_more(mut s, e)
+    gallery_send(mut s, .OpenSearch)
+    gallery_send(mut s, .EditSearch { change: gallery_type(query, 0u64) })
     s
 }
 
-priv fn sp_state(sc: u64, win_w: f32, win_h: f32) -> app.State {
-    match sc {
+priv fn sp_state(sc: u64, win_w: f32, win_h: f32, dir: str) -> app.State needs { std.sys.Fs } {
+    let s = match sc {
         0u64 => sp_films_state()
         1u64 => sp_converting_state()
         2u64 => sp_base()
         3u64 => sp_one_state()
         4u64 => sp_many_state(win_w, win_h)
-        5u64 => sp_stages_state()
+        5u64 => sp_stages_state(dir)
         6u64 => sp_japanese_state()
         7u64 => sp_no_pictures_state()
-        8u64 => {
-            let s = sp_looks_state()
-            s.folds = app.Folds {}
-            s
-        }
+        8u64 => sp_looks_state(dir)
         9u64 => {
-            let s = sp_looks_state()
-            s.folds = app.Folds { plays: .Some(false), converted: .Some(false) }
-            s
+            let state = sp_looks_state(dir)
+            gallery_send(mut state, .ToggleGroup { group: .Plays })
+            gallery_send(mut state, .ToggleGroup { group: .Converted })
+            state
         }
-        10u64 => sp_search_state("e"),
-        11u64 => sp_search_state("zzzz"),
+        10u64 => sp_search_state(dir, "e"),
+        11u64 => sp_search_state(dir, "zzzz"),
         _ => {
-            let s = sp_looks_state()
-            s.folds = app.Folds { plays: .Some(true), converted: .Some(false) }
-            s
+            let state = sp_looks_state(dir)
+            gallery_send(mut state, .ToggleGroup { group: .Converted })
+            state
         },
     }
+    gallery_pictures(mut s)
+    if sc == 7u64 {
+        for i in 0..s.films.len() {
+            s.films[i].picture = if i % 2u64 == 0u64 {
+                app.FilmPicture { never: true }
+            } else {
+                app.FilmPicture {}
+            }
+        }
+    }
+    s
 }
 
 priv fn sp_name(sc: u64) -> str {
@@ -263,9 +335,19 @@ priv fn sp_name(sc: u64) -> str {
     }
 }
 
+priv fn sp_all_states(root: str, win_w: f32, win_h: f32) -> Vec<(str, app.State)> needs { std.sys.Fs } {
+    let out = Vec.new<(str, app.State)>()
+    for sc in 0..13u64 {
+        let name = sp_name(sc)
+        let dir = gallery_path(root, name)
+        out.push((name, sp_state(sc, win_w, win_h, dir)))
+    }
+    out
+}
+
 priv fn sp_put_pictures(mut s: app.State, image: ui.ImageId) {
     for i in 0..s.films.len() {
-        if s.films[i].picture.at == SP_PIC_MARK {
+        if s.films[i].picture.at == GAL_PIC_MARK {
             s.films[i].picture.image = image
             s.films[i].picture.at = -1.0
             s.films[i].picture.loading = false
@@ -273,21 +355,24 @@ priv fn sp_put_pictures(mut s: app.State, image: ui.ImageId) {
     }
 }
 
-priv fn sp_shot(sc: u64, w: f32, h: f32, path: str) -> bool needs { ui.WindowHost } {
-    page_shot(sp_state(sc, w, h), .Shelf, w, h, path)
+priv fn sp_shot(sc: u64, w: f32, h: f32, path: str, root: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    let dir = gallery_path(root, sp_name(sc))
+    page_shot(sp_state(sc, w, h, dir), .Shelf, w, h, path)
 }
 
 /// Writes every Shelf page into `out`: each at 700 x 650, 820 x 780 and 1600 x 900, and the
 /// films page once at 2560 x 1300 to show the wider grid.
-pub fn shelf_pages(out: str) -> bool needs { ui.WindowHost } {
+pub fn shelf_pages(out: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    let root = gallery_path(out, "_scratch_shelf")
     let ok = true
     for sc in 0..13u64 {
         let name = sp_name(sc)
         for size in gallery_sizes() {
             let (label, w, h) = size
-            ok = sp_shot(sc, w, h, "${out}\\${name}-${label}.png") && ok
+            ok = sp_shot(sc, w, h, "${out}\\${name}-${label}.png", root) && ok
         }
     }
-    ok = sp_shot(0u64, 2560.0, 1300.0, "${out}\\shelf-films-2560x1300.png") && ok
+    ok = sp_shot(0u64, 2560.0, 1300.0, "${out}\\shelf-films-2560x1300.png", root) && ok
+    let _ = try { std.sys.Fs.remove_tree(root)?; true } catch { std.sys.IoError { .. } => false }
     ok
 }
