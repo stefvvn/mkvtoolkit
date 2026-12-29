@@ -1,5 +1,5 @@
-/// The Windows functions `win` calls. Pointers and handles are plain `u64` addresses; `@ptr [u16]`
-/// parameters are NUL-terminated UTF-16 strings.
+/// Declarations of the Windows functions this package calls. Handles and pointers are numbers
+/// (`u64`); `@ptr [u16]` marks a pointer to UTF-16 text that ends in a zero unit.
 namespace win
 
 @target(os: "windows")
@@ -156,8 +156,8 @@ pub shareable extern service Files {
 pub bundle Api = { Memory, Windows, Screens, Shell, Clipboard, Console, Process, Ole, Files }
 pub bundle Os = { Api, Call }
 
-/// The folder Windows uses for temporary files, with its trailing separator. `.None` when Windows
-/// fails or the path does not fit.
+/// Returns Windows' temporary directory, ending in a separator, or `.None` if the call fails or the
+/// path is longer than the buffer here.
 pub fn temp_dir() -> Option<str> needs { Api } {
     let units: [u16; 1024] = [0; 1024]
     let n = Files.get_temp_path_w(1024, mut units).to_u64()

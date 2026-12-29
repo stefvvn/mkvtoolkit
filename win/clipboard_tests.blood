@@ -1,30 +1,43 @@
 namespace win
 
-test "clipboard text block is UTF-16LE with a NUL terminator" {
-    let empty = clipboard_text_bytes("")
-    assert empty.len() == 2 && empty[0] == 0 && empty[1] == 0
+/// Writes `text`'s UTF-16 units into ordinary zeroed memory and reads the bytes back out.
+priv fn stored_bytes(text: str) -> Vec<u8> needs { Api, std.Unsafe } {
+    let units = utf16(text)
+    let memory = Mem.zeroed(units.len() * 2)
+    for i in 0..units.len() { memory.write_u16(i * 2, units[i]) }
+    let bytes: Vec<u8> = []
+    for i in 0..units.len() * 2 { bytes.push(memory.read_u8(i)) }
+    memory.free()
+    bytes
+}
 
-    let accent = clipboard_text_bytes("é")
-    assert accent.len() == 4 && accent[0] == 0xe9 && accent[1] == 0 && accent[2] == 0 && accent[3] == 0
+test "clipboard text is UTF-16LE with a NUL terminator" {
+    provide { std.Unsafe } { provide { Api } {
+        let empty = stored_bytes("")
+        assert empty.len() == 2 && empty[0] == 0 && empty[1] == 0
 
-    let film = clipboard_text_bytes("🎬")
-    assert film.len() == 6
-    assert film[0] == 0x3c && film[1] == 0xd8 && film[2] == 0xac && film[3] == 0xdf && film[4] == 0 && film[5] == 0
+        let accent = stored_bytes("é")
+        assert accent.len() == 4 && accent[0] == 0xe9 && accent[1] == 0 && accent[2] == 0 && accent[3] == 0
 
-    let jp = clipboard_text_bytes("日")
-    assert jp.len() == 4 && jp[0] == 0xe5 && jp[1] == 0x65 && jp[2] == 0 && jp[3] == 0
+        let film = stored_bytes("🎬")
+        assert film.len() == 6
+        assert film[0] == 0x3c && film[1] == 0xd8 && film[2] == 0xac && film[3] == 0xdf && film[4] == 0 && film[5] == 0
+
+        let jp = stored_bytes("日")
+        assert jp.len() == 4 && jp[0] == 0xe5 && jp[1] == 0x65 && jp[2] == 0 && jp[3] == 0
+    } }
 }
 
 test "clipboard memory block holds bytes until freed" {
     provide { std.Unsafe } { provide { Os } {
-        let bytes: [u8; 5] = [1, 2, 3, 4, 5]
-        let memory = memory_block(bytes)
+        let units: [u16; 5] = [1, 2, 3, 4, 5]
+        let memory = memory_block(units)
         assert memory != 0
         let p = Clipboard.global_lock(memory)
         assert p != 0
         let block = Mem { at: p }
         for i in 0..5 {
-            assert block.read_u8(i) == bytes[i]
+            assert block.read_u16(i * 2) == units[i]
         }
         let _ = Clipboard.global_unlock(memory)
         let _ = Clipboard.global_free(memory)

@@ -96,9 +96,7 @@ pub fn recycle(owner: u64, path: str) -> bool needs { Os, std.Unsafe } {
     if path.len() == 0 { return false }
     let entered = enter_com()
     defer leave_com(entered)
-    let op = try { create(CLSID_FILE_OPERATION, IID_IFILE_OPERATION, "open the Recycle Bin")? } catch {
-        Error { .. } => return false,
-    }
+    let .Some(op) = Com.create(CLSID_FILE_OPERATION, IID_IFILE_OPERATION) else { return false }
     defer op.release()
     let flags = FILE_OPERATION_ALLOW_UNDO | FILE_OPERATION_NO_CONFIRMATION | FILE_OPERATION_WARN_PERMANENT
     if op.call1(IFILE_OPERATION_SET_OPERATION_FLAGS, flags.to_u64()) < 0 { return false }

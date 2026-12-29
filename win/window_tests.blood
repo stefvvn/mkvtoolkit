@@ -34,7 +34,8 @@ priv shareable extern service OldProc {
 priv fn test_window() -> u64 needs { Os, std.Unsafe, OldProc } {
     let instance = Process.get_module_handle_w(0)
     let class = utf16("MkvWinTestHidden")
-    // The class name must outlive the class registration.
+    // RegisterClassExW reads the class name during this call, so keep the memory alive until the
+    // call has returned.
     let name = Mem.zeroed(class.len() * 2)
     for i in 0..class.len() { name.write_u16(i * 2, class[i]) }
     let c = Mem.zeroed(WINDOW_CLASS_BYTES)

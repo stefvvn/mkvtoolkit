@@ -1,12 +1,12 @@
-/// COM objects, raw function-pointer calls and the apartment.
+/// Calling COM methods through an object's vtable and entering its apartment.
 namespace win
 
-/// A GUID in the order Windows lays it out in memory: Data1, Data2 and Data3 little-endian, then
-/// the eight bytes of Data4.
+/// The bytes of a GUID as Windows stores them: Data1, Data2 and Data3 little-endian, followed by
+/// the eight bytes of Data4 in their written order.
 @repr(C) @derive(Copy, Eq) pub struct Guid { pub lo: u64, pub hi: u64 }
 
-/// A GUID written the way it is shown in the documentation:
-/// `{data1-data2-data3-data4[0..2]data4[2..8]}`.
+/// Builds a GUID from the four groups in its usual printed form. `data4` holds the last eight bytes
+/// as one number, most significant byte first.
 pub fn Guid.of(data1: u32, data2: u16, data3: u16, data4: u64) -> Guid {
     let lo = data1.to_u64() | data2.to_u64() << 32 | data3.to_u64() << 48
     let hi = (data4 & 0xff) << 56
@@ -20,87 +20,80 @@ pub fn Guid.of(data1: u32, data2: u16, data3: u16, data4: u64) -> Guid {
     Guid { lo, hi }
 }
 
-/// A failed Windows call: what was being done, and the HRESULT.
-pub struct Error { pub what: str, pub hr: u32 }
-
-pub fn Error.text(e: Error) -> str { "${e.what} failed (0x${std.text.fmt_hex_u64(e.hr.to_u64(), 8)})" }
-
-/// Fails with `what` when `hr` is a failure code.
-pub fn ok(hr: i32, what: str) fails { Error } {
-    if hr < 0 { fail Error { what: what.clone(), hr: hr.to_u32() } }
-}
-
 priv const COM_RELEASE_SLOT: u64 = 2
 /// CLSCTX_ALL: in-process, in-process handler, local and remote servers.
 priv const COM_CLSCTX_ALL: u32 = 0x17
 /// COINIT_APARTMENTTHREADED.
 priv const COM_APARTMENT_THREADED: u32 = 2
 
-/// A COM object pointer.
+/// An interface pointer: the object's address, whose first word points at its method table.
 @derive(Copy, Eq) pub struct Com { pub at: u64 }
 
 pub fn Com.is_null(c: Com) -> bool { c.at == 0 }
 
+/// The address of the method in vtable position `slot`.
 priv fn Com.entry(c: Com, slot: u64) -> u64 needs { std.Unsafe } {
     let vtable = Mem { at: c.at }.read_u64(0)
     Mem { at: vtable }.read_u64(slot * 8)
 }
 
 pub fn Com.call0(c: Com, slot: u64) -> i32 needs { Call, std.Unsafe } {
-    Call.call0(c.entry(slot), c.at)
+    Call.invoke0(c.entry(slot), c.at)
 }
 
 pub fn Com.call1(c: Com, slot: u64, a: u64) -> i32 needs { Call, std.Unsafe } {
-    Call.call1(c.entry(slot), c.at, a)
+    Call.invoke1(c.entry(slot), c.at, a)
 }
 
 pub fn Com.call2(c: Com, slot: u64, a: u64, b: u64) -> i32 needs { Call, std.Unsafe } {
-    Call.call2(c.entry(slot), c.at, a, b)
+    Call.invoke2(c.entry(slot), c.at, a, b)
 }
 
 pub fn Com.call3(c: Com, slot: u64, a: u64, b: u64, c_arg: u64) -> i32 needs { Call, std.Unsafe } {
-    Call.call3(c.entry(slot), c.at, a, b, c_arg)
+    Call.invoke3(c.entry(slot), c.at, a, b, c_arg)
 }
 
-/// Calls the method whose result comes back through one out-parameter.
+/// Invokes a method that returns its answer in one pointer argument.
 pub fn Com.out0(c: Com, slot: u64, mut out: u64) -> i32 needs { Call, std.Unsafe } {
-    Call.call_out0(c.entry(slot), c.at, mut out)
+    Call.receive0(c.entry(slot), c.at, mut out)
 }
 
-/// Calls the method with one argument whose result comes back through an out-parameter.
+/// Invokes a method with one value argument that also returns its answer in a pointer argument.
 pub fn Com.out1(c: Com, slot: u64, a: u64, mut out: u64) -> i32 needs { Call, std.Unsafe } {
-    Call.call_out1(c.entry(slot), c.at, a, mut out)
+    Call.receive1(c.entry(slot), c.at, a, mut out)
 }
 
 pub fn Com.release(c: Com) needs { Call, std.Unsafe } {
     if !c.is_null() { let _ = c.call0(COM_RELEASE_SLOT) }
 }
 
-/// Indirect calls through a method's address; integers of any width cross in 64-bit slots, as the
-/// Windows x64 calling convention allows.
+/// Calls a method at an address read from a vtable. Windows passes every integer in a 64-bit slot
+/// in registers or on the stack, so all parameters here are 64-bit.
 pub shareable extern service Call {
-    @indirect fn call0(fp: u64, me: u64) -> i32;
-    @indirect fn call1(fp: u64, me: u64, a: u64) -> i32;
-    @indirect fn call2(fp: u64, me: u64, a: u64, b: u64) -> i32;
-    @indirect fn call3(fp: u64, me: u64, a: u64, b: u64, c: u64) -> i32;
-    @indirect fn call_out0(fp: u64, me: u64, mut out: u64) -> i32;
-    @indirect fn call_out1(fp: u64, me: u64, a: u64, mut out: u64) -> i32;
+    @indirect fn invoke0(fp: u64, me: u64) -> i32;
+    @indirect fn invoke1(fp: u64, me: u64, a: u64) -> i32;
+    @indirect fn invoke2(fp: u64, me: u64, a: u64, b: u64) -> i32;
+    @indirect fn invoke3(fp: u64, me: u64, a: u64, b: u64, c: u64) -> i32;
+    @indirect fn receive0(fp: u64, me: u64, mut out: u64) -> i32;
+    @indirect fn receive1(fp: u64, me: u64, a: u64, mut out: u64) -> i32;
 }
 
-/// Every successful `CoInitializeEx`, including `S_FALSE`, adds a reference that `CoUninitialize`
-/// must balance.
+/// `S_OK` and `S_FALSE` both mean an apartment reference was taken; only a negative result means
+/// there is nothing to release later.
 priv fn com_entered(hr: i32) -> bool { hr >= 0 }
 
-/// Starts a COM apartment on this thread. A true answer must be passed to `leave_com`.
+/// Joins this thread to a single-threaded COM apartment. The answer tells whether a matching
+/// `leave_com` is owed.
 priv fn enter_com() -> bool needs { Api } { com_entered(Ole.co_initialize_ex(0, COM_APARTMENT_THREADED)) }
 
-/// Releases the reference `enter_com` took.
+/// Releases the apartment reference taken by a successful `enter_com`.
 priv fn leave_com(entered: bool) needs { Api } {
     if entered { Ole.co_uninitialize() }
 }
 
-pub fn create(clsid: Guid, iid: Guid, what: str) -> Com needs { Api } fails { Error } {
-    let out: u64 = 0
-    ok(Ole.co_create_instance([clsid], 0, COM_CLSCTX_ALL, [iid], mut out), what)?
-    Com { at: out }
+/// Creates an instance of `clsid` that implements `iid`. `.None` when COM cannot make one.
+pub fn Com.create(clsid: Guid, iid: Guid) -> Option<Com> needs { Api } {
+    let ptr: u64 = 0
+    let hr = Ole.co_create_instance([clsid], 0, COM_CLSCTX_ALL, [iid], mut ptr)
+    if hr < 0 || ptr == 0 { .None } else { .Some(Com { at: ptr }) }
 }

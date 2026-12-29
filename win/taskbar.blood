@@ -38,11 +38,9 @@ const FLASH_INFO_OFFSET_TIMEOUT: u64 = 24
 /// Creates the taskbar COM object. `.None` on a Windows without a taskbar.
 pub fn Taskbar.open() -> Option<Taskbar> needs { Os, std.Unsafe } {
     let entered = enter_com()
-    let list = try { create(CLSID_TASKBAR_LIST, IID_ITASKBAR_LIST3, "open the taskbar")? } catch {
-        Error { .. } => {
-            leave_com(entered)
-            return .None
-        }
+    let .Some(list) = Com.create(CLSID_TASKBAR_LIST, IID_ITASKBAR_LIST3) else {
+        leave_com(entered)
+        return .None
     }
     if list.call0(ITASKBAR_LIST3_HR_INIT) < 0 {
         list.release()

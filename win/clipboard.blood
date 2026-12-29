@@ -1,23 +1,13 @@
-/// Text on the clipboard.
+/// Putting UTF-16 text on the Windows clipboard.
 namespace win
 
 priv const GMEM_MOVEABLE: u32 = 2
 /// CF_UNICODETEXT.
 priv const CF_UNICODETEXT: u32 = 13
 
-/// UTF-16LE bytes with the NUL terminator that CF_UNICODETEXT needs.
-priv fn clipboard_text_bytes(text: str) -> Vec<u8> {
-    let bytes: Vec<u8> = []
-    for unit in utf16(text) {
-        bytes.push((unit & 0xff).to_u8())
-        bytes.push((unit >> 8).to_u8())
-    }
-    bytes
-}
-
-/// A movable global memory block holding `bytes`, or 0 when Windows will not make one.
-priv fn memory_block(bytes: [u8]) -> u64 needs { Api, std.Unsafe } {
-    let memory = Clipboard.global_alloc(GMEM_MOVEABLE, bytes.len())
+/// A movable global block holding `units` as UTF-16LE, or 0 when Windows will not make one.
+priv fn memory_block(units: [u16]) -> u64 needs { Api, std.Unsafe } {
+    let memory = Clipboard.global_alloc(GMEM_MOVEABLE, units.len() * 2)
     if memory == 0 { return 0 }
     let p = Clipboard.global_lock(memory)
     if p == 0 {
@@ -25,23 +15,24 @@ priv fn memory_block(bytes: [u8]) -> u64 needs { Api, std.Unsafe } {
         return 0
     }
     let block = Mem { at: p }
-    for i in 0..bytes.len() { block.write_u8(i, bytes[i]) }
+    for i in 0..units.len() { block.write_u16(i * 2, units[i]) }
     let _ = Clipboard.global_unlock(memory)
     memory
 }
 
-/// Puts words on the clipboard. False when Windows would not have them.
+/// Places `text` on the clipboard as CF_UNICODETEXT. False if Windows refuses any step.
 pub fn copy_text(text: str) -> bool needs { Api, std.Unsafe } {
-    // The memory first: what is on the clipboard now is only given up when there is something to
-    // take its place.
-    let memory = memory_block(clipboard_text_bytes(text).view_of())
+    // Build the replacement first, so the current clipboard contents are cleared only when the new
+    // block is already available.
+    let units = utf16(text)
+    let memory = memory_block(units.view_of())
     if memory == 0 { return false }
     if Clipboard.open_clipboard(0) == 0 {
         let _ = Clipboard.global_free(memory)
         return false
     }
     let _ = Clipboard.empty_clipboard()
-    // The clipboard owns the memory once it has taken it; until then it is ours.
+    // Ownership passes to the clipboard only if SetClipboardData succeeds.
     let done = Clipboard.set_clipboard_data(CF_UNICODETEXT, memory) != 0
     if !done { let _ = Clipboard.global_free(memory) }
     let _ = Clipboard.close_clipboard()

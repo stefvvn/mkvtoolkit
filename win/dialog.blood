@@ -31,7 +31,7 @@ const FILE_OPEN_PATH_MUST_EXIST: u64 = 0x800
 const FILE_OPEN_FILE_MUST_EXIST: u64 = 0x1000
 const FILE_OPEN_NO_CHANGE_DIR: u64 = 0x8
 
-/// COMDLG_FILTERSPEC entries and the UTF-16 strings they point at.
+/// The COMDLG_FILTERSPEC array (`items`) and the separate string blocks (`texts`) behind it.
 pub struct FilterSpec {
     items: Mem
     texts: Vec<Mem>
@@ -47,7 +47,7 @@ priv fn free_filters(move f: FilterSpec) needs { Api } {
     free_filter_parts(f.items, move f.texts)
 }
 
-/// Builds COMDLG_FILTERSPECs: each kind and its pattern are separate NUL-terminated UTF-16 strings.
+/// Allocates one item per (name, pattern) pair, each string in its own block.
 priv fn build_filters(kinds: [(str, str)]) -> FilterSpec needs { Api, std.Unsafe } {
     let texts: Vec<Mem> = []
     if kinds.len() == 0 { return FilterSpec { items: Mem.null(), texts, count: 0 } }
@@ -73,7 +73,7 @@ priv fn build_filters(kinds: [(str, str)]) -> FilterSpec needs { Api, std.Unsafe
     FilterSpec { items, texts, count: kinds.len().to_u32() }
 }
 
-/// The file dialog's paths have backslashes everywhere.
+/// Replaces forward slashes so dialog results use Windows separators.
 priv fn clean_path(path: str) -> str { path.replace("/", "\\") }
 
 priv fn item_path(item: Com) -> str needs { Os, std.Unsafe } {
@@ -86,7 +86,7 @@ priv fn item_path(item: Com) -> str needs { Os, std.Unsafe } {
     path
 }
 
-/// Reads each IShellItem of a multi-file result and releases it on every path.
+/// Collects paths for every item in a multi-selection result and releases each item as it goes.
 priv fn paths_from_array(array: Com) -> Vec<str> needs { Os, std.Unsafe } {
     let out: Vec<str> = []
     if array.is_null() { return out }
@@ -105,7 +105,7 @@ priv fn paths_from_array(array: Com) -> Vec<str> needs { Os, std.Unsafe } {
     out
 }
 
-/// Adds the dialog's own default options to what this call wants instead of overwriting them.
+/// ORs `wanted` into the dialog's existing options; if reading them fails, it starts from zero.
 priv fn add_options(dialog: Com, wanted: u64) needs { Os, std.Unsafe } {
     let current: u64 = 0
     let hr = dialog.out0(IFILE_DIALOG_GET_OPTIONS, mut current)
@@ -123,9 +123,7 @@ priv fn choose(
 ) -> Vec<str> needs { Os, std.Unsafe } {
     let entered = enter_com()
     defer leave_com(entered)
-    let dialog = try { create(CLSID_FILE_OPEN_DIALOG, IID_IFILE_OPEN_DIALOG, "open the file dialog")? } catch {
-        Error { .. } => return []
-    }
+    let .Some(dialog) = Com.create(CLSID_FILE_OPEN_DIALOG, IID_IFILE_OPEN_DIALOG) else { return [] }
     defer dialog.release()
     let title_mem = utf16_memory(title)
     defer title_mem.free()
@@ -160,21 +158,22 @@ priv fn choose(
     }
 }
 
-/// Asks for files with the given (kind, pattern) filters. Empty when the user changes their mind.
+/// Lets the user choose files that match the `kinds` filters. The paths come back with backslashes
+/// throughout, and the list is empty if the user cancels the dialog.
 pub fn pick_files(owner: u64, title: str, kinds: [(str, str)], many: bool) -> Vec<str> needs { Os, std.Unsafe } {
-    // Keep the dialog's defaults and add FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR,
-    // and FOS_ALLOWMULTISELECT when asked.
+    // Extend the dialog's defaults with real filesystem entries, existing files, no working-directory
+    // change, and multi-selection when allowed.
     let options = FILE_OPEN_FORCE_FILESYSTEM | FILE_OPEN_FILE_MUST_EXIST | FILE_OPEN_NO_CHANGE_DIR
         | (if many { FILE_OPEN_ALLOW_MULTI_SELECT } else { 0u64 })
     choose(owner, title, kinds, options, many)
 }
 
-/// FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR.
+/// Folder picker flags: pick folders, require real filesystem paths that exist, keep the working directory.
 priv fn folder_options() -> u64 {
     FILE_OPEN_PICK_FOLDERS | FILE_OPEN_FORCE_FILESYSTEM | FILE_OPEN_PATH_MUST_EXIST | FILE_OPEN_NO_CHANGE_DIR
 }
 
-/// Asks for a folder. `.None` when the user changes their mind.
+/// Lets the user choose one folder. `.None` if the dialog is cancelled or yields no path.
 pub fn pick_folder(owner: u64, title: str) -> Option<str> needs { Os, std.Unsafe } {
     let kinds: [(str, str)] = []
     let paths = choose(owner, title, kinds, folder_options(), false)
@@ -183,14 +182,15 @@ pub fn pick_folder(owner: u64, title: str) -> Option<str> needs { Os, std.Unsafe
     .Some(path)
 }
 
-/// What Explorer is given to show `path` in its folder with the file selected. Explorer wants
-/// backslashes in a `/select` path.
+/// Explorer's command line for revealing `path` in its parent folder with the item selected; `/select`
+/// needs backslashes.
 priv fn explorer_select_args(path: str) -> str {
     let clean = clean_path(path)
     "/select,\"${clean}\""
 }
 
-/// Opens a file, folder or program the way Explorer would.
+/// Hands `path` to the shell to open, with `args` as its parameters. False for an empty path or
+/// when the shell cannot start it.
 pub fn open_path(path: str, args: str) -> bool needs { Os } {
     if path.len() == 0 { return false }
     let operation = utf16("open")
@@ -200,7 +200,7 @@ pub fn open_path(path: str, args: str) -> bool needs { Os } {
     r > 32
 }
 
-/// Opens the folder holding `path` with `path` selected. Empty paths are ignored.
+/// Runs Explorer to reveal `path`; an empty path is left alone.
 pub fn show_in_explorer(path: str) -> bool needs { Os } {
     if path.len() == 0 { return false }
     open_path("explorer.exe", explorer_select_args(path))
