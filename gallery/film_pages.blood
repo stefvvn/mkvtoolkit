@@ -211,7 +211,7 @@ priv fn fpg_table_draw(ws: PageShot, mut v: ui.View<app.Msg>) {
     v.stack("root", ui.Box {
         h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(app.bg()) })
     }) { mut v =>
-        app.backdrop(mut v)
+        app.page_ground(mut v)
         v.col("page", ui.Box {
             h: .Fill, w: .Fill, align: .Start, gap: 12.0,
             pad: ui.Insets { left: 14.0, top: 14.0, right: 14.0, bottom: 14.0 }

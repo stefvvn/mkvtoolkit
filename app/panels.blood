@@ -19,10 +19,10 @@ fn settings_path_row(s: State, mut v: ui.View<Msg>, width: f32, probe: bool) {
     let label_w = std.num.max(
         v.measure_text("FFmpeg:", ui.Font.sized(12.0, ui.FACE_REGULAR)),
         v.measure_text("FFprobe:", ui.Font.sized(12.0, ui.FACE_REGULAR))) + 4.0
-    let browse_w = app.button_width(mut v, "Browse…")
+    let browse_w = app.button_span(mut v, "Browse…")
     let field_w = std.num.max(width - label_w - browse_w - 16.0, 80.0)
     v.row(row_key, ui.Box { w: .Fixed(width), h: .Fixed(30.0), gap: 8.0, align: .Center }) { mut v =>
-        v.text_box("lbl", label, .Fixed(label_w), .Hug, v.style(text_style(12.0, ui.FACE_REGULAR, text_ink())))
+        v.text_box("lbl", label, .Fixed(label_w), .Hug, v.style(typeset(12.0, ui.FACE_REGULAR, text_ink())))
         if probe {
             app.typing(mut v, "settings_ffprobe", "", s.form.ffprobe, .Fixed(field_w), 28.0,
                 { move c => .EditFfprobe { change: c } })
@@ -40,7 +40,9 @@ fn settings_paths_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
 }
 
 priv fn panel_art_rect(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, radius: f32, fill: ui.Color) {
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), radius, fill })
+    let spot = ui.Rect.new(x, y, w, h)
+    let paint = ui.PaintRect { at: spot, radius, fill }
+    let _ = v.paint_rect(paint)
 }
 
 /// A small drawing of the Shelf or the Workbench, 96 x 60 pt, from plain rectangles.
@@ -48,41 +50,41 @@ priv fn panel_layout_art(mut v: ui.View<Msg>, layout: Layout) {
     v.stack("art", ui.Box {
         w: .Fixed(96.0), h: .Fixed(60.0),
         style: v.style(ui.Style {
-            radius: 6.0, bg: .Some(rgb(0x070c18, 1.0)), border_w: 1.0,
-            border: .Some(rgb(0x223055, 1.0)), clip_children: true
+            radius: 6.0, bg: .Some(tint(0x070c18, 1.0)), border_w: 1.0,
+            border: .Some(tint(0x223055, 1.0)), clip_children: true
         })
     }) { mut v =>
         v.decorative()
-        panel_art_rect(mut v, 0.0, 0.0, 96.0, 8.0, 0.0, rgb(0x101b35, 1.0))
-        panel_art_rect(mut v, 0.0, 8.0, 96.0, 1.0, 0.0, rgb(0x223055, 1.0))
+        panel_art_rect(mut v, 0.0, 0.0, 96.0, 8.0, 0.0, tint(0x101b35, 1.0))
+        panel_art_rect(mut v, 0.0, 8.0, 96.0, 1.0, 0.0, tint(0x223055, 1.0))
         if layout == .Shelf {
             for row in 0..2u64 {
                 let cy = if row == 0u64 { 12.0 } else { 34.0 }
                 for col in 0..3u64 {
                     let cx = 8.0 + col.to_f32() * 28.0
                     let fill = if row == 0u64 && col == 0u64 {
-                        rgb(0x2b55a0, 1.0)
+                        tint(0x2b55a0, 1.0)
                     } else if row == 0u64 {
-                        rgb(0x223b72, 1.0)
+                        tint(0x223b72, 1.0)
                     } else {
-                        rgb(0x1b2d55, 1.0)
+                        tint(0x1b2d55, 1.0)
                     }
                     panel_art_rect(mut v, cx, cy, 24.0, 14.0, 2.5, fill)
-                    panel_art_rect(mut v, cx + 4.0, cy + 16.5, 16.0, 2.2, 1.0, rgb(0x6e80a3, 0.9))
+                    panel_art_rect(mut v, cx + 4.0, cy + 16.5, 16.0, 2.2, 1.0, tint(0x6e80a3, 0.9))
                 }
             }
         } else {
-            panel_art_rect(mut v, 4.0, 12.0, 25.0, 43.0, 3.0, rgb(0x101a33, 1.0))
+            panel_art_rect(mut v, 4.0, 12.0, 25.0, 43.0, 3.0, tint(0x101a33, 1.0))
             for i in 0..4u64 {
-                let fill = if i == 0u64 { rgb(0x2f5fb8, 1.0) } else { rgb(0x22345e, 1.0) }
+                let fill = if i == 0u64 { tint(0x2f5fb8, 1.0) } else { tint(0x22345e, 1.0) }
                 panel_art_rect(mut v, 7.0, 15.0 + i.to_f32() * 10.0, 19.0, 6.0, 2.0, fill)
             }
-            panel_art_rect(mut v, 33.0, 11.0, 1.0, 46.0, 0.0, rgb(0x223055, 1.0))
-            panel_art_rect(mut v, 38.0, 12.0, 34.0, 4.0, 1.0, rgb(0xa9b9d6, 1.0))
+            panel_art_rect(mut v, 33.0, 11.0, 1.0, 46.0, 0.0, tint(0x223055, 1.0))
+            panel_art_rect(mut v, 38.0, 12.0, 34.0, 4.0, 1.0, tint(0xa9b9d6, 1.0))
             for i in 0..3u64 {
                 let y = 22.0 + i.to_f32() * 11.0
-                panel_art_rect(mut v, 38.0, y + 1.5, 18.0, 3.0, 1.0, rgb(0x7d90b3, 1.0))
-                let fill = if i == 0u64 { rgb(0x2f5fb8, 1.0) } else { rgb(0x22345e, 1.0) }
+                panel_art_rect(mut v, 38.0, y + 1.5, 18.0, 3.0, 1.0, tint(0x7d90b3, 1.0))
+                let fill = if i == 0u64 { tint(0x2f5fb8, 1.0) } else { tint(0x22345e, 1.0) }
                 panel_art_rect(mut v, 60.0, y, 28.0, 8.0, 2.0, fill)
             }
         }
@@ -99,15 +101,15 @@ priv fn panel_layout_option(
     let height = 96.0
     v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(height) }) { mut v =>
         let hit_id = v.scope_id().child("hit")
-        let rest_bg = if selected { rgb(0x172650, 1.0) } else { surface() }
-        let rest_border = if selected { rgb(0x6b9aff, 0.82) } else { rgb(0x223055, 1.0) }
+        let rest_bg = if selected { tint(0x172650, 1.0) } else { surface() }
+        let rest_border = if selected { tint(0x6b9aff, 0.82) } else { tint(0x223055, 1.0) }
         let hit = v.style(ui.Style {
             font: ui.Font.sized(0.0, 0u8), radius: 10.0, bg: .Some(rest_bg),
-            hover_bg: .Some(if selected { rgb(0x1f336a, 1.0) } else { rgb(0x16213d, 1.0) }),
-            pressed_bg: .Some(rgb(0x0c1324, 1.0)),
+            hover_bg: .Some(if selected { tint(0x1f336a, 1.0) } else { tint(0x16213d, 1.0) }),
+            pressed_bg: .Some(tint(0x0c1324, 1.0)),
             border_w: if selected { 1.5 } else { 1.0 }, border: .Some(rest_border),
-            hover_border: .Some(if selected { rgb(0x9ec4ff, 0.95) } else { rgb(0xebd29a, 0.54) }),
-            pressed_border: .Some(if selected { rgb(0x6b9aff, 0.8) } else { rgb(0xebd29a, 0.54) }),
+            hover_border: .Some(if selected { tint(0x9ec4ff, 0.95) } else { tint(0xebd29a, 0.54) }),
+            pressed_border: .Some(if selected { tint(0x6b9aff, 0.8) } else { tint(0xebd29a, 0.54) }),
             focus_for: hit_id
         })
         v.button_box("hit", label, .Fill, .Fill, hit, .PickLayout { layout })
@@ -118,10 +120,10 @@ priv fn panel_layout_option(
             v.decorative()
             panel_layout_art(mut v, layout)
             v.col("words", ui.Box { w: .Fixed(text_w), gap: 3.0, align: .Start }) { mut v =>
-                let label_c = if selected { rgb(0xffffff, 1.0) } else { text_ink() }
-                v.text("label", label, v.style(text_style(13.0, ui.FACE_SEMIBOLD, label_c)))
+                let label_c = if selected { tint(0xffffff, 1.0) } else { text_ink() }
+                v.text("label", label, v.style(typeset(13.0, ui.FACE_SEMIBOLD, label_c)))
                 for i in 0..lines.len() {
-                    v.text("line${i}", lines[i], v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
+                    v.text("line${i}", lines[i], v.style(typeset(12.0, ui.FACE_REGULAR, muted())))
                 }
             }
         }
@@ -134,10 +136,10 @@ priv fn settings_layout_card(s: State, mut v: ui.View<Msg>, inner_w: f32) {
     let half = std.num.max((card_w - gap) / 2.0, 40.0)
     v.col("settings_layout", ui.Box { w: .Fixed(inner_w), gap: 6.0 }) { mut v =>
         let title = fit_text(mut v, "Layout", ui.Font.sized(11.0, ui.FACE_SEMIBOLD), std.num.max(inner_w - 2.0, 0.0))
-        v.text("title", title, v.style(text_style(11.0, ui.FACE_SEMIBOLD, muted())))
+        v.text("title", title, v.style(typeset(11.0, ui.FACE_SEMIBOLD, muted())))
         v.row("frame", ui.Box {
             w: .Fixed(inner_w), gap, align: .Center,
-            pad: ui.Insets.all(CARD_PAD), style: v.style(glass(12.0))
+            pad: ui.Insets.all(CARD_PAD), style: v.style(ground(.Panel, 12.0))
         }) { mut v =>
             panel_layout_option(s, mut v, "layout-shelf", "Shelf", "Films as pictures. A film opens on a page of its own.", .Shelf, half)
             panel_layout_option(s, mut v, "layout-workbench", "Workbench", "All films and the tracks of one, side by side.", .Workbench, half)
@@ -147,9 +149,9 @@ priv fn settings_layout_card(s: State, mut v: ui.View<Msg>, inner_w: f32) {
 
 fn settings_output_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
     v.row("out_exists_row", ui.Box { w: .Fixed(card_w), h: .Fixed(28.0), gap: 8.0, align: .Center }) { mut v =>
-        v.text("exists_lbl", "If the new file is there already:", v.style(text_style(12.0, ui.FACE_REGULAR, text_ink())))
-        let skip_w = std.num.max(app.button_width(mut v, "Skip") + 18.0, 84.0)
-        let num_w = std.num.max(app.button_width(mut v, "Add a number") + 18.0, 140.0)
+        v.text("exists_lbl", "If the new file is there already:", v.style(typeset(12.0, ui.FACE_REGULAR, text_ink())))
+        let skip_w = std.num.max(app.button_span(mut v, "Skip") + 18.0, 84.0)
+        let num_w = std.num.max(app.button_span(mut v, "Add a number") + 18.0, 140.0)
         app.radio_row(mut v, "out-skip", "Skip", !s.form.numbered,
             .PickNumbered { numbered: false }, .Enabled, skip_w)
         tell_tip(mut v, "Skip a file when its output already exists")
@@ -172,7 +174,7 @@ fn tv_group(
     let gap: f32 = 4.0
     let col_w = (total_w - gap * (cols - 1u64).to_f32()) / cols.to_f32()
     v.col(key, ui.Box { w: .Fixed(total_w), gap: 2.0 }) { mut v =>
-        v.text("title", title, v.style(text_style(11.0, ui.FACE_SEMIBOLD, muted())))
+        v.text("title", title, v.style(typeset(11.0, ui.FACE_SEMIBOLD, muted())))
         v.col("grid", ui.Box { w: .Fixed(total_w), gap: 0.0 }) { mut v =>
             for r in 0..rows {
                 v.row("row${r}", ui.Box { w: .Fixed(total_w), h: .Fixed(ROW_H), gap, align: .Center }) { mut v =>
@@ -230,7 +232,7 @@ fn settings_language_block(s: State, mut v: ui.View<Msg>, width: f32, sub: bool)
     let field_w = std.num.max(width - label_w - 8.0, 80.0)
     v.col("${key}_block", ui.Box { w: .Fixed(width), gap: 2.0 }) { mut v =>
         v.row("${key}_row", ui.Box { w: .Fixed(width), h: .Fixed(30.0), gap: 8.0, align: .Center }) { mut v =>
-            v.text_box("lbl", label, .Fixed(label_w), .Hug, v.style(text_style(12.0, ui.FACE_REGULAR, text_ink())))
+            v.text_box("lbl", label, .Fixed(label_w), .Hug, v.style(typeset(12.0, ui.FACE_REGULAR, text_ink())))
             if sub {
                 app.typing(mut v, "settings_sub_languages", "All languages", s.form.sub_languages,
                     .Fixed(field_w), 28.0, { move c => .EditSubLanguages { change: c } })
@@ -253,7 +255,7 @@ fn settings_language_block(s: State, mut v: ui.View<Msg>, width: f32, sub: bool)
                 w: .Fixed(width), h: .Fixed(18.0), align: .Center,
                 pad: ui.Insets { left: label_w + 8.0, top: 0.0, right: 0.0, bottom: 0.0 }
             }) { mut v =>
-                v.text("${key}_error", shown, v.style(text_style(12.0, ui.FACE_REGULAR, bad())))
+                v.text("${key}_error", shown, v.style(typeset(12.0, ui.FACE_REGULAR, bad())))
                 if shown != said { tell_tip(mut v, said) }
             }
         }
@@ -270,7 +272,7 @@ fn settings_tracks_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
         let note = "Only for films that are converted anyway."
         let note_font = ui.Font.sized(12.0, ui.FACE_REGULAR)
         let shown = fit_text(mut v, note, note_font, card_w)
-        v.text("tracks_note", shown, v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
+        v.text("tracks_note", shown, v.style(typeset(12.0, ui.FACE_REGULAR, muted())))
         if shown != note { tell_tip(mut v, note) }
     }
 }
@@ -283,7 +285,7 @@ const SETTINGS_CARDS_H: f32 = 780.0
 fn settings_cards(s: State, mut v: ui.View<Msg>, inner_w: f32) {
     let card_w = std.num.max(inner_w - 2.0 * CARD_PAD, 60.0)
     v.text("settings_desc", "A layout counts at once. The rest is saved with Save & Apply.",
-        v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
+        v.style(typeset(12.0, ui.FACE_REGULAR, muted())))
     settings_layout_card(s, mut v, inner_w)
     app.card(mut v, "settings_paths", "Tool Paths", inner_w, { mut v =>
         settings_paths_body(s, mut v, card_w)
@@ -312,7 +314,7 @@ fn settings_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
         let note_text = s.form.note.clone()
         if note_text.len() > 0u64 {
             let shown = fit_text(mut v, note_text, ui.Font.sized(12.0, ui.FACE_REGULAR), inner_w)
-            v.text("settings_note", shown, v.style(text_style(12.0, ui.FACE_REGULAR, tone_color(s.form.tone))))
+            v.text("settings_note", shown, v.style(typeset(12.0, ui.FACE_REGULAR, tone_color(s.form.tone))))
             if shown != note_text { tell_tip(mut v, note_text) }
         } else {
             v.spacer("settings_note_gap", .Fixed(1.0), .Fixed(16.0))
@@ -327,7 +329,7 @@ fn settings_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
 
 fn settings_modal(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {
     let width = std.num.min(670.0, win_w - 48.0)
-    app.question(mut v, "Settings", width, .CloseModal, { mut v =>
+    app.ask_sheet(mut v, "Settings", width, .CloseModal, { mut v =>
         settings_body(s, mut v, width, win_h)
     })
 }
@@ -350,7 +352,7 @@ fn preview_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
         v.col("preview_panel", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
             let time_text = if p.have { tenths_text(p.at) } else { "" }
             v.text_box("preview_time", time_text, .Fixed(inner), .Fixed(18.0),
-                v.style(text_style(12.0, ui.FACE_MONO, text_ink())))
+                v.style(typeset(12.0, ui.FACE_MONO, text_ink())))
             if !p.image.is_none() && p.image_w > 0u32 && p.image_h > 0u32 {
                 let (dw, dh) = preview_fit(p.image_w, p.image_h, inner, max_h)
                 v.row("preview_picture_row", ui.Box {
@@ -377,10 +379,10 @@ fn preview_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
                     }) { mut v =>
                         if p.have && p.why.len() > 0u64 {
                             v.text("preview_empty", "No preview picture",
-                                v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
+                                v.style(typeset(12.0, ui.FACE_REGULAR, muted())))
                         } else if !p.pending && p.why.len() == 0u64 {
                             v.text("preview_empty", "No picture yet",
-                                v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
+                                v.style(typeset(12.0, ui.FACE_REGULAR, muted())))
                         }
                     }
                 }
@@ -388,20 +390,20 @@ fn preview_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
             if p.mapped {
                 let hdr = "HDR shown in SDR colours"
                 let shown = fit_text(mut v, hdr, ui.Font.sized(12.0, ui.FACE_REGULAR), inner)
-                v.text("preview_hdr", shown, v.style(text_style(12.0, ui.FACE_REGULAR, warning())))
+                v.text("preview_hdr", shown, v.style(typeset(12.0, ui.FACE_REGULAR, warning())))
                 if shown != hdr { tell_tip(mut v, hdr) }
             }
             if p.pending {
                 v.text("preview_loading", "Reading the film …",
-                    v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
+                    v.style(typeset(12.0, ui.FACE_REGULAR, muted())))
             }
             if p.why.len() > 0u64 {
                 let shown = fit_text(mut v, p.why, ui.Font.sized(12.0, ui.FACE_REGULAR), inner)
-                v.text("preview_why", shown, v.style(text_style(12.0, ui.FACE_REGULAR, bad())))
+                v.text("preview_why", shown, v.style(typeset(12.0, ui.FACE_REGULAR, bad())))
                 if shown != p.why { tell_tip(mut v, p.why) }
             }
-            let earlier_w = app.button_width(mut v, "Earlier")
-            let later_w = app.button_width(mut v, "Later")
+            let earlier_w = app.button_span(mut v, "Earlier")
+            let later_w = app.button_span(mut v, "Later")
             let earlier_on = p.have && !p.pending && !p.first
             let later_on = p.have && !p.pending && !p.last
             v.row("preview_buttons", ui.Box { w: .Fixed(inner), h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
@@ -430,7 +432,7 @@ fn preview_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
 
 fn preview_modal(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {
     let width = std.num.min(760.0, win_w - 48.0)
-    app.question(mut v, "Preview", width, .CloseModal, { mut v =>
+    app.ask_sheet(mut v, "Preview", width, .CloseModal, { mut v =>
         preview_body(s, mut v, width, win_h)
     })
 }
@@ -438,8 +440,8 @@ fn preview_modal(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {
 // ---- Commands and Log ------------------------------------------------------------------------
 
 priv fn panel_copy_width(mut v: ui.View<Msg>, label: str) -> f32 {
-    let a = app.button_width(mut v, label)
-    let b = app.button_width(mut v, "Copied")
+    let a = app.button_span(mut v, label)
+    let b = app.button_span(mut v, "Copied")
     std.num.max(a, b)
 }
 
@@ -466,14 +468,14 @@ priv fn commands_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
     v.col("modal", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
         let ground = v.style(ui.Style {
             radius: 8.0, bg: .Some(card_bg()), border_w: 1.0,
-            border: .Some(rgb(0x223055, 1.0)), clip_children: true
+            border: .Some(tint(0x223055, 1.0)), clip_children: true
         })
         if lines.len() == 0u64 {
             v.col("commands", ui.Box {
                 w: .Fixed(inner), h: .Fixed(box_h), align: .Center, justify: .Center, style: ground
             }) { mut v =>
                 v.text("commands_empty", "Nothing to convert",
-                    v.style(text_style(12.5, ui.FACE_REGULAR, muted())))
+                    v.style(typeset(12.5, ui.FACE_REGULAR, muted())))
             }
         } else {
             v.scroll("commands", ui.Box {
@@ -486,7 +488,7 @@ priv fn commands_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
             }
         }
         let copy_w = panel_copy_width(mut v, "Copy all")
-        let close_w = app.button_width(mut v, "Close")
+        let close_w = app.button_span(mut v, "Close")
         let copy_label = if s.flash == .Copied { "Copied" } else { "Copy all" }
         v.row("panel_buttons", ui.Box { w: .Fixed(inner), h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
             app.wide_button(mut v, "copy_commands", copy_label, .Glass, copy_w, .CopyCommands)
@@ -498,7 +500,7 @@ priv fn commands_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
 
 priv fn commands_modal(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {
     let width = std.num.min(700.0, win_w - 48.0)
-    app.question(mut v, "Commands", width, .CloseModal, { mut v =>
+    app.ask_sheet(mut v, "Commands", width, .CloseModal, { mut v =>
         commands_body(s, mut v, width, win_h)
     })
 }
@@ -511,8 +513,8 @@ priv fn log_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
             .Some(.ScrollLog { dy, most })
         })
         let copy_w = panel_copy_width(mut v, "Copy log")
-        let folder_w = app.button_width(mut v, "Open log folder")
-        let close_w = app.button_width(mut v, "Close")
+        let folder_w = app.button_span(mut v, "Open log folder")
+        let close_w = app.button_span(mut v, "Close")
         let copy_label = if s.flash == .Copied { "Copied" } else { "Copy log" }
         let folder_on = can_open_log_folder(s)
         v.row("panel_buttons", ui.Box { w: .Fixed(inner), h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
@@ -526,7 +528,7 @@ priv fn log_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
 
 priv fn log_modal(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {
     let width = std.num.min(700.0, win_w - 48.0)
-    app.question(mut v, "Log", width, .CloseModal, { mut v =>
+    app.ask_sheet(mut v, "Log", width, .CloseModal, { mut v =>
         log_body(s, mut v, width, win_h)
     })
 }

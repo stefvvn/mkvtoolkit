@@ -68,8 +68,7 @@ app/     window, state, worker, command line
    run_through_tests, state_*_tests, controls_tests, film_parts_tests,
    end_tests, run_log_tests, probe_cache_tests)
 gallery/ gallery entry for tools/shots.py: main, shelf_pages, film_pages,
-         workbench_pages, chrome_pages, common, preview_png, legacy, legacy_tests,
-         pages_tests, package
+         workbench_pages, chrome_pages, common, preview_png, pages_tests, package
 tools/   check.sh, golden.py, samples.py, shots.py, fill.py, icon.py, finish.py, pack.sh, release.py, release_tests.py
 reference/mkvtoolkit.py   the original, never edited
 spec/    contract/, probes/, mockups/, harness.py, redesign.md, improvements.md, ...

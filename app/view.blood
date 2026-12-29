@@ -15,7 +15,7 @@ pub fn draw_seen(s: State, mut v: ui.View<Msg>) -> Seen {
     let seen = Seen {}
 
     v.stack("root", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
-        backdrop(mut v)
+        page_ground(mut v)
         v.col("frame", ui.Box { h: .Fill, w: .Fill, gap: 0.0, align: .Center }) { mut v =>
             let free = header(s, mut v, win_w)
             seen.free = free

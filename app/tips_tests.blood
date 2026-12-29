@@ -79,7 +79,7 @@ struct TipBoard {
 
 priv fn tip_draw(b: TipBoard, mut v: ui.View<TipMsg>) {
     v.stack("root", ui.Box { h: .Fill }) { mut v =>
-        backdrop(mut v)
+        page_ground(mut v)
         v.col("content", ui.Box { h: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
             button(mut v, "browse", "Browse Files", .Glass, .Gone)
             tell(mut v, "Select one or more video files", { move opt => match opt {

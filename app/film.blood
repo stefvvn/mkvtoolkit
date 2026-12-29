@@ -7,17 +7,18 @@ priv fn film_can_take_off(s: State, f: u64) -> bool {
 }
 
 priv fn film_picture_tag(mut v: ui.View<Msg>, text: str) {
+    let inset = ui.Insets { left: 7.0, top: 2.0, right: 7.0, bottom: 2.0 }
+    let pill = ui.Style {
+        radius: 5.0, bg: .Some(tint(TAG_HEX, TAG_ALPHA)),
+        border_w: 1.0, border: .Some(tint(0xb0ceff, 0.25))
+    }
     v.col("tag", ui.Box {
-        w: .Hug, h: .Hug, align: .Center, justify: .Center,
-        pad: ui.Insets { left: 7.0, top: 2.0, right: 7.0, bottom: 2.0 },
-        style: v.style(ui.Style {
-            radius: 5.0, bg: .Some(rgb(TAG_HEX, TAG_ALPHA)),
-            border_w: 1.0, border: .Some(rgb(0xb0ceff, 0.25))
-        })
+        w: .Hug, h: .Hug, align: .Center, justify: .Center, pad: inset, style: v.style(pill)
     }) { mut v =>
-        v.text("text", text, v.style(ui.Style {
+        let letter = ui.Style {
             font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(text_ink())
-        }))
+        }
+        v.text("text", text, v.style(letter))
     }
 }
 
@@ -27,11 +28,11 @@ priv fn film_picture(mut v: ui.View<Msg>, s: State, f: u64, w: f32, h: f32) {
     let stage = s.films[f].stage
     let r: f32 = 9.0
     let frame_style = if image.is_none() {
-        glass(r)
+        ground(.Panel, r)
     } else {
         ui.Style {
-            radius: r, clip_children: true, bg: .Some(rgb(0x05070d, 1.0)),
-            border_w: 1.0, border: .Some(rgb(0xb0ceff, 0.18))
+            radius: r, clip_children: true, bg: .Some(tint(0x05070d, 1.0)),
+            border_w: 1.0, border: .Some(tint(0xb0ceff, 0.18))
         }
     }
     v.stack("picture", ui.Box {
@@ -47,7 +48,7 @@ priv fn film_picture(mut v: ui.View<Msg>, s: State, f: u64, w: f32, h: f32) {
                 // Dark glass and nothing that moves until the first frame is there.
                 v.rect("glass", ui.Box {
                     h: .Fill, w: .Fill,
-                    style: v.style(ui.Style { radius: r, bg: .Some(rgb(0x05070d, 0.0)) })
+                    style: v.style(ui.Style { radius: r, bg: .Some(tint(0x05070d, 0.0)) })
                 })
             }
         } else {
@@ -80,18 +81,18 @@ priv fn film_picture(mut v: ui.View<Msg>, s: State, f: u64, w: f32, h: f32) {
 priv fn film_fact_line(mut v: ui.View<Msg>, key: str, text: str, room: f32) {
     let font = ui.Font.sized(12.0, ui.FACE_REGULAR)
     let fit = fit_text(mut v, text, font, room)
-    v.text(key, fit, v.style(text_style(12.0, ui.FACE_REGULAR, rgb(0x8294b8, 1.0))))
+    v.text(key, fit, v.style(typeset(12.0, ui.FACE_REGULAR, tint(0x8294b8, 1.0))))
     if fit != text { tell_tip(mut v, text) }
 }
 
 priv fn film_failed_row(mut v: ui.View<Msg>, why: str, room_w: f32) {
-    let btn_w = app.button_width(mut v, "Show the log")
+    let btn_w = app.button_span(mut v, "Show the log")
     let text_room = std.num.max(room_w - btn_w - 8.0, 40.0)
     let font = ui.Font.sized(12.0, ui.FACE_REGULAR)
     let shown = fit_text(mut v, why, font, text_room)
     v.row("failed_row", ui.Box { w: .Fixed(room_w), gap: 8.0, align: .Center }) { mut v =>
         v.col("why_place", ui.Box { w: .Fill, align: .Start }) { mut v =>
-            v.text("why", shown, v.style(text_style(12.0, ui.FACE_REGULAR, bad())))
+            v.text("why", shown, v.style(typeset(12.0, ui.FACE_REGULAR, bad())))
             if shown != why { tell_tip(mut v, why) }
         }
         wide_button(mut v, "show-log", "Show the log", .Glass, btn_w, .OpenLog)
@@ -118,14 +119,14 @@ pub fn film_page(s: State, f: u64, mut v: ui.View<Msg>, w: f32, h: f32) {
                 }) { mut v =>
                     let title_font = ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
                     let title_fit = fit_text(mut v, title, title_font, page_w)
-                    v.text("title", title_fit, v.style(text_style(17.0, ui.FACE_SEMIBOLD, text_ink())))
+                    v.text("title", title_fit, v.style(typeset(17.0, ui.FACE_SEMIBOLD, text_ink())))
                     if title_fit != title { tell_tip(mut v, title) }
                     if body.len() > 0u64 {
                         v.text_box("body", body, .Fixed(page_w), .Hug,
-                            v.style(text_style(13.0, ui.FACE_REGULAR, muted())))
+                            v.style(typeset(13.0, ui.FACE_REGULAR, muted())))
                     }
                     if h >= 200.0 {
-                        let btn_w = app.button_width(mut v, "Take off the list")
+                        let btn_w = app.button_span(mut v, "Take off the list")
                         wide_button(mut v, "take-off", "Take off the list", .Glass, btn_w,
                             .TakeOff { id }, film_can_take_off(s, f))
                         tell_tip(mut v, "Take this film off the list. The file stays.")
@@ -139,7 +140,7 @@ pub fn film_page(s: State, f: u64, mut v: ui.View<Msg>, w: f32, h: f32) {
                 w: .Fill, h: .Fill, align: .Center, justify: .Center
             }) { mut v =>
                 v.text("reading_text", "Reading the film \u{2026}",
-                    v.style(text_style(14.0, ui.FACE_REGULAR, muted())))
+                    v.style(typeset(14.0, ui.FACE_REGULAR, muted())))
             }
         }
         return
@@ -158,7 +159,7 @@ pub fn film_page(s: State, f: u64, mut v: ui.View<Msg>, w: f32, h: f32) {
     // moves when a choice changes or a run ends.
     let top_h = std.num.max(pic_h, 154.0)
     let undo_label = "Undo my changes"
-    let undo_w = if by_hand { app.button_width(mut v, undo_label) } else { 0.0 }
+    let undo_w = if by_hand { app.button_span(mut v, undo_label) } else { 0.0 }
     let info_w = std.num.max(
         page_w - pic_w - gap - (if by_hand { undo_w + gap } else { 0.0 }), 80.0)
     let title_font = ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
@@ -176,12 +177,12 @@ pub fn film_page(s: State, f: u64, mut v: ui.View<Msg>, w: f32, h: f32) {
                     pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 },
                     style: v.style(ui.Style { clip_children: true })
                 }) { mut v =>
-                    v.text("title", title_fit, v.style(text_style(17.0, ui.FACE_SEMIBOLD, text_ink())))
+                    v.text("title", title_fit, v.style(typeset(17.0, ui.FACE_SEMIBOLD, text_ink())))
                     if title_fit != title { tell_tip(mut v, title) }
                     v.spacer("gap_title_body", .Fixed(1.0), .Fixed(6.0))
                     v.col("body_box", ui.Box { w: .Fixed(info_w), h: .Fixed(36.0), gap: 0.0 }) { mut v =>
                         if body_lines.len() > 0u64 {
-                            v.text("body_1", body_lines[0].clone(), v.style(text_style(13.0, ui.FACE_REGULAR, muted())))
+                            v.text("body_1", body_lines[0].clone(), v.style(typeset(13.0, ui.FACE_REGULAR, muted())))
                         }
                         if body_lines.len() > 1u64 {
                             let second = if body_more {
@@ -189,7 +190,7 @@ pub fn film_page(s: State, f: u64, mut v: ui.View<Msg>, w: f32, h: f32) {
                             } else {
                                 body_lines[1].clone()
                             }
-                            v.text("body_2", second, v.style(text_style(13.0, ui.FACE_REGULAR, muted())))
+                            v.text("body_2", second, v.style(typeset(13.0, ui.FACE_REGULAR, muted())))
                         }
                     }
                     if body_more { tell_tip(mut v, body) }
@@ -215,7 +216,7 @@ pub fn film_page(s: State, f: u64, mut v: ui.View<Msg>, w: f32, h: f32) {
                             let done = "Done: ${film_done_line(s.films[f])}"
                             let font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
                             let done_fit = fit_text(mut v, done, font, info_w)
-                            v.text("done", done_fit, v.style(text_style(12.0, ui.FACE_MEDIUM, gold())))
+                            v.text("done", done_fit, v.style(typeset(12.0, ui.FACE_MEDIUM, gold())))
                             if done_fit != done { tell_tip(mut v, done) }
                         }
                     }

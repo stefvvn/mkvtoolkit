@@ -26,7 +26,7 @@ pub fn closing_first_focus_id() -> ui.Id {
 priv fn closing_body(text: str, inner: f32, keep_w: f32, stop_w: f32, mut v: ui.View<Msg>) {
     v.col("modal", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
         v.text_box("closing_text", text, .Fixed(inner), .Hug,
-            v.style(text_style(13.0, ui.FACE_REGULAR, text_ink())))
+            v.style(typeset(13.0, ui.FACE_REGULAR, text_ink())))
         v.row("closing_buttons", ui.Box {
             w: .Fixed(inner), h: .Fixed(32.0), gap: 8.0, align: .Center, justify: .End
         }) { mut v =>
@@ -41,9 +41,9 @@ pub fn closing_modal(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {
     let width = std.num.min(560.0, win_w - 48.0)
     let text = closing_text(closing_unfinished(s))
     let inner = std.num.max(width - 44.0, 100.0)
-    let keep_w = app.button_width(mut v, "Keep converting")
-    let stop_w = app.button_width(mut v, "Stop and close")
-    app.question(mut v, closing_title(), width, .CloseModal, { mut v =>
+    let keep_w = app.button_span(mut v, "Keep converting")
+    let stop_w = app.button_span(mut v, "Stop and close")
+    app.ask_sheet(mut v, closing_title(), width, .CloseModal, { mut v =>
         closing_body(text, inner, keep_w, stop_w, mut v)
     })
 }
@@ -68,7 +68,7 @@ priv fn replace_body(
 ) {
     v.col("modal", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
         v.text_box("replace_text", text, .Fixed(inner), .Hug,
-            v.style(text_style(13.0, ui.FACE_REGULAR, text_ink())))
+            v.style(typeset(13.0, ui.FACE_REGULAR, text_ink())))
         if count > 0u64 {
             let shown = std.num.min(count, 5u64)
             let name_font = ui.Font.sized(13.0, ui.FACE_REGULAR)
@@ -76,12 +76,12 @@ priv fn replace_body(
                 for i in 0..shown {
                     let full = names[i].clone()
                     let fitted = fit_text(mut v, full.clone(), name_font, inner)
-                    v.text("name_${i}", fitted, v.style(text_style(13.0, ui.FACE_REGULAR, text_ink())))
+                    v.text("name_${i}", fitted, v.style(typeset(13.0, ui.FACE_REGULAR, text_ink())))
                     if fitted != full { tell_tip(mut v, full) }
                 }
                 if count > shown {
                     v.text("more", "and ${count - shown} more",
-                        v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
+                        v.style(typeset(12.0, ui.FACE_REGULAR, muted())))
                 }
             }
         }
@@ -100,11 +100,11 @@ pub fn replace_modal(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {
     let inner = std.num.max(width - 44.0, 100.0)
     let count = s.swaps.len()
     let text = replace_text(count)
-    let cancel_w = app.button_width(mut v, "Cancel")
-    let replace_w = app.button_width(mut v, "Replace")
+    let cancel_w = app.button_span(mut v, "Cancel")
+    let replace_w = app.button_span(mut v, "Replace")
     let names = Vec.new<str>()
     for swap in s.swaps { names.push(media.file_name(swap.original)) }
-    app.question(mut v, replace_title(count), width, .CloseModal, { mut v =>
+    app.ask_sheet(mut v, replace_title(count), width, .CloseModal, { mut v =>
         replace_body(names.view_of(), count, text, inner, cancel_w, replace_w, mut v)
     })
 }

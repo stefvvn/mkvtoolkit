@@ -82,8 +82,8 @@ priv fn foot_where_key(mut v: ui.View<Msg>, label: str, tip: str, width: f32) {
     v.stack("where", ui.Box { w: .Fixed(width), h: .Fixed(BUTTON_H) }) { mut v =>
         let hit_id = v.scope_id().child("hit")
         let hit = v.style(ui.Style {
-            font: ui.Font.sized(0.0, 0u8), color: .Some(text_ink()), hover_color: .Some(rgb(0xffffff, 1.0)),
-            focus_for: hit_id, ..key_glass(8.0)
+            font: ui.Font.sized(0.0, 0u8), color: .Some(text_ink()), hover_color: .Some(tint(0xffffff, 1.0)),
+            focus_for: hit_id, ..ground(.Key, 8.0)
         })
         v.button_box("hit", label, .Fill, .Fill, hit, .OpenMenu { menu: .Where { at: [0.0, 0.0, width, BUTTON_H] } })
         v.on_input({ move e => match e.kind {
@@ -116,8 +116,8 @@ pub fn foot(s: State, mut v: ui.View<Msg>, w: f32) {
     let where_label = foot_where_label(s)
     let where_tip = foot_where_tip(s)
     let where_w = foot_where_width(mut v, where_label)
-    let all_w = app.button_width(mut v, "Use for all films")
-    let cancel_w = app.button_width(mut v, "Cancel")
+    let all_w = app.button_span(mut v, "Use for all films")
+    let cancel_w = app.button_span(mut v, "Cancel")
     let running = in_run(s)
     let right_total = GO_KEY_W
         + (if open is .Some(_) { gap + all_w } else { 0.0 })
@@ -134,7 +134,7 @@ pub fn foot(s: State, mut v: ui.View<Msg>, w: f32) {
     }) { mut v =>
         foot_where_key(mut v, where_label, where_tip, where_w)
         if out_shown.len() > 0u64 {
-            v.text("film_name", out_shown.clone(), v.style(ui.Style { font: FOOT_NAME_FONT, color: .Some(rgb(0x8294b8, 1.0)) }))
+            v.text("film_name", out_shown.clone(), v.style(ui.Style { font: FOOT_NAME_FONT, color: .Some(tint(0x8294b8, 1.0)) }))
             if out_shown != out_text { tell(mut v, out_text, { move opt => .Tell { tip: opt } }) }
         } else {
             v.spacer("film_name", .Fixed(0.0), .Fixed(1.0))

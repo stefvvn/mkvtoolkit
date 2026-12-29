@@ -20,7 +20,7 @@ struct PTBoard {
 
 priv fn controls_draw(b: PTBoard, mut v: ui.View<PTMsg>) {
     v.stack("root", ui.Box { h: .Fill }) { mut v =>
-        backdrop(mut v)
+        page_ground(mut v)
         v.col("page", ui.Box { h: .Fill, w: .Fill, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
             v.row("btnrow", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 button(mut v, "glass", "Glass", .Glass, .Glass)
@@ -37,7 +37,7 @@ priv fn controls_draw(b: PTBoard, mut v: ui.View<PTMsg>) {
             typing(mut v, "typing", "HH:MM:SS", b.field, .Fixed(200.0), 30.0, { move _c => .Edited })
             typing(mut v, "typing_off", "HH:MM:SS", b.field_off, .Fixed(200.0), 30.0, { move _c => .Edited }, false)
             card(mut v, "card", PT_LONG, 360.0, |mut v| {
-                v.text("body", "Details inside a titled frame", v.style(text_style(12.0, ui.FACE_REGULAR, text_ink())))
+                v.text("body", "Details inside a titled frame", v.style(typeset(12.0, ui.FACE_REGULAR, text_ink())))
             })
         }
     }
@@ -190,8 +190,8 @@ struct PTQBoard { said: Vec<PTMsg> = [] }
 
 priv fn q_draw(_b: PTQBoard, mut v: ui.View<PTMsg>) {
     v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
-        question(mut v, PT_LONG, 420.0, .QNo, |mut v| {
-            v.text("body", "This cannot be undone.", v.style(text_style(13.0, ui.FACE_REGULAR, muted())))
+        ask_sheet(mut v, PT_LONG, 420.0, .QNo, |mut v| {
+            v.text("body", "This cannot be undone.", v.style(typeset(13.0, ui.FACE_REGULAR, muted())))
             v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 v.space()
                 button(mut v, "yes", "Delete", .Blood, .QYes)
@@ -347,7 +347,7 @@ priv fn scroll_page_draw(_s: PTScrollPage, mut v: ui.View<PTMsg>) {
     v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
         scroll_page(mut v, "page", 8.0, 4.0, |mut v| {
             for i in 0..60u64 {
-                v.text("line${i}", "Scrollable line ${i} with enough words to be tall", v.style(text_style(12.0, ui.FACE_REGULAR, text_ink())))
+                v.text("line${i}", "Scrollable line ${i} with enough words to be tall", v.style(typeset(12.0, ui.FACE_REGULAR, text_ink())))
             }
         })
     }
