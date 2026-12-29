@@ -113,6 +113,10 @@ priv fn sh31_on(mut b: ShBoard, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Ms
             b.s.list_scroll = std.num.clamp(b.s.list_scroll + dy, 0.0, std.num.max(b.seen.most, 0.0))
         }
         .Add => { b.add_n += 1u64; b.said.push("add") }
+        .ToggleGroup { group } => {
+            handle_toggle_group(mut b.s, group)
+            b.said.push("toggle")
+        }
         .Tell { tip } => {
             match tip {
                 .Some(t) => {
@@ -204,7 +208,9 @@ test "shelf shows 0, 1 and 5 films with three columns at 700 and more columns at
     assert sh31_near(r1.h, r1.w * 9.0 / 16.0 + 7.0 + 18.0 + 16.0, 0.2)
 
     // Five films in all four groups, in the groups' order and with no heading for an empty group.
+    // The Plays group is opened so the group order is tested with every card in sight.
     let b5 = sh31_board(sh31_base(), 672.0, 900.0)
+    b5.s.folds = Folds { plays: .Some(false), converted: .Some(false) }
     b5.s.films.push(sh31_film(1u64, "C:\\F\\One.mkv", .Convert, .Ready))
     b5.s.films.push(sh31_film(2u64, "C:\\F\\Two.mkv", .Plays, .Ready))
     b5.s.films.push(sh31_film(3u64, "C:\\F\\Three.mkv", .LeftOut, .Ready))
@@ -706,6 +712,116 @@ test "the shelf rests: the same state gives the same Seen and no pending frame" 
     assert !scene.wants_frame()
 }
 
+priv fn sh31_head_hit(item_ix: u64) -> ui.Id {
+    ui.key("shelf").child("items").child("head").index(item_ix).child("fold").child("hit")
+}
+
+test "shelf headings fold with a number, open by click and keyboard, and search filters them" {
+    let s = sh31_base()
+    s.films.push(sh31_film(1u64, "C:\\F\\Sintel.mkv", .Convert, .Ready))
+    let plays = sh31_film(2u64, "C:\\F\\Big Buck Bunny.mkv", .Plays, .Ready)
+    plays.words = media.Words { badge: "Plays", line: "Nothing to do", title: "", body: "" }
+    s.films.push(plays)
+    let spring = sh31_film(4u64, "C:\\F\\Spring.mkv", .Plays, .Ready)
+    spring.words = media.Words { badge: "Plays", line: "Nothing to do", title: "", body: "" }
+    s.films.push(spring)
+    let done = sh31_film(3u64, "C:\\F\\Elephants Dream.mkv", .Converted, .Ready)
+    done.words = media.Words { badge: "Converted", line: "Elephants Dream.tv.mkv is already there", title: "", body: "" }
+    done.check = media.Check { why: "Elephants Dream.tv.mkv is already there", warning: "", there: true }
+    s.films.push(done)
+    s.next_id = 5u64
+    let b = sh31_board(s, 672.0, 676.0)
+    let scene = ui.Scene.open<Msg>(4096, 672.0, 676.0)
+    scene.prefer(.Instant)
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, sh31_draw)
+    b.seen = sh31_get_seen(b.seen_cell)
+
+    // Default: Convert is open, Plays and Converted are folded with their counts.
+    assert scene.rect_of(sh31_card(1u64, 1u64)).is_some()
+    assert scene.rect_of(sh31_card(2u64, 3u64)).is_none()
+    assert scene.rect_of(sh31_card(3u64, 4u64)).is_none()
+    let plays_h = sh31_head_hit(2u64)
+    let conv_h = sh31_head_hit(3u64)
+    assert scene.a11y.speak(plays_h).contains("Already plays on your TV")
+    assert scene.a11y.speak(plays_h).contains("2")
+    assert scene.a11y.speak(plays_h).contains("button")
+    assert !scene.a11y.speak(plays_h).contains("expanded")
+    assert scene.a11y.speak(conv_h).contains("Already converted")
+    assert scene.a11y.speak(conv_h).contains("1")
+
+    // Clicking the heading opens the group; two Plays cards now lie under it.
+    let (px, py) = sh31_center(scene, plays_h)
+    b.said.clear()
+    sh31_press(mut b, mut scene, px, py)
+    assert b.s.folds.plays is .Some(false) && b.said.contains("toggle")
+    sh31_redraw(mut b, mut scene)
+    let plays_card = sh31_card(2u64, 3u64)
+    assert scene.rect_of(plays_card).is_some()
+    assert scene.rect_of(sh31_card(4u64, 3u64)).is_some()
+    // Converted moved down after Plays' row.
+    let conv_h = sh31_head_hit(4u64)
+    assert scene.a11y.speak(conv_h).contains("Already converted")
+    // Keyboard: the heading takes focus, Enter opens, Space folds.
+    assert sh31_tab_to(mut b, mut scene, conv_h)
+    assert scene.focus_visible()
+    b.said.clear()
+    sh31_event(mut b, mut scene, .Key { key: .Enter })
+    assert b.s.folds.converted is .Some(false) && b.said.contains("toggle")
+    sh31_redraw(mut b, mut scene)
+    assert scene.a11y.speak(sh31_head_hit(4u64)).contains("expanded")
+    assert scene.rect_of(sh31_card(3u64, 5u64)).is_some()
+    b.said.clear()
+    sh31_event(mut b, mut scene, .Key { key: .Space })
+    assert b.s.folds.converted is .Some(true)
+    sh31_redraw(mut b, mut scene)
+    assert scene.rect_of(sh31_card(3u64, 5u64)).is_none()
+
+    // Typing opens folded groups, drops groups without a match, and keeps all words.
+    b.s.folds.plays = .Some(true)
+    b.s.folds.converted = .Some(true)
+    b.s.searching = true
+    b.s.search.set("SPRING")
+    b.s.list_scroll = 0.0
+    sh31_redraw(mut b, mut scene)
+    assert scene.rect_of(sh31_card(4u64, 1u64)).is_some()
+    assert scene.rect_of(sh31_card(1u64, 1u64)).is_none()
+    assert scene.rect_of(sh31_card(3u64, 1u64)).is_none()
+    assert scene.a11y.speak(sh31_head_hit(0u64)).contains("Already plays on your TV")
+    assert scene.a11y.speak(sh31_head_hit(0u64)).contains("1")
+
+    // No match: no headings and the message stands in the list.
+    b.s.search.set("zzzz")
+    sh31_redraw(mut b, mut scene)
+    assert scene.rect_of(sh31_card(4u64, 1u64)).is_none()
+    let no_match = ui.key("shelf").child("no_match").child("no_match_text")
+    assert scene.rect_of(no_match).is_some()
+    assert scene.a11y.speak(no_match).contains("No film is called that")
+}
+
+test "a folding heading that does not fit ends in an ellipsis and has a tip with all its words" {
+    let s = sh31_base()
+    s.films.push(sh31_film(1u64, "C:\\F\\One.mkv", .Convert, .Ready))
+    for i in 1u64..=12u64 {
+        s.films.push(sh31_film(1u64 + i, "C:\\F\\Play ${i}.mkv", .Plays, .Ready))
+    }
+    s.next_id = 14u64
+    let b = sh31_board(s, 160.0, 676.0)
+    let scene = ui.Scene.open<Msg>(4096, 160.0, 676.0)
+    scene.prefer(.Instant)
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, sh31_draw)
+    b.seen = sh31_get_seen(b.seen_cell)
+    let hit = sh31_head_hit(2u64)
+    let (hx, hy) = sh31_center(scene, hit)
+    sh31_event(mut b, mut scene, .Move { x: hx, y: hy })
+    assert b.has_tip && b.tip == "Already plays on your TV  12"
+    assert scene.a11y.speak(hit).contains("Already plays on your TV")
+    assert scene.a11y.speak(hit).contains("12")
+}
+
 test "shelf keeps the 14 pt edge and fits at 700, 820 and 1600" {
     for (win_w, win_h) in [(700.0f32, 650.0f32), (820.0f32, 780.0f32), (1600.0f32, 1000.0f32)] {
         let b = sh31_board(sh31_one(1u64, .Convert, .Ready), win_w, win_h)
@@ -758,4 +874,42 @@ test "2000 films: only cards in sight are drawn and one frame stays within 8 ms"
     assert worst <= 8_000_000u64
     std.sys.Stdio.eprintln("T31 shelf frame ns: avg=${avg} worst=${worst}")
     }
+}
+
+test "a search typed far down the list shows its films, and only a pressed heading holds the place" {
+    let s = sh31_many(300u64)
+    s.films.push(sh31_film(9001u64, "C:\\F\\Zanzibar.mkv", .Convert, .Ready))
+    let b = sh31_board(s, 792.0, 676.0)
+    let scene = ui.Scene.open<Msg>(4096, 792.0, 676.0)
+    scene.prefer(.Instant)
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, sh31_draw)
+    b.seen = sh31_get_seen(b.seen_cell)
+    let far = b.seen.most
+    assert far > 1000.0
+    b.s.seen = Seen { first: b.seen.first, end: b.seen.end, most: b.seen.most }
+    b.s.list_scroll = far
+    let _ = provide { std.sys.Host } { State.on(mut b.s, .OpenSearch) }
+    let change = ui.FieldChange {
+        operation: .Type, selection: ui.FieldSelection { anchor: 0, caret: 0 }, text: "zanz",
+    }
+    let _ = provide { std.sys.Host } { State.on(mut b.s, .EditSearch { change }) }
+    assert search_typed(b.s) && seen_order(b.s).len() == 1u64
+    sh31_redraw(mut b, mut scene)
+    let found = sh31_get_seen(b.seen_cell)
+    assert found.first == 0u64 && found.end == 1u64 && found.most == 0.0
+
+    // Films that leave take the empty room below them along; a heading that was pressed keeps it.
+    b.s.searching = false
+    b.s.films.truncate(3u64)
+    b.s.seen = Seen { first: 0u64, end: 0u64, most: far }
+    b.s.list_scroll = far
+    sh31_redraw(mut b, mut scene)
+    assert sh31_get_seen(b.seen_cell).most == 0.0
+    b.s.seen = Seen { first: 0u64, end: 0u64, most: far }
+    b.s.list_scroll = far
+    b.s.hold_scroll = true
+    sh31_redraw(mut b, mut scene)
+    assert sh31_get_seen(b.seen_cell).most == far
 }

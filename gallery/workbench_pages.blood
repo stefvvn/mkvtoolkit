@@ -86,6 +86,60 @@ priv fn wb_film(
     }
 }
 
+priv fn wb_converted_film(
+    id: u64, path: str, probe: media.Probe, tv: media.TvFormats, out_name: str,
+) -> app.Film {
+    let f = wb_film(id, path, probe, tv, .None, false)
+    f.group = .Converted
+    let why = "${out_name} is already there"
+    f.check = media.Check { why: why.clone(), warning: "", there: true }
+    f.words = media.Words {
+        badge: "Converted", line: why, title: "Already converted", body: "No new file is needed."
+    }
+    f
+}
+
+priv fn wb_looks_state() -> app.State {
+    let s = gallery_real_state(.Workbench)
+    let tv = media.TvFormats {}
+    s.films.push(wb_film(1u64, "C:\\Films\\Sintel.mkv", wb_probe_sintel(), tv, .None, false))
+    s.films.push(wb_film(2u64, "C:\\Films\\Tears of Steel.mkv", wb_probe_tears(), tv, .None, false))
+    s.films.push(wb_film(3u64, "C:\\Films\\Cosmos Laundromat.mkv", wb_probe_cosmos(), tv, .None, false))
+    s.films.push(wb_film(4u64, "C:\\Films\\Big Buck Bunny.mkv", wb_probe_bunny(), tv, .None, false))
+    s.films.push(wb_film(5u64, "C:\\Films\\Spring.mkv", wb_probe_spring(), tv, .None, false))
+    s.films.push(wb_converted_film(6u64, "C:\\Films\\Elephants Dream.mkv", wb_probe_bunny(), tv, "Elephants Dream.tv.mkv"))
+    s.films.push(wb_converted_film(7u64, "C:\\Films\\Agent 327.mkv", wb_probe_spring(), tv, "Agent 327.tv.mkv"))
+    s.next_id = 8u64
+    s
+}
+
+priv fn wb_look_search_state(query: str) -> app.State {
+    let s = wb_looks_state()
+    let tv = media.TvFormats {}
+    let names = [
+        "Caminandes.mkv", "Hero.mkv", "Coffee Run.mkv", "Charge.mkv",
+        "Sprite Fright.mkv", "Wing It.mkv", "Spring Again.mkv", "Glass Half.mkv",
+    ]
+    for i in 0..names.len() {
+        let id = 8u64 + i
+        let path = "C:\\Films\\${names[i]}"
+        if i % 3u64 == 1u64 {
+            let out_name = media.file_name(media.beside(path, ".tv.mkv"))
+            s.films.push(wb_converted_film(id, path, wb_probe_bunny(), tv, out_name))
+        } else if i % 3u64 == 0u64 {
+            s.films.push(wb_film(id, path, wb_probe_bunny(), tv, .None, false))
+        } else {
+            s.films.push(wb_film(id, path, wb_probe_sintel(), tv, .None, false))
+        }
+    }
+    s.next_id = 16u64
+    s.searching = true
+    s.search.set(query)
+    s.folds = app.Folds { plays: .Some(true), converted: .Some(true) }
+    s.open = .Some(1u64)
+    s
+}
+
 priv fn wb_page_state(page: u64) -> app.State {
     let s = gallery_real_state(.Workbench)
     let tv = media.TvFormats {}
@@ -183,6 +237,33 @@ priv fn wb_page_state(page: u64) -> app.State {
         s.open = .Some(1u64)
         return s
     }
+    if page == 7u64 {
+        // Both folding headings folded by default while films need converting.
+        let s2 = wb_looks_state()
+        s2.folds = app.Folds {}
+        s2.open = .Some(1u64)
+        return s2
+    }
+    if page == 8u64 {
+        let s2 = wb_looks_state()
+        s2.folds = app.Folds { plays: .Some(false), converted: .Some(false) }
+        s2.open = .Some(1u64)
+        return s2
+    }
+    if page == 9u64 {
+        return wb_look_search_state("e")
+    }
+    if page == 10u64 {
+        let s2 = wb_look_search_state("zzzz")
+        s2.open = .None
+        return s2
+    }
+    if page == 11u64 {
+        let s2 = wb_looks_state()
+        s2.folds = app.Folds { plays: .Some(true), converted: .Some(false) }
+        s2.open = .Some(6u64)
+        return s2
+    }
     // An unreadable film, picked.
     s.films.push(gallery_bad_film(1u64, "C:\\Films\\Broken.mkv", "Invalid data found when processing input"))
     s.open = .Some(1u64)
@@ -197,7 +278,12 @@ priv fn wb_page_name(page: u64) -> str {
         3u64 => "stages"
         4u64 => "japanese"
         5u64 => "byhand"
-        _ => "unreadable"
+        6u64 => "unreadable"
+        7u64 => "folded"
+        8u64 => "unfolded"
+        9u64 => "search"
+        10u64 => "search-none"
+        _ => "converted",
     }
 }
 
@@ -205,15 +291,16 @@ priv fn wb_shot(
     page: u64, w: f32, h: f32, path: str,
 ) -> bool needs { ui.WindowHost } {
     let s = wb_page_state(page)
-    let shown = app.open_place(s) ?? 0u64
-    if shown < s.films.len() { fpg_apply_fields(mut s, shown) }
+    if app.open_place(s) is .Some(shown) {
+        if shown < s.films.len() { fpg_apply_fields(mut s, shown) }
+    }
     page_shot(move s, .Workbench, w, h, path)
 }
 
 /// Builds the Workbench page pictures into `out` for `tools/shots.py`.
 pub fn shoot_workbench(out: str) -> bool needs { ui.WindowHost } {
     let ok = true
-    for page in 0..7u64 {
+    for page in 0..12u64 {
         let name = wb_page_name(page)
         for size in gallery_sizes() {
             let (label, w, h) = size

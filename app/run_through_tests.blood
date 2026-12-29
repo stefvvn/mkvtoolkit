@@ -79,8 +79,9 @@ priv fn rt_story(d: Desks, dir: str) -> u64
     if !(rt_until(mut a, d, |s| s.busy == .Idle)) { return 19 }
     if !(a.s.films[1].stage == .Ready && a.s.films[1].why == "Cancelled") { return 20 }
     if !(!wr_exists(wr_join(dir, "Long.tv.mkv"))) { return 21 }
-    // Its new film was made before, so it is left out and says so.
-    if !(a.s.films[2].group == .LeftOut && a.s.films[2].check.why.contains("Two.tv.mkv")) { return 22 }
+    // Its new film was made before, so it counts as converted and says so.
+    if !(a.s.films[2].group == .Converted && a.s.films[2].words.badge == "Converted"
+        && a.s.films[2].check.why.contains("Two.tv.mkv")) { return 22 }
     0
 }
 

@@ -448,6 +448,48 @@ test "the go key says its words, fill and tip in each state" {
     assert cancel_b.said.len() == 0u64
 }
 
+test "where key says Save beside each film or Save in the folder and fits 700 wide" {
+    let s = foott_state()
+    foott_add(mut s, 1u64, "C:\\Videos\\Sintel.mkv", true, false, "6372")
+    foott_add(mut s, 2u64, "C:\\Videos\\Spring.mkv", true, false, "7473")
+    s.films[0].by_hand = true
+    s.open = .Some(1u64)
+    let b = FT { s: s.clone() }
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    foott_redraw(b, mut scene)
+    assert foot_where_label(b.s) == "Save beside each film"
+    assert scene.a11y.speak(foott_go_key("where").child("hit")).contains("Save beside each film")
+    let where_r = foott_rect(scene, foott_go_key("where"))
+    let all_r = foott_rect(scene, foott_go_key("all"))
+    let go_r = foott_rect(scene, foott_go_key("go"))
+    let name_r = foott_rect(scene, foott_go_key("film_name"))
+    assert where_r.w > 150.0 && where_r.w <= 200.0
+    assert where_r.x >= EDGE - 0.5 && where_r.x + where_r.w <= name_r.x + 0.5
+    assert name_r.x + name_r.w <= all_r.x + 0.5 && all_r.x + all_r.w <= go_r.x + 0.5
+    assert go_r.x + go_r.w <= 700.0 - EDGE + 0.5
+    // With Cancel and the go key in a run the footer still fits at 700 wide.
+    let run = s.clone()
+    run.run = [1u64, 2u64]
+    run.busy = .Running
+    run.films[0].stage = .Running
+    run.films[1].stage = .Waiting
+    let br = FT { s: run }
+    foott_redraw(br, mut scene)
+    let wr = foott_rect(scene, foott_go_key("where"))
+    let cr = foott_rect(scene, foott_go_key("cancel"))
+    let ar = foott_rect(scene, foott_go_key("all"))
+    let gr = foott_rect(scene, foott_go_key("go"))
+    assert wr.x + wr.w <= cr.x + 0.5 && cr.x + cr.w <= ar.x + 0.5 && ar.x + ar.w <= gr.x + 0.5
+    assert gr.x + gr.w <= 700.0 - EDGE + 0.5
+    // A chosen folder says Save in its last folder.
+    let dir = foott_state()
+    dir.saving.folder = "C:\\Users\\Someone\\Videos\\Films"
+    foott_add(mut dir, 1u64, "C:\\Videos\\Sintel.mkv", true, false, "6372")
+    dir.open = .Some(1u64)
+    assert foot_where_label(dir) == "Save in Films"
+}
+
 test "footer fits 700 by 650 with long folder and film names" {
     let folder = "C:\\Users\\Someone\\Videos\\A very long folder name with spaces and caf\u{e9} that must be shortened \u{65e5}\u{672c}\u{8a9e}\u{306e}\u{9577}\u{3044}\u{30d5}\u{30a9}\u{30eb}\u{30c0}\u{540d}"
     let name = "A very long film name that cannot fit in the bar or the footer \u{65e5}\u{672c}\u{8a9e}\u{306e}\u{9577}\u{3044}\u{6620}\u{753b}\u{306e}\u{540d}\u{524d}.mkv"
@@ -475,7 +517,7 @@ test "footer fits 700 by 650 with long folder and film names" {
         assert r.y >= foot.y + 10.5 && r.y + r.h <= foot.y + foot.h - 12.5
         assert r.x >= EDGE - 0.5 && r.x + r.w <= 700.0 - EDGE + 0.5
     }
-    assert foot_where_label(b.s) == "A very long folder name with spaces and caf\u{e9} that must be shortened \u{65e5}\u{672c}\u{8a9e}\u{306e}\u{9577}\u{3044}\u{30d5}\u{30a9}\u{30eb}\u{30c0}\u{540d}"
+    assert foot_where_label(b.s) == "Save in A very long folder name with spaces and caf\u{e9} that must be shortened \u{65e5}\u{672c}\u{8a9e}\u{306e}\u{9577}\u{3044}\u{30d5}\u{30a9}\u{30eb}\u{30c0}\u{540d}"
     assert foot_where_tip(b.s) == folder
     assert foott_hover_tip(mut b, mut scene, foott_go_key("where"), folder)
     let out_text = foot_out_text(b.s)
@@ -490,6 +532,6 @@ test "footer fits 700 by 650 with long folder and film names" {
     let bs = FT { s: short }
     foott_redraw(bs, mut scene)
     assert scene.rect_of(foott_go_key("cancel")).is_none()
-    assert foot_where_label(bs.s) == "Films"
+    assert foot_where_label(bs.s) == "Save in Films"
     assert scene.a11y.speak(foott_go_key("where").child("hit")).contains("Films")
 }

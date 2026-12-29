@@ -166,7 +166,7 @@ fn App.load_fill_picture(mut a: App) needs { std.sys.Fs, std.sys.Clock, ui.Windo
 }
 
 priv fn shown_position(s: State, id: u64) -> Option<u64> {
-    let order = order_of(s)
+    let order = seen_order(s)
     for pos in 0..order.len() {
         let place = order[pos]
         if place < s.films.len() && s.films[place].id == id { return .Some(pos) }

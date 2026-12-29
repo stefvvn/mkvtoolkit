@@ -63,6 +63,11 @@ pub fn top_film_place(s: State) -> Option<u64> {
     film_of(s, id)
 }
 
+/// The search field in the bar, for the focus commands of `app.main`.
+pub fn search_field_id() -> ui.Id {
+    ui.key("root").child("frame").child("header").child("search").child("text")
+}
+
 /// Whether the bar shows the list's words (not a film's page).
 pub fn top_list_words(s: State) -> str {
     if s.said.len() > 0u64 { return s.said.clone() }
@@ -116,6 +121,17 @@ priv fn top_more_face(mut v: ui.View<Msg>) {
     }
 }
 
+/// The magnifier of the search key.
+priv fn top_search_face(mut v: ui.View<Msg>) {
+    v.canvas_static("lens", ui.Size { w: 15.0, h: 15.0 }) { mut c =>
+        let pen = ui.canvas.StrokeStyle { ink: text_ink(), width: 1.4 }
+        c.arc(top_pt(6.4, 6.4), 4.2, 0.0, 2.0 * std.f32.PI, pen)
+        c.line(top_pt(9.6, 9.6), top_pt(13.2, 13.2), pen)
+    }
+}
+
+priv fn top_focus(editing: bool) -> Msg { .CutFocus { editing } }
+
 /// More opens the sheet beside itself, so it asks for the real rectangle the way a picker does.
 priv fn top_more_key(mut v: ui.View<Msg>) {
     v.stack("more", ui.Box { w: .Fixed(BUTTON_H), h: .Fixed(BUTTON_H) }) { mut v =>
@@ -156,9 +172,11 @@ pub fn header(s: State, mut v: ui.View<Msg>, win_w: f32) -> Option<[f32; 4]> {
     let film_page = film_place is .Some(_)
     let add_label = "+ Add films"
     let add_w = if film_page { 0.0 } else { app.button_width(mut v, add_label) }
+    let search_shown = !film_page && s.searching && s.films.len() > 0u64
+    let search_key_shown = !film_page && s.films.len() > 12u64
     let hair = s.hair
 
-    // From the right edge back: keys spacer, hairline, Settings, More, Add films, update offer.
+    // From the right edge back: keys spacer, hairline, Settings, More, the search key, Add films, update offer.
     let keys_spacer_w = std.num.max(KEYS_ROOM - 2.0 * gap - hair, 0.0)
     let keys_spacer_left = win_w - win.EDGE - keys_spacer_w
     let cut_before_right = keys_spacer_left - gap
@@ -168,6 +186,11 @@ pub fn header(s: State, mut v: ui.View<Msg>, win_w: f32) -> Option<[f32; 4]> {
     r = settings_x - gap
     let more_x = r - BUTTON_H
     r = more_x - gap
+    let search_x = 0.0
+    if search_key_shown {
+        search_x = r - BUTTON_H
+        r = search_x - gap
+    }
     let add_x = 0.0
     if !film_page {
         add_x = r - add_w
@@ -186,7 +209,8 @@ pub fn header(s: State, mut v: ui.View<Msg>, win_w: f32) -> Option<[f32; 4]> {
         more_x
     }
 
-    // From the left edge forward: icon, hairline, back key and name, or what the list says.
+    // From the left edge forward: icon, hairline, back key and name, or the search field, or what
+    // the list says.
     let l = win.EDGE
     if has_icon { l += ICON_SIZE + gap }
     if has_icon { l += hair + gap }
@@ -205,6 +229,13 @@ pub fn header(s: State, mut v: ui.View<Msg>, win_w: f32) -> Option<[f32; 4]> {
         w: .Fill, h: .Fixed(HEADER_H), gap, align: .Center,
         pad: ui.Insets { left: win.EDGE, top: 0.0, right: win.EDGE, bottom: 0.0 }
     }) { mut v =>
+        if !film_page && s.menu is .Closed && s.modal is .Closed {
+            v.key(ui.KeyIn.Char { ch: 102u32 }, ui.Mods { ctrl: true }, .OpenSearch)
+        }
+        if search_shown && s.menu is .Closed && s.modal is .Closed {
+            // In the field or anywhere on the list, Escape closes the search, not the film's page.
+            v.key(.Escape, ui.Mods {}, .CloseSearch)
+        }
         if has_icon {
             v.stack("icon", ui.Box { w: .Fixed(ICON_SIZE), h: .Fixed(ICON_SIZE) }) { mut v =>
                 v.decorative()
@@ -217,6 +248,9 @@ pub fn header(s: State, mut v: ui.View<Msg>, win_w: f32) -> Option<[f32; 4]> {
             tell(mut v, "Back", { move opt => .Tell { tip: opt } })
             v.text("name", title_fitted, v.style(ui.Style { font: FILM_NAME, color: .Some(text_ink()) }))
             if title_fitted != title_raw { tell(mut v, title_raw, { move opt => .Tell { tip: opt } }) }
+        } else if search_shown {
+            app.typing(mut v, "search", "Search films", s.search, .Fixed(title_room), 30.0,
+                { move c => .EditSearch { change: c } }, true, .Some(top_focus))
         } else {
             v.text("says", title_fitted, v.style(ui.Style { font: SAYS, color: .Some(muted()) }))
             if title_fitted != title_raw { tell(mut v, title_raw, { move opt => .Tell { tip: opt } }) }
@@ -229,6 +263,10 @@ pub fn header(s: State, mut v: ui.View<Msg>, win_w: f32) -> Option<[f32; 4]> {
         if !film_page {
             app.wide_button(mut v, "add", add_label, .Glass, add_w, .Add)
             tell(mut v, "Add films or a folder", { move opt => .Tell { tip: opt } })
+        }
+        if search_key_shown {
+            app.face_button(mut v, "search_key", "Search films", .OpenSearch, true, |mut v| top_search_face(mut v))
+            tell(mut v, "Search films", { move opt => .Tell { tip: opt } })
         }
         top_more_key(mut v)
         app.face_button(mut v, "settings", "Settings", .OpenSettings, true, |mut v| top_gear_face(mut v))

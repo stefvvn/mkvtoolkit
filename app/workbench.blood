@@ -67,82 +67,162 @@ priv fn wb_status(f: Film) -> WbWord {
     }
 }
 
-/// Per-group starts, counts and tops in row order, for the rail's arithmetic.
-priv fn wb_layout(s: State, order: [u64]) -> (Vec<u64>, Vec<u64>, Vec<f32>, f32) {
-    let starts = Vec.new<u64>()
-    let counts = Vec.new<u64>()
-    let tops = Vec.new<f32>()
-    let n = order.len()
-    let i = 0u64
-    let y = 0.0
-    while i < n {
-        if starts.len() > 0u64 { y += WB_DIVIDER_H }
-        let g = s.films[order[i]].group
-        let start = i
-        while i < n && s.films[order[i]].group == g { i += 1u64 }
-        let cnt = i - start
-        starts.push(start)
-        counts.push(cnt)
-        tops.push(y)
-        y += cnt.to_f32() * WB_PITCH - (WB_PITCH - WB_ROW_H)
-    }
-    (starts, counts, tops, y)
+const WB_HEADING_H: f32 = 28.0
+
+@derive(Copy) struct WbGroup {
+    pub gi: u64
+    pub heading: bool
+    pub folded: bool
+    pub rows: u64
+    pub count: u64
+    pub film_start: u64
+    pub item_start: u64
+    pub top: f32
+    pub height: f32
+    pub has_next: bool
 }
 
-priv fn wb_row_y(starts: [u64], counts: [u64], tops: [f32], pos: u64) -> f32 {
-    for g in 0..starts.len() {
-        let s0 = starts[g]
-        if pos >= s0 && pos < s0 + counts[g] {
-            return tops[g] + (pos - s0).to_f32() * WB_PITCH
+priv fn wb_group_items(g: WbGroup) -> u64 {
+    (if g.heading { 1u64 } else { 0u64 }) + g.rows
+}
+
+/// The rail's groups, the films they show in order, its content height and item count.
+/// Only Already plays on your TV and Already converted have a heading.
+priv fn wb_rail_state(s: State) -> (Vec<WbGroup>, Vec<u64>, f32, u64) {
+    let seen = seen_films(s)
+    let groups = Vec.new<WbGroup>()
+    let needs_convert = seen.counts[0] > 0u64
+    for gi in 0..5u64 {
+        let count = seen.counts[gi]
+        if count == 0u64 { continue }
+        let heading = gi == 1u64 || gi == 2u64
+        let folded = heading && group_folded_given(s, group_at_rank(gi), needs_convert)
+        groups.push(WbGroup {
+            gi, heading, folded, rows: if folded { 0u64 } else { count }, count,
+            film_start: 0u64, item_start: 0u64, top: 0.0, height: 0.0, has_next: false
+        })
+    }
+    let top = 0.0
+    let film_start = 0u64
+    let item_start = 0u64
+    for i in 0..groups.len() {
+        let g = groups[i]
+        let has_next = i + 1u64 < groups.len()
+        let heading_h = if g.heading {
+            WB_HEADING_H + (if g.rows == 0u64 && has_next { WB_DIVIDER_H } else { 0.0 })
+        } else { 0.0 }
+        let rows_h = if g.rows > 0u64 {
+            (g.rows - 1u64).to_f32() * WB_PITCH + WB_ROW_H
+                + (if has_next { WB_DIVIDER_H } else { 0.0 })
+        } else { 0.0 }
+        let height = heading_h + rows_h
+        groups[i] = WbGroup {
+            gi: g.gi, heading: g.heading, folded: g.folded, rows: g.rows, count: g.count,
+            film_start, item_start, top, height, has_next
         }
+        top += height
+        film_start += g.rows
+        item_start += wb_group_items(g)
     }
-    0.0
+    (groups, seen.order, top, item_start)
 }
 
-priv fn wb_group_of(starts: [u64], counts: [u64], pos: u64) -> Option<u64> {
-    for g in 0..starts.len() {
-        if pos >= starts[g] && pos < starts[g] + counts[g] { return .Some(g) }
+priv fn wb_group_of_item(groups: [WbGroup], idx: u64) -> Option<u64> {
+    for i in 0..groups.len() {
+        let g = groups[i]
+        if idx >= g.item_start && idx < g.item_start + wb_group_items(g) { return .Some(i) }
     }
     .None
 }
 
-/// The height one virtual-list slot takes: 53 when a gap follows, 50 at the end, and 50 + 17
-/// after the last row of a group that has another group after it.
-priv fn wb_slot_h(starts: [u64], counts: [u64], pos: u64) -> f32 {
-    let .Some(g) = wb_group_of(starts, counts, pos) else { return WB_ROW_H }
-    let last = pos - starts[g] + 1u64 == counts[g]
-    if !last { WB_PITCH } else if g + 1u64 < starts.len() { WB_ROW_H + WB_DIVIDER_H } else { WB_ROW_H }
+priv fn wb_item_row(g: WbGroup, idx: u64) -> u64 {
+    idx - g.item_start - (if g.heading { 1u64 } else { 0u64 })
 }
 
-/// The order index whose row is the first in sight at `off`.
-priv fn wb_first_at(starts: [u64], counts: [u64], tops: [f32], off: f32) -> u64 {
-    for g in 0..starts.len() {
-        let top = tops[g]
-        let bottom = top + counts[g].to_f32() * WB_PITCH - (WB_PITCH - WB_ROW_H)
-        if bottom <= off + 0.001 { continue }
-        let idx = if off > top { ((off - top) / WB_PITCH).to_u64() } else { 0u64 }
-        let pick = std.num.min(idx, counts[g] - 1u64)
+priv fn wb_row_slot_h(g: WbGroup, row: u64) -> f32 {
+    if row + 1u64 == g.rows {
+        if g.has_next { WB_ROW_H + WB_DIVIDER_H } else { WB_ROW_H }
+    } else {
+        WB_PITCH
+    }
+}
+
+priv fn wb_item_h(g: WbGroup, idx: u64) -> f32 {
+    if g.heading && idx == g.item_start {
+        WB_HEADING_H + (if g.rows == 0u64 && g.has_next { WB_DIVIDER_H } else { 0.0 })
+    } else {
+        wb_row_slot_h(g, wb_item_row(g, idx))
+    }
+}
+
+priv fn wb_item_y(g: WbGroup, idx: u64) -> f32 {
+    if g.heading && idx == g.item_start {
+        g.top
+    } else {
+        let row = wb_item_row(g, idx)
+        let rows_top = g.top + (if g.heading { WB_HEADING_H } else { 0.0 })
+        rows_top + row.to_f32() * WB_PITCH
+    }
+}
+
+priv fn wb_item_film(g: WbGroup, idx: u64) -> Option<u64> {
+    if g.heading && idx == g.item_start { return .None }
+    let row = wb_item_row(g, idx)
+    if row < g.rows { .Some(g.film_start + row) } else { .None }
+}
+
+priv fn wb_first_item(groups: [WbGroup], off: f32) -> u64 {
+    for i in 0..groups.len() {
+        let g = groups[i]
+        if g.top + g.height <= off + 0.001 { continue }
+        let rows_top = g.top + (if g.heading { WB_HEADING_H } else { 0.0 })
+        if g.heading && (g.rows == 0u64 || off < rows_top) { return g.item_start }
+        if g.rows == 0u64 { return g.item_start }
+        let guess = if off <= rows_top { 0u64 } else { ((off - rows_top) / WB_PITCH).to_u64() }
+        let pick = std.num.min(guess, g.rows - 1u64)
         let found = pick
-        while found + 1u64 < counts[g]
-            && top + found.to_f32() * WB_PITCH + WB_ROW_H <= off + 0.001 {
+        while found + 1u64 < g.rows
+            && rows_top + found.to_f32() * WB_PITCH + wb_row_slot_h(g, found) <= off + 0.001 {
             found += 1u64
         }
-        return starts[g] + found
+        return g.item_start + (if g.heading { 1u64 } else { 0u64 }) + found
     }
-    let n = 0u64
-    for c in counts { n += c }
-    n
+    let total = 0u64
+    for g in groups { total += wb_group_items(g) }
+    total
+}
+
+priv fn wb_seen_range(groups: [WbGroup], first: u64, end: u64) -> (u64, u64) {
+    let lo = 0u64
+    let hi = 0u64
+    let any = false
+    for idx in first..end {
+        let .Some(gi) = wb_group_of_item(groups, idx) else { continue }
+        if wb_item_film(groups[gi], idx) is .Some(pos) {
+            if !any || pos < lo { lo = pos }
+            if !any || pos + 1u64 > hi { hi = pos + 1u64 }
+            any = true
+        }
+    }
+    if any { (lo, hi) } else { (0u64, 0u64) }
 }
 
 /// How far the rail scrolls so that film `id` is wholly in sight, as little as it takes. The rail's height
 /// is what the last draw found: all rows less how far they can scroll.
 pub fn rail_scroll_to(s: State, id: u64) -> f32 {
     if s.seen.most <= 0.0 { return s.list_scroll }
-    let order = order_of(s)
-    let (starts, counts, tops, all) = wb_layout(s, order.view_of())
+    let (groups, order, all, total) = wb_rail_state(s)
+    let _ = total
     for pos in 0..order.len() {
         if s.films[order[pos]].id != id { continue }
-        let top = wb_row_y(starts.view_of(), counts.view_of(), tops.view_of(), pos)
+        let gi_opt: Option<u64> = for i in 0..groups.len() {
+            let g = groups[i]
+            if pos >= g.film_start && pos < g.film_start + g.rows { break .Some(i) }
+        } else { .None }
+        let .Some(gi) = gi_opt else { return s.list_scroll }
+        let g = groups[gi]
+        let item_idx = g.item_start + (if g.heading { 1u64 } else { 0u64 }) + (pos - g.film_start)
+        let top = wb_item_y(g, item_idx)
         let lowest = top + WB_ROW_H - (all - s.seen.most)
         return std.num.clamp(std.num.max(std.num.min(s.list_scroll, top), lowest), 0.0, s.seen.most)
     }
@@ -334,42 +414,100 @@ priv fn wb_draw_row(
     } })
 }
 
+/// One folding heading of the rail: a chevron, the name and the number, a key of its own.
+priv fn wb_draw_heading(
+    g: WbGroup, row_w: f32, slot_h: f32, mut v: ui.View<Msg>,
+) {
+    let open = !g.folded
+    let full = "${shelf_heading(g.gi)}  ${g.count}"
+    let font = ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+    let ink = rgb(0xa9b9d6, 1.0)
+    let room = std.num.max(row_w - 7.0 - 7.0 - SHELF_CHEV - 6.0, 10.0)
+    let fitted = fit_text(mut v, full.clone(), font, room)
+    v.col("head-${g.gi}", ui.Box { w: .Fixed(row_w), h: .Fixed(slot_h) }) { mut v =>
+        v.stack("heading", ui.Box { w: .Fixed(row_w), h: .Fixed(WB_HEADING_H) }) { mut v =>
+            let hit_id = v.scope_id().child("hit")
+            let hit = v.style(ui.Style {
+                font: ui.Font.sized(0.0, 0u8), radius: 6.0,
+                bg: .Some(ui.Color.clear()),
+                hover_bg: .Some(rgb(HOVER_HEX, 0.10)),
+                pressed_bg: .Some(rgb(0x02040d, 0.20)),
+                focus_for: hit_id
+            })
+            v.button_box("hit", full.clone(), .Fill, .Fill, hit,
+                .ToggleGroup { group: group_at_rank(g.gi) })
+            v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
+            v.row("content", ui.Box {
+                h: .Fill, w: .Fill, align: .Center, gap: 6.0,
+                pad: ui.Insets { left: 7.0, top: 0.0, right: 7.0, bottom: 0.0 }
+            }) { mut v =>
+                v.decorative()
+                fold_chevron(mut v, open, ink)
+                v.text("title", fitted.clone(), v.style(ui.Style { font: font, color: .Some(ink) }))
+            }
+        }
+        let tip_on = fitted != full
+        let tip_text = full.clone()
+        v.on_input({ move e => match e.kind {
+            .Wheel { dy, .. } => .Send(.ScrollList { dy }),
+            .Move => if tip_on {
+                .Send(.Tell { tip: .Some(Tip {
+                    said: tip_text.clone(), at: [e.rect.x, e.rect.y, e.rect.w, e.rect.h]
+                }) })
+            } else { .Pass },
+            .Leave => if tip_on { .Send(.Tell { tip: .None }) } else { .Pass },
+            _ => .Pass,
+        } })
+        if g.rows == 0u64 && g.has_next {
+            v.col("divider", ui.Box {
+                w: .Fixed(row_w), h: .Fixed(WB_DIVIDER_H), justify: .Center
+            }) { mut v =>
+                v.decorative()
+                v.rect("divider_line", ui.Box {
+                    w: .Fill, h: .Fixed(1.0),
+                    style: v.style(ui.Style { bg: .Some(rgb(0xb0ceff, 0.10)) })
+                })
+            }
+        }
+    }
+}
+
 /// Draws the Workbench and returns what is in sight in the rail.
 pub fn workbench(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
     if s.films.len() == 0u64 {
         nothing_yet(s, mut v, w, h)
         return Seen {}
     }
-    let order = order_of(s)
-    let n = order.len()
-    if n == 0u64 {
-        nothing_yet(s, mut v, w, h)
-        return Seen {}
-    }
-    let (starts, counts, tops, content_h) = wb_layout(s, order.view_of())
-    let most = std.num.max(content_h - h, 0.0)
+    let (groups, order, content_h, item_count) = wb_rail_state(s)
+    let raw_most = std.num.max(content_h - h, 0.0)
+    // Keep the scroll place that was valid before a group folded under it, so its heading stays.
+    let hold = if s.hold_scroll { std.num.min(s.list_scroll, s.seen.most) } else { 0.0 }
+    let most = std.num.max(raw_most, hold)
     let off = std.num.clamp(s.list_scroll, 0.0, most)
-    let first = wb_first_at(starts.view_of(), counts.view_of(), tops.view_of(), off)
-    let end = first
+    let first_item = if item_count > 0u64 { wb_first_item(groups.view_of(), off) } else { 0u64 }
+    let end_item = first_item
     let vis_bottom = off + h
-    while end < n {
-        let ry = wb_row_y(starts.view_of(), counts.view_of(), tops.view_of(), end)
-        if ry >= vis_bottom - 0.001 { break }
-        end += 1u64
+    while end_item < item_count {
+        let .Some(gi) = wb_group_of_item(groups.view_of(), end_item) else { break }
+        if wb_item_y(groups[gi], end_item) >= vis_bottom - 0.001 { break }
+        end_item += 1u64
     }
-    let y_first = if first < n { wb_row_y(starts.view_of(), counts.view_of(), tops.view_of(), first) } else { off }
+    let y_first = if first_item < item_count {
+        match wb_group_of_item(groups.view_of(), first_item) {
+            .Some(gi) => wb_item_y(groups[gi], first_item),
+            .None => off,
+        }
+    } else { off }
     let list_top = y_first - off
+    let (first, end) = wb_seen_range(groups.view_of(), first_item, end_item)
     let rail_w = wb_rail_w(w)
     let row_w = std.num.max(rail_w - WB_RAIL_PAD_R - 1.0, 60.0)
     let chosen = open_place(s)
-    let .Some(open_place_at) = chosen else {
-        return Seen { free: .None, first, end, most }
-    }
-    let open_film = s.films[open_place_at].clone()
     let up_id = wb_adjacent(s, order.view_of(), chosen, -1i64)
     let down_id = wb_adjacent(s, order.view_of(), chosen, 1i64)
 
-    // A page jump can scroll the focused row out of the virtual list.
+    // A page jump can scroll the focused row out of the virtual list. A field with the focus
+    // keeps the arrows and page keys for itself.
     if !s.editing_cut && s.menu is .Closed && s.modal is .Closed {
         v.key(.PageUp, ui.Mods {}, .ScrollList { dy: 0.0 - std.num.max(h * 0.9, WB_PITCH) })
         v.key(.PageDown, ui.Mods {}, .ScrollList { dy: std.num.max(h * 0.9, WB_PITCH) })
@@ -393,31 +531,38 @@ pub fn workbench(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
                 w: .Fill, h: .Fill,
                 pad: ui.Insets { left: 0.0, top: 0.0, right: WB_RAIL_PAD_R, bottom: 0.0 }
             }) { mut v =>
-                if end > first {
+                if end_item > first_item {
                     v.list("rows", ui.Box { w: .Fill, h: .Fill }, ui.ListAt {
-                        first, end, anchor: first, top: list_top, sticky: .None, count: n
+                        first: first_item, end: end_item, anchor: first_item,
+                        top: list_top, sticky: .None, count: item_count
                     }) { mut v =>
-                        for pos in first..end {
-                            let place = order[pos]
-                            let film = s.films[place].clone()
-                            let id = film.id
-                            let slot_h = wb_slot_h(starts.view_of(), counts.view_of(), pos)
-                            let .Some(gi) = wb_group_of(starts.view_of(), counts.view_of(), pos) else { continue }
-                            let divider = pos - starts[gi] + 1u64 == counts[gi] && gi + 1u64 < starts.len()
-                            v.col("slot-${id}", ui.Box { w: .Fixed(row_w), h: .Fixed(slot_h) }) { mut v =>
-                                wb_draw_row(
-                                    film, row_w, chosen == .Some(place), up_id, down_id,
-                                    in_active_run(s, id),
-                                    s.menu is .Closed && s.modal is .Closed, s.fill, mut v)
-                                if divider {
-                                    v.col("divider", ui.Box {
-                                        w: .Fixed(row_w), h: .Fixed(WB_DIVIDER_H), justify: .Center
-                                    }) { mut v =>
-                                        v.decorative()
-                                        v.rect("divider_line", ui.Box {
-                                            w: .Fill, h: .Fixed(1.0),
-                                            style: v.style(ui.Style { bg: .Some(rgb(0xb0ceff, 0.10)) })
-                                        })
+                        for idx in first_item..end_item {
+                            let .Some(gi) = wb_group_of_item(groups.view_of(), idx) else { continue }
+                            let g = groups[gi]
+                            let slot_h = wb_item_h(g, idx)
+                            if g.heading && idx == g.item_start {
+                                wb_draw_heading(g, row_w, slot_h, mut v)
+                            } else {
+                                let row = wb_item_row(g, idx)
+                                let place = order[g.film_start + row]
+                                let film = s.films[place].clone()
+                                let id = film.id
+                                let divider = row + 1u64 == g.rows && g.has_next
+                                v.col("slot-${id}", ui.Box { w: .Fixed(row_w), h: .Fixed(slot_h) }) { mut v =>
+                                    wb_draw_row(
+                                        film, row_w, chosen == .Some(place), up_id, down_id,
+                                        in_active_run(s, id),
+                                        s.menu is .Closed && s.modal is .Closed, s.fill, mut v)
+                                    if divider {
+                                        v.col("divider", ui.Box {
+                                            w: .Fixed(row_w), h: .Fixed(WB_DIVIDER_H), justify: .Center
+                                        }) { mut v =>
+                                            v.decorative()
+                                            v.rect("divider_line", ui.Box {
+                                                w: .Fill, h: .Fixed(1.0),
+                                                style: v.style(ui.Style { bg: .Some(rgb(0xb0ceff, 0.10)) })
+                                            })
+                                        }
                                     }
                                 }
                             }
@@ -472,9 +617,19 @@ pub fn workbench(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
             pad: ui.Insets { left: EDGE - WB_RING, top: 0.0, right: 0.0, bottom: 0.0 }
         }) { mut v =>
             v.col("detail_cap", ui.Box { w: .Fixed(detail_w + 2.0 * WB_RING), h: .Fill }) { mut v =>
-                scroll_page(mut v, "film_scroll_${open_film.id}", 0.0, 14.0, |mut v| {
-                    wb_detail(s, open_place_at, open_film, detail_w, mut v)
-                }, WB_RING)
+                if chosen is .Some(open_place_at) {
+                    let open_film = s.films[open_place_at].clone()
+                    scroll_page(mut v, "film_scroll_${open_film.id}", 0.0, 14.0, |mut v| {
+                        wb_detail(s, open_place_at, open_film, detail_w, mut v)
+                    }, WB_RING)
+                } else if search_typed(s) {
+                    v.col("no_match", ui.Box {
+                        w: .Fixed(detail_w), h: .Fill, align: .Center, justify: .Center
+                    }) { mut v =>
+                        v.text("no_match_text", "No film is called that",
+                            v.style(text_style(13.0, ui.FACE_REGULAR, muted())))
+                    }
+                }
             }
         }
     }

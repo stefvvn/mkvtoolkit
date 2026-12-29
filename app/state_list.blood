@@ -1,10 +1,181 @@
 /// The list as it is looked at: folded groups and the search (N13).
 namespace app
 
-pub fn handle_toggle_group(mut s: State, group: Group) {}
+/// The order of the groups in both layouts: Needs converting, Already plays on your TV,
+/// Already converted, Left out, Reading.
+pub fn group_rank(g: Group) -> u64 {
+    match g {
+        .Convert => 0u64,
+        .Plays => 1u64,
+        .Converted => 2u64,
+        .LeftOut => 3u64,
+        .Reading => 4u64,
+    }
+}
 
-pub fn handle_open_search(mut s: State) {}
+pub fn group_at_rank(rank: u64) -> Group {
+    match rank {
+        0u64 => .Convert,
+        1u64 => .Plays,
+        2u64 => .Converted,
+        3u64 => .LeftOut,
+        _ => .Reading,
+    }
+}
 
-pub fn handle_close_search(mut s: State) {}
+/// Whether the search has typed words in it. Spaces alone do not count.
+pub fn search_words(s: State) -> Vec<str> {
+    if !s.searching { return Vec.new<str>() }
+    let low = std.text.lower(s.search.value)
+    std.text.split_whitespace(low)
+}
 
-pub fn handle_edit_search(mut s: State, change: ui.FieldChange) {}
+pub fn search_typed(s: State) -> bool {
+    if !s.searching { return false }
+    std.text.trim(s.search.value).len() > 0u64
+}
+
+priv fn has_convert(s: State) -> bool {
+    for f in s.films {
+        if f.group == .Convert { return true }
+    }
+    false
+}
+
+priv fn written_fold(s: State, group: Group) -> Option<bool> {
+    match group {
+        .Plays => s.folds.plays,
+        .Converted => s.folds.converted,
+        _ => .None,
+    }
+}
+
+/// A heading is folded when someone pressed it; until then both headings are folded while
+/// a film needs converting and open otherwise.
+pub fn base_folded(s: State, group: Group) -> bool {
+    match group {
+        .Plays | .Converted => match written_fold(s, group) {
+            .Some(v) => v,
+            .None => has_convert(s),
+        },
+        _ => false,
+    }
+}
+
+/// What the list shows: a folded heading is open while something is typed in the search.
+pub fn group_folded(s: State, group: Group) -> bool {
+    if search_typed(s) { return false }
+    base_folded(s, group)
+}
+
+/// The same when the caller already knows whether any film needs converting.
+pub fn group_folded_given(s: State, group: Group, needs_convert: bool) -> bool {
+    if search_typed(s) { return false }
+    match group {
+        .Plays | .Converted => match written_fold(s, group) {
+            .Some(v) => v,
+            .None => needs_convert,
+        },
+        _ => false,
+    }
+}
+
+pub fn film_name_has_words(path: str, words: [str]) -> bool {
+    if words.len() == 0u64 { return true }
+    let name = std.text.lower(film_short_name(path))
+    for word in words {
+        if !name.contains(word) { return false }
+    }
+    true
+}
+
+/// The films the list shows, and how many films match the search in each group.
+pub struct SeenFilms {
+    pub order: Vec<u64>
+    pub counts: [u64; 5]
+}
+
+/// Groups in rank order, each in list order, without folded and without films the search
+/// leaves out. The counts still include the films of a folded group, and are those that
+/// match the search, so a heading can show its number.
+pub fn seen_films(s: State) -> SeenFilms {
+    let typed = search_typed(s)
+    let words = if typed { search_words(s) } else { Vec.new<str>() }
+    let convert = Vec.new<u64>()
+    let plays = Vec.new<u64>()
+    let converted = Vec.new<u64>()
+    let left_out = Vec.new<u64>()
+    let reading = Vec.new<u64>()
+    for i in 0..s.films.len() {
+        let f = s.films[i]
+        if typed && !film_name_has_words(f.path, words.view_of()) { continue }
+        match group_rank(f.group) {
+            0u64 => convert.push(i),
+            1u64 => plays.push(i),
+            2u64 => converted.push(i),
+            3u64 => left_out.push(i),
+            _ => reading.push(i),
+        }
+    }
+    let needs_convert = convert.len() > 0u64
+    let fold_plays = !typed && match s.folds.plays {
+        .Some(v) => v,
+        .None => needs_convert,
+    }
+    let fold_converted = !typed && match s.folds.converted {
+        .Some(v) => v,
+        .None => needs_convert,
+    }
+    let total = convert.len()
+        + (if fold_plays { 0u64 } else { plays.len() })
+        + (if fold_converted { 0u64 } else { converted.len() })
+        + left_out.len() + reading.len()
+    let order = Vec.with_capacity<u64>(total)
+    for i in convert { order.push(i) }
+    if !fold_plays { for i in plays { order.push(i) } }
+    if !fold_converted { for i in converted { order.push(i) } }
+    for i in left_out { order.push(i) }
+    for i in reading { order.push(i) }
+    SeenFilms {
+        order,
+        counts: [convert.len(), plays.len(), converted.len(), left_out.len(), reading.len()],
+    }
+}
+
+pub fn seen_order(s: State) -> Vec<u64> {
+    seen_films(s).order
+}
+
+pub fn handle_toggle_group(mut s: State, group: Group) {
+    s.hold_scroll = true
+    match group {
+        .Plays => s.folds.plays = .Some(!base_folded(s, .Plays)),
+        .Converted => s.folds.converted = .Some(!base_folded(s, .Converted)),
+        _ => {}
+    }
+}
+
+pub fn handle_open_search(mut s: State) {
+    s.searching = true
+}
+
+/// Other films are shown now, so an old place in the list means nothing.
+priv fn list_from_top(mut s: State) {
+    s.list_scroll = 0.0
+    s.hold_scroll = false
+}
+
+pub fn handle_close_search(mut s: State) {
+    if !s.searching { return }
+    if search_typed(s) { list_from_top(mut s) }
+    s.searching = false
+    s.editing_cut = false
+    s.search.set("")
+}
+
+pub fn handle_edit_search(mut s: State, change: ui.FieldChange) {
+    if !s.searching { return }
+    let before = s.search.value.clone()
+    let _ = s.search.apply_change(change)
+    if s.search.value != before { list_from_top(mut s) }
+}

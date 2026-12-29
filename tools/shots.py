@@ -34,7 +34,8 @@ SHOTS = [f"{base}-{scale}.png" for base in PARTS for scale in ("1x", "2x")]
 for _name in WINDOWS:
     for _size in SIZES:
         SHOTS.append(f"{_name}-{_size}.png")
-for _page in ("mockup", "one", "many", "stages", "japanese", "byhand", "unreadable"):
+for _page in ("mockup", "one", "many", "stages", "japanese", "byhand", "unreadable",
+              "folded", "unfolded", "search", "search-none", "converted"):
     for _size in SIZES:
         SHOTS.append(f"workbench-{_page}-{_size}.png")
 SHOTS.append("workbench-mockup-2560x1300.png")
@@ -42,7 +43,9 @@ for _name in FILMS:
     for _size in SIZES:
         SHOTS.append(f"{_name}-{_size}.png")
 for _base in ("shelf-films", "shelf-converting", "shelf-empty", "shelf-one", "shelf-scrolled",
-              "shelf-stages", "shelf-japanese", "shelf-no-pictures"):
+              "shelf-stages", "shelf-japanese", "shelf-no-pictures",
+              "shelf-folded", "shelf-unfolded", "shelf-search", "shelf-search-none",
+              "shelf-converted"):
     for _size in SIZES:
         SHOTS.append(f"{_base}-{_size}.png")
 SHOTS.append("shelf-films-2560x1300.png")

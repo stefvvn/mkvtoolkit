@@ -94,7 +94,8 @@ priv fn open_film_wants(s: State, f: u64) -> Asked {
 /// The films in sight, as places in `s.films`.
 priv fn in_sight(s: State) -> Vec<u64> {
     let places = Vec.new<u64>()
-    let order = order_of(s)
+    // What is shown, without folded groups and without films the search leaves out.
+    let order = seen_order(s)
     let end = std.num.min(s.seen.end, order.len())
     let pos = s.seen.first
     while pos < end {

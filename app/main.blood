@@ -54,6 +54,8 @@ struct App {
     want_focus_browse: bool = false
     /// The question that opened and still waits for its first key to take the focus.
     want_focus_modal: Modal = .Closed
+    want_focus_search: bool = false
+    search_on_screen: std.cell.Cell<bool> = std.cell.Cell.new(false)
     focus: FocusKeeper = FocusKeeper {}
     want_scroll_updates: bool = false
     closing_for_update: bool = false
@@ -535,6 +537,8 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desks) -> bo
             let got = app.draw_seen(a.s, mut v)
             a.header_free.set(win.pack_free(got.free))
             drawn_modal = a.s.modal
+            a.search_on_screen.set(a.s.searching && a.s.films.len() > 0u64
+                && !(a.s.layout == .Shelf && a.s.open is .Some(_)))
             drawn = got
             has_drawn = true
         } },
@@ -542,7 +546,9 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desks) -> bo
         // throws it away when that is stale. What the message asks for still waits for `look`.
         { mut a, move msg, mut cmds => {
             let before = shown_row(a.s)
+            let opened_search = msg is .OpenSearch
             a.hear(msg)
+            if opened_search { a.want_focus_search = true }
             let after = shown_row(a.s)
             if a.focus.follows(before, after) { cmds.focus(after) }
         } })
@@ -589,10 +595,14 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desks) -> bo
         .Replace => if drawn_modal is .Replace { replace_first_focus_id() } else { ui.Id.none() },
         _ => ui.Id.none(),
     }
+    if !a.s.searching { a.want_focus_search = false }
+    let focus_search = a.want_focus_search && a.search_on_screen.get()
     let target = if a.want_focus_browse {
         settings_first_browse_id()
     } else if !modal_focus.is_none() {
         modal_focus
+    } else if focus_search {
+        app.search_field_id()
     } else {
         back
     }
@@ -604,6 +614,7 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desks) -> bo
         let _ = r.advance_slot_send(slot, floor, move cmds)
         a.want_focus_browse = false
         if !modal_focus.is_none() { a.want_focus_modal = .Closed }
+        if focus_search { a.want_focus_search = false }
     }
     if a.dirty {
         a.dirty = false

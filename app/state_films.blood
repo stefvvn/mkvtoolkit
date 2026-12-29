@@ -103,6 +103,7 @@ priv fn group_for(s: State, idx: u64, work: media.Work, check: media.Check) -> G
     if f.stage == .Waiting || f.stage == .Running || f.stage == .Done || f.stage == .Failed {
         return f.group
     }
+    if check.there { return .Converted }
     if f.by_hand { return .Convert }
     if work != .Nothing {
         if check.why.len() == 0u64 { return .Convert }
@@ -259,6 +260,7 @@ pub fn gather_mine(s: State) -> Vec<str> {
 
 /// Keeps the films `stays` says yes to, and lets go of all that pointed at one of the others.
 priv fn keep_films(mut s: State, stays: |Film| -> bool, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    s.hold_scroll = false
     let kept = Vec.new<Film>()
     let freed = Set.new<str>()
     for f in s.films {

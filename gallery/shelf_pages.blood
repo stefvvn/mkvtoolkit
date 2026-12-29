@@ -167,6 +167,54 @@ priv fn sp_no_pictures_state() -> app.State {
     s
 }
 
+priv fn sp_converted_film(id: u64, path: str) -> app.Film {
+    let out_name = media.file_name(media.beside(path, ".tv.mkv"))
+    let why = "${out_name} is already there"
+    let f = sp_film(id, path, .Ready, .Converted, "3127", "4500000000",
+        sp_words("Converted", why), true)
+    f.check = media.Check { why: why, warning: "", there: true }
+    f
+}
+
+priv fn sp_looks_state() -> app.State {
+    let s = sp_base()
+    s.films.push(sp_film(1u64, "C:\\Films\\Sintel.mkv", .Ready, .Convert, "6372", "19500000000", sp_words("DTS-HD", "Sound becomes E-AC-3 5.1"), true))
+    s.films.push(sp_film(2u64, "C:\\Films\\Tears of Steel.mkv", .Ready, .Convert, "7120", "12300000000", sp_words("TrueHD", "Sound becomes E-AC-3 5.1"), true))
+    s.films.push(sp_film(3u64, "C:\\Films\\Cosmos Laundromat.mkv", .Ready, .Convert, "3127", "4500000000", sp_words("FLAC, Opus", "2 tracks become E-AC-3"), true))
+    s.films.push(sp_film(4u64, "C:\\Films\\Big Buck Bunny.mkv", .Ready, .Plays, "5465", "7800000000", sp_words("Plays", "Nothing to do"), true))
+    s.films.push(sp_film(5u64, "C:\\Films\\Spring.mkv", .Ready, .Plays, "7473", "9200000000", sp_words("Plays", "Nothing to do"), true))
+    s.films.push(sp_converted_film(6u64, "C:\\Films\\Elephants Dream.mkv"))
+    s.films.push(sp_converted_film(7u64, "C:\\Films\\Agent 327.mkv"))
+    s.next_id = 8u64
+    s
+}
+
+priv fn sp_search_state(query: str) -> app.State {
+    let s = sp_looks_state()
+    let more = [
+        "Caminandes.mkv", "Hero.mkv", "Coffee Run.mkv", "Charge.mkv",
+        "Sprite Fright.mkv", "Wing It.mkv", "Spring Again.mkv", "Glass Half.mkv",
+    ]
+    for i in 0..more.len() {
+        let id = 8u64 + i
+        let path = "C:\\Films\\${more[i]}"
+        let group: app.Group = if i % 3u64 == 0u64 { .Plays } else if i % 3u64 == 1u64 { .Converted } else { .Convert }
+        if group == .Converted {
+            s.films.push(sp_converted_film(id, path))
+        } else {
+            let play = group == .Plays
+            s.films.push(sp_film(id, path, .Ready, group, "5465", "7800000000",
+                sp_words(if play { "Plays" } else { "DTS-HD" }, if play { "Nothing to do" } else { "Sound becomes E-AC-3 5.1" }), true))
+        }
+    }
+    s.next_id = 16u64
+    s.searching = true
+    s.search.set(query)
+    // Folded before the search; typing opens them.
+    s.folds = app.Folds { plays: .Some(true), converted: .Some(true) }
+    s
+}
+
 priv fn sp_state(sc: u64, win_w: f32, win_h: f32) -> app.State {
     match sc {
         0u64 => sp_films_state()
@@ -176,7 +224,24 @@ priv fn sp_state(sc: u64, win_w: f32, win_h: f32) -> app.State {
         4u64 => sp_many_state(win_w, win_h)
         5u64 => sp_stages_state()
         6u64 => sp_japanese_state()
-        _ => sp_no_pictures_state(),
+        7u64 => sp_no_pictures_state()
+        8u64 => {
+            let s = sp_looks_state()
+            s.folds = app.Folds {}
+            s
+        }
+        9u64 => {
+            let s = sp_looks_state()
+            s.folds = app.Folds { plays: .Some(false), converted: .Some(false) }
+            s
+        }
+        10u64 => sp_search_state("e"),
+        11u64 => sp_search_state("zzzz"),
+        _ => {
+            let s = sp_looks_state()
+            s.folds = app.Folds { plays: .Some(true), converted: .Some(false) }
+            s
+        },
     }
 }
 
@@ -189,7 +254,12 @@ priv fn sp_name(sc: u64) -> str {
         4u64 => "shelf-scrolled",
         5u64 => "shelf-stages",
         6u64 => "shelf-japanese",
-        _ => "shelf-no-pictures",
+        7u64 => "shelf-no-pictures",
+        8u64 => "shelf-folded",
+        9u64 => "shelf-unfolded",
+        10u64 => "shelf-search",
+        11u64 => "shelf-search-none",
+        _ => "shelf-converted",
     }
 }
 
@@ -211,7 +281,7 @@ priv fn sp_shot(sc: u64, w: f32, h: f32, path: str) -> bool needs { ui.WindowHos
 /// films page once at 2560 x 1300 to show the wider grid.
 pub fn shelf_pages(out: str) -> bool needs { ui.WindowHost } {
     let ok = true
-    for sc in 0..8u64 {
+    for sc in 0..13u64 {
         let name = sp_name(sc)
         for size in gallery_sizes() {
             let (label, w, h) = size

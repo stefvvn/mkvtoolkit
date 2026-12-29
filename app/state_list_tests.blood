@@ -1,0 +1,170 @@
+/// Tests for the list as it is looked at: folded groups, search and Already converted (N13, N15).
+namespace app
+
+priv fn ul_state() -> State {
+    State { config: Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" }, config_path: "" }
+}
+
+priv fn ul_film(id: u64, name: str, group: Group) -> Film {
+    Film {
+        id, path: "C:\\Films\\${name}.mkv", stage: .Ready, group,
+        words: media.Words { badge: "", line: "", title: "", body: "" },
+    }
+}
+
+priv fn ul_push(mut s: State, id: u64, name: str, group: Group) {
+    s.films.push(ul_film(id, name, group))
+    if s.next_id <= id { s.next_id = id + 1u64 }
+}
+
+priv fn ul_type(text: str, old_len: u64) -> ui.FieldChange {
+    ui.FieldChange {
+        operation: .Type,
+        selection: ui.FieldSelection { anchor: 0, caret: old_len },
+        text: text.clone(),
+    }
+}
+
+test "seen order folds Plays and Converted while converting and opens them when asked or searching" {
+    let s = ul_state()
+    ul_push(mut s, 1u64, "Spring", .Plays)
+    ul_push(mut s, 2u64, "Sintel", .Convert)
+    ul_push(mut s, 3u64, "Elephants Dream", .Converted)
+    ul_push(mut s, 4u64, "Broken", .LeftOut)
+    ul_push(mut s, 5u64, "Reading", .Reading)
+    ul_push(mut s, 6u64, "Spring Again", .Plays)
+    ul_push(mut s, 7u64, "Agent 327", .Converted)
+    // order_of stays all seven films, in group order.
+    assert order_of(s).len() == 7u64
+    // Both folding groups are folded by default because a film needs converting.
+    let seen0 = seen_order(s)
+    assert seen0.len() == 3u64
+    assert seen0[0] == 1u64 && seen0[1] == 3u64 && seen0[2] == 4u64
+    let counts0 = seen_films(s).counts
+    assert counts0[0] == 1u64 && counts0[1] == 2u64 && counts0[2] == 2u64
+        && counts0[3] == 1u64 && counts0[4] == 1u64
+
+    // Pressing a heading opens its group; pressing it again folds it.
+    handle_toggle_group(mut s, .Plays)
+    assert s.folds.plays is .Some(false) && seen_order(s).len() == 5u64
+    handle_toggle_group(mut s, .Converted)
+    assert s.folds.converted is .Some(false) && seen_order(s).len() == 7u64
+    handle_toggle_group(mut s, .LeftOut)
+    handle_toggle_group(mut s, .Convert)
+    assert s.folds.plays is .Some(false) && s.folds.converted is .Some(false)
+    handle_toggle_group(mut s, .Plays)
+    assert s.folds.plays is .Some(true) && seen_order(s).len() == 5u64
+
+    // Typing opens folded groups and keeps all words in any case and order.
+    s.searching = true
+    s.search.set("SPRING  ing")
+    assert search_typed(s)
+    let found = seen_order(s)
+    assert found.len() == 2u64 && found[0] == 0u64 && found[1] == 5u64
+    let counts = seen_films(s).counts
+    assert counts[0] == 0u64 && counts[1] == 2u64 && counts[2] == 0u64
+        && counts[3] == 0u64 && counts[4] == 0u64
+    // A group without a match has no count and no heading.
+    s.search.set("  ")
+    assert !search_typed(s) && seen_order(s).len() == 5u64
+
+    // Without any film in Convert both headings are open until someone folds one.
+    let open = ul_state()
+    ul_push(mut open, 1u64, "Spring", .Plays)
+    ul_push(mut open, 2u64, "Elephants Dream", .Converted)
+    assert seen_order(open).len() == 2u64
+    handle_toggle_group(mut open, .Converted)
+    assert open.folds.converted is .Some(true) && seen_order(open).len() == 1u64
+}
+
+test "search handlers open, edit, clear and close, and new files or an empty list close the search" {
+    provide { std.sys.Host } {
+        let s = ul_state()
+        ul_push(mut s, 1u64, "Sintel", .Convert)
+        ul_push(mut s, 2u64, "Tears of Steel", .Plays)
+        s.folds = Folds { plays: .Some(false), converted: .Some(false) }
+        let _ = State.on(mut s, .OpenSearch)
+        assert s.searching
+        let _ = State.on(mut s, .EditSearch { change: ul_type("Steel", 0u64) })
+        assert s.search.value == "Steel" && seen_order(s).len() == 1u64 && seen_order(s)[0] == 1u64
+        let _ = State.on(mut s, .CloseSearch)
+        assert !s.searching && s.search.value.len() == 0u64 && seen_order(s).len() == 2u64
+
+        // Dropping new files closes the search so they are seen.
+        let _ = State.on(mut s, .OpenSearch)
+        let _ = State.on(mut s, .EditSearch { change: ul_type("nomatch", 0u64) })
+        let files = Vec.new<str>()
+        files.push("C:\\V\\new.mkv")
+        let _ = State.on(mut s, .Dropped { paths: files.clone() })
+        assert !s.searching && s.search.value.len() == 0u64
+        let _ = State.on(mut s, .OpenSearch)
+        let _ = State.on(mut s, .Chosen { paths: files })
+        assert !s.searching && s.search.value.len() == 0u64
+
+        // An empty list puts folds and the search back as they were.
+        s.folds = Folds { plays: .Some(false), converted: .Some(true) }
+        s.searching = true
+        s.search.set("x")
+        let _ = State.on(mut s, .TakeAllOff)
+        assert s.films.len() == 0u64
+        assert s.folds.plays is .None && s.folds.converted is .None
+        assert !s.searching && s.search.value.len() == 0u64
+    }
+}
+
+test "group_for puts a film whose only obstacle is its own new file into Already converted" {
+    let probe = media.Probe {
+        streams: [
+            media.Stream { index: 0u64, kind: "video", codec: .Some("h264"), width: .Some(1920), height: .Some(1080) },
+            media.Stream { index: 1u64, kind: "audio", codec: .Some("dts"), channels: .Some(6), language: "eng" },
+        ],
+        size: .Some("1000"), duration: .Some("60"),
+    }
+    let tv = media.TvFormats {}
+    let plan = media.tv_plan(probe, tv)
+    let s = ul_state()
+    s.films.push(Film {
+        id: 1u64, path: "C:\\Films\\Sintel.mkv", stage: .Ready, probe: .Some(probe), plan,
+        check: media.Check { why: "Sintel.tv.mkv is already there", warning: "", there: true },
+    })
+    assert group_for(s, 0u64, .Film, s.films[0].check) == .Converted
+    let left = s.clone()
+    left.films[0].check.there = false
+    assert group_for(left, 0u64, .Film, left.films[0].check) == .LeftOut
+    // A film changed by hand whose output is already there is still already converted.
+    let hand = s.clone()
+    hand.films[0].by_hand = true
+    assert group_for(hand, 0u64, .Film, hand.films[0].check) == .Converted
+}
+
+test "shown film does not show a film the search hides unless it was opened" {
+    let s = ul_state()
+    ul_push(mut s, 1u64, "Alpha", .Convert)
+    ul_push(mut s, 2u64, "Beta", .Plays)
+    s.shown = 2u64
+    assert shown_film(s) == .Some(1u64)
+    s.searching = true
+    s.search.set("alpha")
+    assert shown_film(s) == .Some(0u64)
+    s.open = .Some(2u64)
+    assert shown_film(s) == .Some(1u64)
+    s.open = .None
+    s.search.set("nothing")
+    assert shown_film(s) is .None
+}
+
+test "in sight follows the films the list shows" {
+    let s = ul_state()
+    ul_push(mut s, 1u64, "Alpha", .Plays)
+    ul_push(mut s, 2u64, "Beta", .Convert)
+    ul_push(mut s, 3u64, "Gamma", .Converted)
+    // Plays and Converted are folded, so only Beta is in sight even with the whole list in range.
+    s.seen = Seen { first: 0u64, end: 3u64, most: 100.0 }
+    let sight = in_sight(s)
+    assert sight.len() == 1u64 && sight[0] == 1u64
+    s.searching = true
+    s.search.set("gamma")
+    s.seen = Seen { first: 0u64, end: 3u64, most: 100.0 }
+    let one = in_sight(s)
+    assert one.len() == 1u64 && one[0] == 2u64
+}

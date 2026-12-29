@@ -81,6 +81,8 @@ priv fn wb_five() -> State {
     s.films.push(wb_film(3u64, "C:\\V\\Big Buck Bunny.mkv", .Some(wb_probe_plays())))
     s.films.push(wb_film(4u64, "C:\\V\\Spring.mkv", .Some(wb_probe_plays())))
     s.films.push(wb_unreadable(5u64, "C:\\V\\Broken.mkv", "Invalid data found when processing input"))
+    // These tests are about the rows and controls; the folding itself has its own tests.
+    s.folds = Folds { plays: .Some(false), converted: .Some(false) }
     s.open = .Some(1u64)
     s
 }
@@ -102,6 +104,7 @@ priv fn wb_hear(mut b: WbBoard, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Ms
             let top = std.num.max(b.s.seen.most, 0.0)
             b.s.list_scroll = std.num.clamp(b.s.list_scroll + dy, 0.0, top)
         }
+        .ToggleGroup { group } => handle_toggle_group(mut b.s, group),
         _ => {}
     }
     b.said.push(m)
@@ -651,6 +654,158 @@ test "workbench rail is 214 wide at 820 and 260 at 2560, and detail is capped at
     let .Some(work) = wide_scene.rect_of(wb_work()) else { assert false; return }
     assert wcap.x > wrail.x && wcap.x - (wrail.x + wrail.w) < 20.0
     assert wcap.x + wcap.w < work.x + work.w - 100.0
+}
+
+test "workbench Up and Down skip folded and hidden films" {
+    let s = wb_base()
+    s.films.push(wb_film(1u64, "C:\\V\\Sintel.mkv", .Some(wb_probe_convert())))
+    s.films.push(wb_film(2u64, "C:\\V\\Tears.mkv", .Some(wb_probe_convert())))
+    s.films.push(wb_plays(3u64, "C:\\V\\Spring.mkv"))
+    let converted = wb_plays(4u64, "C:\\V\\Elephants.mkv")
+    converted.group = .Converted
+    s.films.push(converted)
+    let board = WbBoard { s }
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    board.s.open = .Some(2u64)
+    wb_redraw(board, mut scene)
+    // Plays and Converted are folded: Down from the last Convert film has nowhere to go.
+    scene.input_with(mut board, .Focus { id: wb_film_hit(2u64) }, wb_draw, wb_hear)
+    board.said.clear()
+    scene.input_with(mut board, .Key { key: .Down }, wb_draw, wb_hear)
+    for m in board.said.clone() { assert !(m is .Open { .. }) }
+    // Opening Plays makes its row the next one.
+    board.s.folds.plays = .Some(false)
+    wb_redraw(board, mut scene)
+    scene.input_with(mut board, .Focus { id: wb_film_hit(2u64) }, wb_draw, wb_hear)
+    board.said.clear()
+    scene.input_with(mut board, .Key { key: .Down }, wb_draw, wb_hear)
+    let opened = false
+    for m in board.said { if m is .Open { id } && id == 3u64 { opened = true } }
+    assert opened
+}
+
+test "folding a group keeps its pressed heading where it is on screen" {
+    let s = wb_base()
+    for i in 1u64..=20u64 {
+        s.films.push(wb_film(i, "C:\\V\\Convert ${i}.mkv", .Some(wb_probe_convert())))
+    }
+    for i in 1u64..=5u64 {
+        s.films.push(wb_plays(20u64 + i, "C:\\V\\Play ${i}.mkv"))
+    }
+    s.folds = Folds { plays: .Some(false), converted: .Some(false) }
+    s.open = .Some(1u64)
+    let got = wb_see(s, 820.0, 780.0)
+    assert got.most > 0.0
+    s.seen = got
+    s.list_scroll = got.most
+    let board = WbBoard { s }
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    wb_redraw(board, mut scene)
+    let .Some(before) = scene.rect_of(wb_head_hit(1u64)) else { assert false; return }
+    // Collapse the group; the scroll place is kept rather than clamped under the heading.
+    handle_toggle_group(mut board.s, .Plays)
+    wb_redraw(board, mut scene)
+    let .Some(after) = scene.rect_of(wb_head_hit(1u64)) else { assert false; return }
+    assert std.f32.abs(after.y - before.y) < 0.5
+}
+
+priv fn wb_head_hit(rank: u64) -> ui.Id {
+    wb_rows().child("head-${rank}").child("heading").child("hit")
+}
+
+priv fn wb_plays(id: u64, path: str) -> Film {
+    wb_film(id, path, .Some(wb_probe_plays()))
+}
+
+test "workbench headings fold Plays and Converted only, open by click and keyboard, and follow the search" {
+    let s = wb_base()
+    s.films.push(wb_film(1u64, "C:\\V\\Sintel.mkv", .Some(wb_probe_convert())))
+    s.films.push(wb_plays(2u64, "C:\\V\\Spring.mkv"))
+    let converted = wb_plays(3u64, "C:\\V\\Elephants Dream.mkv")
+    converted.group = .Converted
+    converted.check = media.Check { why: "Elephants Dream.tv.mkv is already there", warning: "", there: true }
+    converted.words = media.Words {
+        badge: "Converted", line: "Elephants Dream.tv.mkv is already there", title: "", body: ""
+    }
+    s.films.push(converted)
+    s.films.push(wb_unreadable(4u64, "C:\\V\\Broken.mkv", "Invalid input"))
+    s.open = .Some(1u64)
+    let board = WbBoard { s }
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    wb_redraw(board, mut scene)
+
+    // Only the two folding groups have headings; Convert and Left out have none.
+    assert scene.rect_of(wb_rows().child("head-0")).is_none()
+    assert scene.rect_of(wb_rows().child("head-3")).is_none()
+    assert scene.rect_of(wb_rows().child("head-1")).is_some()
+    assert scene.rect_of(wb_rows().child("head-2")).is_some()
+    assert scene.rect_of(wb_film_id(2u64)).is_none()
+    assert scene.rect_of(wb_film_id(3u64)).is_none()
+    assert scene.a11y.speak(wb_head_hit(1u64)).contains("Already plays on your TV")
+    assert scene.a11y.speak(wb_head_hit(1u64)).contains("1")
+    assert scene.a11y.speak(wb_head_hit(1u64)).contains("button")
+    assert !scene.a11y.speak(wb_head_hit(1u64)).contains("expanded")
+    assert scene.a11y.speak(wb_head_hit(2u64)).contains("Already converted")
+
+    // Clicking the Plays heading opens it and its row appears.
+    let (hx, hy) = wb_center(scene, wb_head_hit(1u64))
+    board.said.clear()
+    wb_press(mut board, mut scene, hx, hy)
+    assert board.s.folds.plays is .Some(false)
+    wb_redraw(board, mut scene)
+    assert scene.rect_of(wb_film_id(2u64)).is_some()
+    assert scene.a11y.speak(wb_head_hit(1u64)).contains("expanded")
+
+    // Keyboard Enter and Space toggle the focused heading.
+    assert wb_film_id(3u64) != ui.Id.none()
+    let conv_h = wb_head_hit(2u64)
+    let reached = false
+    for _ in 0..80u64 {
+        if scene.focused() == conv_h { reached = true; break }
+        scene.input_with(mut board, .Key { key: .Tab }, wb_draw, wb_hear)
+    }
+    assert reached
+    board.said.clear()
+    scene.input_with(mut board, .Key { key: .Enter }, wb_draw, wb_hear)
+    assert board.s.folds.converted is .Some(false)
+    wb_redraw(board, mut scene)
+    assert scene.rect_of(wb_film_id(3u64)).is_some()
+    scene.input_with(mut board, .Key { key: .Space }, wb_draw, wb_hear)
+    assert board.s.folds.converted is .Some(true)
+    wb_redraw(board, mut scene)
+    assert scene.rect_of(wb_film_id(3u64)).is_none()
+
+    // A search opens folded groups, drops groups with no match and leaves out hidden films.
+    board.s.folds = Folds { plays: .Some(true), converted: .Some(true) }
+    board.s.searching = true
+    board.s.search.set("spring")
+    board.s.open = .None
+    board.s.shown = 1u64
+    wb_redraw(board, mut scene)
+    assert scene.rect_of(wb_film_id(2u64)).is_some()
+    assert scene.rect_of(wb_film_id(1u64)).is_none()
+    assert scene.rect_of(wb_film_id(3u64)).is_none()
+    assert scene.rect_of(wb_rows().child("head-0")).is_none()
+    assert scene.rect_of(wb_rows().child("head-2")).is_none()
+    assert scene.a11y.speak(wb_head_hit(1u64)).contains("Already plays on your TV")
+    // The film on the right is the Springs film, not the hidden one that was shown before.
+    assert scene.rect_of(wb_scroll(2u64)).is_some()
+    assert scene.rect_of(wb_scroll(1u64)).is_none()
+
+    // Up and Down pick among visible films only.
+    assert app.shown_film(board.s) == .Some(1u64)
+
+    // No match says so and leaves the rail empty.
+    board.s.search.set("zzzz")
+    wb_redraw(board, mut scene)
+    assert scene.rect_of(wb_film_id(2u64)).is_none()
+    assert scene.rect_of(wb_rows().child("head-1")).is_none()
+    let nm = wb_work().child("detail_margin").child("detail_cap").child("no_match").child("no_match_text")
+    assert scene.rect_of(nm).is_some()
+    assert scene.a11y.speak(nm).contains("No film is called that")
 }
 
 test "workbench a film in a run has no close mark, and its row is the one the ring follows" {

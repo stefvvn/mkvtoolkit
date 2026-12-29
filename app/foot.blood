@@ -25,7 +25,11 @@ priv fn foot_last_folder(path: str) -> str {
 }
 
 pub fn foot_where_label(s: State) -> str {
-    if s.saving.folder.len() == 0u64 { "Beside each film" } else { foot_last_folder(s.saving.folder) }
+    if s.saving.folder.len() == 0u64 {
+        "Save beside each film"
+    } else {
+        "Save in ${foot_last_folder(s.saving.folder)}"
+    }
 }
 
 pub fn foot_where_tip(s: State) -> str {

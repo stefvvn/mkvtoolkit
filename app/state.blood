@@ -20,27 +20,61 @@ pub fn film_of(s: State, id: u64) -> Option<u64> {
     .None
 }
 
-/// Places in `s.films` in the order the groups are shown (R4.3): Needs converting, Plays, Left out, Reading.
+/// Places in `s.films` in the order the groups are shown (R4.3): Needs converting, Plays,
+/// Already converted, Left out, Reading. All films, including those the list hides.
 pub fn order_of(s: State) -> Vec<u64> {
-    let out = Vec.new<u64>()
-    let ranks = [Group.Convert, Group.Plays, Group.Converted, Group.LeftOut, Group.Reading]
-    for want in ranks {
-        for i in 0..s.films.len() {
-            if s.films[i].group == want { out.push(i) }
+    let convert = Vec.new<u64>()
+    let plays = Vec.new<u64>()
+    let converted = Vec.new<u64>()
+    let left_out = Vec.new<u64>()
+    let reading = Vec.new<u64>()
+    for i in 0..s.films.len() {
+        match s.films[i].group {
+            .Convert => convert.push(i),
+            .Plays => plays.push(i),
+            .Converted => converted.push(i),
+            .LeftOut => left_out.push(i),
+            .Reading => reading.push(i),
         }
     }
+    let out = Vec.with_capacity<u64>(s.films.len())
+    for i in convert { out.push(i) }
+    for i in plays { out.push(i) }
+    for i in converted { out.push(i) }
+    for i in left_out { out.push(i) }
+    for i in reading { out.push(i) }
     out
 }
 
-/// The place of the film that was opened, else of the one the Workbench shows by itself: the first.
+/// The place of the film that was opened, else of the one the Workbench shows by itself: the first
+/// that the search does not hide. A hidden film that was opened stays shown.
 pub fn shown_film(s: State) -> Option<u64> {
     if s.open is .Some(id) && film_of(s, id) is .Some(f) { return .Some(f) }
-    if s.shown != 0u64 && film_of(s, s.shown) is .Some(f) { return .Some(f) }
-    for want in [Group.Convert, Group.Plays, Group.Converted, Group.LeftOut, Group.Reading] {
-        for i in 0..s.films.len() {
-            if s.films[i].group == want { return .Some(i) }
+    let typed = search_typed(s)
+    if s.shown != 0u64 && film_of(s, s.shown) is .Some(f) {
+        if !typed { return .Some(f) }
+        let words = search_words(s)
+        if film_name_has_words(s.films[f].path, words.view_of()) { return .Some(f) }
+    }
+    if typed {
+        let order = seen_order(s)
+        if order.len() > 0u64 { return .Some(order[0u64]) }
+        return .None
+    }
+    // Folds do not change which film stands on the right; the first of the groups' order does.
+    let best_rank = 5u64
+    let best = 0u64
+    let found = false
+    for i in 0..s.films.len() {
+        let rank = group_rank(s.films[i].group)
+        if rank < best_rank {
+            best_rank = rank
+            best = i
+            found = true
+            if rank == 0u64 { break }
         }
     }
+    if found { return .Some(best) }
     .None
 }
 
@@ -195,6 +229,7 @@ pub fn State.on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs }
 
 priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs } {
     let out = Vec.new<Effect>()
+    let was_empty = s.films.is_empty()
     let quiet = msg is .Tell { .. } || msg is .From { .. } || msg is .FlashOver { .. }
         || msg is .RememberWindow { .. }
         || msg is .WindowLook { .. } || msg is .HeaderIcon { .. }
@@ -216,12 +251,14 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
         .Add => out.push(.PickFiles),
         .Chosen { paths } => {
             if paths.len() > 0u64 {
+                handle_close_search(mut s)
                 s.gathering = true
                 out.push(.Tell { ask: .Gather { paths, mine: gather_mine(s) } })
             }
         }
         .Dropped { paths } => {
             if paths.len() > 0u64 {
+                handle_close_search(mut s)
                 s.gathering = true
                 out.push(.Tell { ask: .Gather { paths, mine: gather_mine(s) } })
             }
@@ -407,7 +444,10 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
         .Top { key } => out.push(.Top { key }),
         .From { event } => {
             match move event {
-                .Gathered { files, why } => handle_gathered(mut s, files.view_of(), why, mut out),
+                .Gathered { files, why } => {
+                    if files.len() > 0u64 { handle_close_search(mut s) }
+                    handle_gathered(mut s, files.view_of(), why, mut out)
+                },
                 .Read { id, probe } => handle_read(mut s, id, probe),
                 .NotRead { id, why } => handle_not_read(mut s, id, why),
                 .ReadsOver { batch } => handle_reads_over(mut s, batch),
@@ -436,6 +476,10 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                 .Finished { cancelled } => handle_finished(mut s, cancelled, mut out),
             }
         }
+    }
+    if !was_empty && s.films.is_empty() {
+        s.folds = Folds {}
+        handle_close_search(mut s)
     }
     follow_shown_film(mut s)
     schedule_look(mut s, mut out)

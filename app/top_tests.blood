@@ -57,6 +57,13 @@ priv fn tb_add_film(mut s: State, id: u64, path: str) {
 priv fn tb_draw(b: TB, mut v: ui.View<Msg>) { draw(b.s, mut v) }
 
 priv fn tb_hear(mut b: TB, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match m.clone() {
+        .OpenSearch => handle_open_search(mut b.s),
+        .CloseSearch => handle_close_search(mut b.s),
+        .EditSearch { change } => handle_edit_search(mut b.s, change),
+        .CutFocus { editing } => b.s.editing_cut = editing,
+        _ => {}
+    }
     b.said.push(m)
     c
 }
@@ -461,6 +468,159 @@ priv fn tb_place_of(s: State, w: f32, h: f32, ids: [ui.Id]) -> Vec<f32> {
         }
     }
     out
+}
+
+test "search key appears above 12 films, opens the field, and the bar keeps its keys apart" {
+    for width in [700.0f32, 820.0f32, 1600.0f32] {
+        for update in [false, true] {
+            let s = tb_state()
+            if update { tb_with_update(mut s) }
+            for i in 1u64..=13u64 { tb_add_film(mut s, i, "C:\\V\\Film ${i}.mkv") }
+            let b = TB { s }
+            let scene = ui.Scene.open<Msg>(4096, width, 780.0)
+            scene.prefer(.Instant)
+            tb_redraw(b, mut scene)
+            let h = tb_header_id()
+            let sr = tb_rect(scene, h.child("search_key"))
+            assert sr.w > 0.0 && sr.h > 0.0
+            assert sr.x >= 0.0 && sr.x + sr.w <= width + 0.5
+            assert scene.a11y.speak(h.child("search_key").child("hit")).contains("Search films")
+            let add_r = tb_rect(scene, h.child("add"))
+            let more_r = tb_rect(scene, h.child("more"))
+            let settings_r = tb_rect(scene, h.child("settings"))
+            let says = tb_rect(scene, h.child("says"))
+            assert add_r.x + add_r.w <= sr.x + 0.5 && sr.x + sr.w <= more_r.x + 0.5
+            assert tb_apart(says, sr) && tb_apart(says, add_r) && tb_apart(says, more_r)
+            assert more_r.x + more_r.w <= settings_r.x + 0.5
+            if update {
+                let up_r = tb_rect(scene, h.child("update_banner"))
+                assert tb_apart(says, up_r) && up_r.x + up_r.w <= add_r.x + 0.5
+            }
+            // The picture-only magnifier has its tip.
+            let r = sr
+            b.said.clear()
+            scene.input_with(mut b, .Move { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 }, tb_draw, tb_hear)
+            assert tb_saw_tip(b, "Search films")
+            tb_redraw(b, mut scene)
+        }
+    }
+    // Twelve films do not show the key.
+    let twelve = tb_state()
+    for i in 1u64..=12u64 { tb_add_film(mut twelve, i, "C:\\V\\Film ${i}.mkv") }
+    let b12 = TB { s: twelve }
+    let scene12 = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene12.prefer(.Instant)
+    tb_redraw(b12, mut scene12)
+    assert scene12.rect_of(tb_header_id().child("search_key")) is .None
+
+    // Ctrl+F opens the search field in place of what the list says.
+    let many = tb_state()
+    for i in 1u64..=13u64 { tb_add_film(mut many, i, "C:\\V\\Film ${i}.mkv") }
+    let b = TB { s: many.clone() }
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    tb_redraw(b, mut scene)
+    b.said.clear()
+    scene.input_with(mut b, .Key { key: .Char { ch: 102u32 }, mods: ui.Mods { ctrl: true } }, tb_draw, tb_hear)
+    assert b.s.searching
+    let saw_open = false
+    for m in b.said { if m is .OpenSearch { saw_open = true } }
+    assert saw_open
+    tb_redraw(b, mut scene)
+    let field = tb_header_id().child("search").child("text")
+    assert field == search_field_id()
+    assert scene.rect_of(tb_header_id().child("says")) is .None
+    assert scene.rect_of(tb_header_id().child("search")).is_some()
+    assert scene.rect_of(field).is_some()
+    assert scene.a11y.speak(field).contains("Search films")
+    assert scene.rect_of(tb_header_id().child("search_key")).is_some()
+
+    // Clicking the magnifier opens it on a fresh bar too.
+    let b2 = TB { s: many }
+    let scene2 = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene2.prefer(.Instant)
+    tb_redraw(b2, mut scene2)
+    let kr = tb_rect(scene2, tb_header_id().child("search_key"))
+    b2.said.clear()
+    scene2.input_with(mut b2, .Move { x: kr.x + kr.w * 0.5, y: kr.y + kr.h * 0.5 }, tb_draw, tb_hear)
+    scene2.input_with(mut b2, .Down { x: kr.x + kr.w * 0.5, y: kr.y + kr.h * 0.5 }, tb_draw, tb_hear)
+    scene2.input_with(mut b2, .Up { x: kr.x + kr.w * 0.5, y: kr.y + kr.h * 0.5 }, tb_draw, tb_hear)
+    assert b2.s.searching
+    tb_redraw(b2, mut scene2)
+    assert scene2.rect_of(tb_header_id().child("search").child("text")).is_some()
+}
+
+test "the search field takes its keys, edits the search, and Escape closes it not the film page" {
+    let s = tb_state()
+    for i in 1u64..=13u64 { tb_add_film(mut s, i, "C:\\V\\Film ${i}.mkv") }
+    s.searching = true
+    let b = TB { s }
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    tb_redraw(b, mut scene)
+    let field = tb_header_id().child("search").child("text")
+    scene.input_with(mut b, .Focus { id: field }, tb_draw, tb_hear)
+    assert b.s.editing_cut
+    // Typing goes into the field.
+    scene.input_with(mut b, .Commit { text: "Film 1", composed: false }, tb_draw, tb_hear)
+    assert b.s.search.value == "Film 1"
+    tb_redraw(b, mut scene)
+    // Page keys and Home/End belong to the field, not the list.
+    b.said.clear()
+    for key in [ui.KeyIn.PageDown, ui.KeyIn.PageUp, ui.KeyIn.Home, ui.KeyIn.End, ui.KeyIn.Left, ui.KeyIn.Right] {
+        scene.input_with(mut b, .Key { key }, tb_draw, tb_hear)
+    }
+    for m in b.said.clone() {
+        assert !(m is .ScrollList { .. })
+    }
+    // Escape in the field closes the search (and empties it).
+    b.said.clear()
+    scene.input_with(mut b, .Key { key: .Escape }, tb_draw, tb_hear)
+    assert !b.s.searching && b.s.search.value.len() == 0u64
+    let saw_close = false
+    for m in b.said { if m is .CloseSearch { saw_close = true } }
+    assert saw_close
+    // The field is gone, so its editing flag is back off and the list's page keys work.
+    tb_redraw(b, mut scene)
+    assert !b.s.editing_cut
+    b.said.clear()
+    scene.input_with(mut b, .Key { key: .PageDown }, tb_draw, tb_hear)
+    let scrolled = false
+    for m in b.said { if m is .ScrollList { .. } { scrolled = true } }
+    assert scrolled
+
+    // On the Shelf's film page there is no search field, so Escape goes back.
+    let page = tb_state()
+    tb_add_film(mut page, 1u64, "C:\\V\\Sintel.mkv")
+    page.open = .Some(1u64)
+    page.searching = true
+    let bp = TB { s: page }
+    let ps = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    ps.prefer(.Instant)
+    tb_redraw(bp, mut ps)
+    bp.said.clear()
+    ps.input_with(mut bp, .Key { key: .Escape }, tb_draw, tb_hear)
+    assert bp.said.len() == 1u64 && bp.said[0] is .Back
+    assert bp.s.searching
+
+    // Tab reaches the search field too, and while it holds the focus the page keys stay quiet.
+    let ts = tb_state()
+    for i in 1u64..=13u64 { tb_add_film(mut ts, i, "C:\\V\\Film ${i}.mkv") }
+    ts.searching = true
+    let tb2 = TB { s: ts }
+    let sc2 = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    sc2.prefer(.Instant)
+    tb_redraw(tb2, mut sc2)
+    let field2 = tb_header_id().child("search").child("text")
+    let reached = false
+    for _ in 0..80u64 {
+        if sc2.focused() == field2 { reached = true; break }
+        sc2.input_with(mut tb2, .Key { key: .Tab }, tb_draw, tb_hear)
+    }
+    assert reached && tb2.s.editing_cut
+    tb2.said.clear()
+    sc2.input_with(mut tb2, .Key { key: .PageDown }, tb_draw, tb_hear)
+    for m in tb2.said { assert !(m is .ScrollList { .. }) }
 }
 
 test "header free places are where nothing can be pressed at every content and width" {

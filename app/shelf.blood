@@ -19,6 +19,8 @@ const SHELF_HEAD_HEX: u32 = 0xa9b9d6
 const SHELF_BAR_W: f32 = 8.0
 const SHELF_CLOSE: f32 = 22.0
 const SHELF_CLOSE_IN: f32 = 6.0
+const SHELF_CHEV: f32 = 8.0
+const SHELF_CHEV_GAP: f32 = 7.0
 const SHELF_CLOSE_SAYS: str = "Take off the list. The file stays."
 
 @derive(Copy) struct ShelfGroup {
@@ -31,18 +33,20 @@ const SHELF_CLOSE_SAYS: str = "Take off the list. The file stays."
     pub grid_top: f32
     pub rows: u64
     pub item_base: u64
+    pub folded: bool
 }
 
 @derive(Copy) struct ShelfItem {
     pub kind: u64
     pub gi: u64
-    pub row: u64
     pub start: u64
     pub count: u64
     pub ix: u64
     pub y: f32
     pub h: f32
     pub head_pad: f32
+    pub folded: bool
+    pub heading_count: u64
 }
 
 /// The row shares leftover space equally. Add a column if that would stretch cards past 290 pt.
@@ -64,7 +68,7 @@ fn shelf_card_h(card_w: f32) -> f32 {
     shelf_pic_h(card_w) + SHELF_PIC_GAP + SHELF_NAME_H + SHELF_LINE_H
 }
 
-fn shelf_heading(gi: u64) -> str {
+pub fn shelf_heading(gi: u64) -> str {
     match gi {
         0u64 => "Needs converting",
         1u64 => "Already plays on your TV",
@@ -74,24 +78,18 @@ fn shelf_heading(gi: u64) -> str {
     }
 }
 
-fn shelf_rank_index(g: Group) -> u64 {
-    match g {
-        .Convert => 0u64,
-        .Plays => 1u64,
-        .Converted => 2u64,
-        .LeftOut => 3u64,
-        .Reading => 4u64,
+/// A small chevron that points right when a group is folded and down when it is open.
+pub fn fold_chevron<M>(mut v: ui.View<M>, open: bool, ink: ui.Color) {
+    v.canvas_static(if open { "chev_down" } else { "chev_right" }, ui.Size { w: 8.0, h: 8.0 }) { mut c =>
+        let st = ui.canvas.StrokeStyle { ink, width: 1.4 }
+        if open {
+            c.line(ui.canvas.Pt { x: 1.0, y: 2.2 }, ui.canvas.Pt { x: 4.0, y: 5.4 }, st)
+            c.line(ui.canvas.Pt { x: 4.0, y: 5.4 }, ui.canvas.Pt { x: 7.0, y: 2.2 }, st)
+        } else {
+            c.line(ui.canvas.Pt { x: 2.2, y: 1.0 }, ui.canvas.Pt { x: 5.4, y: 4.0 }, st)
+            c.line(ui.canvas.Pt { x: 5.4, y: 4.0 }, ui.canvas.Pt { x: 2.2, y: 7.0 }, st)
+        }
     }
-}
-
-fn shelf_counts(s: State, order: [u64]) -> Vec<u64> {
-    let counts = Vec.new<u64>()
-    for _ in 0..5u64 { counts.push(0u64) }
-    for place in order {
-        let idx = shelf_rank_index(s.films[place].group)
-        counts[idx] = counts[idx] + 1u64
-    }
-    counts
 }
 
 fn shelf_badge(f: Film) -> (str, Ink) {
@@ -326,30 +324,34 @@ pub fn nothing_yet(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
     }
 }
 
-fn shelf_groups(s: State, order: [u64], cols: u64, card_h: f32) -> (Vec<ShelfGroup>, u64, f32) {
-    let counts = shelf_counts(s, order)
+fn shelf_groups(s: State, counts: [u64], cols: u64, card_h: f32) -> (Vec<ShelfGroup>, u64, f32) {
     let groups = Vec.new<ShelfGroup>()
     let y = 0.0
     let start = 0u64
     let next_item = 0u64
     let first_active = true
+    let needs_convert = counts[0] > 0u64
     for gi in 0..5u64 {
         let count = counts[gi]
         if count > 0u64 {
+            let foldable = gi == 1u64 || gi == 2u64
+            let folded = foldable && group_folded_given(s, group_at_rank(gi), needs_convert)
             let head_pad = if first_active { SHELF_HEADING_FIRST } else { SHELF_HEADING_TOP }
             first_active = false
             let head_h = head_pad + SHELF_HEADING_H + SHELF_HEADING_BOTTOM
             let head_y = y
             let grid_top = y + head_h
-            let rows = (count + cols - 1u64) / cols
-            let grid_h = rows.to_f32() * card_h + (rows - 1u64).to_f32() * SHELF_GAP_Y
+            let rows = if folded { 0u64 } else { (count + cols - 1u64) / cols }
+            let grid_h = if rows > 0u64 {
+                rows.to_f32() * card_h + (rows - 1u64).to_f32() * SHELF_GAP_Y
+            } else { 0.0 }
             groups.push(ShelfGroup {
                 gi: gi, count: count, start: start, head_pad: head_pad, head_y: head_y,
-                head_h: head_h, grid_top: grid_top, rows: rows, item_base: next_item
+                head_h: head_h, grid_top: grid_top, rows: rows, item_base: next_item, folded: folded
             })
             next_item += 1u64 + rows
             y = grid_top + grid_h
-            start += count
+            if !folded { start += count }
         }
     }
     (groups, next_item, y)
@@ -357,9 +359,75 @@ fn shelf_groups(s: State, order: [u64], cols: u64, card_h: f32) -> (Vec<ShelfGro
 
 /// Used by the headless gallery so its scroll position follows the real card sizes.
 pub fn shelf_content_height(s: State, width: f32) -> f32 {
-    let order = order_of(s)
-    let (_, _, height) = shelf_groups(s, order.view_of(), shelf_cols(width), shelf_card_h(shelf_card_w(width)))
+    let seen = seen_films(s)
+    let (_, _, height) = shelf_groups(s, seen.counts,
+        shelf_cols(width), shelf_card_h(shelf_card_w(width)))
     height
+}
+
+/// One heading of the Shelf. The two folding ones are keys with a chevron, a name, a number
+/// and a focus ring; the others are plain words.
+fn shelf_heading_item(
+    mut v: ui.View<Msg>, item: ShelfItem, ww: f32,
+) {
+    let title = shelf_heading(item.gi)
+    let font = ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+    let ink = rgb(SHELF_HEAD_HEX, 1.0)
+    let foldable = item.gi == 1u64 || item.gi == 2u64
+    v.col_at("head", item.ix, ui.Box {
+        w: .Fill, h: .Fixed(item.h), pad: ui.Insets {
+            left: 0.0, top: item.head_pad, right: 0.0, bottom: SHELF_HEADING_BOTTOM
+        }
+    }) { mut v =>
+        if foldable {
+            let group = group_at_rank(item.gi)
+            let open = !item.folded
+            let full = "${title}  ${item.heading_count}"
+            let room = std.num.max(ww - SHELF_CHEV - SHELF_CHEV_GAP, 1.0)
+            let fitted = fit_text(mut v, full.clone(), font, room)
+            let hit_id = v.scope_id().child("fold").child("hit")
+            let hit = v.style(ui.Style {
+                font: ui.Font.sized(0.0, 0u8), radius: 6.0,
+                bg: .Some(ui.Color.clear()),
+                hover_bg: .Some(rgb(HOVER_HEX, 0.10)),
+                pressed_bg: .Some(rgb(0x02040d, 0.20)),
+                focus_for: hit_id
+            })
+            v.stack("fold", ui.Box { w: .Fill, h: .Fixed(SHELF_HEADING_H) }) { mut v =>
+                v.button_box("hit", full.clone(), .Fill, .Fill, hit, .ToggleGroup { group })
+                v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
+                v.row("content", ui.Box {
+                    h: .Fill, w: .Fill, align: .Center, gap: SHELF_CHEV_GAP
+                }) { mut v =>
+                    v.decorative()
+                    v.col("chev", ui.Box {
+                        w: .Fixed(SHELF_CHEV), h: .Fixed(SHELF_HEADING_H),
+                        align: .Center, justify: .Center
+                    }) { mut v =>
+                        v.decorative()
+                        fold_chevron(mut v, open, ink)
+                    }
+                    v.text("title", fitted.clone(), v.style(ui.Style { font: font, color: .Some(ink) }))
+                }
+            }
+            let tip_on = fitted != full
+            let tip_text = full.clone()
+            v.on_input({ move e => match e.kind {
+                .Wheel { dy, .. } => .Send(.ScrollList { dy }),
+                .Move => if tip_on {
+                    .Send(.Tell { tip: .Some(Tip {
+                        said: tip_text.clone(), at: [e.rect.x, e.rect.y, e.rect.w, e.rect.h]
+                    }) })
+                } else { .Pass },
+                .Leave => if tip_on { .Send(.Tell { tip: .None }) } else { .Pass },
+                _ => .Pass,
+            } })
+        } else {
+            let fitted = fit_text(mut v, title.clone(), font, ww)
+            v.text("title", fitted.clone(), v.style(ui.Style { font: font, color: .Some(ink) }))
+            if fitted != title { tell_tip(mut v, title) }
+        }
+    }
 }
 
 /// Draws the film cards and returns what came into sight.
@@ -370,19 +438,26 @@ pub fn shelf(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
     let card_w = shelf_card_w(ww)
     let card_h = shelf_card_h(card_w)
     let pitch = card_h + SHELF_GAP_Y
-    let order = order_of(s)
-    let (groups, next_item, content_h) = shelf_groups(s, order.view_of(), cols, card_h)
-    let most = std.num.max(content_h - hh, 0.0)
+    let seen_films_now = seen_films(s)
+    let order = seen_films_now.order
+    let (groups, next_item, content_h) = shelf_groups(s, seen_films_now.counts, cols, card_h)
+    let raw_most = std.num.max(content_h - hh, 0.0)
+    // Collapsing a group below the heading that was pressed may lift the bottom past the scroll
+    // place; the old, valid place is kept so that heading does not jump.
+    let hold = if s.hold_scroll { std.num.min(s.list_scroll, s.seen.most) } else { 0.0 }
+    let most = std.num.max(raw_most, hold)
     let off = std.num.clamp(s.list_scroll, 0.0, most)
     let vis_bottom = off + hh
     let items = Vec.new<ShelfItem>()
     let seen_first = 0u64
     let seen_end = 0u64
+    let seen_any = false
     for g in groups {
         if g.head_y + g.head_h > off && g.head_y < vis_bottom {
             items.push(ShelfItem {
-                kind: 0u64, gi: g.gi, row: 0u64, start: 0u64, count: 0u64,
-                ix: g.item_base, y: g.head_y, h: g.head_h, head_pad: g.head_pad
+                kind: 0u64, gi: g.gi, start: 0u64, count: 0u64,
+                ix: g.item_base, y: g.head_y, h: g.head_h, head_pad: g.head_pad,
+                folded: g.folded, heading_count: g.count
             })
         }
         if g.rows > 0u64 {
@@ -398,31 +473,20 @@ pub fn shelf(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
                 let cnt = std.num.min(cols, g.count - r * cols)
                 let item_h = card_h + if r + 1u64 < g.rows { SHELF_GAP_Y } else { 0.0 }
                 items.push(ShelfItem {
-                    kind: 1u64, gi: g.gi, row: r, start: first_film, count: cnt,
-                    ix: g.item_base + 1u64 + r, y: ry, h: item_h, head_pad: 0.0
+                    kind: 1u64, gi: g.gi, start: first_film, count: cnt,
+                    ix: g.item_base + 1u64 + r, y: ry, h: item_h, head_pad: 0.0,
+                    folded: false, heading_count: 0u64
                 })
+                if !seen_any { seen_first = first_film; seen_any = true }
+                seen_end = first_film + cnt
                 r += 1u64
             }
         }
     }
-    if items.len() > 0u64 {
-        let last_item = items[items.len() - 1u64]
-        if last_item.kind == 1u64 {
-            seen_end = last_item.start + last_item.count
-        } else if items.len() > 1u64 {
-            let prev = items[items.len() - 2u64]
-            seen_end = prev.start + prev.count
-        }
-        let i = 0u64
-        while i < items.len() {
-            if items[i].kind == 1u64 {
-                seen_first = items[i].start
-                break
-            }
-            i += 1u64
-        }
-    }
     let seen = Seen { first: seen_first, end: seen_end, most: most }
+    let no_match = s.films.len() > 0u64 && search_typed(s)
+        && seen_films_now.counts[0] + seen_films_now.counts[1] + seen_films_now.counts[2]
+            + seen_films_now.counts[3] + seen_films_now.counts[4] == 0u64
     v.stack("shelf", ui.Box {
         w: .Fixed(ww), h: .Fixed(hh)
     }) { mut v =>
@@ -436,17 +500,7 @@ pub fn shelf(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
             }) { mut v =>
                 for item in items {
                     if item.kind == 0u64 {
-                        v.col_at("head", item.ix, ui.Box {
-                            w: .Fill, h: .Fixed(item.h),
-                            pad: ui.Insets { left: 0.0, top: item.head_pad, right: 0.0, bottom: SHELF_HEADING_BOTTOM }
-                        }) { mut v =>
-                            let title = shelf_heading(item.gi)
-                            let font = ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
-                            let fitted = fit_text(mut v, title, font, ww)
-                            v.text("title", fitted, v.style(ui.Style {
-                                font: font, color: .Some(rgb(SHELF_HEAD_HEX, 1.0))
-                            }))
-                        }
+                        shelf_heading_item(mut v, item, ww)
                     } else {
                         v.row_at("cards", item.ix, ui.Box {
                             w: .Fill, h: .Fixed(item.h), gap: SHELF_GAP_X, align: .Start
@@ -459,13 +513,20 @@ pub fn shelf(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
                     }
                 }
             }
+        } else if no_match {
+            v.col("no_match", ui.Box {
+                w: .Fixed(ww), h: .Fixed(hh), align: .Center, justify: .Center
+            }) { mut v =>
+                v.text("no_match_text", "No film is called that",
+                    v.style(text_style(13.0, ui.FACE_REGULAR, muted())))
+            }
         }
         if most > 0.0 {
             shelf_bar(mut v, s, ww, hh, most, off)
         }
     }
     let page = std.num.max(hh * 0.9, 40.0)
-    if most > 0.0 && s.menu is .Closed && s.modal is .Closed {
+    if most > 0.0 && s.menu is .Closed && s.modal is .Closed && !s.editing_cut {
         v.key(.PageDown, ui.Mods {}, .ScrollList { dy: page })
         v.key(.PageUp, ui.Mods {}, .ScrollList { dy: 0.0 - page })
         v.key(.Home, ui.Mods {}, .ScrollList { dy: -1.0e9 })

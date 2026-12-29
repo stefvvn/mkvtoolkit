@@ -231,6 +231,8 @@ pub struct State {
     pub keyframe: KeyframeState = KeyframeState {}
     pub preview: PreviewState = PreviewState {}
     pub list_scroll: f32 = 0.0
+    /// A heading was pressed: the list keeps its place below its new end, so the heading stays under the pointer.
+    pub hold_scroll: bool = false
     pub seen: Seen = Seen {}
     /// The film the Workbench shows while none was picked, so that it does not change under one's hands.
     pub shown: u64 = 0

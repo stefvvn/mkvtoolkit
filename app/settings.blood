@@ -88,6 +88,7 @@ pub fn settings_pick_layout(mut s: State, layout: Layout) -> Vec<Effect> {
     let out = Vec.new<Effect>()
     // Keep the offset until the new layout reports its scroll limit in Saw.
     s.layout = layout
+    s.hold_scroll = false
     s.window_memory.layout = layout
     out.push(.SaveWindow)
     out
