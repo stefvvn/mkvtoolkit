@@ -187,7 +187,7 @@ pub fn take_right(hwnd: u64) -> Option<(f32, f32)> needs { Os } {
     .Some(point_in_points(hwnd, packed))
 }
 
-/// A packed screen point converted to the toolkit's points at the window's DPI.
+/// A packed point inside the window converted to the toolkit's points at the window's DPI.
 priv fn point_in_points(hwnd: u64, packed: u64) -> (f32, f32) needs { Os } {
     let at = both(packed)
     let scale = scale_of(hwnd)
