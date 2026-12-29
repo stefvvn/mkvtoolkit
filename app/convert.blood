@@ -322,7 +322,7 @@ priv fn perform_convert(
 
         let name = media.file_name(path)
         send(outbox, .Log { text: "\n=== [${i}/${total}] Processing: ${name} ===\n" })
-        let cmd = media.film_command(ffmpeg, path, info, order.plan, outs)
+        let cmd = media.film_command(ffmpeg, path, info, order.plan, outs, saving.high_sound)
         let total_seconds = media.film_seconds(info, order.plan)
         let outcome = execute_film(
             cmd, total_seconds, id, outbox, is_killed, run, clock_ms)

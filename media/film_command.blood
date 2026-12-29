@@ -1,7 +1,28 @@
 /// The one ffmpeg run of R2: the film and each saved subtitle file.
 namespace media
 
-priv fn append_audio_args(mut cmd: Vec<str>, plan: [AudioPlan]) {
+priv fn lossless_surround_source(s: Stream) -> bool {
+    let .Some(codec) = s.codec else { return false }
+    let c = std.text.lower(codec)
+    if c == "truehd" || c == "flac" || c == "alac" || c == "pcm" || c.starts_with("pcm_") {
+        return true
+    }
+    if c == "dts" {
+        let p = std.text.lower(s.profile)
+        return p.contains("dts-hd ma") || p.contains("dts-hd-ma") || p.contains("dts hd ma") ||
+            p.contains("master audio")
+    }
+    false
+}
+
+priv fn audio_bitrate(a: AudioPlan, audio: [Stream], high_sound: bool) -> str {
+    if high_sound && a.channels == 6 && a.map < audio.len() {
+        if lossless_surround_source(audio[a.map]) { return "1024k" }
+    }
+    eac3_bitrate(a.channels)
+}
+
+priv fn append_audio_args(mut cmd: Vec<str>, plan: [AudioPlan], audio: [Stream], high_sound: bool) {
     for n in 0..plan.len() {
         let a = plan[n]
         cmd.push("-map")
@@ -10,7 +31,7 @@ priv fn append_audio_args(mut cmd: Vec<str>, plan: [AudioPlan]) {
         if a.eac3 { cmd.push("eac3") } else { cmd.push("copy") }
         if a.eac3 {
             cmd.push("-b:a:${n}")
-            cmd.push(eac3_bitrate(a.channels))
+            cmd.push(audio_bitrate(a, audio, high_sound))
             cmd.push("-ac:a:${n}")
             cmd.push("${a.channels}")
         }
@@ -63,18 +84,21 @@ priv fn saved_file_matroska(s: Stream) -> bool {
     false
 }
 
-pub fn film_command(ffmpeg: str, path: str, probe: Probe, plan: FilmPlan, outs: Outs) -> Vec<str> {
+pub fn film_command(
+    ffmpeg: str, path: str, probe: Probe, plan: FilmPlan, outs: Outs, high_sound: bool,
+) -> Vec<str> {
     let cmd = Vec.new<str>()
     let videos = of_kind(probe, "video")
     let subs = of_kind(probe, "subtitle")
+    let audio_sources = of_kind(probe, "audio")
     let audio_plans = film_audio(probe, plan)
     let sub_plans = film_subs(probe, plan)
 
     let film_picture = outs.film is .Some && plan.picture && videos.len() > 0
     let burn_track: Option<u64> = if film_picture { burn_track_of(plan, subs.len()) } else { Option<u64>.None }
-    let burn_active = burn_track is .Some
+    let picture_encoded = film_picture && encodes_picture(probe, plan)
     let cut_exact = match plan.cut {
-        .Some(c) => c.exact || burn_active,
+        .Some(c) => c.exact || picture_encoded,
         .None => false,
     }
     let has_cut = plan.cut is .Some
@@ -123,8 +147,13 @@ pub fn film_command(ffmpeg: str, path: str, probe: Probe, plan: FilmPlan, outs: 
                 cmd.push(burn_pixel_format(video))
                 let flags = burn_encode_flags_at(0, cq_of(plan.cq), video)
                 for i in 0..flags.len() { cmd.push(flags[i].clone()) }
-            } else if cut_exact {
+            } else if picture_encoded {
                 let video = videos[0]
+                let deint = deint_filter(video)
+                if !deint.is_empty() {
+                    cmd.push("-vf")
+                    cmd.push(deint)
+                }
                 cmd.push("-map")
                 cmd.push("0:V:0")
                 cmd.push("-pix_fmt:0")
@@ -142,7 +171,7 @@ pub fn film_command(ffmpeg: str, path: str, probe: Probe, plan: FilmPlan, outs: 
         cmd.push("0")
         cmd.push("-map_chapters")
         cmd.push("0")
-        append_audio_args(mut cmd, audio_plans.view_of())
+        append_audio_args(mut cmd, audio_plans.view_of(), audio_sources.view_of(), high_sound)
         append_sub_args(mut cmd, sub_plans.view_of(), plan.first_sub)
         if sub_plans.len() > 0 {
             cmd.push("-map")

@@ -70,7 +70,7 @@ test "film command saves every supported subtitle kind and skips unknown or miss
     std.test.assert_eq_str("und ass", outs.files[10].path, "C:\\Videos\\Plain.track12.ass")
     assert outs.files[10].track == 11
 
-    let cmd = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", p, plan, outs)
+    let cmd = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", p, plan, outs, false)
     let log = as_logged(cmd.view_of())
     assert log.contains("-map 0:s:0 -c:s copy C:\\Videos\\Plain.eng.ass")
     assert log.contains("-map 0:s:1 -c:s copy C:\\Videos\\Plain.jpn.ass")
@@ -123,7 +123,7 @@ test "film command writes mono stereo and surround conversions with bitrates and
         first_audio: .Some(2), cut: .Some(Cut { start: "0", end: "10", exact: false }),
     })
     let outs = Outs { film: .Some("C:\\V\\o.mkv"), files: Vec.new<SubFile>() }
-    let cmd = film_command("ffmpeg.exe", "C:\\V\\in.mkv", p, plan, outs)
+    let cmd = film_command("ffmpeg.exe", "C:\\V\\in.mkv", p, plan, outs, false)
     let log = as_logged(cmd.view_of())
     assert log.contains("-noaccurate_seek -ss 0 -to 10 -i C:\\V\\in.mkv")
     assert log.contains("-map 0:a:0 -c:a:0 eac3 -b:a:0 128k -ac:a:0 1 -disposition:a:0 -default -metadata:s:a:0 language=eng -metadata:s:a:0 title=EAC3 1.0")
@@ -145,7 +145,7 @@ test "film command keeps special paths titles and fonts as arguments" {
     let path = r#"C:\Videos\It's a [Test], Part; 1.mkv"#
     let out = r#"C:\Videos\Out ] [ ' , ;.mkv"#
     let plan = tidy_plan(p, FilmPlan { audio: [AudioDo.Keep], subs: [SubDo.Keep], first_audio: .Some(0) })
-    let cmd = film_command("E:\\DoVi Scripts\\tools\\ffmpeg.exe", path, p, plan, Outs { film: .Some(out.clone()), files: Vec.new<SubFile>() })
+    let cmd = film_command("E:\\DoVi Scripts\\tools\\ffmpeg.exe", path, p, plan, Outs { film: .Some(out.clone()), files: Vec.new<SubFile>() }, false)
     assert cn_has(cmd, path)
     assert cn_has(cmd, out)
     let log = as_logged(cmd.view_of())
@@ -161,7 +161,7 @@ test "film command keeps special paths titles and fonts as arguments" {
 
     // Removing all subtitles maps no fonts.
     let no_subs = tidy_plan(p, FilmPlan { audio: [AudioDo.Keep], subs: [SubDo.Remove], first_audio: .Some(0) })
-    let cmd2 = film_command("ffmpeg.exe", path, p, no_subs, Outs { film: .Some(out.clone()), files: Vec.new<SubFile>() })
+    let cmd2 = film_command("ffmpeg.exe", path, p, no_subs, Outs { film: .Some(out.clone()), files: Vec.new<SubFile>() }, false)
     let log2 = as_logged(cmd2.view_of())
     assert !log2.contains("0:t?") && !log2.contains("-c:t")
 }
@@ -179,7 +179,7 @@ test "missing codec names are shown as question mark and planned safely" {
         let made = film_audio(p, plan)
         assert made.len() == 1 && made[0].eac3 && made[0].is_default
         let outs = film_outs("C:\\V\\m.mkv", p, plan, TvFormats {}, Saving {}, { _q => false })
-        let cmd = film_command("ffmpeg.exe", "C:\\V\\m.mkv", p, plan, outs)
+        let cmd = film_command("ffmpeg.exe", "C:\\V\\m.mkv", p, plan, outs, false)
         let log = as_logged(cmd.view_of())
         assert log.contains("-c:a:0 eac3")
         assert log.contains("-c:s:0 copy")
@@ -218,4 +218,63 @@ test "film check rejects nan and underscored cut times and keeps the typed text 
     let typed = tidy_plan(p, FilmPlan { cut: .Some(Cut { start: "1_0", end: "0:00:20" }) })
     let tout = film_outs("C:\\V\\Film.mkv", p, typed, tv, saving, { _q => false })
     std.test.assert_eq_str("typed crop name", tout.film ?? "", "C:\\V\\Film.crop_1_0_0-00-20.mkv")
+}
+
+priv fn cn_audio_prof(index: u64, codec: str, ch: u64, profile: str) -> Stream {
+    let s = cn_audio(index, codec, ch, "eng", "")
+    s.profile = profile.clone()
+    s
+}
+
+test "film command high sound gives 1024k only to lossless 5.1" {
+    let streams = Vec.new<Stream>()
+    streams.push(cn_video(0))
+    streams.push(cn_audio_prof(1, "truehd", 8, ""))
+    streams.push(cn_audio(2, "truehd", 2, "eng", ""))
+    streams.push(cn_audio(3, "flac", 6, "eng", ""))
+    streams.push(cn_audio(4, "alac", 6, "eng", ""))
+    streams.push(cn_audio(5, "pcm_s24le", 6, "eng", ""))
+    streams.push(cn_audio(6, "pcm_bluray", 6, "eng", ""))
+    streams.push(cn_audio_prof(7, "dts", 6, "DTS-HD MA"))
+    streams.push(cn_audio_prof(8, "dts", 6, "DTS-HD MA + DTS:X"))
+    streams.push(cn_audio_prof(9, "dts", 6, "DTS-HD HRA"))
+    streams.push(cn_audio(10, "dts", 6, "eng", ""))
+    streams.push(cn_audio_prof(11, "dts", 6, "DTS Express"))
+    streams.push(cn_audio(12, "opus", 6, "eng", ""))
+    streams.push(cn_audio(13, "flac", 1, "eng", ""))
+    streams.push(cn_audio(14, "flac", 2, "eng", ""))
+    streams.push(cn_audio(15, "ac3", 6, "eng", ""))
+    let p = Probe { streams, size: .None, duration: .Some("60.0") }
+    let auds = Vec.new<AudioDo>()
+    for i in 0..15 { auds.push(.Convert) }
+    let plan = tidy_plan(p, FilmPlan { audio: auds, first_audio: .Some(0) })
+    let outs = Outs { film: .Some("C:\\V\\o.mkv"), files: Vec.new<SubFile>() }
+
+    let low = as_logged(film_command("ffmpeg.exe", "C:\\V\\in.mkv", p, plan, outs, false).view_of())
+    let high = as_logged(film_command("ffmpeg.exe", "C:\\V\\in.mkv", p, plan, outs, true).view_of())
+    let rows: [(u64, u64, str, str)] = [
+        (0, 6, "640k", "1024k"),
+        (1, 2, "256k", "256k"),
+        (2, 6, "640k", "1024k"),
+        (3, 6, "640k", "1024k"),
+        (4, 6, "640k", "1024k"),
+        (5, 6, "640k", "1024k"),
+        (6, 6, "640k", "1024k"),
+        (7, 6, "640k", "1024k"),
+        (8, 6, "640k", "640k"),
+        (9, 6, "640k", "640k"),
+        (10, 6, "640k", "640k"),
+        (11, 6, "640k", "640k"),
+        (12, 1, "128k", "128k"),
+        (13, 2, "256k", "256k"),
+        (14, 6, "640k", "640k"),
+    ]
+    for row in rows {
+        let (idx, ch, want_low, want_high) = row
+        let want_low_line = "-map 0:a:${idx} -c:a:${idx} eac3 -b:a:${idx} ${want_low} -ac:a:${idx} ${ch}"
+        let want_high_line = "-map 0:a:${idx} -c:a:${idx} eac3 -b:a:${idx} ${want_high} -ac:a:${idx} ${ch}"
+        assert low.contains(want_low_line)
+        assert high.contains(want_high_line)
+    }
+    assert eac3_bitrate(6) == "640k"
 }

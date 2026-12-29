@@ -530,7 +530,7 @@ test "film a cover picture stays out of the film plan and commands" {
     // Facts and picture use the film video, not the cover.
     let facts = film_facts(p)
     std.test.assert_eq_str("facts with cover", facts.0, "H.264, 1080p")
-    let cmd = film_command("ffmpeg.exe", "film.mkv", p, plan, film_outs("film.mkv", p, plan, tv, Saving {}, { _ => false }))
+    let cmd = film_command("ffmpeg.exe", "film.mkv", p, plan, film_outs("film.mkv", p, plan, tv, Saving {}, { _ => false }), false)
     let has_map_v = for i in 0..cmd.len() - 1 {
         if cmd[i] == "-map" && cmd[i + 1] == "0:V" { break true }
     } else { false }
@@ -650,12 +650,12 @@ test "film film_command builds one run with both star burn cut and saved files" 
     let outs = film_outs(r#"C:\Film\A.mkv"#, p, plan, tv, Saving {}, { _ => false })
     assert outs.film is .Some(_)
     assert outs.files.len() == 1
-    let cmd = film_command("ffmpeg.exe", r#"C:\Film\A.mkv"#, p, plan, outs)
+    let cmd = film_command("ffmpeg.exe", r#"C:\Film\A.mkv"#, p, plan, outs, false)
     let joined = as_logged(cmd.view_of())
     // Burn makes the cut exact, so no -noaccurate_seek and -ss 0 for every output.
     assert !joined.contains("-noaccurate_seek")
     assert joined.contains("-ss 00:00:05 -to 00:00:12")
-    assert joined.contains("-vf setpts=PTS+5.000/TB,format=yuv420p,subtitles=")
+    assert joined.contains("-vf setpts=PTS+5.000/TB,format=yuv420p,bwdif=mode=send_frame:deint=interlaced,subtitles=")
     assert joined.contains(",setpts=PTS-5.000/TB")
     assert joined.contains("-map 0:V:0")
     assert joined.contains("-c:a:0 copy")
@@ -683,7 +683,7 @@ test "film film_command builds one run with both star burn cut and saved files" 
         cut: .Some(Cut { start: "1", end: "3", exact: false }),
     })
     let outs_fast = film_outs(r#"C:\Film\B.mkv"#, p, fast, tv, Saving {}, { _ => false })
-    let cmd_fast = film_command("ffmpeg.exe", r#"C:\Film\B.mkv"#, p, fast, outs_fast)
+    let cmd_fast = film_command("ffmpeg.exe", r#"C:\Film\B.mkv"#, p, fast, outs_fast, false)
     let log_fast = as_logged(cmd_fast.view_of())
     assert log_fast.contains("-noaccurate_seek -ss 1 -to 3 -i")
     assert !log_fast.contains("-ss 0")
@@ -697,7 +697,7 @@ test "film film_command builds one run with both star burn cut and saved files" 
         picture: false,
     })
     let outs_np = film_outs(r#"C:\Film\C.mkv"#, p, no_pic, tv, Saving {}, { _ => false })
-    let cmd_np = film_command("ffmpeg.exe", r#"C:\Film\C.mkv"#, p, no_pic, outs_np)
+    let cmd_np = film_command("ffmpeg.exe", r#"C:\Film\C.mkv"#, p, no_pic, outs_np, false)
     let log_np = as_logged(cmd_np.view_of())
     assert !log_np.contains("-map 0:V")
     assert log_np.contains("-c:a:0 copy")
@@ -714,9 +714,9 @@ test "film film_command builds one run with both star burn cut and saved files" 
         cut: .Some(Cut { start: "2", end: "4" }),
     })
     let outs_pgs = film_outs(r#"C:\Film\P.mkv"#, pp, pgs_plan, tv, Saving {}, { _ => false })
-    let cmd_pgs = film_command("ffmpeg.exe", r#"C:\Film\P.mkv"#, pp, pgs_plan, outs_pgs)
+    let cmd_pgs = film_command("ffmpeg.exe", r#"C:\Film\P.mkv"#, pp, pgs_plan, outs_pgs, false)
     let log_pgs = as_logged(cmd_pgs.view_of())
-    assert log_pgs.contains("-filter_complex [0:V:0]format=yuv420p[base];[0:s:0]format=bgra,scale=1920:1080[sub];[base][sub]overlay=shortest=1:format=yuv420[v]")
+    assert log_pgs.contains("-filter_complex [0:V:0]format=yuv420p,bwdif=mode=send_frame:deint=interlaced[base];[0:s:0]format=bgra,scale=1920:1080[sub];[base][sub]overlay=shortest=1:format=yuv420[v]")
     assert !log_pgs.contains("setpts=")
     assert log_pgs.contains("-map [v]")
 }
@@ -739,7 +739,7 @@ test "film film_command uses the burn and exact builders and picture-free runs" 
     let plan3 = tidy_plan(p3, FilmPlan { subs: ft_subd([SubDo.File, SubDo.File, SubDo.File]) })
     let outs3 = film_outs(r#"C:\Film\Many.mkv"#, p3, plan3, tv, Saving {}, { _ => false })
     assert outs3.film is .None && outs3.files.len() == 3
-    let cmd3 = film_command("ffmpeg.exe", r#"C:\Film\Many.mkv"#, p3, plan3, outs3)
+    let cmd3 = film_command("ffmpeg.exe", r#"C:\Film\Many.mkv"#, p3, plan3, outs3, false)
     let log3 = as_logged(cmd3.view_of())
     assert log3.contains("-map 0:s:0 -c:s copy C:\\Film\\Many.eng.ass")
     assert log3.contains("-map 0:s:1 -c:s subrip C:\\Film\\Many.jpn.srt")
@@ -750,7 +750,7 @@ test "film film_command uses the burn and exact builders and picture-free runs" 
         cut: .Some(Cut { start: "1", end: "4", exact: true }),
     })
     let outs3c = film_outs(r#"C:\Film\Many.mkv"#, p3, plan3c, tv, Saving {}, { _ => false })
-    let cmd3c = film_command("ffmpeg.exe", r#"C:\Film\Many.mkv"#, p3, plan3c, outs3c)
+    let cmd3c = film_command("ffmpeg.exe", r#"C:\Film\Many.mkv"#, p3, plan3c, outs3c, false)
     let log3c = as_logged(cmd3c.view_of())
     assert log3c.contains("-map 0:s:0 -c:s copy -ss 0 C:\\Film\\Many.eng.ass")
     assert log3c.contains("-map 0:s:2 -c:s copy -f matroska -ss 0 C:\\Film\\Many.fra.mks")
@@ -761,7 +761,7 @@ test "film film_command uses the burn and exact builders and picture-free runs" 
         cut: .Some(Cut { start: "2", end: "5", exact: true }), cq: "21",
     })
     let outs_e = film_outs(r#"C:\Film\E.mkv"#, p, exact, tv, Saving {}, { _ => false })
-    let cmd_e = film_command("ffmpeg.exe", r#"C:\Film\E.mkv"#, p, exact, outs_e)
+    let cmd_e = film_command("ffmpeg.exe", r#"C:\Film\E.mkv"#, p, exact, outs_e, false)
     let log_e = as_logged(cmd_e.view_of())
     assert log_e.contains("-map 0:V:0")
     assert log_e.contains("-pix_fmt:0 yuv420p")
@@ -1196,4 +1196,232 @@ test "film words name Russian tracks" {
     std.test.assert_eq_str("russian audio", track_name(a, 0), "Russian")
     let s = ft_sub(0, "subrip", "ru", "")
     std.test.assert_eq_str("russian subtitle", track_name(s, 0), "Russian")
+}
+
+priv fn ft_encode_dv_video(profile: str) -> Stream {
+    let v = ft_video(0, "hevc", 3840, 2160, "yuv420p10le", "smpte2084")
+    let fields = Map.new<str, str>()
+    fields.insert("dv_profile", profile.clone())
+    let sds = Vec.new<SideData>()
+    sds.push(SideData { kind: "DOVI configuration record", fields })
+    v.side_data = sds
+    v
+}
+
+test "film can_encode and tidy_plan drop encode when the picture cannot be made HEVC" {
+    let h264s = Vec.new<Stream>()
+    h264s.push(ft_video(0, "h264", 1920, 1080, "yuv420p", "bt709"))
+    h264s.push(ft_audio_def(1, "ac3", 6, "eng", ""))
+    let ph = ft_probe(h264s, .None, .Some("60.0"))
+    assert can_encode(ph)
+    for codec in ["mpeg2video", "vc1", "hevc", "av1", "vp9"] {
+        let s = Vec.new<Stream>()
+        s.push(ft_video(0, codec, 1920, 1080, "yuv420p", "bt709"))
+        assert can_encode(ft_probe(s, .None, .Some("60.0")))
+    }
+    let nos = Vec.new<Stream>()
+    nos.push(ft_audio_def(0, "ac3", 6, "eng", ""))
+    assert !can_encode(ft_probe(nos, .None, .Some("60.0")))
+    let covers = Vec.new<Stream>()
+    covers.push(Stream { index: 0, kind: "cover", codec: .Some("png") })
+    assert !can_encode(ft_probe(covers, .None, .Some("60.0")))
+    for prof in ["5", "8", "7"] {
+        let ds = Vec.new<Stream>()
+        ds.push(ft_encode_dv_video(prof))
+        assert can_encode(ft_probe(ds, .None, .Some("60.0"))) == (prof != "5")
+    }
+
+    // Kept with a picture it can encode, dropped without one or for profile 5.
+    assert tidy_plan(ph, FilmPlan { encode: true }).encode
+    assert !tidy_plan(ph, FilmPlan { encode: true, picture: false }).encode
+    let ds5 = Vec.new<Stream>()
+    ds5.push(ft_encode_dv_video("5"))
+    let pdv5 = ft_probe(ds5, .None, .Some("60.0"))
+    assert !tidy_plan(pdv5, FilmPlan { encode: true }).encode
+    let ds8 = Vec.new<Stream>()
+    ds8.push(ft_encode_dv_video("8"))
+    let pdv8 = ft_probe(ds8, .None, .Some("60.0"))
+    assert tidy_plan(pdv8, FilmPlan { encode: true }).encode
+    assert !tidy_plan(ft_probe(nos, .None, .Some("60.0")), FilmPlan { encode: true }).encode
+
+    // Having the picture encoded anyway makes a cut exact.
+    let fast = tidy_plan(ph, FilmPlan {
+        encode: true, cut: .Some(Cut { start: "5", end: "10", exact: false }),
+    })
+    assert fast.encode
+    let .Some(cut) = fast.cut else { assert false; return }
+    assert cut.exact && cut.start == "5" && cut.end == "10"
+    let plain_fast = tidy_plan(ph, FilmPlan {
+        encode: false, cut: .Some(Cut { start: "5", end: "10", exact: false }),
+    })
+    let .Some(plain_cut) = plain_fast.cut else { assert false; return }
+    assert !plain_cut.exact
+
+    // Encoding the picture is not "keeps all" and names a cut .edit, even when every track stays.
+    let plays = Vec.new<Stream>()
+    plays.push(ft_video(0, "h264", 1920, 1080, "yuv420p", "bt709"))
+    plays.push(ft_audio_def(1, "ac3", 6, "eng", ""))
+    let pp = ft_probe(plays, .None, .Some("60.0"))
+    let tvp = ft_tv(["ac3"], ["subrip"])
+    let ecut = tidy_plan(pp, FilmPlan {
+        encode: true, cut: .Some(Cut { start: "5", end: "10" }), first_audio: .Some(0),
+    })
+    let ecut_outs = film_outs(r#"C:\V\E.mkv"#, pp, ecut, tvp, Saving {}, { _q => false })
+    std.test.assert_eq_str("encode keeps all still edit", ecut_outs.film ?? "", r#"C:\V\E.edit.crop_5_10.mkv"#)
+    let plain_cut_only = tidy_plan(pp, FilmPlan {
+        cut: .Some(Cut { start: "5", end: "10" }), first_audio: .Some(0),
+    })
+    let pcut_outs = film_outs(r#"C:\V\E.mkv"#, pp, plain_cut_only, tvp, Saving {}, { _q => false })
+    std.test.assert_eq_str("plain cut stays crop", pcut_outs.film ?? "", r#"C:\V\E.crop_5_10.mkv"#)
+}
+
+test "film encode plan is work named edit and asks film_command for NVENC" {
+    let pss = Vec.new<Stream>()
+    pss.push(ft_video(0, "h264", 1920, 1080, "yuv420p10le", "bt709"))
+    pss.push(ft_audio_def(1, "dts", 6, "eng", ""))
+    let p = ft_probe(pss, .None, .Some("60.0"))
+    let tv = ft_tv(["ac3"], ["subrip"])
+    let saving = Saving {}
+    let base = tv_plan(p, tv)
+    let with_enc = tidy_plan(p, FilmPlan {
+        audio: base.audio.clone(), subs: base.subs.clone(),
+        first_audio: base.first_audio, first_sub: base.first_sub,
+        encode: true, cq: "18",
+    })
+    let without = tidy_plan(p, FilmPlan {
+        audio: base.audio.clone(), subs: base.subs.clone(),
+        first_audio: base.first_audio, first_sub: base.first_sub,
+        encode: false, cq: "18",
+    })
+    assert with_enc.encode && !without.encode
+    assert work_of(p, with_enc) == .Film
+    assert work_of(p, without) == .Film
+    assert !same_plan(with_enc, without)
+    let outs_tv = film_outs(r#"C:\V\Film.mkv"#, p, without, tv, saving, { _q => false })
+    let outs_enc = film_outs(r#"C:\V\Film.mkv"#, p, with_enc, tv, saving, { _q => false })
+    std.test.assert_eq_str("tv without encode", outs_tv.film ?? "", r#"C:\V\Film.tv.mkv"#)
+    std.test.assert_eq_str("edit with encode", outs_enc.film ?? "", r#"C:\V\Film.edit.mkv"#)
+
+    let cmd = film_command("ffmpeg.exe", r#"C:\V\Film.mkv"#, p, with_enc, outs_enc, false)
+    let log = as_logged(cmd.view_of())
+    assert log.contains("-vf bwdif=mode=send_frame:deint=interlaced -map 0:V:0")
+    assert log.contains("-pix_fmt:0 p010le")
+    assert log.contains("-c:0 hevc_nvenc")
+    assert log.contains("-cq:0 18")
+    assert !log.contains("-c:v copy")
+    assert !log.contains("-ss ")
+    assert !log.contains("-noaccurate_seek")
+
+    // A fast cut becomes exact, so the input is not fast-seeked and outputs get -ss 0.
+    let cut_enc = tidy_plan(p, FilmPlan {
+        audio: base.audio.clone(), subs: base.subs.clone(),
+        first_audio: base.first_audio, first_sub: base.first_sub,
+        encode: true, cut: .Some(Cut { start: "5", end: "10", exact: false }),
+    })
+    let couts = film_outs(r#"C:\V\Film.mkv"#, p, cut_enc, tv, saving, { _q => false })
+    std.test.assert_eq_str("encode cut name", couts.film ?? "", r#"C:\V\Film.edit.crop_5_10.mkv"#)
+    let clog = as_logged(film_command("ffmpeg.exe", r#"C:\V\Film.mkv"#, p, cut_enc, couts, false).view_of())
+    assert clog.contains("-ss 5 -to 10 -i C:\\V\\Film.mkv")
+    assert !clog.contains("-noaccurate_seek")
+    assert clog.contains("-ss 0 C:\\V\\Film.edit.crop_5_10.mkv")
+
+    // HEVC itself is not passed through bwdif, and a second video is encoded into one film stream.
+    let hevcs = Vec.new<Stream>()
+    hevcs.push(ft_video(0, "hevc", 1920, 1080, "yuv420p", "bt709"))
+    hevcs.push(ft_video(1, "h264", 1920, 1080, "yuv420p", "bt709"))
+    let phev = ft_probe(hevcs, .None, .Some("60.0"))
+    let hev = tidy_plan(phev, FilmPlan { encode: true })
+    let houts = film_outs(r#"C:\V\H.mkv"#, phev, hev, tv, saving, { _q => false })
+    let hlog = as_logged(film_command("ffmpeg.exe", r#"C:\V\H.mkv"#, phev, hev, houts, false).view_of())
+    assert !hlog.contains("bwdif")
+    assert expected_film(phev, hev, 0.0).video == 1
+    assert expected_film(phev, tidy_plan(phev, FilmPlan {}), 0.0).video == 2
+}
+
+test "film encoded picture suppresses play warnings, tells Dolby Vision, and words say so" {
+    let ms = Vec.new<Stream>()
+    ms.push(ft_video(0, "mpeg2video", 720, 576, "yuv420p", "bt709"))
+    ms.push(ft_audio_def(1, "ac3", 6, "eng", ""))
+    let pm = ft_probe(ms, .None, .Some("60.0"))
+    let tv = ft_tv(["ac3"], ["subrip"])
+    let saving = Saving {}
+    let base = tv_plan(pm, tv)
+    assert !base.encode && work_of(pm, base) == .Nothing
+    let outs0 = film_outs(r#"C:\V\Old.mkv"#, pm, base, tv, saving, { _q => false })
+    let c0 = film_check(r#"C:\V\Old.mkv"#, pm, base, tv, outs0, { _q => false }, { _q => false })
+    assert c0.warning.contains("video will not play on your TV")
+    let w0 = film_words(pm, base, tv, c0, false)
+    assert w0.badge == "Left out"
+    std.test.assert_eq_str("left out picture help", w0.body,
+        "Converting the picture to HEVC would help. It is in the film's menu.")
+
+    let enc = tidy_plan(pm, FilmPlan {
+        audio: base.audio.clone(), subs: base.subs.clone(),
+        first_audio: base.first_audio, first_sub: base.first_sub, encode: true,
+    })
+    assert work_of(pm, enc) == .Film
+    let outs1 = film_outs(r#"C:\V\New.mkv"#, pm, enc, tv, saving, { _q => false })
+    let c1 = film_check(r#"C:\V\New.mkv"#, pm, enc, tv, outs1, { _q => false }, { _q => false })
+    std.test.assert_eq_str("encoded picture warning", c1.warning, "")
+    let w1 = film_words(pm, enc, tv, c1, false)
+    std.test.assert_eq_str("encoded picture line", w1.line, "Picture becomes HEVC")
+    std.test.assert_eq_str("encoded picture body", w1.body,
+        "The picture is encoded again, the rest is copied.")
+
+    // Profile 5 cannot be encoded, so it keeps the old explanation.
+    let tv5 = ft_tv(["ac3"], ["subrip"])
+    tv5.video.clear()
+    tv5.video.push("h264")
+    let ds5 = Vec.new<Stream>()
+    ds5.push(ft_encode_dv_video("5"))
+    let pdv5 = ft_probe(ds5, .None, .Some("60.0"))
+    let plan5 = tv_plan(pdv5, tv5)
+    let outs5 = film_outs(r#"C:\V\DV5.mkv"#, pdv5, plan5, tv5, saving, { _q => false })
+    let c5 = film_check(r#"C:\V\DV5.mkv"#, pdv5, plan5, tv5, outs5, { _q => false }, { _q => false })
+    let w5 = film_words(pdv5, plan5, tv5, c5, false)
+    std.test.assert_eq_str("profile 5 left out", w5.body,
+        "Only encoding the picture again would help, and the app does not do that by itself.")
+
+    // Profile 8 can be encoded, which loses Dolby Vision; the source codec is no longer warned about.
+    let tv1 = ft_tv(["ac3"], ["subrip"])
+    tv1.video.clear()
+    tv1.video.push("h264")
+    let ds8 = Vec.new<Stream>()
+    ds8.push(ft_encode_dv_video("8"))
+    let pdv8 = ft_probe(ds8, .None, .Some("60.0"))
+    let plan8 = tidy_plan(pdv8, FilmPlan { encode: true })
+    let outs8 = film_outs(r#"C:\V\DV8.mkv"#, pdv8, plan8, tv1, saving, { _q => false })
+    let c8 = film_check(r#"C:\V\DV8.mkv"#, pdv8, plan8, tv1, outs8, { _q => false }, { _q => false })
+    std.test.assert_eq_str("profile 8 encode warning", c8.warning,
+        "Dolby Vision is lost when the picture is encoded")
+    let w8 = film_words(pdv8, plan8, tv1, c8, false)
+    assert w8.body.ends_with("The picture is encoded again, the rest is copied. Dolby Vision is lost when the picture is encoded.")
+}
+
+test "film plan_like carries encode only to a picture the TV does not play" {
+    let tv = ft_tv(["ac3"], ["subrip"])
+    let froms = Vec.new<Stream>()
+    froms.push(ft_video(0, "mpeg2video", 720, 576, "yuv420p", "bt709"))
+    froms.push(ft_audio_def(1, "ac3", 6, "eng", ""))
+    let fromp = ft_probe(froms, .None, .Some("60.0"))
+    let from_plan = tidy_plan(fromp, FilmPlan { encode: true })
+    assert from_plan.encode
+
+    let bad_s = Vec.new<Stream>()
+    bad_s.push(ft_video(0, "vc1", 1920, 1080, "yuv420p", "bt709"))
+    bad_s.push(ft_audio_def(1, "ac3", 6, "eng", ""))
+    let bad = plan_like(fromp, from_plan, ft_probe(bad_s, .None, .Some("60.0")), tv)
+    assert bad.encode
+
+    let good_s = Vec.new<Stream>()
+    good_s.push(ft_video(0, "h264", 1920, 1080, "yuv420p", "bt709"))
+    good_s.push(ft_audio_def(1, "ac3", 6, "eng", ""))
+    let good = plan_like(fromp, from_plan, ft_probe(good_s, .None, .Some("60.0")), tv)
+    assert !good.encode
+
+    let dv5_s = Vec.new<Stream>()
+    dv5_s.push(ft_encode_dv_video("5"))
+    dv5_s.push(ft_audio_def(1, "ac3", 6, "eng", ""))
+    let dv5 = plan_like(fromp, from_plan, ft_probe(dv5_s, .None, .Some("60.0")), tv)
+    assert !dv5.encode
 }

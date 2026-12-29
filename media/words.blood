@@ -324,7 +324,11 @@ pub fn film_words(probe: Probe, plan: FilmPlan, tv: TvFormats, check: Check, by_
         let why = if beyond { check.warning.clone() } else { check.why.clone() }
         let body = if beyond {
             if warning_has_picture(check.warning) {
-                "Only encoding the picture again would help, and the app does not do that by itself."
+                if can_encode(probe) {
+                    "Converting the picture to HEVC would help. It is in the film's menu."
+                } else {
+                    "Only encoding the picture again would help, and the app does not do that by itself."
+                }
             } else {
                 "Only a different subtitle choice would help, and the app does not do that by itself."
             }
@@ -377,6 +381,7 @@ priv fn line_items(probe: Probe, audio: [Stream], subs: [Stream], plan: FilmPlan
     } else if made > 1 { items.push("${made} tracks become E-AC-3") }
     if count_subs(plan, .ToSrt) > 0 { items.push("subtitles become SRT") }
     if cut_length(plan) is .Some(long) { items.push("cut to $long") }
+    if plan.encode && plan.picture && of_kind(probe, "video").len() > 0 { items.push("picture becomes HEVC") }
     if !plan.picture && of_kind(probe, "video").len() > 0 { items.push("picture left out") }
     let removed = count_audio(plan, .Remove) + count_subs(plan, .Remove)
     if removed > 0 { items.push("${plural_count(removed, "track", "tracks")} left out") }
@@ -460,12 +465,11 @@ priv fn body_of(
         parts.push(if plan.first_sub is .Some(i) { "${these_subs(subs, i)} are on at the start." } else { "Subtitles are off at the start." })
     }
     let videos = of_kind(probe, "video").len()
-    let exact = plan.cut is .Some(c) && c.exact
     parts.push(if work == .Nothing { "No new file is needed." }
         else if work == .FilesOnly { "The film itself stays as it is." }
         else if videos == 0 { "The rest is copied without loss." }
         else if !plan.picture { "The picture is left out, the rest is copied without loss." }
-        else if plan_has_burn(plan) || exact { "The picture is encoded again, the rest is copied." }
+        else if encodes_picture(probe, plan) { "The picture is encoded again, the rest is copied." }
         else { "The picture and everything else are copied without loss." })
     if !check.warning.is_empty() { parts.push(sentence(check.warning)) }
     join_sentences(parts.view_of())

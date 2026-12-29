@@ -298,7 +298,7 @@ pub fn commands_text(s: State) -> str {
         if f.check.why.len() > 0u64 { continue }
         if media.work_of(probe, f.plan) == .Nothing { continue }
         let args = media.film_command(
-            s.config.ffmpeg, f.path, probe, f.plan, f.outs)
+            s.config.ffmpeg, f.path, probe, f.plan, f.outs, s.saving.high_sound)
         if args.len() == 0u64 { continue }
         if text.len() > 0u64 { text.push("\n") }
         text.push(media.as_copied(args.view_of()))

@@ -185,7 +185,7 @@ priv fn pb_expected_commands(s: State) -> str {
     let ffmpeg = s.config.ffmpeg.clone()
     for f in s.films {
         let .Some(probe) = f.probe.clone() else { continue }
-        let args = media.film_command(ffmpeg, f.path, probe, f.plan, f.outs)
+        let args = media.film_command(ffmpeg, f.path, probe, f.plan, f.outs, s.saving.high_sound)
         if text.len() > 0u64 { text.push("\n") }
         text.push(media.as_copied(args.view_of()))
     }

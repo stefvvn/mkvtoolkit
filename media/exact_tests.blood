@@ -71,7 +71,7 @@ test "exact cut uses the burn's encode flags and copies everything else" {
         audio: [AudioDo.Keep], subs: [SubDo.Keep], first_audio: .Some(0),
         cut: .Some(Cut { start: "00:00:07", end: "00:00:12", exact: true }), cq: "17",
     })
-    let cmd = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", p, plan, t16_out())
+    let cmd = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", p, plan, t16_out(), false)
     assert cmd[0] == "ffmpeg.exe"
     std.test.assert_eq_str("input start", t16_find(cmd, "-ss") ?? "", "00:00:07")
     std.test.assert_eq_str("input end", t16_find(cmd, "-to") ?? "", "00:00:12")
@@ -122,7 +122,7 @@ test "exact cut encodes only the film stream and leaves a cover picture copied" 
     let plan = tidy_plan(p, FilmPlan {
         audio: [AudioDo.Keep], cut: .Some(Cut { start: "0", end: "5", exact: true }), cq: "20",
     })
-    let cmd = film_command("ffmpeg.exe", "in.mkv", p, plan, t16_out())
+    let cmd = film_command("ffmpeg.exe", "in.mkv", p, plan, t16_out(), false)
     // 0:V:0 takes the film and leaves the attached picture out; the film is output stream 0.
     std.test.assert_eq_str("video map", t16_find(cmd, "-map") ?? "", "0:V:0")
     std.test.assert_eq_str("film output position", t16_find(cmd, "-c:0") ?? "", "hevc_nvenc")
@@ -137,7 +137,7 @@ test "exact cut 8 bit SDR uses the burn's yuv420p format and no HDR flags" {
     let plan = tidy_plan(p, FilmPlan {
         cut: .Some(Cut { start: "0", end: "5", exact: true }), cq: "20",
     })
-    let cmd = film_command("ffmpeg.exe", "in.mkv", p, plan, t16_out())
+    let cmd = film_command("ffmpeg.exe", "in.mkv", p, plan, t16_out(), false)
     std.test.assert_eq_str("pix", t16_find(cmd, "-pix_fmt:0") ?? "", "yuv420p")
     std.test.assert_eq_str("encode cq", t16_find(cmd, "-cq:0") ?? "", "20")
     assert !t16_has(cmd, "-bsf:0")
@@ -156,7 +156,7 @@ test "exact cut maps only the chosen streams" {
         audio: [AudioDo.Remove], subs: [SubDo.Remove],
         cut: .Some(Cut { start: "0", end: "5", exact: true }), cq: "15",
     })
-    let cmd = film_command("ffmpeg.exe", "in.mkv", p, plan, t16_out())
+    let cmd = film_command("ffmpeg.exe", "in.mkv", p, plan, t16_out(), false)
     let maps = Vec.new<str>()
     let i: u64 = 0
     while i + 1 < cmd.len() {
@@ -180,7 +180,7 @@ test "exact cut filters the film's own stream even when another video comes firs
     let plan = tidy_plan(p, FilmPlan {
         cut: .Some(Cut { start: "0", end: "5", exact: true }), cq: "15",
     })
-    let cmd = film_command("ffmpeg.exe", "in.mkv", p, plan, t16_out())
+    let cmd = film_command("ffmpeg.exe", "in.mkv", p, plan, t16_out(), false)
     // ":0" is the stream position, not the attached picture's index.
     assert t16_has(cmd, "-bsf:0") && t16_has(cmd, "-c:0") && !t16_has(cmd, "-bsf:1")
 }

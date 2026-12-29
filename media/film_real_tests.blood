@@ -125,7 +125,7 @@ test "real film plan makes one run with Both star and saved files" {
         let film = outs.film ?? ""
         assert !film.is_empty()
         assert outs.files.len() == 3
-        let cmd = film_command(T25R_FFMPEG, src, p, plan0, outs)
+        let cmd = film_command(T25R_FFMPEG, src, p, plan0, outs, false)
         let out = t25r_run(cmd.view_of())?
         assert out.status is std.sys.Exit.Code { code: 0 }
         let got = t25r_probe(film)?
@@ -182,7 +182,7 @@ test "real fast and exact cut with conversion keep picture and sound in step" {
             first_audio: .Some(0),
         })
         let outs = film_outs(src, p, fast_plan, TvFormats {}, Saving { folder: t.path(), numbered: false }, { _q => false })
-        let cmd = film_command(T25R_FFMPEG, src, p, fast_plan, outs)
+        let cmd = film_command(T25R_FFMPEG, src, p, fast_plan, outs, false)
         let log = as_logged(cmd.view_of())
         assert log.contains("-noaccurate_seek -ss 5 -to 8 -i")
         let out = t25r_run(cmd.view_of())?
@@ -204,7 +204,7 @@ test "real fast and exact cut with conversion keep picture and sound in step" {
         let exact_dir = t.join("exact")?
         std.sys.Fs.make_dir_all(exact_dir)?
         let outs2 = film_outs(src, p, exact_plan, TvFormats {}, Saving { folder: exact_dir, numbered: false }, { _q => false })
-        let cmd2 = film_command(T25R_FFMPEG, src, p, exact_plan, outs2)
+        let cmd2 = film_command(T25R_FFMPEG, src, p, exact_plan, outs2, false)
         let log2 = as_logged(cmd2.view_of())
         assert log2.contains("-ss 5 -to 8 -i")
         assert log2.contains("-ss 0 ")
@@ -245,7 +245,7 @@ test "real text burn appears at the right time" {
             first_audio: .Some(0),
         })
         let outs = film_outs(src, p, plan, TvFormats {}, Saving { folder: t.path(), numbered: false }, { _q => false })
-        let cmd = film_command(T25R_FFMPEG, src, p, plan, outs)
+        let cmd = film_command(T25R_FFMPEG, src, p, plan, outs, false)
         let out = t25r_run(cmd.view_of())?
         assert out.status is std.sys.Exit.Code { code: 0 }
         let burn = outs.film ?? ""
@@ -347,7 +347,7 @@ test "real marks stay on converted and copied tracks when another one gets the s
             audio: t25r_aud([AudioDo.Convert, AudioDo.Keep]), first_audio: .Some(1), first_sub: .Some(1),
         })
         let outs = film_outs(src, p, plan, TvFormats {}, Saving {}, { _q => false })
-        assert t25r_ok(film_command(T25R_FFMPEG, src, p, plan, outs).view_of())
+        assert t25r_ok(film_command(T25R_FFMPEG, src, p, plan, outs, false).view_of())
         std.test.assert_eq_str("after", t25r_marks(outs.film ?? "")?, "eac3,0,0,0,1\nac3,1,1,0,0\nsubrip,0,0,0,0\nsubrip,1,0,1,0\n")
         // Mono stays mono.
         assert of_kind(t25r_probe(outs.film ?? "")?, "audio")[0].channels == .Some(1)
@@ -369,8 +369,81 @@ test "real MP4 keeps its subtitles as SRT, since MKV has no place for its own ki
         let p = t25r_probe(src)?
         let plan = tidy_plan(p, FilmPlan { audio: t25r_aud([AudioDo.Convert]), subs: t25r_sub([SubDo.File]) })
         let outs = film_outs(src, p, plan, TvFormats {}, Saving {}, { _q => false })
-        assert t25r_ok(film_command(T25R_FFMPEG, src, p, plan, outs).view_of())
+        assert t25r_ok(film_command(T25R_FFMPEG, src, p, plan, outs, false).view_of())
         assert of_kind(t25r_probe(outs.film ?? "")?, "subtitle")[0].codec == .Some("subrip")
         assert std.sys.Fs.read_text(outs.files[0].path)?.contains("Hello")
+    }
+}
+
+test "real encode picture makes Main 10 progressive HEVC and high sound makes 1024k E-AC-3" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t25r7")?
+        defer std.r#test.TempDir.close_quiet(move t)
+
+        // 10-bit H.264 becomes 10-bit HEVC Main 10.
+        let src10 = t.join("ten.mkv")?
+        let make10: [str] = [
+            T25R_FFMPEG.clone(), "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=1",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le", src10.clone(),
+        ]
+        assert t25r_ok(make10)
+        let p10 = t25r_probe(src10)?
+        let plan10 = tidy_plan(p10, FilmPlan { encode: true, cq: "20" })
+        let outs10 = film_outs(src10.clone(), p10, plan10, TvFormats {}, Saving { folder: t.path(), numbered: false }, { _q => false })
+        let cmd10 = film_command(T25R_FFMPEG, src10, p10, plan10, outs10, false)
+        assert as_logged(cmd10.view_of()).contains("-vf bwdif=mode=send_frame:deint=interlaced")
+        assert as_logged(cmd10.view_of()).contains("-pix_fmt:0 p010le")
+        assert t25r_ok(cmd10.view_of())
+        let got10 = t25r_probe(outs10.film ?? "")?
+        let v10 = of_kind(got10, "video")
+        assert v10.len() == 1 && v10[0].codec == .Some("hevc")
+        assert v10[0].profile == "Main 10" && v10[0].pix_fmt == "yuv420p10le"
+
+        // Interlaced MPEG-2 is deinterlaced on the way to progressive HEVC.
+        let srcmp = t.join("mpeg2.mkv")?
+        let makemp: [str] = [
+            T25R_FFMPEG.clone(), "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=1",
+            "-c:v", "mpeg2video", "-flags", "+ildct+ilme", "-top", "1",
+            "-pix_fmt", "yuv420p", "-b:v", "1M", srcmp.clone(),
+        ]
+        assert t25r_ok(makemp)
+        let pmp = t25r_probe(srcmp)?
+        let planmp = tidy_plan(pmp, FilmPlan { encode: true, cq: "20" })
+        let outsmp = film_outs(srcmp.clone(), pmp, planmp, TvFormats {}, Saving { folder: t.path(), numbered: false }, { _q => false })
+        let cmdmp = film_command(T25R_FFMPEG, srcmp, pmp, planmp, outsmp, false)
+        assert as_logged(cmdmp.view_of()).contains("-vf bwdif=mode=send_frame:deint=interlaced")
+        assert t25r_ok(cmdmp.view_of())
+        let gotmp = t25r_probe(outsmp.film ?? "")?
+        let vmp = of_kind(gotmp, "video")
+        assert vmp.len() == 1 && vmp[0].codec == .Some("hevc") && vmp[0].pix_fmt == "yuv420p"
+
+        // FLAC 5.1 with high sound gets 1024 kbps E-AC-3.
+        let srcfl = t.join("flac.mkv")?
+        let makefl: [str] = [
+            T25R_FFMPEG.clone(), "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=1",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+            "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a", "flac", "-ac", "6", srcfl.clone(),
+        ]
+        assert t25r_ok(makefl)
+        let pfl = t25r_probe(srcfl)?
+        let planfl = tidy_plan(pfl, FilmPlan {
+            audio: t25r_aud([AudioDo.Convert]), subs: [], first_audio: .Some(0),
+        })
+        let outsfl = film_outs(srcfl.clone(), pfl, planfl, TvFormats {}, Saving { folder: t.path(), numbered: false }, { _q => false })
+        let cmdfl = film_command(T25R_FFMPEG, srcfl, pfl, planfl, outsfl, true)
+        assert as_logged(cmdfl.view_of()).contains("-b:a:0 1024k")
+        assert t25r_ok(cmdfl.view_of())
+        let gotfl = t25r_probe(outsfl.film ?? "")?
+        let afl = of_kind(gotfl, "audio")
+        assert afl.len() == 1 && afl[0].codec == .Some("eac3") && afl[0].channels == .Some(6)
+        let br = t25r_run([
+            T25R_FFPROBE.clone(), "-v", "error", "-select_streams", "a:0",
+            "-show_entries", "stream=bit_rate", "-of", "default=nw=1:nk=1", outsfl.film ?? "",
+        ])?
+        std.test.assert_eq_str("e-ac-3 bitrate", br.stdout.trim(), "1024000")
     }
 }

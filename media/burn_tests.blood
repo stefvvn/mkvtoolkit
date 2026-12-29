@@ -131,7 +131,7 @@ test "burn commands leave out covers and fonts" {
         streams.push(t10_sub(1, codec))
         let p = Probe { streams, size: .None, duration: .Some("60.0") }
         let plan = tidy_plan(p, FilmPlan { subs: [SubDo.Burn] })
-        let cmd = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", p, plan, t10_outs("C:\\Videos\\o.mkv"))
+        let cmd = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", p, plan, t10_outs("C:\\Videos\\o.mkv"), false)
         if image {
             assert t10_has(cmd, "-filter_complex")
             assert (t10_find(cmd, "-map") ?? "") == "[v]"
@@ -155,7 +155,7 @@ test "burn subtitle filter index tracks subtitle streams" {
     streams.push(t10_sub(2, "ass"))
     let p = Probe { streams, size: .None, duration: .Some("60.0") }
     let plan = tidy_plan(p, FilmPlan { subs: [SubDo.Keep, SubDo.Burn] })
-    let cmd = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", p, plan, t10_outs("C:\\Videos\\o.mkv"))
+    let cmd = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", p, plan, t10_outs("C:\\Videos\\o.mkv"), false)
     assert (t10_find(cmd, "-vf") ?? "").ends_with(":si=1")
     assert as_logged(cmd.view_of()).contains("-map 0:s:0")
 }
@@ -215,9 +215,9 @@ test "burn and both_burn share the subtitle chain" {
     streams_t.push(t10_sub(2, "ass"))
     let p = Probe { streams: streams_t.clone(), size: .None, duration: .Some("60.0") }
     let subtitle_only = tidy_plan(p, FilmPlan { audio: [AudioDo.Remove], subs: [SubDo.Burn], cq: "17" })
-    let a = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", p, subtitle_only, t10_outs("C:\\Videos\\a.mkv"))
+    let a = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", p, subtitle_only, t10_outs("C:\\Videos\\a.mkv"), false)
     let with_audio = tidy_plan(p, FilmPlan { audio: [AudioDo.Keep], subs: [SubDo.Burn], cq: "17" })
-    let b = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", p, with_audio, t10_outs("C:\\Videos\\b.mkv"))
+    let b = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", p, with_audio, t10_outs("C:\\Videos\\b.mkv"), false)
     assert (t10_find(a, "-vf") ?? "") == (t10_find(b, "-vf") ?? "")
     assert (t10_find(a, "-pix_fmt:0") ?? "") == (t10_find(b, "-pix_fmt:0") ?? "")
     assert (t10_find(a, "-bsf:0") ?? "") == (t10_find(b, "-bsf:0") ?? "")
@@ -231,7 +231,25 @@ test "burn and both_burn share the subtitle chain" {
     streams_i.push(t10_sub(1, "hdmv_pgs_subtitle"))
     let pi = Probe { streams: streams_i, size: .None, duration: .Some("60.0") }
     let pi_plan = tidy_plan(pi, FilmPlan { subs: [SubDo.Burn], cq: "20" })
-    let c = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", pi, pi_plan, t10_outs("C:\\Videos\\c.mkv"))
+    let c = film_command("ffmpeg.exe", "C:\\Videos\\Plain.mkv", pi, pi_plan, t10_outs("C:\\Videos\\c.mkv"), false)
     assert (t10_find(c, "-filter_complex") ?? "").starts_with("[0:V:0]format=")
     assert (t10_find(c, "-pix_fmt:0") ?? "") == "p010le"
+}
+
+test "bwdif deinterlaces only MPEG-2 VC-1 and H.264 before HEVC" {
+    let bwdif = "bwdif=mode=send_frame:deint=interlaced"
+    for codec in ["mpeg2video", "vc1", "h264"] {
+        let v = t10_video("yuv420p", "bt709", "bt709", "bt709", 720, 576)
+        v.codec = .Some(codec.clone())
+        std.test.assert_eq_str("deint $codec", deint_filter(v), bwdif)
+        assert burn_text_filter("C:\\V\\A.mkv", 0, v).contains("format=yuv420p,${bwdif},subtitles=")
+        assert burn_image_filter(0, v).starts_with("[0:V:0]format=yuv420p,${bwdif}[base]")
+    }
+    for codec in ["hevc", "av1", "vp9", "mpeg4"] {
+        let v = t10_video("yuv420p", "bt709", "bt709", "bt709", 1920, 1080)
+        v.codec = .Some(codec.clone())
+        assert deint_filter(v).is_empty()
+    }
+    let unknown = t10_video("yuv420p", "bt709", "bt709", "bt709", 1920, 1080)
+    assert deint_filter(unknown).is_empty()
 }

@@ -96,6 +96,13 @@ priv fn tv_sub_do(s: Stream, tv: TvFormats) -> SubDo {
     if tv_makes_srt(s, tv) { .ToSrt } else { .Keep }
 }
 
+/// There is a picture to encode (N7), and not Dolby Vision profile 5, whose colours would be wrong.
+pub fn can_encode(probe: Probe) -> bool {
+    let videos = of_kind(probe, "video")
+    if videos.len() == 0 { return false }
+    !dv_is_profile5(videos[0])
+}
+
 /// F7's repair: tracks the TV does not play become E-AC-3 or SRT, all others are kept.
 pub fn tv_plan(probe: Probe, tv: TvFormats) -> FilmPlan {
     let audio = of_kind(probe, "audio")
@@ -169,11 +176,13 @@ pub fn tidy_plan(probe: Probe, plan: FilmPlan) -> FilmPlan {
         }
     }
     let has_burn = plan_has_burn(FilmPlan { subs: sub_do.clone() })
+    let encode = plan.encode && plan.picture && can_encode(probe)
+    let encodes = has_burn || encode
     let cut: Option<Cut> = match plan.cut {
         .Some(c) => Option.Some(Cut {
             start: c.start.clone(),
             end: c.end.clone(),
-            exact: if has_burn { true } else { c.exact },
+            exact: if encodes { true } else { c.exact },
         }),
         .None => Option.None,
     }
@@ -183,6 +192,7 @@ pub fn tidy_plan(probe: Probe, plan: FilmPlan) -> FilmPlan {
         first_audio,
         first_sub,
         picture: plan.picture,
+        encode,
         cut,
         cq: plan.cq.clone(),
     }
@@ -197,7 +207,7 @@ pub fn same_plan(a: FilmPlan, b: FilmPlan) -> bool {
         if a.subs[i] != b.subs[i] { return false }
     }
     if a.first_audio != b.first_audio || a.first_sub != b.first_sub { return false }
-    if a.picture != b.picture || a.cq != b.cq { return false }
+    if a.picture != b.picture || a.encode != b.encode || a.cq != b.cq { return false }
     match (a.cut, b.cut) {
         (.Some(x), .Some(y)) => x == y,
         (.None, .None) => true,
@@ -243,6 +253,8 @@ pub fn plan_like(from: Probe, plan: FilmPlan, here: Probe, tv: TvFormats) -> Fil
     let first_audio = find_track(from_audio, here_audio, plan.first_audio)
     let first_sub = find_track(from_subs, here_subs, plan.first_sub)
     let burnt = find_track(from_subs, here_subs, burn_track_of(plan, from_subs.len()))
+    let here_videos = of_kind(here, "video")
+    let here_bad_picture = here_videos.len() > 0 && !tv_plays(here_videos[0], tv)
 
     let removed: u64 = 0
     for i in 0..from_audio.len() { if audio_at(plan, i) == .Remove { removed += 1 } }
@@ -277,7 +289,9 @@ pub fn plan_like(from: Probe, plan: FilmPlan, here: Probe, tv: TvFormats) -> Fil
         subs.push(do)
     }
     tidy_plan(here, FilmPlan {
-        audio, subs, first_audio, first_sub, picture: plan.picture, cut: .None, cq: plan.cq.clone(),
+        audio, subs, first_audio, first_sub, picture: plan.picture,
+        encode: plan.encode && plan.picture && here_bad_picture,
+        cut: .None, cq: plan.cq.clone(),
     })
 }
 
@@ -392,7 +406,7 @@ priv fn star_moved(probe: Probe, plan: FilmPlan) -> bool {
 priv fn keeps_all(plan: FilmPlan) -> bool {
     for a in plan.audio { if a != .Keep { return false } }
     for s in plan.subs { if s != .Keep { return false } }
-    plan.picture
+    plan.picture && !plan.encode
 }
 
 /// Whether a film made from the plan has something left in it: the picture, a sound track or a
@@ -413,7 +427,7 @@ priv fn has_film_content(probe: Probe, plan: FilmPlan) -> bool {
 /// What there is to do. The bar and the go key ask this of every film in every frame, so it
 /// looks at the tracks where they are and copies none.
 pub fn work_of(probe: Probe, plan: FilmPlan) -> Work {
-    let changed = plan.cut is .Some
+    let changed = plan.cut is .Some || plan.encode
     let files = false
     let audio_n = 0
     let sub_n = 0
@@ -460,6 +474,7 @@ priv fn film_suffix(probe: Probe, plan: FilmPlan, tv: TvFormats) -> str {
         first_audio: plan.first_audio,
         first_sub: plan.first_sub,
         picture: plan.picture,
+        encode: plan.encode,
         cut: .None,
         cq: plan.cq.clone(),
     }
@@ -546,8 +561,10 @@ priv fn warning_text(probe: Probe, plan: FilmPlan, tv: TvFormats) -> str {
     // A film that keeps nothing has no warning that matters.
     if !has_film_content(probe, plan) { return "" }
 
+    let encoded = encodes_picture(probe, plan)
     let kept = Vec.new<Stream>()
-    if plan.picture {
+    // A picture that becomes HEVC is not the source codec the TV may fail to play.
+    if plan.picture && !encoded {
         for i in 0..videos.len() { kept.push(videos[i].clone()) }
     }
     for i in 0..subs.len() {
@@ -575,11 +592,6 @@ priv fn warning_text(probe: Probe, plan: FilmPlan, tv: TvFormats) -> str {
         joined.push("The teletext subtitles cannot be kept in an MKV file")
         break
     }
-    let encoded = plan.picture && videos.len() > 0 &&
-        (plan_has_burn(plan) || match plan.cut {
-            .Some(c) => c.exact,
-            .None => false,
-        })
     if encoded && has_dovi(videos[0]) {
         if !joined.is_empty() { joined.push("; ") }
         joined.push("Dolby Vision is lost when the picture is encoded")
@@ -665,10 +677,7 @@ pub fn expected_film(probe: Probe, plan: FilmPlan, longer_by: f64) -> Expected {
     let videos = of_kind(probe, "video")
     let audio = film_audio(probe, plan)
     let subs = film_subs(probe, plan)
-    let encoded_picture = plan_has_burn(plan) || match plan.cut {
-        .Some(c) => c.exact,
-        .None => false,
-    }
+    let encoded_picture = encodes_picture(probe, plan)
     let video = if !plan.picture {
         0
     } else if encoded_picture {
