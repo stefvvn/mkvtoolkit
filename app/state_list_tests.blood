@@ -41,8 +41,8 @@ test "seen order folds Plays and Converted while converting and opens them when 
     assert seen0.len() == 3u64
     assert seen0[0] == 1u64 && seen0[1] == 3u64 && seen0[2] == 4u64
     let counts0 = seen_films(s).counts
-    assert counts0[0] == 1u64 && counts0[1] == 2u64 && counts0[2] == 2u64
-        && counts0[3] == 1u64 && counts0[4] == 1u64
+    assert counts0[0] == 1u64 && counts0[1] == 0u64 && counts0[2] == 2u64
+        && counts0[3] == 2u64 && counts0[4] == 1u64 && counts0[5] == 1u64
 
     // Pressing a heading opens its group; pressing it again folds it.
     handle_toggle_group(mut s, .Plays)
@@ -62,8 +62,8 @@ test "seen order folds Plays and Converted while converting and opens them when 
     let found = seen_order(s)
     assert found.len() == 2u64 && found[0] == 0u64 && found[1] == 5u64
     let counts = seen_films(s).counts
-    assert counts[0] == 0u64 && counts[1] == 2u64 && counts[2] == 0u64
-        && counts[3] == 0u64 && counts[4] == 0u64
+    assert counts[0] == 0u64 && counts[1] == 0u64 && counts[2] == 2u64
+        && counts[3] == 0u64 && counts[4] == 0u64 && counts[5] == 0u64
     // A group without a match has no count and no heading.
     s.search.set("  ")
     assert !search_typed(s) && seen_order(s).len() == 5u64

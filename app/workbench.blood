@@ -91,12 +91,12 @@ priv fn wb_group_items(g: WbGroup) -> u64 {
 priv fn wb_rail_state(s: State) -> (Vec<WbGroup>, Vec<u64>, f32, u64) {
     let seen = seen_films(s)
     let groups = Vec.new<WbGroup>()
-    let needs_convert = seen.counts[0] > 0u64
-    for gi in 0..5u64 {
+    let work = counts_have_work(seen.counts)
+    for gi in 0..seen.counts.len() {
         let count = seen.counts[gi]
         if count == 0u64 { continue }
-        let heading = gi == 1u64 || gi == 2u64
-        let folded = heading && group_folded_given(s, group_at_rank(gi), needs_convert)
+        let heading = group_folds(group_at_rank(gi))
+        let folded = heading && group_folded_given(s, group_at_rank(gi), work)
         groups.push(WbGroup {
             gi, heading, folded, rows: if folded { 0u64 } else { count }, count,
             film_start: 0u64, item_start: 0u64, top: 0.0, height: 0.0, has_next: false

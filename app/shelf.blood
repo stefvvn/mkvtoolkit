@@ -71,9 +71,10 @@ fn shelf_card_h(card_w: f32) -> f32 {
 pub fn shelf_heading(gi: u64) -> str {
     match gi {
         0u64 => "Needs converting",
-        1u64 => "Already plays on your TV",
-        2u64 => "Already converted",
-        3u64 => "Left out",
+        1u64 => "Done",
+        2u64 => "Already plays on your TV",
+        3u64 => "Already converted",
+        4u64 => "Left out",
         _ => "Reading",
     }
 }
@@ -330,12 +331,12 @@ fn shelf_groups(s: State, counts: [u64], cols: u64, card_h: f32) -> (Vec<ShelfGr
     let start = 0u64
     let next_item = 0u64
     let first_active = true
-    let needs_convert = counts[0] > 0u64
-    for gi in 0..5u64 {
+    let work = counts_have_work(counts)
+    for gi in 0..counts.len() {
         let count = counts[gi]
         if count > 0u64 {
-            let foldable = gi == 1u64 || gi == 2u64
-            let folded = foldable && group_folded_given(s, group_at_rank(gi), needs_convert)
+            let foldable = group_folds(group_at_rank(gi))
+            let folded = foldable && group_folded_given(s, group_at_rank(gi), work)
             let head_pad = if first_active { SHELF_HEADING_FIRST } else { SHELF_HEADING_TOP }
             first_active = false
             let head_h = head_pad + SHELF_HEADING_H + SHELF_HEADING_BOTTOM
@@ -373,7 +374,7 @@ fn shelf_heading_item(
     let title = shelf_heading(item.gi)
     let font = ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
     let ink = ui.Color.from_rgb(SHELF_HEAD_HEX, 1.0)
-    let foldable = item.gi == 1u64 || item.gi == 2u64
+    let foldable = group_folds(group_at_rank(item.gi))
     v.col_at("head", item.ix, ui.Box {
         w: .Fill, h: .Fixed(item.h), pad: ui.Insets {
             left: 0.0, top: item.head_pad, right: 0.0, bottom: SHELF_HEADING_BOTTOM
@@ -481,9 +482,8 @@ pub fn shelf(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> InSight {
         }
     }
     let seen = InSight { first: seen_first, end: seen_end, most: most }
-    let no_match = s.films.len() > 0u64 && search_typed(s)
-        && seen_films_now.counts[0] + seen_films_now.counts[1] + seen_films_now.counts[2]
-            + seen_films_now.counts[3] + seen_films_now.counts[4] == 0u64
+    // Nothing is folded while something is typed, so an empty order means that no film matches.
+    let no_match = s.films.len() > 0u64 && search_typed(s) && seen_films_now.order.is_empty()
     v.stack("shelf", ui.Box {
         w: .Fixed(ww), h: .Fixed(hh)
     }) { mut v =>

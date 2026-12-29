@@ -20,10 +20,11 @@ pub fn film_of(s: State, id: u64) -> Option<u64> {
     .None
 }
 
-/// Places in `s.films` in the order the groups are shown (R4.3): Needs converting, Plays,
+/// Places in `s.films` in the order the groups are shown (R4.3): Needs converting, Done, Plays,
 /// Already converted, Left out, Reading. All films, including those the list hides.
 pub fn order_of(s: State) -> Vec<u64> {
     let convert = Vec.new<u64>()
+    let done = Vec.new<u64>()
     let plays = Vec.new<u64>()
     let converted = Vec.new<u64>()
     let left_out = Vec.new<u64>()
@@ -31,6 +32,7 @@ pub fn order_of(s: State) -> Vec<u64> {
     for i in 0..s.films.len() {
         match s.films[i].group {
             .Convert => convert.push(i),
+            .Done => done.push(i),
             .Plays => plays.push(i),
             .Converted => converted.push(i),
             .LeftOut => left_out.push(i),
@@ -39,6 +41,7 @@ pub fn order_of(s: State) -> Vec<u64> {
     }
     let out = Vec.with_capacity<u64>(s.films.len())
     for i in convert { out.push(i) }
+    for i in done { out.push(i) }
     for i in plays { out.push(i) }
     for i in converted { out.push(i) }
     for i in left_out { out.push(i) }
@@ -62,7 +65,7 @@ pub fn shown_film(s: State) -> Option<u64> {
         return .None
     }
     // Folds do not change which film stands on the right; the first of the groups' order does.
-    let best_rank = 5u64
+    let best_rank = 6u64
     let best = 0u64
     let found = false
     for i in 0..s.films.len() {

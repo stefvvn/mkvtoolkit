@@ -42,6 +42,8 @@ open is read first. Groups are shown in this order:
 
 - **Needs converting**: changed by hand, or something can be done and nothing
   stops it.
+- **Done**: converted by the last run. Films keep their place during a run and
+  move here when it ends; failed ones stay under **Needs converting**.
 - **Already plays on your TV**: nothing to do and no warning.
 - **Already converted**: the new file is already there. Its badge says
   **Converted** and its line says, for example, `Sintel.tv.mkv is already there`.
@@ -51,7 +53,7 @@ open is read first. Groups are shown in this order:
 
 The headings of **Already plays on your TV** and **Already converted** fold,
 with a chevron, the name and the number of films. They start folded while any
-film needs converting and open otherwise; press a heading, Enter or Space to
+film needs converting or is done, and open otherwise; press a heading, Enter or Space to
 toggle it. With more than 12 films the bar has a magnifier key (or press Ctrl+F)
 that opens a search field: a film stays when its name has every typed word, in
 any case. Escape empties and closes the search, and when nothing matches it
@@ -343,7 +345,7 @@ blood lint
 blood test
 blood build app.main -o out/mkvtoolkit.exe --release
 python tools/icon.py
-python tools/finish.py out/mkvtoolkit.exe "MKV Toolkit" "0.3.0"
+python tools/finish.py out/mkvtoolkit.exe "MKV Toolkit" "0.3.1"
 ```
 
 `bash tools/check.sh` runs the checks, lint, all tests, the release build,
@@ -361,36 +363,36 @@ Publishing a release is the owner's decision. The program reads the release feed
 from GitHub at `stefvvn/mkvtoolkit`. To make one, set `APP_VERSION` in
 `app/update.blood` to the release version, update the version in this README's
 build and release examples, and commit both on `main` with a clean working tree.
-For example, to build and check 0.3.0 run:
+For example, to build and check 0.3.1 run:
 
 ```sh
-python tools/release.py 0.3.0
+python tools/release.py 0.3.1
 ```
 
 Without `--publish` the script changes nothing in git and uses no network. It
 checks that the working tree is clean, the branch is `main`, `APP_VERSION` and
-this README name the version, the tag `v0.3.0` does not exist yet, and every
+this README name the version, the tag `v0.3.1` does not exist yet, and every
 commit since the last tag has the author and committer from git's config with a
 no-reply address and no `Co-Authored-By` line. It runs `tools/check.sh` and
-`bash tools/pack.sh 0.3.0 dist/0.3.0` with Git's own bash. Then it checks that
-`dist/0.3.0/release` holds exactly:
+`bash tools/pack.sh 0.3.1 dist/0.3.1` with Git's own bash. Then it checks that
+`dist/0.3.1/release` holds exactly:
 
 - `MKVToolkit-Setup.exe`, the installer (per user, no administrator rights,
   Start menu entry)
-- `MKVToolkit-0.3.0-full.nupkg`, the package for an installed copy
+- `MKVToolkit-0.3.1-full.nupkg`, the package for an installed copy
 - `releases.win.json`, the feed the app reads
 
 It also checks that the feed names the version with the right package size and
 hashes, and that the package holds the licence file. Finally it prints what
-`--publish` would do. `--skip-build` uses the files already in `dist/0.3.0`
+`--publish` would do. `--skip-build` uses the files already in `dist/0.3.1`
 instead of running the check and pack scripts. The pack script builds and
 finishes `app`, includes the licence file, copies `vcruntime140.dll` from the
 Visual Studio redistributable, and runs Velopack's `vpk` (from `PATH`, or from
 the NuGet cache through `dotnet tool exec`).
 
-`python tools/release.py 0.3.0 --publish` asks you to type the version again
+`python tools/release.py 0.3.1 --publish` asks you to type the version again
 (unless `--yes` is given), checks that `origin/main` is an ancestor of `HEAD`,
-tags the commit `v0.3.0`, and pushes `main` and the tag together with
+tags the commit `v0.3.1`, and pushes `main` and the tag together with
 `git push --atomic`. It creates a draft GitHub release for
 `stefvvn/mkvtoolkit` with the UTF-8 notes from `--notes FILE` plus the line
 "This update is unsigned.", uploads the three files, compares the size and

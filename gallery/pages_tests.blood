@@ -39,9 +39,10 @@ priv fn pages_check_film(s: app.State, f: app.Film, where: str) needs { std.test
     std.test.assert_eq_str("${where}: title of ${f.path}", f.words.title, words.title)
     std.test.assert_eq_str("${where}: body of ${f.path}", f.words.body, words.body)
     let expect = pages_base_group(f.clone())
-    match f.stage {
-        .Waiting | .Running | .Done | .Failed => assert f.group == expect,
-        _ => assert f.group == expect,
+    if f.stage == .Done && s.busy == .Idle {
+        assert f.group == .Done
+    } else {
+        assert f.group == expect
     }
     if f.group == .Convert {
         // A finished-by-itself plan must not stand in Needs converting saying Plays.

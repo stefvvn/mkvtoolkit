@@ -710,11 +710,11 @@ test "folding a group keeps its pressed heading where it is on screen" {
     let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
     scene.prefer(.Instant)
     wb_redraw(board, mut scene)
-    let .Some(before) = scene.rect_of(wb_head_hit(1u64)) else { assert false; return }
+    let .Some(before) = scene.rect_of(wb_head_hit(2u64)) else { assert false; return }
     // Collapse the group; the scroll place is kept rather than clamped under the heading.
     handle_toggle_group(mut board.s, .Plays)
     wb_redraw(board, mut scene)
-    let .Some(after) = scene.rect_of(wb_head_hit(1u64)) else { assert false; return }
+    let .Some(after) = scene.rect_of(wb_head_hit(2u64)) else { assert false; return }
     assert std.f32.abs(after.y - before.y) < 0.5
 }
 
@@ -746,29 +746,29 @@ test "workbench headings fold Plays and Converted only, open by click and keyboa
 
     // Only the two folding groups have headings; Convert and Left out have none.
     assert scene.rect_of(wb_rows().child("head-0")).is_none()
-    assert scene.rect_of(wb_rows().child("head-3")).is_none()
-    assert scene.rect_of(wb_rows().child("head-1")).is_some()
+    assert scene.rect_of(wb_rows().child("head-4")).is_none()
     assert scene.rect_of(wb_rows().child("head-2")).is_some()
+    assert scene.rect_of(wb_rows().child("head-3")).is_some()
     assert scene.rect_of(wb_film_id(2u64)).is_none()
     assert scene.rect_of(wb_film_id(3u64)).is_none()
-    assert scene.a11y.speak(wb_head_hit(1u64)).contains("Already plays on your TV")
-    assert scene.a11y.speak(wb_head_hit(1u64)).contains("1")
-    assert scene.a11y.speak(wb_head_hit(1u64)).contains("button")
-    assert !scene.a11y.speak(wb_head_hit(1u64)).contains("expanded")
-    assert scene.a11y.speak(wb_head_hit(2u64)).contains("Already converted")
+    assert scene.a11y.speak(wb_head_hit(2u64)).contains("Already plays on your TV")
+    assert scene.a11y.speak(wb_head_hit(2u64)).contains("1")
+    assert scene.a11y.speak(wb_head_hit(2u64)).contains("button")
+    assert !scene.a11y.speak(wb_head_hit(2u64)).contains("expanded")
+    assert scene.a11y.speak(wb_head_hit(3u64)).contains("Already converted")
 
     // Clicking the Plays heading opens it and its row appears.
-    let (hx, hy) = wb_center(scene, wb_head_hit(1u64))
+    let (hx, hy) = wb_center(scene, wb_head_hit(2u64))
     board.said.clear()
     wb_press(mut board, mut scene, hx, hy)
     assert board.s.folds.plays is .Some(false)
     wb_redraw(board, mut scene)
     assert scene.rect_of(wb_film_id(2u64)).is_some()
-    assert scene.a11y.speak(wb_head_hit(1u64)).contains("expanded")
+    assert scene.a11y.speak(wb_head_hit(2u64)).contains("expanded")
 
     // Keyboard Enter and Space toggle the focused heading.
     assert wb_film_id(3u64) != ui.Id.none()
-    let conv_h = wb_head_hit(2u64)
+    let conv_h = wb_head_hit(3u64)
     let reached = false
     for _ in 0..80u64 {
         if scene.focused() == conv_h { reached = true; break }
@@ -796,8 +796,8 @@ test "workbench headings fold Plays and Converted only, open by click and keyboa
     assert scene.rect_of(wb_film_id(1u64)).is_none()
     assert scene.rect_of(wb_film_id(3u64)).is_none()
     assert scene.rect_of(wb_rows().child("head-0")).is_none()
-    assert scene.rect_of(wb_rows().child("head-2")).is_none()
-    assert scene.a11y.speak(wb_head_hit(1u64)).contains("Already plays on your TV")
+    assert scene.rect_of(wb_rows().child("head-3")).is_none()
+    assert scene.a11y.speak(wb_head_hit(2u64)).contains("Already plays on your TV")
     // The film on the right is the Springs film, not the hidden one that was shown before.
     assert scene.rect_of(wb_scroll(2u64)).is_some()
     assert scene.rect_of(wb_scroll(1u64)).is_none()
@@ -809,7 +809,7 @@ test "workbench headings fold Plays and Converted only, open by click and keyboa
     board.s.search.set("zzzz")
     wb_redraw(board, mut scene)
     assert scene.rect_of(wb_film_id(2u64)).is_none()
-    assert scene.rect_of(wb_rows().child("head-1")).is_none()
+    assert scene.rect_of(wb_rows().child("head-2")).is_none()
     let nm = wb_work().child("detail_margin").child("detail_cap").child("no_match").child("no_match_text")
     assert scene.rect_of(nm).is_some()
     assert scene.a11y.speak(nm).contains("No film is called that")

@@ -986,7 +986,8 @@ test "a finished film that leaves while its picture is taken does not hold the s
         let _ = state_on(mut s, .ConvertOne { id: 1u64 })
         let _ = state_on(mut s, .From { event: .FilmIs { id: 1u64, stage: .Done, why: "" } })
         let _ = state_on(mut s, .From { event: .Finished { cancelled: false } })
-        let _ = state_on(mut s, .Saw { seen: InSight { first: 0u64, end: 1u64 } })
+        // The finished film stands after the one that still needs converting.
+        let _ = state_on(mut s, .Saw { seen: InSight { first: 1u64, end: 2u64 } })
         assert s.looking == Asked.Picture { id: 1u64, at: 6.0 }
         let files = Vec.new<str>()
         files.push("C:\\V\\c.mkv")
@@ -1282,5 +1283,36 @@ test "a blocked convert leaves an update download alone" {
         s.modal = .Settings
         let effects = state_on(mut s, .ConvertAll)
         assert !st29_tell(effects.view_of(), "kill") && !s.update.stopping
+    }
+}
+
+test "finished films move to Done when the run ends, and failed ones stay" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        st29_two(mut s)
+        s.layout = .Workbench
+        s.films.push(Film { id: 3u64, path: "C:\\V\\plays.mkv", stage: .Ready, group: .Plays })
+        s.next_id = 4u64
+        assert shown_film(s) == .Some(0u64) && seen_order(s) == [0u64, 1u64]
+        let _ = state_on(mut s, .ConvertAll)
+        let _ = state_on(mut s, .From { event: .FilmIs { id: 1u64, stage: .Done, why: "" } })
+        // Nothing moves while the run is on.
+        assert s.films[0].group == .Convert && seen_order(s) == [0u64, 1u64]
+        let _ = state_on(mut s, .From { event: .FilmIs { id: 2u64, stage: .Failed, why: "boom" } })
+        let _ = state_on(mut s, .From { event: .Finished { cancelled: false } })
+        assert s.films[0].group == .Done && s.films[1].group == .Convert
+        // The film on the right stays, though another one is the first now.
+        assert order_of(s) == [1u64, 0u64, 2u64] && shown_film(s) == .Some(0u64)
+
+        // With only finished films left, what already plays stays folded.
+        let _ = state_on(mut s, .ConvertOne { id: 2u64 })
+        let _ = state_on(mut s, .From { event: .FilmIs { id: 2u64, stage: .Done, why: "" } })
+        let _ = state_on(mut s, .From { event: .Finished { cancelled: true } })
+        assert s.films[1].group == .Done && seen_order(s) == [0u64, 1u64]
+        assert group_folded(s, .Plays) && !group_folded(s, .Done)
+
+        // A changed plan makes it a film that needs converting again.
+        let _ = state_on(mut s, .DoAudio { id: 1u64, track: 0u64, what: .Both })
+        assert s.films[0].group != .Done && s.films[0].stage == .Ready
     }
 }

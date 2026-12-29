@@ -201,6 +201,7 @@ pub fn handle_finished(mut s: State, cancelled: bool, mut out: Vec<Effect>) need
     for id in run_copy {
         let .Some(idx) = film_of(s, id) else { continue }
         let st = s.films[idx].stage
+        if st == .Done { s.films[idx].group = .Done }
         if cancelled {
             if st == .Waiting || st == .Running {
                 s.films[idx].stage = .Ready

@@ -93,7 +93,7 @@ Later changes: `spec/improvements.md` N1, N4 and N15 (part files, failure reason
    keeps at most one `Read`, `Picture` or `Keyframe` with the second worker and picks the next when the answer comes, in this order: the keyframe or picture of the open film; reading films in
    sight; reading the others; pictures of films in sight. A closed preview or a newer wish ends what is under way
    (`KillLook`); what was ended answers `LookEnded`, and is asked again if it is still wanted.
-3. **Groups**, in this order. Within a group films keep the list's order. A run never moves a film to another group.
+3. **Groups**, in this order. Within a group films keep the list's order. A run never moves a film to another group; when it ends, its finished films go to "Done", right after "Needs converting".
    - "Needs converting": every film changed by hand, so that a card does not jump away while one works on it; and every other film whose `Work` is not Nothing and whose `Check.why` is empty. Only films with work and without a `why` are counted and converted.
    - "Already plays on your TV": nothing to do and no warning.
    - "Left out": unreadable, something the TV does not play and the app cannot repair, or a `why` such as an output that is there.

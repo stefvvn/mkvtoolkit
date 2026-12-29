@@ -79,8 +79,8 @@ pub enum Event {
 /// A cancelled film, or one a cancel kept from starting, is `Ready` again with the reason in `why`.
 @derive(Copy, Eq) pub enum Stage { Reading, Unreadable, Ready, Waiting, Running, Done, Failed }
 
-/// Where a film stands in the list. A run never moves a film to another group.
-@derive(Copy, Eq) pub enum Group { Convert, Plays, Converted, LeftOut, Reading }
+/// Where a film stands in the list. Films keep their place during a run; its finished ones go to Done when it ends.
+@derive(Copy, Eq) pub enum Group { Convert, Done, Plays, Converted, LeftOut, Reading }
 
 /// The frame shown for a film, in the list and on its page.
 @derive(Copy) pub struct FilmPicture {
