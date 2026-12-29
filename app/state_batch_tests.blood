@@ -1,0 +1,179 @@
+namespace app
+
+priv fn sb_tell(e: [Effect], tag: str) -> bool {
+    for x in e {
+        if x is .Tell { ask } {
+            let got = match ask {
+                .Read { .. } => "read",
+                .ReadMany { .. } => "read-many",
+                .Picture { .. } => "picture",
+                .Keyframe { .. } => "keyframe",
+                .Preview { .. } => "preview",
+                _ => "other",
+            }
+            if got == tag { return true }
+        }
+    }
+    false
+}
+
+priv fn sb_kill_look(e: [Effect]) -> bool {
+    for x in e { if x is .KillLook { return true } }
+    false
+}
+
+priv fn sb_find_ask(e: [Effect], tag: str) -> Option<Ask> {
+    for x in e {
+        if x is .Tell { ask } {
+            let got = match ask {
+                .Read { .. } => "read",
+                .ReadMany { .. } => "read-many",
+                .Picture { .. } => "picture",
+                .Keyframe { .. } => "keyframe",
+                .Preview { .. } => "preview",
+                _ => "other",
+            }
+            if got == tag { return .Some(ask.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn sb_many_paths(n: u64) -> Vec<str> {
+    let paths = Vec.new<str>()
+    for i in 1..=n { paths.push("C:\\V\\f${i}.mkv") }
+    paths
+}
+
+test "many waiting films are read in batches of sixteen in sight order without duplicates" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        s.seen = Seen { free: .None, first: 10u64, end: 12u64, most: 100.0 }
+        let g = state_on(mut s, .From { event: .Gathered { files: sb_many_paths(20u64), why: "" } })
+        assert s.films.len() == 20u64 && s.looking is .Reads { batch: 1u64 }
+        match sb_find_ask(g.view_of(), "read-many") {
+            .Some(.ReadMany { batch, films, .. }) => {
+                assert batch == 1u64 && films.len() == 16u64
+                assert films[0].id == 11u64 && films[1].id == 12u64
+                assert films[2].id == 1u64 && films[15].id == 16u64
+            }
+            _ => assert false,
+        }
+        // An answer inside the batch fills the film in and leaves the batch out.
+        let r = state_on(mut s, .From { event: .Read {
+            id: 11u64, probe: st29_probe(true, .Some("60.0"), false) } })
+        assert s.films[10].stage == .Ready && s.looking is .Reads { batch: 1u64 }
+        assert !sb_tell(r.view_of(), "read") && !sb_tell(r.view_of(), "read-many")
+        // ReadsOver frees the desk; the next batch has only films still waiting.
+        let over = state_on(mut s, .From { event: .ReadsOver { batch: 1u64 } })
+        assert s.looking is .Reads { batch: 2u64 }
+        let batch2_ids = Vec.new<u64>()
+        match sb_find_ask(over.view_of(), "read-many") {
+            .Some(.ReadMany { batch, films, .. }) => {
+                assert batch == 2u64 && films.len() == 16u64
+                for f in films {
+                    assert s.films.filter { x => x.id == f.id && x.stage == .Reading }.len() > 0u64
+                    assert !batch2_ids.contains(f.id)
+                    batch2_ids.push(f.id)
+                }
+                assert !batch2_ids.contains(11u64)
+            }
+            _ => assert false,
+        }
+        for id in batch2_ids {
+            let _ = state_on(mut s, .From { event: .Read {
+                id, probe: st29_probe(true, .Some("60.0"), false) } })
+        }
+        let over2 = state_on(mut s, .From { event: .ReadsOver { batch: 2u64 } })
+        assert s.looking is .Reads { batch: 3u64 }
+        match sb_find_ask(over2.view_of(), "read-many") {
+            .Some(.ReadMany { batch, films, .. }) => {
+                assert batch == 3u64 && films.len() == 3u64
+                for film in films {
+                    let _ = state_on(mut s, .From { event: .Read {
+                        id: film.id, probe: st29_probe(true, .Some("60.0"), false) } })
+                }
+            }
+            _ => assert false,
+        }
+        let over3 = state_on(mut s, .From { event: .ReadsOver { batch: 3u64 } })
+        assert !(s.looking is .Reads { .. }) && !sb_tell(over3.view_of(), "read-many")
+        for f in s.films { assert f.stage == .Ready }
+    }
+}
+
+test "a batch is killed for an open unread film outside it but not for one inside and answers still count" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        let _ = state_on(mut s, .From { event: .Gathered { files: sb_many_paths(20u64), why: "" } })
+        assert s.looking is .Reads { batch: 1u64 }
+        // Film 1 is in the batch's work, so opening it does not stop the batch.
+        let in_batch = state_on(mut s, .Open { id: 1u64 })
+        assert !sb_kill_look(in_batch.view_of()) && s.looking is .Reads { batch: 1u64 }
+        assert !sb_tell(in_batch.view_of(), "read")
+        // Film 17 is not in the batch, so the batch is ended and the film will be read alone.
+        let outside = state_on(mut s, .Open { id: 17u64 })
+        assert sb_kill_look(outside.view_of()) && s.looking is .Ended { .. }
+        // Answers already on their way are still used while the batch is ended.
+        let _ = state_on(mut s, .From { event: .Read {
+            id: 1u64, probe: st29_probe(true, .Some("60.0"), false) } })
+        assert s.films[0].stage == .Ready && s.looking is .Ended { .. }
+        let _ = state_on(mut s, .From { event: .NotRead { id: 2u64, why: "bad file" } })
+        assert s.films[1].stage == .Unreadable && s.looking is .Ended { .. }
+        let over = state_on(mut s, .From { event: .ReadsOver { batch: 1u64 } })
+        assert s.looking is .Read { id: 17u64, .. }
+        match sb_find_ask(over.view_of(), "read") {
+            .Some(.Read { id, .. }) => assert id == 17u64,
+            _ => assert false,
+        }
+        assert s.films[2].stage == .Reading
+    }
+}
+
+test "a preview ends a running batch, then runs after ReadsOver" {
+    provide { std.sys.Host } {
+        let s = State { config: Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" }, config_path: "" }
+        let probe = st29_probe(false, .Some("60.0"), true)
+        let plan = media.tv_plan(probe, s.tv)
+        s.films.push(Film {
+            id: 1u64, path: r"C:\V\play.mkv", stage: .Ready, group: .Plays,
+            probe: .Some(probe.clone()), plan, picture: FilmPicture { never: true },
+        })
+        s.next_id = 2u64
+        s.open = .Some(1u64)
+        let _ = state_on(mut s, .From { event: .Gathered { files: sb_many_paths(2u64), why: "" } })
+        assert s.looking is .Reads { batch: 1u64 }
+        let opened = state_on(mut s, .OpenPreview { track: 0u64 })
+        assert s.modal is .Preview && s.preview.asking
+        assert sb_kill_look(opened.view_of()) && s.looking is .Ended { .. }
+        let _ = state_on(mut s, .From { event: .Read {
+            id: 2u64, probe: st29_probe(true, .Some("60.0"), false) } })
+        assert s.films[1].stage == .Ready && s.looking is .Ended { .. }
+        let over = state_on(mut s, .From { event: .ReadsOver { batch: 1u64 } })
+        assert s.looking is .Preview
+        assert sb_tell(over.view_of(), "preview")
+    }
+}
+
+test "the open film's keyframe and picture wait for a running batch instead of killing it" {
+    provide { std.sys.Host } {
+        let s = State { config: Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" }, config_path: "" }
+        let probe = st29_probe(true, .Some("60.0"), true)
+        let plan = media.tv_plan(probe, s.tv)
+        s.films.push(Film {
+            id: 1u64, path: r"C:\V\open.mkv", stage: .Ready, group: .Convert,
+            probe: .Some(probe.clone()), plan, picture: FilmPicture { never: true },
+        })
+        s.next_id = 2u64
+        s.open = .Some(1u64)
+        let _ = state_on(mut s, .From { event: .Gathered { files: sb_many_paths(2u64), why: "" } })
+        assert s.looking is .Reads { batch: 1u64 }
+        s.films[0].plan.cut = .Some(media.Cut { start: "00:00:10", end: "00:01:00" })
+        let key = state_on(mut s, .FlashOver { flash: .Keyframe })
+        assert s.looking is .Reads { batch: 1u64 }
+        assert !sb_kill_look(key.view_of()) && !sb_tell(key.view_of(), "keyframe")
+        let over = state_on(mut s, .From { event: .ReadsOver { batch: 1u64 } })
+        assert s.looking is .Keyframe { id: 1u64, .. }
+        assert sb_tell(over.view_of(), "keyframe")
+    }
+}

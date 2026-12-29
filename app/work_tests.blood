@@ -107,6 +107,215 @@ test "Read answers NotRead with the film id when ffprobe cannot start" {
     }
 }
 
+priv fn wk_wait_read_many() -> bool needs { win.Api, std.sys.Host, std.tasks.Tasks } {
+    let d = desk_new(.None)
+    let films = Vec.new<ToRead>()
+    for i in 1..=3u64 { films.push(ToRead { id: i, path: "Z:\\no\\film${i}.mkv" }) }
+    let over = 0u64
+    let not_read = 0u64
+    let wrong = false
+    let seen = Vec.new<u64>()
+    scope(max_concurrency = 2) {
+        let worker = fork { work(d) }
+        desk_add(d, .ReadMany { batch: 7u64, films, config: wk_config() })
+        for _ in 0..800u32 {
+            for e in desk_take(d) {
+                if e is .ReadsOver { batch } { if batch == 7u64 { over += 1u64 } }
+                if e is .NotRead { id, .. } {
+                    if id >= 1u64 && id <= 3u64 {
+                        not_read += 1u64
+                        if !seen.contains(id) { seen.push(id) }
+                    }
+                }
+                if e is .Read { .. } || e is .LookEnded { .. } { wrong = true }
+            }
+            if over > 0u64 && not_read >= 3u64 { break }
+            wk_sleep_ms(5)
+        }
+        desk_quit(d)
+        worker.join_ok()
+    }
+    desk_close(d)
+    over == 1u64 && not_read == 3u64 && seen.len() == 3u64 && !wrong
+}
+
+test "ReadMany answers each film and sends one ReadsOver" {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
+        assert wk_wait_read_many()
+    }
+}
+
+priv fn wk_wait_read_many_killed_before() -> bool needs { win.Api, std.sys.Host, std.tasks.Tasks } {
+    let d = desk_new(.None)
+    let films1 = Vec.new<ToRead>()
+    films1.push(ToRead { id: 1u64, path: "Z:\\no\\a.mkv" })
+    let over1 = 0u64
+    let over2 = 0u64
+    let extra = false
+    scope(max_concurrency = 2) {
+        desk_add(d, .ReadMany { batch: 1u64, films: films1, config: wk_config() })
+        desk_kill(d)
+        let films2 = Vec.new<ToRead>()
+        films2.push(ToRead { id: 2u64, path: "Z:\\no\\b.mkv" })
+        desk_add(d, .ReadMany { batch: 2u64, films: films2, config: wk_config() })
+        let worker = fork { work(d) }
+        for _ in 0..800u32 {
+            for e in desk_take(d) {
+                if e is .ReadsOver { batch } {
+                    if batch == 1u64 { over1 += 1u64 }
+                    if batch == 2u64 { over2 += 1u64 }
+                }
+                if e is .Read { .. } || e is .LookEnded { .. } { extra = true }
+            }
+            if over1 > 0u64 && over2 > 0u64 { break }
+            wk_sleep_ms(5)
+        }
+        desk_quit(d)
+        worker.join_ok()
+    }
+    desk_close(d)
+    over1 == 1u64 && over2 == 1u64 && !extra
+}
+
+test "a killed ReadMany still answers one ReadsOver and asks nothing else" {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
+        assert wk_wait_read_many_killed_before()
+    }
+}
+
+priv fn wk_batch_paths(dir: str, token: str, i: u64) -> (str, str, str, str) {
+    let pipe = "\\\\.\\pipe\\mkvtoolkit_w2_${token}_${i}"
+    let ready = wk_child(dir, "batch_ready_${i}")
+    let conn = wk_child(dir, "batch_conn_${i}")
+    let stop = wk_child(dir, "batch_stop_${i}")
+    (pipe, ready, conn, stop)
+}
+
+priv fn wk_batch_server(dir: str, script: str, token: str, i: u64) needs { std.sys.Process } {
+    let (pipe, ready, conn, stop) = wk_batch_paths(dir, token, i)
+    wk_run_python_quiet(script, pipe, ready, conn, stop)
+}
+
+priv fn wk_batch_connected(dir: str, token: str, i: u64) -> bool needs { std.sys.Fs } {
+    let (_, _, conn, _) = wk_batch_paths(dir, token, i)
+    let r: Result<bool, std.sys.IoError> = try { std.sys.Fs.exists(conn)? }
+    match r {
+        .Ok(v) => v,
+        .Err(_) => false,
+    }
+}
+
+priv fn wk_batch_count(dir: str, token: str, n: u64) -> u64 needs { std.sys.Fs } {
+    let count = 0u64
+    for i in 0..n { if wk_batch_connected(dir, token, i) { count += 1u64 } }
+    count
+}
+
+priv fn wk_read_many_four_at_once(dir: str, script: str) -> bool
+    needs { win.Api, std.sys.Host, std.sys.Clock, std.tasks.Tasks } {
+    let d = desk_new(.None)
+    let token = "${std.perf.now_ns()}"
+    let cfg = wk_real_config()
+    let ok = false
+    scope(max_concurrency = 10) {
+        let worker = fork { work(d) }
+        let servers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for i in 0..4u64 {
+            let task = fork { wk_batch_server(dir.clone(), script.clone(), token.clone(), i) }
+            servers.push_linear(move task)
+        }
+        let all_ready = true
+        for i in 0..4u64 {
+            let (_, ready, _, _) = wk_batch_paths(dir, token, i)
+            if !wk_file_is(ready, true, 800) { all_ready = false }
+        }
+        if all_ready {
+            let films = Vec.new<ToRead>()
+            for i in 0..4u64 {
+                let (pipe, _, _, _) = wk_batch_paths(dir, token, i)
+                films.push(ToRead { id: i + 1u64, path: pipe })
+            }
+            films.push(ToRead { id: 5u64, path: "Z:\\no\\queued.mkv" })
+            desk_add(d, .ReadMany { batch: 5u64, films, config: cfg })
+            let four = false
+            for _ in 0..1200u32 {
+                if wk_batch_count(dir, token, 4u64) >= 4u64 { four = true; break }
+                wk_sleep_ms(5)
+            }
+            wk_sleep_ms(100)
+            let four_connected = four && wk_batch_count(dir, token, 4u64) == 4u64
+            desk_kill(d)
+            let over = 0u64
+            let extra = false
+            for _ in 0..800u32 {
+                for e in desk_take(d) {
+                    if e is .ReadsOver { batch } { if batch == 5u64 { over += 1u64 } }
+                    if e is .Read { .. } || e is .NotRead { .. } || e is .LookEnded { .. } { extra = true }
+                }
+                if over > 0u64 { break }
+                wk_sleep_ms(5)
+            }
+            let still_four = wk_batch_count(dir, token, 4u64) == 4u64
+            ok = all_ready && four_connected && still_four && over == 1u64 && !extra
+        }
+        for i in 0..4u64 {
+            let (_, _, _, stop) = wk_batch_paths(dir, token, i)
+            let _ = wk_write_file(stop, "")
+        }
+        servers.drain_with { move task => task.join_ok() }
+        desk_quit(d)
+        worker.join_ok()
+    }
+    desk_close(d)
+    ok
+}
+
+test "ReadMany runs four probes at once and a kill starts no fifth and ends with one ReadsOver" {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("t17batch")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        let script = wk_child(dir, "pipe.py")
+        let _w = wk_write_file(script, WK_PIPE_SCRIPT.clone())
+        assert wk_read_many_four_at_once(dir, script)
+    }
+}
+
+priv fn wk_wait_cached_read() -> bool needs { win.Api, std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError } {
+    let t = std.r#test.TempDir.with_prefix("t17deskcache")?
+    defer std.r#test.TempDir.close_quiet(move t)
+    let film = t.join("Film.mkv")?
+    std.sys.write_text(film.clone(), "hello")?
+    let folder = t.join("probes")?
+    let cfg = Config { ffmpeg: "Z:\\no\\ffmpeg.exe", ffprobe: "Z:\\no\\ffprobe.exe" }
+    let json = "{\"streams\":[{\"index\":0,\"codec_type\":\"audio\",\"codec_name\":\"ac3\",\"channels\":2}],\"format\":{\"duration\":\"3.0\"}}"
+    probe_cache_put(folder.clone(), film.clone(), cfg.ffprobe.clone(), json, file_stamp(film))
+    let d = desk_new_with(MkvPlaces {}, folder.clone())
+    let got = false
+    let id_seen = 0u64
+    scope(max_concurrency = 2) {
+        let worker = fork { work(d) }
+        desk_add(d, .Read { id: 8u64, path: film, config: cfg })
+        for _ in 0..800u32 {
+            for e in desk_take(d) {
+                if e is .Read { id, .. } { got = true; id_seen = id }
+            }
+            if got { break }
+            wk_sleep_ms(5)
+        }
+        desk_quit(d)
+        worker.join_ok()
+    }
+    desk_close(d)
+    got && id_seen == 8u64
+}
+
+test "the worker reads a film from the desk's probe cache" {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
+        assert wk_wait_cached_read()?
+    }
+}
+
 priv fn wk_wait_picture_preview() -> bool needs { win.Api, std.sys.Host, std.tasks.Tasks } {
     let d = desk_new(.None)
     let got_pic = false
@@ -142,12 +351,14 @@ priv fn wk_read_probe(_ffprobe: str, _path: str, _cancelled: () -> bool) -> Prob
 }
 
 test "Read parses a probe answer and keeps the film id" {
-    let outbox = std.sync.Shared.new_mutex(Vec.new<Event>())
-    defer outbox.release_mutex()
-    perform_read(7u64, "C:\\V\\Film.mkv", wk_config(), { => false }, outbox, wk_read_probe)
-    let events = outbox.with_mutex { mut v => std.mem.take(mut v) }
-    assert events.len() == 1
-    assert events[0] is .Read { id, probe } && id == 7u64 && probe.streams.len() == 1u64
+    provide { std.sys.Host } {
+        let outbox = std.sync.Shared.new_mutex(Vec.new<Event>())
+        defer outbox.release_mutex()
+        perform_read(7u64, "C:\\V\\Film.mkv", wk_config(), "", { => false }, outbox, wk_read_probe)
+        let events = outbox.with_mutex { mut v => std.mem.take(mut v) }
+        assert events.len() == 1
+        assert events[0] is .Read { id, probe } && id == 7u64 && probe.streams.len() == 1u64
+    }
 }
 
 
@@ -245,10 +456,10 @@ test "kill ends asks added before it and not one added right after" {
     }
 }
 
-priv fn wk_read_case(kind: str) -> Vec<Event> {
+priv fn wk_read_case(kind: str) -> Vec<Event> needs { std.sys.Host } {
     let outbox = std.sync.Shared.new_mutex(Vec.new<Event>())
     let killed = kind == "killed"
-    perform_read(9u64, "C:\\V\\Film.mkv", wk_config(), { => killed }, outbox, { _f, _p, _c =>
+    perform_read(9u64, "C:\\V\\Film.mkv", wk_config(), "", { => killed }, outbox, { _f, _p, _c =>
         if kind == "ok" {
             .Json { json: "{\"streams\":[{\"index\":0,\"codec_type\":\"audio\",\"codec_name\":\"ac3\",\"channels\":2}],\"format\":{\"duration\":\"3.0\"}}" }
         } else if kind == "exit" {
@@ -265,6 +476,7 @@ priv fn wk_read_case(kind: str) -> Vec<Event> {
 }
 
 test "perform_read answers exactly one event for success, errors and cancellation" {
+    provide { std.sys.Host } {
     let ok = wk_read_case("ok")
     assert ok.len() == 1
     assert ok[0] is .Read { id, probe } && id == 9u64 && probe.streams.len() == 1u64
@@ -284,6 +496,7 @@ test "perform_read answers exactly one event for success, errors and cancellatio
     let killed = wk_read_case("killed")
     assert killed.len() == 1
     assert killed[0] is .LookEnded { id } && id == 9u64
+    }
 }
 
 priv fn wk_preview_probe() -> media.Probe {

@@ -1,6 +1,6 @@
 namespace app
 
-@derive(Copy) priv struct RPend { kind: u64 = 0, id: u64 = 0, at: f64 = 0.0, killed: bool = false }
+@derive(Copy) priv struct RPend { kind: u64 = 0, id: u64 = 0, batch: u64 = 0, at: f64 = 0.0, killed: bool = false }
 
 @overflow(wrap)
 priv fn rnd_next(mut rng: u64) -> u64 {
@@ -36,10 +36,39 @@ priv fn rnd_id_of(s: State, mut rng: u64, fallback: u64) -> u64 {
     s.films[i].id
 }
 
-fn rnd_is_look_kind(kind: u64) -> bool { kind <= 3u64 }
+fn rnd_is_look_kind(kind: u64) -> bool { kind <= 3u64 || kind == 6u64 }
 
-priv fn rnd_take_look_event(p: RPend, mut rng: u64, films: u64) -> Event {
+priv fn rnd_take_look_event(p: RPend, mut rng: u64, s: State) -> Event {
     let id = p.id
+    let films = s.films.len()
+    if p.kind == 6u64 {
+        let count = 0u64
+        for f in s.films { if f.stage == .Reading { count += 1u64 } }
+        let answer_now = if count == 0u64 {
+            false
+        } else if p.killed {
+            rnd_below(mut rng, 2u64) == 0u64
+        } else {
+            rnd_below(mut rng, 5u64) != 0u64
+        }
+        if answer_now {
+            let want = rnd_below(mut rng, count)
+            let seen = 0u64
+            let chosen = 0u64
+            for f in s.films {
+                if f.stage == .Reading {
+                    if seen == want { chosen = f.id; break }
+                    seen += 1u64
+                }
+            }
+            if rnd_below(mut rng, 4u64) == 0u64 {
+                return .NotRead { id: chosen, why: "random read error" }
+            }
+            let dur = if rnd_below(mut rng, 5u64) == 0u64 { "0" } else if rnd_below(mut rng, 3u64) == 0u64 { "45.5" } else { "60.0" }
+            return .Read { id: chosen, probe: rnd_probe(rnd_below(mut rng, 12u64), dur) }
+        }
+        return .ReadsOver { batch: p.batch }
+    }
     if rnd_below(mut rng, 5u64) == 0u64 {
         let ended = if p.kind == 3u64 { 0u64 } else { id }
         return .LookEnded { id: ended }
@@ -134,7 +163,7 @@ test "random messages and answers from a fixed seed keep every rule" {
                 let p = pending[pi]
                 pending[pi] = pending[pending.len() - 1u64]
                 let _ = pending.pop()?
-                let ev = rnd_take_look_event(p, mut rng, s.films.len())
+                let ev = rnd_take_look_event(p, mut rng, s)
                 state_on(mut s, .From { event: ev })
             } else if msg_kind == 1u64 && s.busy != .Idle {
                 // Advance the run.
@@ -285,6 +314,7 @@ test "random messages and answers from a fixed seed keep every rule" {
                     .Tell { ask } => {
                         let p = match ask {
                             .Read { id, .. } => RPend { kind: 0u64, id, at: 0.0, killed: false },
+                            .ReadMany { batch, .. } => RPend { kind: 6u64, id: 0u64, batch, at: 0.0, killed: false },
                             .Picture { id, at, .. } => RPend { kind: 1u64, id, at, killed: false },
                             .Keyframe { id, at, .. } => RPend { kind: 2u64, id, at, killed: false },
                             .Preview { .. } => RPend { kind: 3u64, id: 0u64, at: 0.0, killed: false },
@@ -316,7 +346,9 @@ test "random messages and answers from a fixed seed keep every rule" {
         // Deliver every outstanding ask as ended or answered, in turn: looking must not stick.
         while pending.len() > 0u64 {
             let p = pending.pop()?
-            if rnd_is_look_kind(p.kind) {
+            if p.kind == 6u64 {
+                let _ = state_on(mut s, .From { event: .ReadsOver { batch: p.batch } })
+            } else if rnd_is_look_kind(p.kind) {
                 let id = if p.kind == 3u64 { 0u64 } else { p.id }
                 let _ = state_on(mut s, .From { event: .LookEnded { id } })
             } else if p.kind == 4u64 {

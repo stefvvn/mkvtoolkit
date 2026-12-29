@@ -3,12 +3,12 @@ namespace app
 /// R4.2: one worker converts and updates; the other gathers, reads, looks and previews, also during a run.
 pub struct Desks { pub work: Desk, pub look: Desk }
 
-pub fn Desks.new() -> Desks needs { std.sys.Env } {
-    Desks { work: Desk.new(), look: Desk.new() }
+pub fn Desks.new(probe_cache: str) -> Desks needs { std.sys.Env } {
+    Desks { work: Desk.new(probe_cache), look: Desk.new(probe_cache) }
 }
 
 priv fn ask_is_look(ask: Ask) -> bool {
-    ask is .Gather { .. } | .Read { .. } | .Picture { .. } | .Keyframe { .. } | .Preview { .. }
+    ask is .Gather { .. } | .Read { .. } | .ReadMany { .. } | .Picture { .. } | .Keyframe { .. } | .Preview { .. }
 }
 
 /// `Tell` goes to the worker that answers this kind of `Ask`.

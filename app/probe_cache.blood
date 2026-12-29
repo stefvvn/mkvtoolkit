@@ -1,0 +1,130 @@
+/// N17: probes kept by file size, modification time and ffprobe path, under the settings
+/// folder. A cache that cannot be read or written never stops a read.
+namespace app
+
+pub const PROBE_CACHE_MAX: u64 = 5000u64
+
+@derive(std.Json)
+priv struct ProbeCacheEntry {
+    path: str = ""
+    size: u64 = 0
+    changed: i64 = 0
+    ffprobe: str = ""
+    json: str = ""
+}
+
+/// A film's size and time of change, taken before ffprobe reads it.
+@derive(Copy, Eq) pub struct FileStamp { pub size: u64, pub changed: i64 }
+
+pub fn file_stamp(path: str) -> Option<FileStamp> needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return .None }
+    .Some(FileStamp { size: st.len, changed: st.modified.ns })
+}
+
+struct CacheFile {
+    name: str
+    at: i64
+}
+
+/// The folder beside the settings file; empty when there is no settings file.
+pub fn probe_cache_folder(config_path: str) -> str {
+    if config_path.is_empty() { return "" }
+    join_path(join_path(update_folder_of(config_path), "cache"), "probes")
+}
+
+priv fn cache_hash_hex(digest: [u8]) -> str {
+    let out = ""
+    for b in digest { out.push(std.text.fmt_hex_u64(b.to_u64(), 2)) }
+    out
+}
+
+/// The entry path for a film; the path is hashed in small letters, as Windows compares them.
+pub fn probe_cache_key(folder: str, path: str) -> str {
+    if folder.is_empty() { return "" }
+    let lower = std.text.lower(path)
+    let bytes = std.bytes.of_str(lower)
+    let hash = cache_hash_hex(std.crypto.sha256(bytes.view_of()))
+    join_path(folder, "${hash}.json")
+}
+
+pub fn probe_cache_get(folder: str, path: str, ffprobe: str) -> Option<str> needs { std.sys.Fs } {
+    if folder.is_empty() { return .None }
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return .None }
+    let entry_path = probe_cache_key(folder, path)
+    let text = try { std.sys.Fs.read_text(entry_path)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return .None
+    }
+    let decoded: Result<ProbeCacheEntry, std.json.Bad> = try { std.json.decode<ProbeCacheEntry>(text)? }
+    let .Ok(entry) = decoded else { return .None }
+    if std.text.lower(entry.path) != std.text.lower(path) { return .None }
+    if entry.size != st.len { return .None }
+    if entry.changed != st.modified.ns { return .None }
+    if entry.ffprobe != ffprobe { return .None }
+    .Some(entry.json)
+}
+
+/// `seen` is the film's stamp from before it was read. One that changed since, such as a film that is
+/// still being copied, is not kept: the answer may be about its earlier state.
+pub fn probe_cache_put(
+    folder: str, path: str, ffprobe: str, json: str, seen: Option<FileStamp>,
+) needs { std.sys.Fs } {
+    if folder.is_empty() { return }
+    let .Some(st) = seen else { return }
+    if file_stamp(path) != seen { return }
+    let entry = ProbeCacheEntry {
+        path: path.clone(), size: st.size, changed: st.changed,
+        ffprobe: ffprobe.clone(), json: json.clone()
+    }
+    let entry_path = probe_cache_key(folder, path)
+    let text = std.json.encode(entry)
+    let ok = try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(entry_path.clone(), std.bytes.of_str(text))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !ok { return }
+    probe_cache_prune_keep(folder, entry_path)
+}
+
+/// Keeps at most `PROBE_CACHE_MAX` entries; the oldest cache files go first.
+pub fn probe_cache_prune(folder: str) needs { std.sys.Fs } {
+    probe_cache_prune_keep(folder, "")
+}
+
+priv fn probe_cache_prune_keep(folder: str, keep: str) needs { std.sys.Fs } {
+    probe_cache_prune_max(folder, keep, PROBE_CACHE_MAX)
+}
+
+priv fn probe_cache_prune_max(folder: str, keep: str, max: u64) needs { std.sys.Fs } {
+    if folder.is_empty() { return }
+    let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => return }
+    if entries.len() <= max { return }
+    let files = Vec.new<CacheFile>()
+    for e in entries {
+        if e.kind != .File || !e.name.ends_with(".json") { continue }
+        let full = join_path(folder, e.name.clone())
+        let st = try { std.sys.Fs.stat(full)? } catch { std.sys.IoError { .. } => continue }
+        files.push(CacheFile { name: e.name.clone(), at: st.modified.ns })
+    }
+    if files.len() <= max { return }
+    files.sort_by({ a, b =>
+        if a.at < b.at { std.Ordering.Less }
+        else if a.at > b.at { std.Ordering.Greater }
+        else { a.name.cmp(b.name) }
+    })
+    let left = files.len() - max
+    for i in 0..files.len() {
+        if left == 0u64 { break }
+        let full = join_path(folder, files[i].name)
+        if !keep.is_empty() && full == keep { continue }
+        let gone = try {
+            std.sys.Fs.remove(full)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if gone { left -= 1u64 }
+    }
+}

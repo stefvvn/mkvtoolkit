@@ -294,7 +294,7 @@ priv fn mt_has_film_picture(a: App, id: u64) -> bool {
 
 test "Tell goes to the desk for its Ask and Kill ends only its work" {
     provide { std.sys.Host } {
-        let d = Desks.new()
+        let d = Desks.new("")
         let cfg = Config { ffmpeg: "f.exe", ffprobe: "p.exe" }
         let probe = media.Probe { streams: [] }
         d.tell(.Gather { paths: Vec.new<str>(), mine: Vec.new<str>() })
@@ -330,7 +330,7 @@ test "events from both desks reach the state" {
         let cfg_path = t.join(".mkvtoolkit_config.json")?
         let cfg = Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }
         let a = new_app(cfg, cfg_path, false)
-        let d = Desks.new()
+        let d = Desks.new("")
         send(d.work.outbox, .Log { text: "from work\n" })
         send(d.look.outbox, .Log { text: "from look\n" })
         assert d.at_work()
@@ -393,7 +393,7 @@ test "F3 closing the program deletes a preview picture still waiting in the outb
         let picture = t.join("outbox_picture.png")?
         assert mt_write_text(preview, "x")
         assert mt_write_text(picture, "y")
-        let d = Desks.new()
+        let d = Desks.new("")
         send(d.look.outbox, .PreviewIs { image: preview.clone(), at: 1.0, mapped: false, first: false, last: false })
         send(d.work.outbox, .PictureIs { id: 1u64, at: 1.0, image: picture.clone() })
         drop_preview_events(d)
@@ -411,7 +411,7 @@ test "film pictures load, stay under 100, free far ones and 300 come and go" {
         let cfg = Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         let a = new_app(cfg, cfg_path, false)
-        let d = Desks.new()
+        let d = Desks.new("")
         assert turn(mut r, mut a, d)
         assert a.window != 0u64
         // An idle look does not dirty the window.
@@ -484,7 +484,7 @@ test "SaveWindow writes the layout and folder at once without saving unsaved pro
         let cfg = Config { ffmpeg: "found.exe", ffprobe: "foundp.exe" }
         let a = new_app(cfg, path, false)
         a.s.config_programs_unsaved = true
-        let d = Desks.new()
+        let d = Desks.new("")
         a.hear(.PickLayout { layout: .Workbench })
         a.carry_out(d)
         assert load_window(path).layout == .Workbench
@@ -525,7 +525,7 @@ test "hidden window starts quickly and loads the fill picture" {
         let cfg = Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         let a = new_app(cfg, cfg_path, false)
-        let d = Desks.new()
+        let d = Desks.new("")
         let start = std.sys.Clock.now()
         assert turn(mut r, mut a, d)
         let elapsed_ms = (std.sys.Clock.now() - start) / 1_000_000u64
@@ -546,7 +546,7 @@ test "an idle window does not draw or dirty itself" {
         let cfg_path = t.join(".mkvtoolkit_config.json")?
         let cfg = Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }
         let a = new_app(cfg, cfg_path, false)
-        let d = Desks.new()
+        let d = Desks.new("")
         a.dirty = false
         a.look(d)
         assert !a.dirty
@@ -591,7 +591,7 @@ test "closing for an update closes the hidden window and both desks stop" {
         defer std.r#test.TempDir.close_quiet(move t)
         let cfg_path = t.join(".mkvtoolkit_config.json")?
         let cfg = Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }
-        let d = Desks.new()
+        let d = Desks.new("")
         let good = false
         scope(max_concurrency = 6) {
             let work_worker = fork { work(d.work) }
@@ -625,7 +625,7 @@ test "hidden window starts, reads a small file and closes without a run" {
         assert made
         let cfg = Config { ffmpeg: DEFAULT_FFMPEG.clone(), ffprobe: DEFAULT_FFPROBE.clone() }
         let cfg_path = t.join(".mkvtoolkit_config.json")?
-        let d = Desks.new()
+        let d = Desks.new("")
         let code = 99u8
         scope(max_concurrency = 6) {
             let work_worker = fork { work(d.work) }

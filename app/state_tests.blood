@@ -124,6 +124,11 @@ priv fn st29_type(text: str, old_len: u64) -> ui.FieldChange {
 
 priv fn st29_read(mut s: State, id: u64, probe: media.Probe) needs { std.sys.Fs } {
     let _ = state_on(mut s, .From { event: .Read { id, probe: probe.clone() } })
+    if s.looking is .Reads { batch } {
+        let any = false
+        for f in s.films { if f.stage == .Reading { any = true; break } }
+        if !any { let _ = state_on(mut s, .From { event: .ReadsOver { batch } }) }
+    }
 }
 
 priv fn st29_gather(mut s: State, paths: Vec<str>) needs { std.sys.Fs } {
@@ -143,20 +148,22 @@ test "state adds films, reads one, holds one look and drops stale answers" {
         let g = state_on(mut s, .From { event: .Gathered { files, why: "" } })
         assert s.films.len() == 2u64 && s.films[0].id == 1u64 && s.films[1].id == 2u64
         assert s.films[0].stage == .Reading && s.films[0].group == .Reading && !s.gathering
-        assert st29_tell(g.view_of(), "tell-read") && s.looking != .Nothing
+        assert st29_tell(g.view_of(), "tell-read-many") && s.looking is .Reads { batch: 1u64 }
         // A stale answer before the read is ignored and does not end the look.
         let _ = state_on(mut s, .From { event: .Read { id: 99u64, probe: st29_probe(true, .Some("60.0"), false) } })
-        assert s.films[0].stage == .Reading && s.looking != .Nothing
+        assert s.films[0].stage == .Reading && s.looking is .Reads { .. }
         let r1 = state_on(mut s, .From { event: .Read { id: 1u64, probe: st29_probe(true, .Some("60.0"), false) } })
         assert s.films[0].stage == .Ready && s.films[0].group == .Convert
         assert s.films[0].probe is .Some(_) && !s.films[0].by_hand
         assert s.films[0].outs.film is .Some("C:\\V\\a.tv.mkv")
-        assert st29_tell(r1.view_of(), "tell-read") && s.looking != .Nothing
+        // The batch is still out and asks nothing new while the second film is read.
+        assert s.looking is .Reads { .. } && !st29_tell(r1.view_of(), "tell-read") && !st29_tell(r1.view_of(), "tell-read-many")
         // The second is read next; an unreadable one is left out and says why.
-        let r2 = state_on(mut s, .From { event: .NotRead { id: 2u64, why: "bad file" } })
+        let _ = state_on(mut s, .From { event: .NotRead { id: 2u64, why: "bad file" } })
         assert s.films[1].stage == .Unreadable && s.films[1].group == .LeftOut && s.films[1].why == "bad file"
         assert s.modal is .Closed && s.films[1].words.title == "bad file"
-        assert s.looking == .Nothing && !st29_tell(r2.view_of(), "tell-read")
+        let over = state_on(mut s, .From { event: .ReadsOver { batch: 1u64 } })
+        assert s.looking == .Nothing && !st29_tell(over.view_of(), "tell-read") && !st29_tell(over.view_of(), "tell-read-many")
         assert list_says(s) == "1 of 2 films needs new sound for your TV"
         let _ = state_on(mut s, .CloseModal)
         assert s.modal is .Closed
@@ -702,7 +709,7 @@ test "a finished film leaves the list on adding, and a failed film can go again"
         more.push("C:\\V\\b.mkv")
         let g = state_on(mut s, .From { event: .Gathered { files: more, why: "Added 1 file." } })
         assert s.films.len() == 1u64 && s.films[0].path == "C:\\V\\b.mkv" && s.films[0].id == 2u64
-        assert s.said == "Added 1 file." && st29_tell(g.view_of(), "tell-read")
+        assert s.said == "Added 1 file." && st29_tell(g.view_of(), "tell-read-many")
     }
 }
 
@@ -792,7 +799,7 @@ test "saw asks for pictures in sight and a layout choice is saved at once" {
         files.push("C:\\V\\b.mkv")
         let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
         st29_read(mut s, 1u64, st29_probe(true, .Some("60.0"), false))
-        let _ = state_on(mut s, .From { event: .Read { id: 2u64, probe: st29_probe(true, .Some("60.0"), false) } })
+        st29_read(mut s, 2u64, st29_probe(true, .Some("60.0"), false))
         // In list view the picture of a film in sight is asked.
         let e = state_on(mut s, .Saw { seen: Seen { free: .None, first: 0u64, end: 1u64, most: 0.0 } })
         assert match st29_find_tell(e.view_of(), "tell-picture") {
@@ -821,6 +828,7 @@ test "saw asks for pictures in sight and a layout choice is saved at once" {
 test "wrong and late answers for every kind of look never leave looking stuck" {
     provide { std.sys.Host } {
         let s = st29_state()
+        s.layout = .Workbench
         let files = Vec.new<str>()
         files.push("C:\\V\\a.mkv")
         let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
@@ -831,7 +839,7 @@ test "wrong and late answers for every kind of look never leave looking stuck" {
         let _ = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 6.0, image: "" } })
         assert s.looking != .Nothing && s.films[0].stage == .Reading
         let _ = state_on(mut s, .From { event: .Read { id: 1u64, probe: st29_probe(true, .Some("60.0"), true) } })
-        assert s.looking == .Nothing && s.films[0].stage == .Ready
+        assert s.films[0].stage == .Ready && s.looking is .Picture { id: 1u64, .. }
         // A picture again for the stale / wrong events, then the right one.
         let _ = state_on(mut s, .Saw { seen: Seen { free: .None, first: 0u64, end: 1u64, most: 0.0 } })
         assert s.looking is .Picture { id: 1u64, .. }
@@ -893,6 +901,7 @@ test "an unreadable film is left out with its reason, without a panel" {
 test "a look ended while reading is asked again, and two waiting films cancel" {
     provide { std.sys.Host } {
         let s = st29_state()
+        s.layout = .Workbench
         let files = Vec.new<str>()
         files.push("C:\\V\\a.mkv")
         let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
@@ -900,6 +909,7 @@ test "a look ended while reading is asked again, and two waiting films cancel" {
         let again = state_on(mut s, .From { event: .LookEnded { id: 1u64 } })
         assert st29_tell(again.view_of(), "tell-read") && s.looking != .Nothing && s.films[0].stage == .Reading
         let _ = state_on(mut s, .From { event: .Read { id: 1u64, probe: st29_probe(true, .Some("60.0"), false) } })
+        let _ = state_on(mut s, .From { event: .NoPicture { id: 1u64, at: 6.0 } })
         let more = Vec.new<str>()
         more.push("C:\\V\\b.mkv")
         let _ = state_on(mut s, .From { event: .Gathered { files: more, why: "" } })
@@ -985,7 +995,7 @@ test "a finished film that leaves while its picture is taken does not hold the s
         // Nothing else is asked before the answer, and its picture is deleted.
         assert !st29_tell(gone.view_of(), "tell-read")
         let answer = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 6.0, image: "C:\\Temp\\f.png" } })
-        assert st29_tell(answer.view_of(), "drop-file") && s.looking == Asked.Read { id: 3u64 }
+        assert st29_tell(answer.view_of(), "drop-file") && s.looking is .Reads { .. }
     }
 }
 
@@ -1045,8 +1055,8 @@ test "a film's picture is taken a tenth into it, ten minutes at most, whether it
         // Nothing is known of its length yet.
         assert picture_time_for(s, 0u64) == 0.0
         st29_read(mut s, 1u64, st29_probe(true, .Some("125.7"), false))
-        let _ = state_on(mut s, .From { event: .Read { id: 2u64, probe: st29_probe(true, .Some("9000"), false) } })
-        let _ = state_on(mut s, .From { event: .Read { id: 3u64, probe: st29_probe(true, .None, false) } })
+        st29_read(mut s, 2u64, st29_probe(true, .Some("9000"), false))
+        st29_read(mut s, 3u64, st29_probe(true, .None, false))
         assert picture_time_for(s, 0u64) == 12.0 && picture_time_for(s, 1u64) == 600.0
         assert picture_time_for(s, 2u64) == 0.0
         let _ = state_on(mut s, .Open { id: 2u64 })

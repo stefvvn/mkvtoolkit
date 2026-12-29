@@ -658,7 +658,7 @@ priv fn window_main() needs { win.Os, win.MonitorProc, win.WindowProc, win.Notif
     let cfg_path = program_config_path(program)
     let file = load_settings_file(cfg_path)
     let startup = configured_tools(file)
-    let d = Desks.new()
+    let d = Desks.new(probe_cache_folder(cfg_path))
     scope(max_concurrency = 6) {
         let work_worker = fork { work(d.work) }
         let look_worker = fork { work(d.look) }

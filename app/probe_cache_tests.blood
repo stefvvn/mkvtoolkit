@@ -1,0 +1,151 @@
+namespace app
+
+const PC_JSON: str = r#"{"streams":[{"index":0,"codec_type":"audio","codec_name":"ac3","channels":2}],"format":{"duration":"3.0"}}"#
+
+test "probe cache lives beside the settings and hashes lower-case paths" {
+    assert probe_cache_folder("") == ""
+    assert probe_cache_folder(r"C:\Users\A\AppData\Roaming\MKV Toolkit\.mkvtoolkit_config.json") ==
+        r"C:\Users\A\AppData\Roaming\MKV Toolkit\cache\probes"
+    assert probe_cache_folder(".mkvtoolkit_config.json") == r"cache\probes"
+    let a = probe_cache_key(r"C:\cache", r"C:\V\Film.mkv")
+    let b = probe_cache_key(r"C:\cache", r"c:\v\film.MKV")
+    let c = probe_cache_key(r"C:\cache", r"C:\V\Other.mkv")
+    assert a == b && a != c
+    assert a.ends_with(".json") && a.starts_with(r"C:\cache\")
+}
+
+priv fn pc_outbox_events(outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>) -> Vec<Event> {
+    outbox.with_mutex { mut v => std.mem.take(mut v) }
+}
+
+test "probe cache matches path, size, time and ffprobe and reads past broken entries" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t17cache")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let film = t.join("Film Name.mkv")?
+        std.sys.write_text(film.clone(), "hello")?
+        let folder = t.join(r"cache\probes")?
+        let before = std.sys.Fs.stat(film.clone())?
+        probe_cache_put(folder.clone(), film.clone(), r"C:\tools\ffprobe.exe", PC_JSON, file_stamp(film))
+        assert probe_cache_get(folder.clone(), film.clone(), r"C:\tools\ffprobe.exe") is .Some(j) && j == PC_JSON
+        // Case does not matter for the film's path, but ffprobe's path must match.
+        assert probe_cache_get(folder.clone(), std.text.lower(film.clone()), r"C:\tools\ffprobe.exe") is .Some(_)
+        assert probe_cache_get(folder.clone(), film.clone(), r"C:\tools\other.exe") is .None
+        // A changed size or time does not match.
+        std.sys.write_text(film.clone(), "hello there")?
+        assert probe_cache_get(folder.clone(), film.clone(), r"C:\tools\ffprobe.exe") is .None
+        probe_cache_put(folder.clone(), film.clone(), r"C:\tools\ffprobe.exe", PC_JSON, file_stamp(film))
+        let later = std.time.Timestamp { ns: before.modified.ns + 1_000_000_000i64 }
+        std.sys.Fs.set_times(film.clone(), std.sys.FileTime.Omit, std.sys.FileTime.At { value: later })?
+        assert probe_cache_get(folder.clone(), film.clone(), r"C:\tools\ffprobe.exe") is .None
+        probe_cache_put(folder.clone(), film.clone(), r"C:\tools\ffprobe.exe", PC_JSON, file_stamp(film))
+        assert probe_cache_get(folder.clone(), film.clone(), r"C:\tools\ffprobe.exe") is .Some(_)
+        // Broken and foreign entries are ignored.
+        let key = probe_cache_key(folder.clone(), film.clone())
+        std.sys.write_text(key.clone(), "not json")?
+        assert probe_cache_get(folder.clone(), film.clone(), r"C:\tools\ffprobe.exe") is .None
+        std.sys.write_text(key, r#"{"path":"C:\\Elsewhere.mkv","size":1,"changed":2,"ffprobe":"x","json":"y"}"#)?
+        assert probe_cache_get(folder.clone(), film.clone(), r"C:\tools\ffprobe.exe") is .None
+        // An entry for another film is ignored too.
+        let other = t.join("Other.mkv")?
+        std.sys.write_text(other.clone(), "hello")?
+        let key2 = probe_cache_key(folder.clone(), other.clone())
+        std.sys.write_text(key2, std.sys.Fs.read_text(key.clone())?)?
+        probe_cache_put(folder.clone(), other.clone(), r"C:\tools\ffprobe.exe", PC_JSON, file_stamp(other))
+        std.sys.write_text(probe_cache_key(folder.clone(), film.clone()),
+            std.sys.Fs.read_text(probe_cache_key(folder.clone(), other.clone()))?)?
+        assert probe_cache_get(folder.clone(), film.clone(), r"C:\tools\ffprobe.exe") is .None
+    }
+}
+
+test "only successful probes are cached and a broken entry is rewritten" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t17readcache")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let film = t.join("Film.mkv")?
+        std.sys.write_text(film.clone(), "hello")?
+        let folder = t.join(r"cache\probes")?
+        let cfg = Config { ffmpeg: "Z:\\no\\ffmpeg.exe", ffprobe: "Z:\\no\\ffprobe.exe" }
+        let outbox = std.sync.Shared.new_mutex(Vec.new<Event>())
+        defer outbox.release_mutex()
+        // A failed probe is not kept.
+        perform_read(3u64, film.clone(), cfg.clone(), folder.clone(), { => false }, outbox,
+            { _f, _p, _c => ProbeResult.Exited { why: "bad file" } })
+        let failed = pc_outbox_events(outbox)
+        assert failed.len() == 1u64 && failed[0] is .NotRead { id, .. } && id == 3u64
+        assert probe_cache_get(folder.clone(), film.clone(), cfg.ffprobe.clone()) is .None
+        // A good probe is kept; the next read uses it without calling the probe.
+        perform_read(4u64, film.clone(), cfg.clone(), folder.clone(), { => false }, outbox,
+            { _f, _p, _c => ProbeResult.Json { json: PC_JSON } })
+        let good = pc_outbox_events(outbox)
+        assert good.len() == 1u64 && good[0] is .Read { id, .. } && id == 4u64
+        assert probe_cache_get(folder.clone(), film.clone(), cfg.ffprobe.clone()) is .Some(j) && j == PC_JSON
+        perform_read(5u64, film.clone(), cfg.clone(), folder.clone(), { => false }, outbox,
+            { _f, _p, _c => ProbeResult.Failed { why: "must not run" } })
+        let cached = pc_outbox_events(outbox)
+        assert cached.len() == 1u64 && cached[0] is .Read { id, .. } && id == 5u64
+        // A broken entry is read past and written again by the next good probe.
+        let key = probe_cache_key(folder.clone(), film.clone())
+        std.sys.write_text(key, "broken")?
+        perform_read(6u64, film.clone(), cfg.clone(), folder.clone(), { => false }, outbox,
+            { _f, _p, _c => ProbeResult.Json { json: PC_JSON } })
+        let rewritten = pc_outbox_events(outbox)
+        assert rewritten.len() == 1u64 && rewritten[0] is .Read { id, .. } && id == 6u64
+        assert probe_cache_get(folder.clone(), film.clone(), cfg.ffprobe.clone()) is .Some(j) && j == PC_JSON
+        // No cache folder means no files and ffprobe is always asked.
+        perform_read(7u64, film.clone(), cfg.clone(), "", { => false }, outbox,
+            { _f, _p, _c => ProbeResult.Json { json: PC_JSON } })
+        let uncached = pc_outbox_events(outbox)
+        assert uncached.len() == 1u64 && uncached[0] is .Read { id, .. } && id == 7u64
+    }
+}
+
+test "over five thousand cache entries the oldest go and a new entry stays" {
+    assert PROBE_CACHE_MAX == 5000u64
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t17prune")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let folder = t.join("probes")?
+        std.sys.Fs.make_dir_all(folder.clone())?
+        for i in 0..7u64 {
+            let path = join_path(folder, "p${i}.json")
+            std.sys.Fs.write(path.clone(), std.bytes.of_str("x"))?
+            let when = std.time.Timestamp { ns: 1000i64 + i.to_i64() * 1000i64 }
+            std.sys.Fs.set_times(path, std.sys.FileTime.Omit, std.sys.FileTime.At { value: when })?
+        }
+        probe_cache_prune_max(folder.clone(), "", 5u64)
+        let left = std.sys.Fs.list(folder.clone())?
+        assert left.len() == 5u64
+        assert !std.sys.Fs.exists(join_path(folder.clone(), "p0.json"))?
+        assert !std.sys.Fs.exists(join_path(folder.clone(), "p1.json"))?
+        assert std.sys.Fs.exists(join_path(folder.clone(), "p2.json"))?
+        assert std.sys.Fs.exists(join_path(folder.clone(), "p6.json"))?
+        // A new entry that is the oldest is kept when it was just written.
+        let keep = join_path(folder.clone(), "p_keep.json")
+        std.sys.Fs.write(keep.clone(), std.bytes.of_str("x"))?
+        std.sys.Fs.set_times(keep.clone(), std.sys.FileTime.Omit,
+            std.sys.FileTime.At { value: std.time.Timestamp { ns: 1i64 } })?
+        probe_cache_prune_max(folder.clone(), keep.clone(), 5u64)
+        let after = std.sys.Fs.list(folder.clone())?
+        assert after.len() == 5u64
+        assert std.sys.Fs.exists(keep)?
+        assert !std.sys.Fs.exists(join_path(folder.clone(), "p2.json"))?
+    }
+}
+
+test "a film that changed while ffprobe read it is not kept in the cache" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("w2grows")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let film = t.join("Copying.mkv")?
+        std.sys.write_text(film.clone(), "half")?
+        let folder = t.join("cache")?
+        let cfg = Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" }
+        let got = read_one_core(film.clone(), cfg, folder.clone(), { _f, p, _c =>
+            let _ = try { std.sys.write_text(p.clone(), "the whole film")?; true } catch { std.sys.IoError { .. } => false }
+            ProbeResult.Json { json: PC_JSON }
+        }, { => false })
+        assert got is .Ok { .. }
+        assert probe_cache_get(folder.clone(), film.clone(), "ffprobe.exe") is .None
+    }
+}

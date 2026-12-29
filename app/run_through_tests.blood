@@ -88,7 +88,7 @@ test "films are added, read, changed, converted and cancelled through the state 
     provide { std.Unsafe } { provide { win.Api, win.Call, win.MonitorProc, win.WindowProc, win.NotifyProc, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
         let t = std.r#test.TempDir.with_prefix("rtrun")?
         defer std.r#test.TempDir.close_quiet(move t)
-        let d = Desks.new()
+        let d = Desks.new("")
         let wrong = 98u64
         scope(max_concurrency = 6) {
             let work_worker = fork { work(d.work) }

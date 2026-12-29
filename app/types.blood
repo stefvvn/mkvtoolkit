@@ -277,6 +277,8 @@ pub struct State {
     /// N9: what `Modal.Replace` asks about.
     pub swaps: Vec<Swap> = []
     pub next_batch: u64 = 1
+    /// N17: the films of the batch that is out, by id.
+    pub batch: Vec<u64> = []
 }
 
 pub enum Msg {

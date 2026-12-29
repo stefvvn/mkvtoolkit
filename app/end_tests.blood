@@ -232,7 +232,7 @@ test "N3 main holds the close during a run, focuses Keep converting, and Stop an
         let cfg_path = t.join(".mkvtoolkit_config.json")?
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         let a = new_app(cfg, cfg_path, false)
-        let d = Desks.new()
+        let d = Desks.new("")
         assert turn(mut r, mut a, d)
         assert a.window != 0u64
         // A run is on: the next turn sets the window property.
@@ -277,7 +277,7 @@ test "N9 main opens the replace question with the focus on Cancel" {
         let cfg = Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         let a = new_app(cfg, t.join(".mkvtoolkit_config.json")?, false)
-        let d = Desks.new()
+        let d = Desks.new("")
         assert turn(mut r, mut a, d)
         a.s.films.push(et_done_film(1u64, original, made, 3u64))
         a.s.next_id = 2u64

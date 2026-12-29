@@ -24,14 +24,16 @@ pub struct Desk {
     outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
     wake: std.sync.Semaphore,
     mkv_places: MkvPlaces,
+    /// N17: where probe results are kept; empty means none.
+    probe_cache: str,
 }
 
-pub fn Desk.new() -> Desk needs { std.sys.Env } {
+pub fn Desk.new(probe_cache: str) -> Desk needs { std.sys.Env } {
     desk_new_with(MkvPlaces {
         program_files: std.sys.Env.var_non_empty("ProgramFiles"),
         program_files_x86: std.sys.Env.var_non_empty("ProgramFiles(x86)"),
         path: std.sys.Env.var_non_empty("PATH"),
-    })
+    }, probe_cache)
 }
 
 pub fn Desk.close(move d: Desk) { desk_close(move d) }
@@ -54,12 +56,12 @@ priv fn desk_finished(d: Desk) { d.state.with { mut i => if i.open > 0 { i.open 
 /// Events ready for the window; never waits for the worker.
 pub fn Desk.take(d: Desk) -> Vec<Event> { desk_take(d) }
 
-/// A test desk with no program folders; the window's `Desk.new` reads them from the environment.
+/// A test desk with no program folders or probe cache; the window's `Desk.new` reads them from the environment.
 priv fn desk_new(program_files: Option<str>) -> Desk {
-    desk_new_with(MkvPlaces { program_files: program_files.clone() })
+    desk_new_with(MkvPlaces { program_files: program_files.clone() }, "")
 }
 
-priv fn desk_new_with(places: MkvPlaces) -> Desk {
+priv fn desk_new_with(places: MkvPlaces, probe_cache: str) -> Desk {
     Desk {
         state: std.sync.Mutex.new(DeskState {
             asks: Vec<Queued>.new(),
@@ -70,6 +72,7 @@ priv fn desk_new_with(places: MkvPlaces) -> Desk {
         outbox: std.sync.Shared.new_mutex(Vec.new<Event>()),
         wake: std.sync.Semaphore.new(0),
         mkv_places: places.clone(),
+        probe_cache: probe_cache.clone(),
     }
 }
 

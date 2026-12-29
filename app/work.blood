@@ -40,10 +40,10 @@
 namespace app
 
 /// The worker task. Runs until `Ask.Quit`, `Desk.quit` or `Desk.add(.Quit)`.
-pub fn work(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs } { work_impl_with(d, false) }
+pub fn work(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs, std.tasks.Tasks } { work_impl_with(d, false) }
 
 /// A stand-in check that waits for the kill, used by the interruption test without a network.
-priv fn work_with_waiting_check(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs } {
+priv fn work_with_waiting_check(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
     work_impl_with(d, true)
 }
 
@@ -95,8 +95,9 @@ priv fn drain_on_quit(
 priv fn work_impl_with(
     d: Desk,
     check_waits: bool,
-) needs { win.Api, std.sys.Process, std.sys.Fs } {
+) needs { win.Api, std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
     let pending = Vec<Queued>.new()
+    let probe_cache = d.probe_cache.clone()
     loop {
         if pending.len() == 0 {
             let taken = d.state.with { mut i => (i.quit, std.mem.take(mut i.asks)) }
@@ -142,10 +143,18 @@ priv fn work_impl_with(
                 id,
                 path,
                 config,
+                probe_cache,
                 { => desk_killed(d.state, ask_id) },
                 d.outbox,
                 { ffprobe, p, cancelled => live_probe(ffprobe, p, cancelled) }),
-            .ReadMany { batch, .. } => send(d.outbox, .ReadsOver { batch }),
+            .ReadMany { batch, films, config } => perform_read_many(
+                batch,
+                films,
+                config,
+                probe_cache,
+                d,
+                ask_id,
+                d.outbox),
             .Picture { id, path, at, probe, config } => perform_picture(
                 id, path, at, probe, config,
                 { => desk_killed(d.state, ask_id) }, d.outbox),

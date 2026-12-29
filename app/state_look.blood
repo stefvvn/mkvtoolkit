@@ -1,9 +1,12 @@
-/// What the second worker is asked next (R4.2). At most one `Read`, `Picture`, `Keyframe` or `Preview` is
-/// out; `State.looking` says which until its one answer comes. A look nobody wants any more, or one in
-/// the way of the preview or the open film, is ended first, and its answer is waited for like any other.
+/// What the second worker is asked next (R4.2). At most one `Read`, `Reads`, `Picture`, `Keyframe` or
+/// `Preview` is out; `State.looking` says which until its answer comes (a batch answers many films and
+/// then `ReadsOver`). A look nobody wants any more, or one in the way of the preview or the open
+/// film, is ended first, and its answer is waited for like any other.
 namespace app
 
-/// The film a look is for; the preview answers with 0.
+const READ_BATCH_MAX: u64 = 16u64
+
+/// The film a look is for; the preview and a batch answer with 0.
 fn look_id(look: Asked) -> u64 {
     match look {
         .Nothing | .Preview | .Reads { .. } => 0u64,
@@ -101,19 +104,37 @@ priv fn in_sight(s: State) -> Vec<u64> {
     places
 }
 
+/// Up to `READ_BATCH_MAX` films still waiting to be read, those in sight first, then list order.
+priv fn reading_batch(s: State) -> Vec<ToRead> {
+    let films = Vec.new<ToRead>()
+    let chosen = Vec.new<u64>()
+    for f in in_sight(s) {
+        if films.len() >= READ_BATCH_MAX { return films }
+        if !is_reading(s.films[f]) { continue }
+        let id = s.films[f].id
+        if chosen.contains(id) { continue }
+        chosen.push(id)
+        films.push(ToRead { id, path: s.films[f].path.clone() })
+    }
+    for f in 0..s.films.len() {
+        if films.len() >= READ_BATCH_MAX { break }
+        if !is_reading(s.films[f]) { continue }
+        let id = s.films[f].id
+        if chosen.contains(id) { continue }
+        chosen.push(id)
+        films.push(ToRead { id, path: s.films[f].path.clone() })
+    }
+    films
+}
+
 priv fn best_wish(s: State) -> Asked {
     if s.modal is .Preview && s.preview.asking { return .Preview }
     if open_place(s) is .Some(f) {
         let wish = open_film_wants(s, f)
         if wish != .Nothing { return wish }
     }
+    if reading_batch(s).len() > 0u64 { return .Reads { batch: s.next_batch } }
     let sight = in_sight(s)
-    for f in sight {
-        if is_reading(s.films[f]) { return .Read { id: s.films[f].id } }
-    }
-    for film in s.films {
-        if is_reading(film) { return .Read { id: film.id } }
-    }
     for f in sight {
         if film_is_open(s, f) { continue }
         if picture_wanted(s, f) is .Some(at) { return .Picture { id: s.films[f].id, at } }
@@ -130,6 +151,7 @@ priv fn urgency(s: State, look: Asked) -> u64 {
 
 priv fn still_wanted(s: State, look: Asked) -> bool {
     if look == .Preview { return s.modal is .Preview && s.preview.asking }
+    if look is .Reads { .. } { return true }
     let .Some(f) = film_of(s, look_id(look)) else { return false }
     match look {
         .Read { .. } => is_reading(s.films[f]),
@@ -140,12 +162,28 @@ priv fn still_wanted(s: State, look: Asked) -> bool {
     }
 }
 
-priv fn ask_for(s: State, look: Asked) -> Option<Ask> {
+/// Only the preview and an open unread film outside the batch stop a running batch; the rest waits.
+priv fn batch_should_stop(s: State) -> bool {
+    if s.modal is .Preview && s.preview.asking { return true }
+    if open_place(s) is .Some(f) {
+        if is_reading(s.films[f]) && !s.batch.contains(s.films[f].id) { return true }
+    }
+    false
+}
+
+priv fn ask_for(mut s: State, look: Asked) -> Option<Ask> {
     let config = s.config.clone()
     if look == .Preview {
         let .Some((path, probe)) = preview_target(s) else { return .None }
         let from: Option<f64> = if s.preview.seek == .Here { .None } else { .Some(s.preview.at) }
         return .Some(.Preview { path, probe, track: s.preview.track, from, seek: s.preview.seek, config })
+    }
+    if look is .Reads { batch } {
+        let films = reading_batch(s)
+        if films.len() == 0u64 { return .None }
+        s.batch = Vec.new<u64>()
+        for film in films { s.batch.push(film.id) }
+        return .Some(.ReadMany { batch, films, config })
     }
     let .Some(f) = film_of(s, look_id(look)) else { return .None }
     let path = s.films[f].path.clone()
@@ -163,10 +201,18 @@ priv fn ask_for(s: State, look: Asked) -> Option<Ask> {
 /// Runs after every message: asks for the next look, or ends the one that is out.
 pub fn schedule_look(mut s: State, mut out: Vec<Effect>) {
     if s.looking is .Ended { .. } { return }
+    if s.looking is .Reads { .. } {
+        if batch_should_stop(s) {
+            s.looking = .Ended { id: look_id(s.looking) }
+            out.push(.KillLook)
+        }
+        return
+    }
     let wish = best_wish(s)
     if s.looking == .Nothing {
-        if ask_for(s, wish) is .Some(ask) {
+        if ask_for(mut s, wish) is .Some(ask) {
             s.looking = wish
+            if wish is .Reads { .. } { s.next_batch += 1u64 }
             out.push(.Tell { ask })
         }
         return
@@ -178,9 +224,11 @@ pub fn schedule_look(mut s: State, mut out: Vec<Effect>) {
 
 // ---- Answers ---------------------------------------------------------------------------------
 
-pub fn handle_read(mut s: State, id: u64, probe: media.Probe) needs { std.sys.Fs } {
-    if !take_answer(mut s, .Read { id }) { return }
-    let .Some(f) = film_of(s, id) else { return }
+priv fn batch_answer_waiting(s: State) -> bool {
+    s.looking is .Reads { .. } || (s.looking is .Ended { id } && id == 0u64)
+}
+
+priv fn apply_read(mut s: State, f: u64, probe: media.Probe) needs { std.sys.Fs } {
     s.films[f].plan = media.tv_plan(probe, s.tv)
     s.films[f].probe = .Some(probe.clone())
     s.films[f].by_hand = false
@@ -190,8 +238,28 @@ pub fn handle_read(mut s: State, id: u64, probe: media.Probe) needs { std.sys.Fs
     refresh_film_and_later(mut s, f)
 }
 
+pub fn handle_read(mut s: State, id: u64, probe: media.Probe) needs { std.sys.Fs } {
+    if batch_answer_waiting(s) {
+        let .Some(f) = film_of(s, id) else { return }
+        if !is_reading(s.films[f]) { return }
+        apply_read(mut s, f, probe)
+        return
+    }
+    if !take_answer(mut s, .Read { id }) { return }
+    let .Some(f) = film_of(s, id) else { return }
+    apply_read(mut s, f, probe)
+}
+
 /// The film's card says why it could not be read, so no panel gets in the way of the others.
 pub fn handle_not_read(mut s: State, id: u64, why: str) needs { std.sys.Fs } {
+    if batch_answer_waiting(s) {
+        let .Some(f) = film_of(s, id) else { return }
+        if !is_reading(s.films[f]) { return }
+        s.films[f].stage = .Unreadable
+        s.films[f].why = why.clone()
+        refresh_film_and_later(mut s, f)
+        return
+    }
     if !take_answer(mut s, .Read { id }) { return }
     let .Some(f) = film_of(s, id) else { return }
     s.films[f].stage = .Unreadable
@@ -260,7 +328,8 @@ pub fn handle_film_picture_is(mut s: State, id: u64, at: f64, image: ui.ImageId,
     if !old.is_none() && old != image { out.push(.ReleaseImage { image: old }) }
 }
 
-/// N17: the batch that is out has been answered.
+/// N17: the batch that is out has been answered, also after a kill.
 pub fn handle_reads_over(mut s: State, batch: u64) {
     let _ = take_answer(mut s, .Reads { batch })
+    s.batch = Vec.new<u64>()
 }

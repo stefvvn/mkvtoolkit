@@ -92,15 +92,55 @@ priv fn work_temp_name(
     .None
 }
 
+/// One probe, from the cache when its file, size, time and ffprobe still match. Only a good
+/// answer is kept; a broken entry is read past and replaced when ffprobe answers well.
+priv fn read_one_core(
+    path: str,
+    config: Config,
+    cache: str,
+    probe: (str, str, () -> bool) -> ProbeResult,
+    is_killed: () -> bool,
+) -> Probed needs { std.sys.Fs } {
+    if is_killed() { return .Cancelled }
+    if !cache.is_empty() {
+        if probe_cache_get(cache, path, config.ffprobe) is .Some(json) {
+            let cached: Result<media.Probe, media.BadProbe> = try { media.parse_probe(json)? }
+            match cached {
+                .Ok(p) => return .Ok { probe: p },
+                .Err(_) => {},
+            }
+        }
+    }
+    if is_killed() { return .Cancelled }
+    let seen = if cache.is_empty() { Option<FileStamp>.None } else { file_stamp(path) }
+    let raw = probe(config.ffprobe.clone(), path, { => is_killed() })
+    match raw {
+        .Cancelled => .Cancelled,
+        .Json { json } => {
+            let parsed: Result<media.Probe, media.BadProbe> = try { media.parse_probe(json)? }
+            match parsed {
+                .Ok(p) => {
+                    probe_cache_put(cache, path, config.ffprobe.clone(), json, seen)
+                    .Ok { probe: p }
+                }
+                .Err(_) => .Failed { why: "Invalid probe JSON" },
+            }
+        }
+        .Exited { why } => if is_killed() { .Cancelled } else { .Exited { why } },
+        .Failed { why } => .Failed { why },
+    }
+}
+
 priv fn perform_read(
     id: u64,
     path: str,
     config: Config,
+    cache: str,
     is_killed: () -> bool,
     outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
     probe: (str, str, () -> bool) -> ProbeResult,
-) {
-    let got = probe_path(config.ffprobe.clone(), path, { => is_killed() }, probe)
+) needs { std.sys.Fs } {
+    let got = read_one_core(path, config, cache, probe, is_killed)
     if is_killed() {
         send(outbox, .LookEnded { id })
         return
@@ -111,6 +151,56 @@ priv fn perform_read(
         .Exited { why } => send(outbox, .NotRead { id, why }),
         .Failed { why } => send(outbox, .NotRead { id, why }),
     }
+}
+
+/// One film of a batch: an answer is sent as soon as it is ready, and a killed read sends none.
+priv fn batch_read_task(
+    film: ToRead,
+    config: Config,
+    cache: str,
+    d: Desk,
+    ask_id: u64,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+) needs { std.sys.Process, std.sys.Fs } {
+    if desk_killed(d.state, ask_id) { return }
+    let got = read_one_core(
+        film.path, config, cache,
+        { ffprobe, p, cancelled => live_probe(ffprobe, p, cancelled) },
+        { => desk_killed(d.state, ask_id) })
+    if desk_killed(d.state, ask_id) { return }
+    match got {
+        .Ok { probe } => send(outbox, .Read { id: film.id, probe }),
+        .Exited { why } => send(outbox, .NotRead { id: film.id, why }),
+        .Failed { why } => send(outbox, .NotRead { id: film.id, why }),
+        .Cancelled => {},
+    }
+}
+
+/// N17: up to sixteen films, four at once, each answer sent as it is ready, then one `ReadsOver`.
+/// A kill stops the ffprobe processes, starts no more, and still sends that one event.
+priv fn perform_read_many(
+    batch: u64,
+    films: Vec<ToRead>,
+    config: Config,
+    cache: str,
+    d: Desk,
+    ask_id: u64,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+) needs { std.tasks.Tasks, std.sys.Process, std.sys.Fs } {
+    let n = films.len()
+    let shared_out = outbox.share()
+    defer shared_out.release_mutex()
+    scope(max_concurrency = 4u64) {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for i in 0..n {
+            let task = fork {
+                batch_read_task(films[i].clone(), config.clone(), cache.clone(), d, ask_id, shared_out)
+            }
+            tasks.push_linear(move task)
+        }
+        tasks.drain_with { move task => task.join_ok() }
+    }
+    send(outbox, .ReadsOver { batch })
 }
 
 /// Section 4.8: keyframes only at first, then no `-skip_frame` at the time, then at 0; a kill
