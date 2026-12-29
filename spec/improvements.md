@@ -78,3 +78,14 @@ A task fills the stubs it owns. Only the orchestrator changes the types; if one 
 **N20. `tools/release.py`** does what a release needs, and only with `--publish` anything leaves this computer.
 
 **N21. The gallery's films reach Done, Failed, Running and Waiting through `State.on`** with the worker's real events, and its reasons are ones the app can say.
+
+## For every agent
+
+- Read `AGENTS.md`, this file's requirements for your task, and the code you change, before writing. `blood guide traps` when something odd happens.
+- You work in a checkout of your own on a branch of your own. Other agents work at the same time in others; keep to the files your task names. A small change elsewhere that is needed to compile is fine; say so in the report. Never edit `media/types.blood` or `app/types.blood`.
+- The computer is shared: one `blood` command at a time, single tests while you work (`blood test '<name>' --engine native`), the whole suite only before handing back. At most one ffmpeg at a time.
+- The 8 ms test ("2000 films: only cards in sight …") can fail when the computer is busy. Run it alone again; report it only if it fails alone three times.
+- Every new rule gets a test that fails without it. Existing tests that say the opposite of this file are changed, not deleted; name them in the report.
+- Never open a window, take the focus, use the clipboard, or touch the owner's files. Test files only below `E:\mkvtoolkit-test\<your task>\`, small, deleted at the end.
+- Finish with `blood check --all-errors`, `blood lint` (nothing new in our packages) and `blood test`, then commit everything on your branch: plain message, no `Co-Authored-By`, no tool names. Do not push, merge or touch other branches.
+- Report in at most 40 lines: branch and commit, what is done for each requirement, tests added, tests changed and why, what is not done or differs, and the last lines of the final check and test.

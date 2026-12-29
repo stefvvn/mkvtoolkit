@@ -689,3 +689,9 @@ pub fn expected_film(probe: Probe, plan: FilmPlan, longer_by: f64) -> Expected {
 pub fn expected_file() -> Expected {
     Expected { video: 0, audio: 0, subtitle: 1, duration: .None, longer_by: 0.0 }
 }
+
+/// Whether the new film's picture is encoded instead of copied: a burn, an exact cut or N7's own wish.
+pub fn encodes_picture(probe: Probe, plan: FilmPlan) -> bool {
+    if !plan.picture || of_kind(probe, "video").len() == 0 { return false }
+    plan.encode || plan_has_burn(plan) || (plan.cut is .Some(c) && c.exact)
+}
