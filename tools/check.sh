@@ -32,6 +32,7 @@ fi
 version=$(sed -n 's/^pub const APP_VERSION: str = "\([^"]*\)"$/\1/p' app/update.blood | head -n 1)
 "$python_bin" tools/finish.py out/mkvtoolkit.exe "MKV Toolkit" "$version"
 "$python_bin" tools/release_tests.py
+"$python_bin" tools/finish_tests.py
 
 help_text=$(./out/mkvtoolkit.exe --help)
 printf '%s\n' "$help_text" | grep -q '^usage: mkvtoolkit \[-h\] {audio,crop} \.\.\.$'

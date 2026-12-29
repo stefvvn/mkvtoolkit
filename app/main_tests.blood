@@ -437,7 +437,7 @@ test "film pictures load, stay under 100, free far ones and 300 come and go" {
         for k in 0..121u64 {
             a.s.films.push(Film { id: 2000u64 + k, path: "C:\\V\\f${k}.mkv" })
         }
-        a.s.seen = Seen { free: .None, first: 0u64, end: 10u64, most: 0.0 }
+        a.s.seen = InSight { free: .None, first: 0u64, end: 10u64, most: 0.0 }
         for k in 0..100u64 {
             assert mt_write_png(p)
             a.load_film_picture(2000u64 + k, 1.0, p)
@@ -567,14 +567,14 @@ test "Saw goes to the state only when the draw changed and the mouse back sends 
         let cfg_path = t.join(".mkvtoolkit_config.json")?
         let cfg = Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }
         let a = new_app(cfg, cfg_path, false)
-        let first = Seen { free: .Some([1.0, 2.0, 3.0, 4.0]), first: 0u64, end: 5u64, most: 10.0 }
+        let first = InSight { free: .Some([1.0, 2.0, 3.0, 4.0]), first: 0u64, end: 5u64, most: 10.0 }
         a.dirty = false
         assert a.note_seen(first)
         assert a.s.seen.end == 5u64 && a.s.seen.most == 10.0 && a.dirty
         a.dirty = false
         assert !a.note_seen(first)
         assert !a.dirty
-        let second = Seen { free: .Some([1.0, 2.0, 3.0, 4.0]), first: 0u64, end: 6u64, most: 10.0 }
+        let second = InSight { free: .Some([1.0, 2.0, 3.0, 4.0]), first: 0u64, end: 6u64, most: 10.0 }
         assert a.note_seen(second)
         assert a.dirty && a.s.seen.end == 6u64
         a.dirty = false

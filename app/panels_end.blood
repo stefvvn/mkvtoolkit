@@ -18,9 +18,14 @@ pub fn closing_text(n: u64) -> str {
     "${lead} The film at work starts over next time."
 }
 
-pub fn closing_first_focus_id() -> ui.Id {
+/// The press target of one button in a question modal, where focus starts.
+priv fn question_button_hit(button_row: str, button: str) -> ui.Id {
     ui.key("root").child("question").child("place").child("panel").child("modal")
-        .child("closing_buttons").child("keep_converting").child("hit")
+        .child(button_row).child(button).child("hit")
+}
+
+pub fn closing_first_focus_id() -> ui.Id {
+    question_button_hit("closing_buttons", "keep_converting")
 }
 
 priv fn closing_body(text: str, inner: f32, keep_w: f32, stop_w: f32, mut v: ui.View<Msg>) {
@@ -58,8 +63,7 @@ pub fn replace_text(n: u64) -> str {
 }
 
 pub fn replace_first_focus_id() -> ui.Id {
-    ui.key("root").child("question").child("place").child("panel").child("modal")
-        .child("replace_buttons").child("cancel_replace").child("hit")
+    question_button_hit("replace_buttons", "cancel_replace")
 }
 
 priv fn replace_body(

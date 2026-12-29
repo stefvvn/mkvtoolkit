@@ -44,8 +44,8 @@ struct App {
     top_image: ui.ImageId = ui.ImageId.none()
     fill_image: ui.ImageId = ui.ImageId.none()
     film_pictures: Vec<FilmPictureImage>
-    /// The `Seen` last sent to the state, so an unchanged draw says nothing.
-    told_seen: Seen = Seen {}
+    /// The `InSight` last sent to the state, so an unchanged draw says nothing.
+    told_seen: InSight = InSight {}
     /// The header's free places, packed for the window property between turns.
     header_free: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
     visible: bool
@@ -79,12 +79,15 @@ priv fn config_path_for(program_path: str) -> str {
     if here.len() == 0 { CONFIG_NAME.clone() } else { "$here\\$CONFIG_NAME" }
 }
 
-priv fn window_spec(visible: bool) -> ui.app.WindowSpec {
+/// The one window: its opening size, the smallest it may shrink to, and whether it starts shown.
+priv fn window_spec(shown: bool) -> ui.app.WindowSpec {
+    let opening = ui.app.Size { w: 820.0, h: 780.0 }
+    let smallest = ui.app.Size { w: 700.0, h: 650.0 }
     ui.app.WindowSpec {
         kind: .Standard {
-            initial_size: ui.app.Size { w: 820.0, h: 780.0 },
-            min: .Some(ui.app.Size { w: 700.0, h: 650.0 }),
-            visible: visible,
+            initial_size: opening,
+            min: .Some(smallest),
+            visible: shown,
         },
         capacity: 4096u64,
     }
@@ -499,7 +502,7 @@ priv fn App.sync_window(mut a: App) needs { win.Os, std.sys.Fs, std.sys.Clock } 
     }
 }
 
-priv fn same_seen(x: Seen, y: Seen) -> bool {
+priv fn same_seen(x: InSight, y: InSight) -> bool {
     if x.first != y.first || x.end != y.end || x.most != y.most { return false }
     match (x.free, y.free) {
         (.None, .None) => true,
@@ -509,7 +512,7 @@ priv fn same_seen(x: Seen, y: Seen) -> bool {
 }
 
 /// After a whole draw: only an answer that changed is sent, so an idle draw cannot wake itself.
-fn App.note_seen(mut a: App, move seen: Seen) -> bool needs { std.sys.Fs, std.sys.Clock } {
+fn App.note_seen(mut a: App, move seen: InSight) -> bool needs { std.sys.Fs, std.sys.Clock } {
     if same_seen(a.told_seen, seen) { return false }
     a.told_seen = seen
     a.hear(.Saw { seen })
@@ -529,7 +532,7 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desks) -> bo
     // No rest before the window was found and may show itself: the start would last two seconds longer.
     r.set_idle_wait_ms(if a.window == 0u64 { 0u64 } else { wait_ms(busy_now, a.timers.view_of(), a.s.hint, std.sys.Clock.now()) })
     let focus_wanted = a.focus.take_wanted()
-    let drawn = Seen {}
+    let drawn = InSight {}
     let has_drawn = false
     let drawn_modal = Modal.Closed
     let on = r.next(mut a,
@@ -652,7 +655,7 @@ priv fn loop_window(
     a
 }
 
-/// The window's loop: looks at the workers and its timers between turns of the toolkit, as Phial's main does.
+/// The window's outer loop: starts the two workers and checks timers between window turns.
 priv fn window_loop(
     d: Desks, program: str, cfg_path: str, startup: ProgramStartup, file: SettingsFile, pid: u32,
 ) -> State needs { win.Os, win.MonitorProc, win.WindowProc, win.NotifyProc, Tick, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
@@ -690,21 +693,22 @@ priv fn window_main() needs { win.Os, win.MonitorProc, win.WindowProc, win.Notif
 }
 
 pub fn main() -> u8 {
-    provide { std.Unsafe } { provide { win.Api, win.Call, win.MonitorProc, win.WindowProc, win.NotifyProc, Tick, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
-        let args = std.os.args()
-        if args.len() > 0u64 && is_veloapp_flag(args[0]) {
-            if args[0] == "--veloapp-uninstall" { remove_installed_settings() }
-            return 0
+    provide { std.Unsafe } {
+        provide { win.Api, win.Call, win.MonitorProc, win.WindowProc, win.NotifyProc, Tick, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+            let args = std.os.args()
+            if !args.is_empty() && is_veloapp_flag(args[0]) {
+                if args[0] == "--veloapp-uninstall" { remove_installed_settings() }
+                return 0
+            }
+            if args.is_empty() {
+                win.leave_console()
+                window_main()
+                return 0
+            }
+            let console = win.start_console()
+            defer win.end_console(console)
+            let program = std.sys.Process.self_path() ?? ""
+            cli_main(args.view_of(), program_config_path(program))
         }
-        if args.len() == 0u64 {
-            win.leave_console()
-            window_main()
-            return 0
-        }
-        let before = win.start_console()
-        defer win.end_console(before)
-        let program = std.sys.Process.self_path() ?? ""
-        let cfg_path = program_config_path(program)
-        cli_main(args.view_of(), cfg_path)
-    } }
+    }
 }

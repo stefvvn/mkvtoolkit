@@ -1,4 +1,5 @@
-/// `app`: the window, the worker behind it, and the command line.
+/// Contract package for the application entry `app.main`, declared over the media
+/// rules, the UI toolkit and its app host without the Win32 or image packages.
 Package {
     name: "app"
     entry: "app.main"

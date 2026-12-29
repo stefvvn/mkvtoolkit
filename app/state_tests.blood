@@ -801,7 +801,7 @@ test "saw asks for pictures in sight and a layout choice is saved at once" {
         st29_read(mut s, 1u64, st29_probe(true, .Some("60.0"), false))
         st29_read(mut s, 2u64, st29_probe(true, .Some("60.0"), false))
         // In list view the picture of a film in sight is asked.
-        let e = state_on(mut s, .Saw { seen: Seen { free: .None, first: 0u64, end: 1u64, most: 0.0 } })
+        let e = state_on(mut s, .Saw { seen: InSight { free: .None, first: 0u64, end: 1u64, most: 0.0 } })
         assert match st29_find_tell(e.view_of(), "tell-picture") {
             .Some(.Picture { id, at, .. }) => id == 1u64 && at == 6.0,
             _ => false,
@@ -809,7 +809,7 @@ test "saw asks for pictures in sight and a layout choice is saved at once" {
         let _ = state_on(mut s, .From { event: .PictureIs { id: 1u64, at: 6.0, image: "C:\\Temp\\a.png" } })
         let _ = state_on(mut s, .FilmPictureIs { id: 1u64, at: 6.0, image: ui.ImageId { raw: 1u32 } })
         // Scrolling film two into sight asks its picture, not film one's again.
-        let e2 = state_on(mut s, .Saw { seen: Seen { free: .None, first: 1u64, end: 2u64, most: 100.0 } })
+        let e2 = state_on(mut s, .Saw { seen: InSight { free: .None, first: 1u64, end: 2u64, most: 100.0 } })
         assert match st29_find_tell(e2.view_of(), "tell-picture") {
             .Some(.Picture { id, .. }) => id == 2u64,
             _ => false,
@@ -841,7 +841,7 @@ test "wrong and late answers for every kind of look never leave looking stuck" {
         let _ = state_on(mut s, .From { event: .Read { id: 1u64, probe: st29_probe(true, .Some("60.0"), true) } })
         assert s.films[0].stage == .Ready && s.looking is .Picture { id: 1u64, .. }
         // A picture again for the stale / wrong events, then the right one.
-        let _ = state_on(mut s, .Saw { seen: Seen { free: .None, first: 0u64, end: 1u64, most: 0.0 } })
+        let _ = state_on(mut s, .Saw { seen: InSight { free: .None, first: 0u64, end: 1u64, most: 0.0 } })
         assert s.looking is .Picture { id: 1u64, .. }
         let _ = state_on(mut s, .From { event: .NoPicture { id: 99u64, at: 6.0 } })
         let _ = state_on(mut s, .From { event: .PictureIs { id: 99u64, at: 6.0, image: "" } })
@@ -986,7 +986,7 @@ test "a finished film that leaves while its picture is taken does not hold the s
         let _ = state_on(mut s, .ConvertOne { id: 1u64 })
         let _ = state_on(mut s, .From { event: .FilmIs { id: 1u64, stage: .Done, why: "" } })
         let _ = state_on(mut s, .From { event: .Finished { cancelled: false } })
-        let _ = state_on(mut s, .Saw { seen: Seen { first: 0u64, end: 1u64 } })
+        let _ = state_on(mut s, .Saw { seen: InSight { first: 0u64, end: 1u64 } })
         assert s.looking == Asked.Picture { id: 1u64, at: 6.0 }
         let files = Vec.new<str>()
         files.push("C:\\V\\c.mkv")
@@ -1206,7 +1206,7 @@ test "a film picked by the arrows comes wholly into sight" {
         s.layout = .Workbench
         for i in 1u64..=20u64 { s.films.push(perf_film(i)) }
         // 20 rows of 50 with gaps of 3 are 1057 pt, of which 257 are seen.
-        s.seen = Seen { first: 0u64, end: 5u64, most: 800.0 }
+        s.seen = InSight { first: 0u64, end: 5u64, most: 800.0 }
         let _ = state_on(mut s, .Open { id: 3u64 })
         assert s.list_scroll == 0.0
         let _ = state_on(mut s, .Open { id: 6u64 })
@@ -1260,17 +1260,17 @@ test "list scroll survives layout changes and follows smaller bounds" {
     provide { std.sys.Host } {
         let s = st29_state()
         s.list_scroll = 950.0
-        let _ = state_on(mut s, .Saw { seen: Seen { most: 60.0 } })
+        let _ = state_on(mut s, .Saw { seen: InSight { most: 60.0 } })
         assert s.list_scroll == 60.0
         let _ = state_on(mut s, .ScrollList { dy: -20.0 })
         assert s.list_scroll == 40.0
         let _ = state_on(mut s, .PickLayout { layout: .Workbench })
         assert s.list_scroll == 40.0
-        let _ = state_on(mut s, .Saw { seen: Seen { most: 25.0 } })
+        let _ = state_on(mut s, .Saw { seen: InSight { most: 25.0 } })
         assert s.list_scroll == 25.0
         let _ = state_on(mut s, .PickLayout { layout: .Shelf })
         assert s.list_scroll == 25.0
-        let _ = state_on(mut s, .Saw { seen: Seen { most: 0.0 } })
+        let _ = state_on(mut s, .Saw { seen: InSight { most: 0.0 } })
         assert s.list_scroll == 0.0
     }
 }

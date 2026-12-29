@@ -1,3 +1,5 @@
+/// Headless drawing probe: renders sample text, glyphs and a switch with the UI
+/// toolkit and saves a screenshot without opening a visible window.
 Package {
     name: "hello"
     version: "0.1.0"

@@ -1,0 +1,45 @@
+namespace app
+
+test "file helpers read BOM text, leave missing paths alone and report failed writes" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("filehelp")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let absent = t.join("absent")?
+        assert !disk_exists(absent)
+        assert read_text_document(absent).is_none()
+        remove_file(absent)
+        remove_tree(absent)
+
+        let folder = t.join("nested\\folder")?
+        assert make_folder(folder)
+        assert disk_exists(folder)
+        let path = join_path(folder, "note.txt")
+        assert write_text_atomic(path, "hello")
+        assert read_text_document(path) is .Some(text) && text == "hello"
+
+        let with_bom = Vec<u8>.new()
+        with_bom.push(0xEFu8)
+        with_bom.push(0xBBu8)
+        with_bom.push(0xBFu8)
+        with_bom.push(0x68u8)
+        with_bom.push(0x69u8)
+        std.sys.Fs.write(path, with_bom)?
+        assert read_text_document(path) is .Some(text2) && text2 == "hi"
+
+        let malformed = Vec<u8>.new()
+        malformed.push(0xFFu8)
+        std.sys.Fs.write(path, malformed)?
+        assert read_text_document(path).is_none()
+
+        remove_file(path)
+        assert !disk_exists(path)
+        let tree = t.join("tree\\inner")?
+        assert make_folder(tree)
+        remove_tree(t.join("tree")?)
+        assert !disk_exists(t.join("tree")?)
+
+        let blocker = t.join("blocker")?
+        std.sys.write_text(blocker, "")?
+        assert !write_text_atomic(join_path(blocker, "x.txt"), "x")
+    }
+}

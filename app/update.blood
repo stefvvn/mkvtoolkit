@@ -61,27 +61,12 @@ priv fn remove_installed_settings() needs { std.sys.Env, std.sys.Fs } {
 
 priv fn remove_installed_settings_in(folder: str) needs { std.sys.Fs } {
     if folder.is_empty() { return }
-    let _ = try {
-        std.sys.Fs.remove(join_path(folder, CONFIG_NAME))?
-        true
-    } catch {
-        std.sys.IoError { .. } => false
-    }
+    remove_file(join_path(folder, CONFIG_NAME))
     for name in ["logs", "cache"] {
-        let _ = try {
-            std.sys.Fs.remove_tree(join_path(folder, name))?
-            true
-        } catch {
-            std.sys.IoError { .. } => false
-        }
+        remove_tree(join_path(folder, name))
     }
-    // Remove the folder itself only when nothing unknown is left in it.
-    let _ = try {
-        std.sys.Fs.remove(folder)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false
-    }
+    // The folder itself only goes when nothing unknown is left inside.
+    remove_file(folder)
 }
 
 /// C1 beside the program, or F6.3 in `%APPDATA%\MKV Toolkit\` when installed.
@@ -116,88 +101,121 @@ priv fn programs_on_path(path_env: str, exists: |str| -> bool) -> Option<Config>
     .Some(Config { ffmpeg, ffprobe })
 }
 
-/// Three numbers compared as numbers, so `0.1.10` is newer than `0.1.9`.
-priv fn version_numbers(v: str) -> Option<[u64; 3]> {
-    if v.len() == 0 { return .None }
-    let text = if v.starts_with("v") || v.starts_with("V") { v[1..].clone() } else { v.clone() }
-    if text.len() == 0 { return .None }
-    let out: [u64; 3] = [0, 0, 0]
-    let part: u64 = 0
-    let digits: u64 = 0
-    for c in text.chars() {
-        if c == '.' {
-            if digits == 0 || part >= 2 { return .None }
-            part += 1
-            digits = 0
-        } else if c >= '0' && c <= '9' {
+/// A release version written as up to three dot-separated numbers.
+@derive(Copy, Eq) priv struct Version {
+    major: u64 = 0
+    minor: u64 = 0
+    patch: u64 = 0
+}
+
+/// Parse `N.N.N`, also with a leading `v` or `V`; a fourth part or other text is rejected.
+priv fn parse_version(text: str) -> Option<Version> {
+    let body = if text.starts_with("v") || text.starts_with("V") {
+        text[1..].clone()
+    } else {
+        text.clone()
+    }
+    if body.is_empty() { return .None }
+    let fields = std.text.split(body, ".")
+    if fields.len() == 0u64 || fields.len() > 3u64 { return .None }
+    let values: [u64; 3] = [0u64, 0u64, 0u64]
+    let at = 0u64
+    for field in fields {
+        if field.is_empty() { return .None }
+        let number = 0u64
+        for c in field.chars() {
+            if c < '0' || c > '9' { return .None }
             let digit = (c - '0').to_u64()
-            if out[part] > (u64.MAX - digit) / 10 { return .None }
-            out[part] = out[part] * 10 + digit
-            digits += 1
-        } else {
-            return .None
+            if number > (u64.MAX - digit) / 10u64 { return .None }
+            number = number * 10u64 + digit
         }
+        values[at] = number
+        at += 1u64
     }
-    if digits == 0 { return .None }
-    .Some(out)
+    .Some(Version { major: values[0], minor: values[1], patch: values[2] })
 }
 
+/// Compare two parsed versions field by field.
+priv fn version_is_newer(left: Version, right: Version) -> bool {
+    if left.major != right.major { return left.major > right.major }
+    if left.minor != right.minor { return left.minor > right.minor }
+    left.patch > right.patch
+}
+
+/// Versions compare by number, so `0.1.10` is newer than `0.1.9`.
 priv fn newer_version(a: str, b: str) -> bool {
-    let .Some(x) = version_numbers(a) else { return false }
-    let .Some(y) = version_numbers(b) else { return false }
-    for i in 0..3u64 {
-        if x[i] != y[i] { return x[i] > y[i] }
-    }
-    false
+    let .Some(left) = parse_version(a) else { return false }
+    let .Some(right) = parse_version(b) else { return false }
+    version_is_newer(left, right)
 }
 
-/// The file name becomes part of a path, so it must be a plain name with the package ending.
-priv fn safe_package_name(s: str) -> bool {
-    if s.len() == 0 || s.len() > 255 || !s.ends_with("-full.nupkg") { return false }
-    if s.starts_with(".") || s.contains("..") { return false }
-    for c in s.chars() {
-        let good = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_'
-        if !good { return false }
-    }
-    true
-}
-
-priv fn valid_sha256(s: str) -> bool {
-    if s.len() != 64 { return false }
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        let good = b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F'
-        if !good { return false }
+/// The name ends up in a package path, so it is one plain file name with the package suffix.
+priv fn safe_package_name(name: str) -> bool {
+    if name.len() == 0u64 || name.len() > 255u64 { return false }
+    if !name.ends_with("-full.nupkg") { return false }
+    if name.starts_with(".") || name.contains("..") { return false }
+    for c in name.chars() {
+        let plain = c >= 'a' && c <= 'z'
+            || c >= 'A' && c <= 'Z'
+            || c >= '0' && c <= '9'
+            || c == '.'
+            || c == '-'
+            || c == '_'
+        if !plain { return false }
     }
     true
 }
 
-/// `MKVToolkit-0.1.7-full.nupkg` from the asset's `Version`, `FileName`, `SHA256` and `Size`.
+priv fn valid_sha256(text: str) -> bool {
+    if text.len() != 64u64 { return false }
+    for c in text.chars() {
+        let hex = c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+        if !hex { return false }
+    }
+    true
+}
+
+/// The release record for one `MKVToolkit-VERSION-full.nupkg` asset.
 priv fn release_of(version: str, file: str, sha256: str, size: u64) -> Release {
-    Release { version: version.clone(), file: file.clone(), size, sha256: std.text.ascii_lower_str(sha256) }
+    Release {
+        version: version.clone(),
+        file: file.clone(),
+        sha256: std.text.ascii_lower_str(sha256),
+        size,
+    }
 }
 
-@derive(std.Json) priv struct UpdateFeed { Assets: Vec<UpdateAsset> = [] }
+/// One asset entry in `releases.win.json`; the field names are the feed's.
 @derive(std.Json) priv struct UpdateAsset {
+    FileName: str = ""
     Version: str = ""
     Type: str = ""
-    FileName: str = ""
     SHA256: str = ""
     Size: u64 = 0
 }
 
-/// The newest full package in a Velopack feed that is newer than `current`.
+/// The shape of `releases.win.json`.
+@derive(std.Json) priv struct UpdateFeed {
+    Assets: Vec<UpdateAsset> = []
+}
+
+/// The newest full package in a Velopack feed that beats `current`.
 priv fn newest_release(feed: str, current: str) -> Option<Release> fails { std.json.Bad } {
-    let parsed = std.json.decode<UpdateFeed>(feed)?
-    let have = current.clone()
-    let best: Option<Release> = .None
-    for a in parsed.Assets {
-        if a.Type != "Full" || a.Size == 0 || a.Size > MAX_PACKAGE_BYTES || !valid_sha256(a.SHA256) || !safe_package_name(a.FileName) { continue }
-        if !newer_version(a.Version, have) { continue }
-        have = a.Version.clone()
-        best = .Some(release_of(a.Version, a.FileName, a.SHA256, a.Size))
+    let listed = std.json.decode<UpdateFeed>(feed)?
+    let floor = current.clone()
+    let chosen: Option<Release> = .None
+    for asset in listed.Assets {
+        let usable = asset.Type == "Full"
+            && asset.Size > 0u64
+            && asset.Size <= MAX_PACKAGE_BYTES
+            && valid_sha256(asset.SHA256)
+            && safe_package_name(asset.FileName)
+        if !usable { continue }
+        if !newer_version(asset.Version, floor) { continue }
+        floor = asset.Version.clone()
+        chosen = .Some(release_of(asset.Version, asset.FileName, asset.SHA256, asset.Size))
     }
-    best
+    chosen
 }
 
 /// The decision after the feed was read; `why` is only set for someone who asked.
@@ -230,18 +248,21 @@ priv fn parse_sq_version(text: str) -> Option<str> {
 }
 
 priv fn read_installed_version(program_path: str) -> Option<str> needs { std.sys.Fs } {
-    let here = update_folder_of(program_path)
-    let path = if here.len() == 0 { "sq.version" } else { "${here}\\sq.version" }
-    let text = try { std.sys.Fs.read_text(path)? } catch {
-        std.sys.IoError { .. } | std.Malformed { .. } => return .None
-    }
+    let folder = update_folder_of(program_path)
+    let .Some(text) = read_text_document(join_path(folder, "sq.version")) else { return .None }
     parse_sq_version(text)
 }
 
+/// SHA-256 and similar digests as 64 small hexadecimal characters.
 priv fn digest_hex(digest: [u8]) -> str {
-    let s = ""
-    for b in digest { s.push(std.text.fmt_hex_u64(b.to_u64(), 2)) }
-    s
+    let digits = "0123456789abcdef"
+    let out = ""
+    for b in digest {
+        let value = b.to_u64()
+        out.push_scalar(digits.byte((value >> 4) & 0xf).to_u32())
+        out.push_scalar(digits.byte(value & 0xf).to_u32())
+    }
+    out
 }
 
 priv fn update_sha256_hex(bytes: [u8]) -> str {

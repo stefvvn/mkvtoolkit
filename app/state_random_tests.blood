@@ -201,7 +201,7 @@ test "random messages and answers from a fixed seed keep every rule" {
                         probe: rnd_probe(rnd_below(mut rng, 12u64), "60.0") } }),
                     4u64 => state_on(mut s, .Open { id: rnd_id_of(s, mut rng, 1u64) }),
                     5u64 => state_on(mut s, .TakeOff { id: rnd_id_of(s, mut rng, 1u64) }),
-                    6u64 => state_on(mut s, .Saw { seen: Seen { free: .None,
+                    6u64 => state_on(mut s, .Saw { seen: InSight { free: .None,
                         first: rnd_below(mut rng, 2u64),
                         end: 1u64 + rnd_below(mut rng, 4u64), most: 200.0 } }),
                     7u64 => state_on(mut s, .DoAudio { id: rnd_id_of(s, mut rng, 1u64),

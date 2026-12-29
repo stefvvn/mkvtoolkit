@@ -104,7 +104,19 @@ test "versions are compared as numbers, not as text" {
     assert newer_version("0.1.10", "0.1.9")
     assert newer_version("0.2.0", "0.1.99")
     assert newer_version("1.0.0", "0.9.9")
-    assert version_numbers("0.1.0.0").is_none()
+    assert parse_version("0.1.0.0").is_none()
+    assert parse_version("0.1.10") is .Some(v) &&
+        v.major == 0u64 && v.minor == 1u64 && v.patch == 10u64
+    assert parse_version("v2.0.3") is .Some(v2) &&
+        v2.major == 2u64 && v2.minor == 0u64 && v2.patch == 3u64
+    assert parse_version("").is_none() && parse_version("v").is_none()
+    assert parse_version("1..2").is_none() && parse_version("1.2.").is_none()
+    assert parse_version("1.2.x").is_none()
+    let newer = parse_version("2.0.0") ?? Version {}
+    let older = parse_version("1.9.9") ?? Version {}
+    let same = parse_version("1.2.3") ?? Version {}
+    let same_again = parse_version("1.2.3") ?? Version {}
+    assert version_is_newer(newer, older) && !version_is_newer(same, same_again)
     assert !newer_version("0.1.0.0", "0.1.0")
     assert !newer_version("0.1.9", "0.1.10")
     assert !newer_version("0.1.10", "0.1.10")
@@ -190,6 +202,7 @@ test "sha256 and size must match the feed before an update is kept" {
     provide { std.sys.Host } {
         let empty: [u8] = []
         assert update_sha256_hex(empty) == UPDATE_TEST_SHA_EMPTY
+        assert digest_hex([0u8, 15u8, 16u8, 255u8]) == "000f10ff"
         let abc = std.bytes.of_str("abc")
         assert update_sha256_hex(abc.view_of()) == UPDATE_TEST_SHA_ABC
         let t = std.r#test.TempDir.with_prefix("updhash")?

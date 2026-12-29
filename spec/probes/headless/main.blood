@@ -2,34 +2,63 @@ namespace hello
 
 @derive(Copy, Eq) pub enum Msg { Flip }
 @derive(Copy) pub struct Prefs { checked: bool = false }
+
+/// One line of glyph samples in the chosen face and colour.
 priv fn line(mut v: ui.View<Msg>, key: str, text: str, face: u8, rgb: u32) {
-    v.text(key, text, v.style(ui.Style { font: ui.Font.sized(14.0, face), color: .Some(ui.Color.from_rgb(rgb, 1.0)) }))
+    let style = ui.Style {
+        font: ui.Font.sized(14.0, face),
+        color: .Some(ui.Color.from_rgb(rgb, 1.0)),
+    }
+    v.text(key, text, v.style(style))
 }
+
 fn draw(_s: Prefs, mut v: ui.View<Msg>) {
-    v.col("s", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xf1f5f5, 1.0)) }) }) { mut v =>
-        line(mut v, "a", "📂  Browse Files   ⚙   ✂  Crop Tool   💬  Subtitle Tool", 0u8, 0x074b42)
-        line(mut v, "b", "🎧 🎬 📁 📋 ⏹ ▶ ⏳ ✅ ❌ ⚠ ℹ ★ «título 日本語» → × • · ▾ ▴ 📊 🧪", 0u8, 0x0d1b20)
+    let board = ui.Box {
+        h: .Fill,
+        gap: 8.0,
+        pad: ui.Insets.all(12.0),
+        style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xF1F5F5, 1.0)) }),
+    }
+    v.col("s", board) { mut v =>
+        line(mut v, "a", "📂  Browse Files   ⚙   ✂  Crop Tool   💬  Subtitle Tool", 0u8, 0x074B42)
+        line(mut v, "b", "🎧 🎬 📁 📋 ⏹ ▶ ⏳ ✅ ❌ ⚠ ℹ ★ «título 日本語» → × • · ▾ ▴ 📊 🧪", 0u8, 0x0D1B20)
         line(mut v, "c", "E:\\DoVi Scripts\\tools\\ffmpeg.exe  00:12:34", ui.FACE_MONO, 0x872432)
         ui.kit.switch(mut v, "sw", "On", true, Msg.Flip, .Light)
     }
 }
+
+priv fn window_spec() -> ui.app.WindowSpec {
+    ui.app.WindowSpec {
+        theme: .Light,
+        kind: .Standard {
+            initial_size: ui.app.Size { w: 620.0, h: 200.0 },
+            visible: true,
+        },
+    }
+}
+
 pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.Host } {
-        let r = ui.app.Runner.open_headless<ui.app.Main, Msg>(.Retina2x)
-        r.font(ui.FACE_MONO, "Consolas")
-        let s = Prefs {}
-        let n: u32 = 0
-        r.set_idle_wait_ms(10)
-        while n < 12 {
-            let on = r.next(mut s, { _, mut sh => sh.window_with(ui.app.MAIN, "Probe", ui.app.WindowSpec { theme: .Light, kind: .Standard { initial_size: ui.app.Size { w: 620.0, h: 200.0 }, visible: true } }) }, { _, s, mut v => draw(s, mut v) }, { mut _s, move _m, mut _c => {} })
-            if !on { break }
-            r.invalidate(ui.app.MAIN)
-            n += 1
+        let runner = ui.app.Runner.open_headless<ui.app.Main, Msg>(.Retina2x)
+        runner.font(ui.FACE_MONO, "Consolas")
+        let prefs = Prefs {}
+        let frames: u32 = 0
+        runner.set_idle_wait_ms(10)
+        while frames < 12 {
+            let alive = runner.next(
+                mut prefs,
+                { _, mut shell => shell.window_with(ui.app.MAIN, "Probe", window_spec()) },
+                { _, state, mut view => draw(state, mut view) },
+                { mut _state, move _msg, mut _cmds => {} },
+            )
+            if !alive { break }
+            runner.invalidate(ui.app.MAIN)
+            frames += 1
         }
-        let h = r.window_handle(ui.app.MAIN)
-        let ok = ui.WindowHost.screenshot(h, "probe.png"[..])
-        std.sys.Stdio.eprintln("handle ${h} png ${ok} frames ${n}")
-        r.close()
+        let handle = runner.window_handle(ui.app.MAIN)
+        let saved = ui.WindowHost.screenshot(handle, "probe.png"[..])
+        std.sys.Stdio.eprintln("handle ${handle} png ${saved} frames ${frames}")
+        runner.close()
     }
     0
 }

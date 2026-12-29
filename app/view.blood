@@ -9,10 +9,10 @@ pub const FOOT_H: f32 = 56.0
 pub fn draw(s: State, mut v: ui.View<Msg>) { let _ = draw_seen(s, mut v) }
 
 /// Draws the whole window and says where the bar can be dragged and what came into sight.
-pub fn draw_seen(s: State, mut v: ui.View<Msg>) -> Seen {
+pub fn draw_seen(s: State, mut v: ui.View<Msg>) -> InSight {
     let win_w = v.width()
     let win_h = v.height()
-    let seen = Seen {}
+    let seen = InSight {}
 
     v.stack("root", ui.Box { h: .Fill, w: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
         page_ground(mut v)

@@ -20,7 +20,7 @@ fn SettingsFile.programs(f: SettingsFile) -> Config {
 fn SettingsFile.has_programs(f: SettingsFile) -> bool { f.ffmpeg.is_some() && f.ffprobe.is_some() }
 
 fn load_settings_file(path: str) -> SettingsFile needs { std.sys.Fs } {
-    let .Some(text) = read_utf8_document(path) else { return SettingsFile {} }
+    let .Some(text) = read_text_document(path) else { return SettingsFile {} }
     let source = std.bytes.of_str(text)
     try { parse_settings_file(source)? } catch { std.json.Bad { .. } => SettingsFile {} }
 }
@@ -57,22 +57,24 @@ fn parse_settings_file(src: [u8]) -> SettingsFile fails { std.json.Bad } {
     file
 }
 
-/// Reads the settings file. A missing file, unreadable JSON, or an empty or missing key
-/// falls back to the default for that key; unknown keys are ignored and a BOM is skipped.
+/// Read the settings file. A missing file, bad JSON or missing key leaves that value at its
+/// default; unknown keys are read past and a byte order mark is skipped.
 priv fn load_config(path: str) -> Config needs { std.sys.Fs } {
-    load_settings_file(path).programs()
+    let stored = load_settings_file(path)
+    stored.programs()
 }
 
-/// F7.1: the TV formats stored under the config's own `tv` key, falling back to the starting set
-/// on their own when the file or one of the lists is missing or damaged.
+/// F7.1: the TV formats under the config's `tv` key; a broken file or list falls back alone.
 priv fn load_tv(path: str) -> media.TvFormats needs { std.sys.Fs } {
-    load_settings_file(path).tv
+    let stored = load_settings_file(path)
+    stored.tv
 }
 
-/// F4.1: the output folder and numbering stored under the config's `output` key. The two
-/// values fall back on their own when damaged, like `tv`.
+/// F4.1: the output folder and numbering under the config's `output` key; each value falls
+/// back on its own when damaged, like `tv`.
 priv fn load_output(path: str) -> media.Saving needs { std.sys.Fs } {
-    load_settings_file(path).output
+    let stored = load_settings_file(path)
+    stored.output
 }
 
 /// Saves the original's keys, `tv`, and `output` together.
@@ -154,20 +156,10 @@ priv fn save_settings_opt(
 /// The folder is made on the first write, as F6.3 asks for an installed copy. Failures are ignored.
 priv fn write_settings_text(path: str, text: str) needs { std.sys.Fs } {
     let folder = update_folder_of(path)
-    if folder.len() > 0 {
-        let _made = try {
-            std.sys.Fs.make_dir_all(folder)?
-            true
-        } catch {
-            std.sys.IoError { .. } => false
-        }
+    if !folder.is_empty() {
+        let _ = make_folder(folder)
     }
-    let _saved = try {
-        std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
-        true
-    } catch {
-        std.sys.IoError { .. } => false
-    }
+    let _ = write_text_atomic(path, text)
 }
 
 priv fn push_str_array(mut out: str, values: [str]) {
@@ -235,26 +227,6 @@ priv fn tv_codec_known(group: TvGroup, codec: str) -> bool {
         .Video => in_list(tv_video_codes(), low),
         .Audio => in_list(tv_audio_codes(), low),
         .Subs => low == "ass" || low == "ssa" || in_list(tv_sub_codes(), low),
-    }
-}
-
-priv fn read_utf8_document(path: str) -> Option<str> needs { std.sys.Fs } {
-    let raw = try {
-        std.sys.Fs.read(path)?
-    } catch {
-        std.sys.IoError { .. } => { return .None }
-    }
-    let start: u64 = 0
-    if raw.len() >= 3 && raw[0] == 0xef && raw[1] == 0xbb && raw[2] == 0xbf {
-        start = 3
-    }
-    let bytes = raw.view_of()
-    let decoded: Result<str, std.Malformed> = try {
-        std.text.from_utf8_slice(bytes[start..raw.len()])?
-    }
-    match decoded {
-        .Ok(text) => .Some(text),
-        .Err(_) => .None,
     }
 }
 
@@ -410,12 +382,7 @@ priv fn save_config(path: str, cfg: Config) needs { std.sys.Fs } {
     out.push(",\r\n  \"ffprobe\": ")
     push_json_string(mut out, cfg.ffprobe)
     out.push("\r\n}")
-    let _saved = try {
-        std.sys.Fs.write_atomic(path, std.bytes.of_str(out))?
-        true
-    } catch {
-        std.sys.IoError { .. } => false
-    }
+    let _ = write_text_atomic(path, out)
 }
 
 /// Reads one object value: a non-empty string wins, anything else means "use the default".

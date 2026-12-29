@@ -461,10 +461,10 @@ priv fn wb_draw_heading(
 }
 
 /// Draws the Workbench and returns what is in sight in the rail.
-pub fn workbench(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
+pub fn workbench(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> InSight {
     if s.films.len() == 0u64 {
         nothing_yet(s, mut v, w, h)
-        return Seen {}
+        return InSight {}
     }
     let (groups, order, content_h, item_count) = wb_rail_state(s)
     let raw_most = std.num.max(content_h - h, 0.0)
@@ -621,7 +621,7 @@ pub fn workbench(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
             }
         }
     }
-    Seen { free: .None, first, end, most }
+    InSight { free: .None, first, end, most }
 }
 
 /// Draws the right side of the Workbench for one film at `place`.

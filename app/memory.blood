@@ -132,11 +132,13 @@ priv fn read_window_object(mut p: std.json.Pull) -> Option<WindowMemory> fails {
 }
 
 priv fn load_window(path: str) -> WindowMemory needs { std.sys.Fs } {
-    load_settings_file(path).window
+    let stored = load_settings_file(path)
+    stored.window
 }
 
 priv fn config_has_programs(path: str) -> bool needs { std.sys.Fs } {
-    load_settings_file(path).has_programs()
+    let stored = load_settings_file(path)
+    stored.ffmpeg.is_some() && stored.ffprobe.is_some()
 }
 
 pub struct ProgramStartup {

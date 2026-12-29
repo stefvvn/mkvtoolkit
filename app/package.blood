@@ -1,4 +1,6 @@
-/// `app`: the window, the worker behind it, and the command line.
+/// The MKV Toolkit application: its window, the work and look workers, the settings
+/// and update logic, and the command line. It links the media rules with Win32
+/// services, the Blood UI toolkit and image decoding.
 Package {
     name: "app"
     entry: "app.main"

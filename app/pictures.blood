@@ -109,21 +109,23 @@ fn App.release_all_images(mut a: App) needs { ui.WindowHost } {
     a.release_film_pictures()
 }
 
-/// Reads and decodes a PNG and deletes the temporary file whatever happens.
+/// Decode a temporary PNG and delete its file on every path, including read or decode failure.
 priv fn read_picture(path: str) -> Option<image.Image> needs { std.sys.Fs } {
-    let got: Option<Vec<u8>> = try {
-        .Some(std.sys.Fs.read(path)?)
-    } catch {
-        std.sys.IoError { .. } => Option<Vec<u8>>.None
+    let file: Result<Vec<u8>, std.sys.IoError> = try {
+        std.sys.Fs.read(path)?
     }
     remove_file(path)
-    let .Some(data) = got else { return .None }
-    let decoded: Option<image.Image> = try {
-        .Some(image.decode(data.view_of(), image.Caps {})?)
-    } catch {
-        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => Option<image.Image>.None
+    let data = match file {
+        .Ok(bytes) => bytes,
+        .Err(_) => return .None,
     }
-    decoded
+    let decoded: Result<image.Image, image.Error> = try {
+        image.decode(data.view_of(), image.Caps {})?
+    }
+    match decoded {
+        .Ok(picture) => .Some(picture),
+        .Err(_) => .None,
+    }
 }
 
 fn App.upload_picture(mut a: App, picture: image.Image) -> ui.ImageId needs { ui.WindowHost } {

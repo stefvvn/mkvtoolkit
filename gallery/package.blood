@@ -1,4 +1,5 @@
-/// `gallery`: the parts gallery program used by `tools/shots.py`.
+/// The headless picture gallery: builds the app's screens and states so
+/// `tools/shots.py` can draw them at every window size and check the images.
 Package {
     name: "gallery"
     entry: "gallery.main"

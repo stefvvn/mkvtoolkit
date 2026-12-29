@@ -72,7 +72,7 @@ priv fn sh31_board(move s: State, w: f32, h: f32) -> ShBoard {
     }
 }
 
-priv fn sh31_put_seen(cell: std.cell.Cell<ShSeen>, got: Seen) {
+priv fn sh31_put_seen(cell: std.cell.Cell<ShSeen>, got: InSight) {
     let free_none = match got.free {
         .None => true,
         .Some(_) => false,
@@ -142,7 +142,7 @@ priv fn sh31_redraw(mut b: ShBoard, mut scene: ui.Scene<Msg>) {
     let sh = ui.Window.headless(.Dark)
     let _ = scene.step_with(b, mut sh, ui.OutlineText {}, sh31_draw)
     b.seen = sh31_get_seen(b.seen_cell)
-    b.s.seen = Seen { first: b.seen.first, end: b.seen.end, most: b.seen.most }
+    b.s.seen = InSight { first: b.seen.first, end: b.seen.end, most: b.seen.most }
 }
 
 priv fn sh31_event(mut b: ShBoard, mut scene: ui.Scene<Msg>, ev: ui.Input) {
@@ -263,7 +263,7 @@ test "shelf shows 0, 1 and 5 films with three columns at 700 and more columns at
     }
 }
 
-test "Seen is the visible films at top, middle and end, free stays none, and the state clamps scrolling" {
+test "InSight is the visible films at top, middle and end, free stays none, and the state clamps scrolling" {
     let b = sh31_board(sh31_many(30u64), 672.0, 300.0)
     let scene = ui.Scene.open<Msg>(4096, 672.0, 300.0)
     scene.prefer(.Instant)
@@ -290,7 +290,7 @@ test "Seen is the visible films at top, middle and end, free stays none, and the
     // The state clamps a scroll by the most it was told.
     provide { std.sys.Host } {
         let s = sh31_many(30u64)
-        let _ = State.on(mut s, .Saw { seen: Seen { first: 0u64, end: 3u64, most: 900.0 } })
+        let _ = State.on(mut s, .Saw { seen: InSight { first: 0u64, end: 3u64, most: 900.0 } })
         let _ = State.on(mut s, .ScrollList { dy: 10000.0 })
         assert s.list_scroll == 900.0
         let _ = State.on(mut s, .ScrollList { dy: -10000.0 })
@@ -687,7 +687,7 @@ test "nothing yet has the three texts, choose adds films, and gathering keeps ev
     assert sh31_near(before.w, after.w, 0.01) && sh31_near(before.h, after.h, 0.01)
 }
 
-test "the shelf rests: the same state gives the same Seen and no pending frame" {
+test "the shelf rests: the same state gives the same InSight and no pending frame" {
     let b = sh31_board(sh31_many(30u64), 672.0, 300.0)
     let scene = ui.Scene.open<Msg>(4096, 672.0, 300.0)
     scene.prefer(.Instant)
@@ -888,7 +888,7 @@ test "a search typed far down the list shows its films, and only a pressed headi
     b.seen = sh31_get_seen(b.seen_cell)
     let far = b.seen.most
     assert far > 1000.0
-    b.s.seen = Seen { first: b.seen.first, end: b.seen.end, most: b.seen.most }
+    b.s.seen = InSight { first: b.seen.first, end: b.seen.end, most: b.seen.most }
     b.s.list_scroll = far
     let _ = provide { std.sys.Host } { State.on(mut b.s, .OpenSearch) }
     let change = ui.FieldChange {
@@ -903,11 +903,11 @@ test "a search typed far down the list shows its films, and only a pressed headi
     // Films that leave take the empty room below them along; a heading that was pressed keeps it.
     b.s.searching = false
     b.s.films.truncate(3u64)
-    b.s.seen = Seen { first: 0u64, end: 0u64, most: far }
+    b.s.seen = InSight { first: 0u64, end: 0u64, most: far }
     b.s.list_scroll = far
     sh31_redraw(mut b, mut scene)
     assert sh31_get_seen(b.seen_cell).most == 0.0
-    b.s.seen = Seen { first: 0u64, end: 0u64, most: far }
+    b.s.seen = InSight { first: 0u64, end: 0u64, most: far }
     b.s.list_scroll = far
     b.s.hold_scroll = true
     sh31_redraw(mut b, mut scene)

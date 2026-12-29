@@ -428,7 +428,7 @@ fn shelf_heading_item(
 }
 
 /// Draws the film cards and returns what came into sight.
-pub fn shelf(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
+pub fn shelf(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> InSight {
     let ww = std.num.max(w, 40.0)
     let hh = std.num.max(h, 40.0)
     let cols = shelf_cols(ww)
@@ -480,7 +480,7 @@ pub fn shelf(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> Seen {
             }
         }
     }
-    let seen = Seen { first: seen_first, end: seen_end, most: most }
+    let seen = InSight { first: seen_first, end: seen_end, most: most }
     let no_match = s.films.len() > 0u64 && search_typed(s)
         && seen_films_now.counts[0] + seen_films_now.counts[1] + seen_films_now.counts[2]
             + seen_films_now.counts[3] + seen_films_now.counts[4] == 0u64

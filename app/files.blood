@@ -1,36 +1,88 @@
-/// Windows path and file operations shared by the window and workers.
+/// Windows path and small file helpers shared across the toolkit.
 namespace app
 
-/// Keep the separator so a drive root stays absolute.
+/// Everything up to and including the last slash, so a drive root stays absolute.
 priv fn folder_prefix(path: str) -> str {
-    let i = path.len()
-    while i > 0 {
-        let b = path.byte(i - 1)
-        if b == '\\' || b == '/' {
-            let head: view str = path[0..i]
+    let at = path.len()
+    while at > 0u64 {
+        let byte = path.byte(at - 1u64)
+        if byte == '\\' || byte == '/' {
+            let head: view str = path[0..at]
             return head.to_owned()
         }
-        i -= 1
+        at -= 1u64
     }
     ""
 }
 
 priv fn join_path(base: str, child: str) -> str {
     if base.is_empty() { return child.clone() }
-    let last = base.byte(base.len() - 1)
-    if last == '\\' || last == '/' { return "${base}${child}" }
-    "${base}\\${child}"
+    let last = base.byte(base.len() - 1u64)
+    if last == '\\' || last == '/' { "${base}${child}" } else { "${base}\\${child}" }
 }
 
+/// Whether a file or folder exists; an unreadable location counts as absent.
 priv fn disk_exists(path: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
 }
 
+/// Delete a file when possible and ignore a failure.
 fn remove_file(path: str) needs { std.sys.Fs } {
     let _ = try {
         std.sys.Fs.remove(path)?
         true
     } catch {
         std.sys.IoError { .. } => false
+    }
+}
+
+/// Delete a folder tree when possible and ignore a failure.
+fn remove_tree(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.remove_tree(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Make a folder and its parents; true when the folder is there afterwards.
+fn make_folder(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Replace a text file in one step; false when the old file had to stay.
+fn write_text_atomic(path: str, text: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Read a small UTF-8 file, skipping a byte order mark; missing or malformed text gives none.
+priv fn read_text_document(path: str) -> Option<str> needs { std.sys.Fs } {
+    let raw = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => { return .None }
+    }
+    let begin: u64 = 0u64
+    if raw.len() >= 3u64 && raw[0u64] == 0xEF && raw[1u64] == 0xBB && raw[2u64] == 0xBF {
+        begin = 3u64
+    }
+    let bytes = raw.view_of()
+    let decoded: Result<str, std.Malformed> = try {
+        std.text.from_utf8_slice(bytes[begin..raw.len()])?
+    }
+    match decoded {
+        .Ok(text) => .Some(text),
+        .Err(_) => .None,
     }
 }

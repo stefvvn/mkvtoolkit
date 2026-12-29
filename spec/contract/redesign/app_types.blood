@@ -27,7 +27,14 @@ pub enum Ask {
 }
 
 @derive(Copy, Eq) pub enum Seek { Here, Earlier, Later }
-pub struct Release { pub version: str, pub file: str, pub size: u64, pub sha256: str }
+
+/// A full update package named by the release feed; `sha256` is kept in small letters.
+pub struct Release {
+    pub version: str
+    pub file: str
+    pub sha256: str
+    pub size: u64
+}
 
 pub enum Event {
     Gathered { files: Vec<str>, why: str }
@@ -65,13 +72,15 @@ pub enum Event {
 /// Where a film stands in the list. A run never moves a film to another group.
 @derive(Copy, Eq) pub enum Group { Convert, Plays, LeftOut, Reading }
 
+/// The frame shown for a film, in the list and on its page.
 pub struct FilmPicture {
+    /// The uploaded image; none while no frame is ready.
     pub image: ui.ImageId = ui.ImageId.none()
-    /// The place `image` shows, or where none could be had; below zero before the first.
+    /// The second of the film that `image` shows, or where no frame could be made; negative before any request.
     pub at: f64 = -1.0
-    /// Its file was made and is on the way into the window.
+    /// A frame file was written and is on its way into the window.
     pub loading: bool = false
-    /// None can be had, so none is asked for again.
+    /// No frame can ever be made, so none is requested again.
     pub never: bool = false
 }
 
@@ -158,19 +167,33 @@ pub struct WindowMemory {
     pub last_update_check: Option<i64> = .None
 }
 
+/// What the Updates page and the header know about a newer release and its download.
 pub struct UpdateState {
+    /// The copy runs from the installer's `current` folder.
     pub installed: bool = false
+    /// The version shown for this copy.
     pub version: str = ""
-    pub checking: bool = false
-    pub asked: bool = false
+    /// The newest release on the feed, when it is newer than this copy.
     pub found: Option<Release> = .None
+    /// A feed check is waiting for its answer.
+    pub checking: bool = false
+    /// The person asked for that check, so an answer with no news is worth saying.
+    pub asked: bool = false
+    /// A package is being downloaded.
     pub downloading: bool = false
+    /// A cancel of that download was asked for.
     pub stopping: bool = false
+    /// A conversion took the download's place and stopped it.
     pub cancel_by_convert: bool = false
+    /// Download progress, from 0 to 100.
     pub percent: f64 = 0.0
+    /// The feed says no newer release exists.
     pub newest: bool = false
+    /// The line under the update controls; empty for none.
     pub message: str = ""
+    /// The verified package can be handed to `Update.exe`.
     pub ready: bool = false
+    /// Where that package lies.
     pub package: str = ""
 }
 
@@ -184,15 +207,16 @@ pub struct SettingsForm {
 @derive(Eq) pub struct Tip { pub said: str, pub at: [f32; 4] }
 pub struct Hint { pub tip: Option<Tip> = .None, pub since_ns: u64 = 0, pub hushed: bool = false, pub shown: bool = false }
 
-/// What a whole `draw` found out. `app.main` hands it to the state when it changed.
-pub struct Seen {
-    /// Where the bar can be dragged: from, to, from, to.
-    pub free: Option<[f32; 4]> = .None
-    /// Films in sight, first and one past the last, in the order they are shown.
+/// What one whole draw reports: the films in sight, the scroll room and the bar's free space.
+/// `app.main` sends it to the state only when it changed.
+pub struct InSight {
+    /// First film in sight and one past the last, in the order the list shows them.
     pub first: u64 = 0
     pub end: u64 = 0
-    /// How far the list can scroll.
+    /// How far the list can scroll in total.
     pub most: f32 = 0.0
+    /// Where the bar can be dragged: from, to, from, to; `None` when the bar is not shown.
+    pub free: Option<[f32; 4]> = .None
 }
 
 pub struct State {
@@ -213,7 +237,7 @@ pub struct State {
     pub keyframe: KeyframeState = KeyframeState {}
     pub preview: PreviewState = PreviewState {}
     pub list_scroll: f32 = 0.0
-    pub seen: Seen = Seen {}
+    pub seen: InSight = InSight {}
     /// The film the Workbench shows while none was picked, so that it does not change under one's hands.
     pub shown: u64 = 0
     /// The film whose cut and quality are in the fields and grips; 0 when they are empty.
@@ -263,7 +287,7 @@ pub enum Msg {
     TakeOff { id: u64 }
     TakeAllOff
     ScrollList { dy: f32 }
-    Saw { seen: Seen }
+    Saw { seen: InSight }
     // The open film
     DoAudio { id: u64, track: u64, what: media.AudioDo }
     DoSub { id: u64, track: u64, what: media.SubDo }

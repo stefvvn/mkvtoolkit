@@ -1,3 +1,5 @@
+/// Console allocation probe: reports the console code page and window, and can
+/// start itself as a captured child process.
 Package {
     name: "conprobe"
     version: "0.1.0"

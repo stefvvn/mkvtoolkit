@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Builds, finishes and packs MKV Toolkit: bash tools/pack.sh VERSION FOLDER
+# Build, finish and pack MKV Toolkit: bash tools/pack.sh VERSION FOLDER
 #
-# What to publish ends up in FOLDER/release: MKVToolkit-Setup.exe,
-# MKVToolkit-VERSION-full.nupkg and releases.win.json. Builds are unsigned, like Phial's.
-# Needs blood, python (or the Python in LOCALAPPDATA) and vpk.
+# FOLDER/release receives MKVToolkit-Setup.exe, the full package and
+# releases.win.json. The build is unsigned. Needs blood, Python and vpk.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -16,54 +15,76 @@ if [[ "$source_version" != "$version" ]]; then
   exit 1
 fi
 
-if python -c "" >/dev/null 2>&1; then
-  py=(python)
-elif [[ -x "$LOCALAPPDATA/Python/pythoncore-3.14-64/python.exe" ]]; then
-  py=("$LOCALAPPDATA/Python/pythoncore-3.14-64/python.exe")
-elif py -3 -c "" >/dev/null 2>&1; then
-  py=(py -3)
-else
-  echo "Python is not installed." >&2
+choose_python() {
+  if python -c "" >/dev/null 2>&1; then
+    PYTHON=(python)
+  elif [[ -x "${LOCALAPPDATA:-}/Python/pythoncore-3.14-64/python.exe" ]]; then
+    PYTHON=("$LOCALAPPDATA/Python/pythoncore-3.14-64/python.exe")
+  elif py -3 -c "" >/dev/null 2>&1; then
+    PYTHON=(py -3)
+  else
+    echo "Python is not installed." >&2
+    exit 1
+  fi
+}
+
+choose_vpk() {
+  local version="1.2.161"
+  if command -v vpk >/dev/null 2>&1; then
+    VPK=(vpk)
+  elif command -v dotnet >/dev/null 2>&1; then
+    VPK=(dotnet tool exec --yes "vpk@$version" --)
+  else
+    echo "vpk is not installed, and dotnet is not available to run it from the NuGet cache." >&2
+    exit 1
+  fi
+}
+
+# Build one entry point and add the icon, version information and manifest.
+build() {
+  local module="$1"
+  local output="$2"
+  local title="$3"
+  blood build "${module}.main" -o "$output" --release
+  "${PYTHON[@]}" tools/finish.py "$output" "$title" "$version"
+}
+
+find_runtime() {
+  local found=("/c/Program Files (x86)/Microsoft Visual Studio/"*/*/VC/Redist/MSVC/*/x64/*CRT/vcruntime140.dll)
+  if [[ ! -f "${found[-1]}" ]]; then
+    echo "vcruntime140.dll was not found in the Visual Studio redistributable folders." >&2
+    exit 1
+  fi
+  printf '%s' "${found[-1]}"
+}
+
+pack_release() {
+  local out="$1"
+  mkdir -p "$out"
+  cp -- "$work"/packed/*Setup.exe "$out/MKVToolkit-Setup.exe"
+  cp -- "$work"/packed/*-full.nupkg "$work/packed/releases.win.json" "$out/"
+  ls -l "$out"
+}
+
+choose_python
+if [[ -e "$work" ]]; then
+  echo "$work is already there." >&2
   exit 1
 fi
-
-[[ ! -e "$work" ]] || { echo "$work is already there." >&2; exit 1; }
 mkdir -p "$work/app" "$work/packed"
 
-build() {
-  blood build "$1.main" -o "$2" --release
-  "${py[@]}" tools/finish.py "$2" "$3" "$version"
-}
 build app "$work/app/mkvtoolkit.exe" "MKV Toolkit"
 
 # Blood programs need Microsoft's C runtime, which a fresh Windows does not have.
-runtime=("/c/Program Files (x86)/Microsoft Visual Studio/"*/*/VC/Redist/MSVC/*/x64/*CRT/vcruntime140.dll)
-if [[ ! -f "${runtime[-1]}" ]]; then
-  echo "vcruntime140.dll was not found in the Visual Studio redistributable folders." >&2
-  exit 1
-fi
-cp -- "${runtime[-1]}" "$work/app/"
-# The licence of what this program is made from asks to go with every copy.
+runtime=$(find_runtime)
+cp -- "$runtime" "$work/app/vcruntime140.dll"
+# Both licence files travel with every copy.
 cp -- LICENSE LICENSE-THIRD-PARTY.md "$work/app/"
 
-# vpk signs nothing here; it builds the installer, the package and the feed.
-vpk_version="1.2.161"
-if command -v vpk >/dev/null 2>&1; then
-  vpk_cmd=(vpk)
-elif command -v dotnet >/dev/null 2>&1; then
-  vpk_cmd=(dotnet tool exec --yes "vpk@$vpk_version" --)
-else
-  echo "vpk is not installed, and dotnet is not available to run it from the NuGet cache." >&2
-  exit 1
-fi
-
-"${vpk_cmd[@]}" pack -u MKVToolkit -v "$version" -p "$work/app" -e mkvtoolkit.exe \
+choose_vpk
+"${VPK[@]}" pack -u MKVToolkit -v "$version" -p "$work/app" -e mkvtoolkit.exe \
   --packTitle "MKV Toolkit" --packAuthors stefvvn -i tools/mkvtoolkit.ico \
   -c win -r win-x64 -o "$work/packed" --delta None --noPortable --skipVeloAppCheck \
   --shortcuts StartMenuRoot
 
-out="$work/release"
-mkdir -p "$out"
-cp -- "$work"/packed/*Setup.exe "$out/MKVToolkit-Setup.exe"
-cp -- "$work"/packed/*-full.nupkg "$work/packed/releases.win.json" "$out/"
-ls -l "$out"
+pack_release "$work/release"

@@ -17,8 +17,12 @@ priv struct ProbeCacheEntry {
 @derive(Copy, Eq) pub struct FileStamp { pub size: u64, pub changed: i64 }
 
 pub fn file_stamp(path: str) -> Option<FileStamp> needs { std.sys.Fs } {
-    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return .None }
-    .Some(FileStamp { size: st.len, changed: st.modified.ns })
+    let info = try {
+        std.sys.Fs.stat(path)?
+    } catch {
+        std.sys.IoError { .. } => return .None
+    }
+    .Some(FileStamp { size: info.len, changed: info.modified.ns })
 }
 
 struct CacheFile {
@@ -32,18 +36,12 @@ pub fn probe_cache_folder(config_path: str) -> str {
     join_path(join_path(update_folder_of(config_path), "cache"), "probes")
 }
 
-priv fn cache_hash_hex(digest: [u8]) -> str {
-    let out = ""
-    for b in digest { out.push(std.text.fmt_hex_u64(b.to_u64(), 2)) }
-    out
-}
-
 /// The entry path for a film; the path is hashed in small letters, as Windows compares them.
 pub fn probe_cache_key(folder: str, path: str) -> str {
     if folder.is_empty() { return "" }
     let lower = std.text.lower(path)
     let bytes = std.bytes.of_str(lower)
-    let hash = cache_hash_hex(std.crypto.sha256(bytes.view_of()))
+    let hash = digest_hex(std.crypto.sha256(bytes.view_of()))
     join_path(folder, "${hash}.json")
 }
 

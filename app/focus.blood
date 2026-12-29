@@ -70,12 +70,13 @@ pub fn cut_open_id(s: State) -> ui.Id {
     cut_strip_id(s).child("cut_row").child("cut-open").child("hit")
 }
 
-/// What shows the focus in window `id`. None when there is no such window, and none after the mouse:
-/// a focus given back always shows its ring, which nobody asked for who only points.
+/// The control that shows the focus ring in window `id`. None when the window is unknown or
+/// the mouse took the focus, since a ring given back through code was not asked for by pointing.
 pub fn focus_in<WinId: std.Eq, M>(mut r: ui.app.Runner<WinId, M>, id: WinId) -> ui.Id {
-    let .Some(ix) = r.find_slot(id) else { return ui.Id.none() }
-    let .Some(slot) = r.take_slot(ix) else { return ui.Id.none() }
-    let focus = if slot.session.scene.focus_visible() { slot.session.scene.focused() } else { ui.Id.none() }
-    r.restore_slot(ix, move slot)
-    focus
+    let .Some(index) = r.find_slot(id) else { return ui.Id.none() }
+    let .Some(slot) = r.take_slot(index) else { return ui.Id.none() }
+    let shown = slot.session.scene.focus_visible()
+    let control = if shown { slot.session.scene.focused() } else { ui.Id.none() }
+    r.restore_slot(index, move slot)
+    control
 }

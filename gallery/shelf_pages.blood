@@ -149,7 +149,7 @@ priv fn sp_many_state(win_w: f32, win_h: f32) -> app.State needs { std.sys.Fs } 
     let body_h = std.num.max(win_h - app.HEADER_H - app.FOOT_H, 80.0)
     let content = app.shelf_content_height(s, body_w)
     let most = std.num.max(content - body_h, 0.0)
-    gallery_send(mut s, .Saw { seen: app.Seen { most } })
+    gallery_send(mut s, .Saw { seen: app.InSight { most } })
     gallery_send(mut s, .ScrollList { dy: most * 0.5 })
     s
 }

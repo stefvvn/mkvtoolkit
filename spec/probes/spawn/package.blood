@@ -1,3 +1,5 @@
+/// Child process probe: starts a command with captured standard error, drains its
+/// output while it runs, and prints the byte count and exit code.
 Package {
     name: "probe"
     version: "0.1.0"
