@@ -299,7 +299,8 @@ in Settings. **Check for updates** asks at once and says when there is nothing
 newer or why the check failed. Nothing is downloaded until **Update to …** is
 clicked. The app downloads the package to a temporary file, verifies its size
 and SHA-256, then starts `Update.exe` to install it and restart the program.
-Packages over 256 MiB are rejected. If the updater cannot start, the window
+Each time the window starts, packages of versions older than the installed one
+are deleted. Packages over 256 MiB are rejected. If the updater cannot start, the window
 stays open and shows the error.
 Updates are off during a run. Requests use HTTPS and carry only the user agent
 `MKV-Toolkit`; they send nothing about your files or computer.

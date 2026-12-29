@@ -676,6 +676,7 @@ priv fn program_config_path(program: str) -> str needs { std.sys.Env, std.sys.Fs
 
 priv fn window_main() needs { win.Os, win.MonitorProc, win.WindowProc, win.NotifyProc, Tick, std.Unsafe, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } {
     let program = std.sys.Process.self_path() ?? ""
+    prune_old_packages(program)
     let cfg_path = program_config_path(program)
     let file = load_settings_file(cfg_path)
     let startup = configured_tools(file)

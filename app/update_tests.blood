@@ -457,3 +457,33 @@ test "a failed updater launch does not end the program" {
     )
     assert !none && launches.get() == 2u64
 }
+
+test "only packages older than the installed version are deleted" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("oldpackages")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let packages = t.join("MKVToolkit\\packages")?
+        let current = t.join("MKVToolkit\\current")?
+        std.sys.Fs.make_dir_all(packages)?
+        std.sys.Fs.make_dir_all(current)?
+        let program = join_path(current, "mkvtoolkit.exe")
+        let old = ["MKVToolkit-0.2.1-full.nupkg", "MKVToolkit-0.9.0-full.nupkg"]
+        let kept = [
+            "MKVToolkit-0.10.0-full.nupkg", "MKVToolkit-0.11.0-full.nupkg", "Other-0.1.0-full.nupkg",
+            "MKVToolkit-0.1.0-full.nupkg.bak", "MKVToolkit-0.1.0-beta-full.nupkg", "MKVToolkit-full.nupkg",
+            ".velopack_lock",
+        ]
+        for name in old { std.sys.write_text(join_path(packages, name), "x")? }
+        for name in kept { std.sys.write_text(join_path(packages, name), "x")? }
+
+        // A copy that was not installed never deletes anything.
+        prune_old_packages(program)
+        for name in old { assert std.sys.Fs.exists(join_path(packages, name))? }
+
+        std.sys.write_text(t.join("MKVToolkit\\Update.exe")?, "")?
+        std.sys.write_text(join_path(current, "sq.version"), "<package><version>0.10.0</version></package>")?
+        prune_old_packages(program)
+        for name in old { assert !std.sys.Fs.exists(join_path(packages, name))? }
+        for name in kept { assert std.sys.Fs.exists(join_path(packages, name))? }
+    }
+}

@@ -12,6 +12,8 @@ priv const DOWNLOAD_BASE: str = "https://github.com/stefvvn/mkvtoolkit/releases/
 priv const FEED_MOST: u64 = 4_000_000
 // FFmpeg is distributed separately. Reject implausible sizes even if the feed names one.
 priv const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024
+priv const PACKAGE_PREFIX: str = "MKVToolkit-"
+priv const PACKAGE_SUFFIX: str = "-full.nupkg"
 priv const APP_SETTINGS_FOLDER: str = "MKV Toolkit"
 priv const CONFIG_NAME: str = ".mkvtoolkit_config.json"
 
@@ -152,7 +154,7 @@ priv fn newer_version(a: str, b: str) -> bool {
 /// The name ends up in a package path, so it is one plain file name with the package suffix.
 priv fn safe_package_name(name: str) -> bool {
     if name.len() == 0u64 || name.len() > 255u64 { return false }
-    if !name.ends_with("-full.nupkg") { return false }
+    if !name.ends_with(PACKAGE_SUFFIX) { return false }
     if name.starts_with(".") || name.contains("..") { return false }
     for c in name.chars() {
         let plain = c >= 'a' && c <= 'z'
@@ -380,6 +382,31 @@ pub fn ready_package(program_path: str, file: str) -> str needs { std.sys.Fs } {
         return file.clone()
     }
     "${root}\\packages\\${file}"
+}
+
+/// The version in the name of one of the app's own full packages; other names have none.
+priv fn package_version(name: str) -> Option<str> {
+    if !name.starts_with(PACKAGE_PREFIX) || !name.ends_with(PACKAGE_SUFFIX) { return .None }
+    if name.len() <= PACKAGE_PREFIX.len() + PACKAGE_SUFFIX.len() { return .None }
+    .Some(name[PACKAGE_PREFIX.len()..name.len() - PACKAGE_SUFFIX.len()].clone())
+}
+
+/// `Update.exe` leaves every package it applied behind. The installed version's own package stays for
+/// it, and a newer one may be a download that is about to be installed.
+priv fn prune_old_packages(program_path: str) needs { std.sys.Fs } {
+    let .Some(root) = install_root(program_path, { p => disk_exists(p) }) else { return }
+    let .Some(current) = read_installed_version(program_path) else { return }
+    let folder = "${root}\\packages"
+    let listed: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try { std.sys.Fs.list(folder)? }
+    let entries = match listed {
+        .Ok(v) => v,
+        .Err(_) => return,
+    }
+    for e in entries {
+        if e.kind != .File { continue }
+        let .Some(version) = package_version(e.name) else { continue }
+        if newer_version(current, version) { remove_file(join_path(folder, e.name.clone())) }
+    }
 }
 
 priv fn feed_decision(feed: str, current: str) -> Result<Option<Release>, str> {
