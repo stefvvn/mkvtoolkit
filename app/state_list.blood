@@ -67,13 +67,8 @@ pub fn base_folded(s: State, group: Group) -> bool {
     }
 }
 
-/// What the list shows: a folded heading is open while something is typed in the search.
-pub fn group_folded(s: State, group: Group) -> bool {
-    if search_typed(s) { return false }
-    base_folded(s, group)
-}
-
-/// The same when the caller already knows whether any film is in Needs converting or Done.
+/// What the list shows: a folded heading is open while something is typed in the search. The caller
+/// already knows whether any film is in Needs converting or Done.
 pub fn group_folded_given(s: State, group: Group, work: bool) -> bool {
     if search_typed(s) { return false }
     match group {

@@ -1309,7 +1309,7 @@ test "finished films move to Done when the run ends, and failed ones stay" {
         let _ = state_on(mut s, .From { event: .FilmIs { id: 2u64, stage: .Done, why: "" } })
         let _ = state_on(mut s, .From { event: .Finished { cancelled: true } })
         assert s.films[1].group == .Done && seen_order(s) == [0u64, 1u64]
-        assert group_folded(s, .Plays) && !group_folded(s, .Done)
+        assert base_folded(s, .Plays) && !base_folded(s, .Done)
 
         // A changed plan makes it a film that needs converting again.
         let _ = state_on(mut s, .DoAudio { id: 1u64, track: 0u64, what: .Both })
