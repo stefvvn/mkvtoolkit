@@ -18,7 +18,7 @@ priv const BAR_FILM_TITLE: ui.Font = ui.Font.sized(14.5, ui.FACE_SEMIBOLD)
 priv const BAR_SAYS: ui.Font = ui.Font.sized(13.0, ui.FACE_REGULAR)
 
 /// The thin line of the glass rim between groups in the header.
-pub fn cut_ink() -> ui.Color { tint(0xe0c284, 0.22) }
+pub fn cut_ink() -> ui.Color { ui.Color.from_rgb(0xe0c284, 0.22) }
 
 pub fn key_tip(key: win.TopKey, maximised: bool) -> str {
     match key {
@@ -257,11 +257,11 @@ pub fn header(s: State, mut v: ui.View<Msg>, win_w: f32) -> Option<[f32; 4]> {
         }
         v.space()
         if update_shown {
-            app.wide_button(mut v, "update_banner", update_label, .Blood, update_w, .OpenUpdates, update_allowed(s))
+            app.wide_button(mut v, "update_banner", update_label, .Filled, update_w, .OpenUpdates, update_allowed(s))
             tell(mut v, header_update_tip(s), { move opt => .Tell { tip: opt } })
         }
         if !film_page {
-            app.wide_button(mut v, "add", add_label, .Glass, add_w, .Add)
+            app.wide_button(mut v, "add", add_label, .Plain, add_w, .Add)
             tell(mut v, "Add films or a folder", { move opt => .Tell { tip: opt } })
         }
         if search_key_shown {
@@ -322,14 +322,14 @@ priv fn window_key(
 ) {
     v.stack(key, ui.Box { w: .Fixed(width), h: .Fill }) { mut v =>
         let on = v.hover_within(v.scope_id())
-        let bright = if what == .Close { tint(0x4a1a22, 1.0) } else { key_hover() }
-        let deep = if what == .Close { tint(0x2a0d14, 1.0) } else { key_pressed() }
+        let bright = if what == .Close { ui.Color.from_rgb(0x4a1a22, 1.0) } else { key_hover() }
+        let deep = if what == .Close { ui.Color.from_rgb(0x2a0d14, 1.0) } else { key_pressed() }
         let hit = v.style(ui.Style {
             font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()),
             hover_bg: .Some(bright), pressed_bg: .Some(deep)
         })
         v.button_box("hit", label, .Fill, .Fill, hit, .Top { key: what })
-        let ink = if !on { text_ink() } else if what == .Close { bad() } else { tint(0xf0cd86, 1.0) }
+        let ink = if !on { text_ink() } else if what == .Close { bad() } else { ui.Color.from_rgb(0xf0cd86, 1.0) }
         v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             v.canvas_static(if on { "lit" } else { "sign" }, ui.Size { w: 12.0, h: 12.0 }) { mut c =>

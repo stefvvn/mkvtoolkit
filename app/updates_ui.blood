@@ -176,7 +176,7 @@ priv fn updates_status(m: UpdateCardModel, mut v: ui.View<Msg>, w: f32) {
     if m.status.len() == 0u64 { return }
     let ink = if m.status_bad { bad() } else { muted() }
     let shown = fit_text(mut v, m.status, ui.Font.sized(12.0, ui.FACE_REGULAR), w)
-    v.text_box("updates_status", shown, .Fixed(w), .Hug, v.style(typeset(12.0, ui.FACE_REGULAR, ink)))
+    v.text_box("updates_status", shown, .Fixed(w), .Hug, v.style(typeset(.Note, ink)))
     if shown != m.status { tell_tip(mut v, m.status) }
 }
 
@@ -184,12 +184,12 @@ priv fn updates_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
     let m = update_card_model(s)
     v.col("updates_body", ui.Box { w: .Fixed(card_w), gap: 6.0 }) { mut v =>
         v.text_box("updates_version", m.version_text, .Fixed(card_w), .Hug,
-            v.style(typeset(12.0, ui.FACE_REGULAR, text_ink())))
+            v.style(typeset(.Note, text_ink())))
         if m.show_check {
             let label = "Check for updates"
             let bw = std.num.min(app.button_span(mut v, label), card_w)
             v.row("updates_check_row", ui.Box { w: .Fixed(card_w), h: .Fixed(app.BUTTON_H), gap: 8.0, align: .Center }) { mut v =>
-                app.wide_button(mut v, "check_update", label, .Glass, bw, .CheckUpdate, m.check_enabled)
+                app.wide_button(mut v, "check_update", label, .Plain, bw, .CheckUpdate, m.check_enabled)
                 if m.check_tip.len() > 0u64 { tell_tip(mut v, m.check_tip) }
                 // Beside the button: a line of its own would grow the card below what is in sight.
                 updates_status(m, mut v, std.num.max(card_w - bw - 8.0, 20.0))
@@ -200,18 +200,18 @@ priv fn updates_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
             v.row("updates_download_row", ui.Box { w: .Fixed(card_w), h: .Fixed(app.BUTTON_H), gap: 10.0, align: .Center }) { mut v =>
                 let pct = std.num.max(card_w - cancel_w - 18.0, 40.0)
                 v.text_box("updates_progress", m.progress_text, .Fixed(pct), .Hug,
-                    v.style(typeset(12.0, ui.FACE_SEMIBOLD, text_ink())))
-                app.wide_button(mut v, "cancel_update", "Cancel", .Glass, cancel_w, .CancelUpdate, m.cancel_enabled)
+                    v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(text_ink()) }))
+                app.wide_button(mut v, "cancel_update", "Cancel", .Plain, cancel_w, .CancelUpdate, m.cancel_enabled)
             }
         } else if m.show_found {
             let bw = std.num.min(app.button_span(mut v, m.found_label), std.num.max(card_w - 90.0, 80.0))
             v.row("updates_found_row", ui.Box { w: .Fixed(card_w), h: .Fixed(app.BUTTON_H), gap: 10.0, align: .Center }) { mut v =>
-                app.wide_button(mut v, "install_update", m.found_label, .Blood, bw, .DownloadUpdate, m.found_enabled)
+                app.wide_button(mut v, "install_update", m.found_label, .Filled, bw, .DownloadUpdate, m.found_enabled)
                 if m.found_tip.len() > 0u64 { tell_tip(mut v, m.found_tip) }
                 let size_room = std.num.max(card_w - bw - 10.0, 20.0)
                 let size_shown = fit_text(mut v, m.found_size, ui.Font.sized(12.0, ui.FACE_REGULAR), size_room)
                 v.text_box("updates_size", size_shown, .Fixed(size_room), .Hug,
-                    v.style(typeset(12.0, ui.FACE_REGULAR, muted())))
+                    v.style(typeset(.Note, muted())))
                 if size_shown != m.found_size { tell_tip(mut v, m.found_size) }
             }
         }
@@ -220,7 +220,7 @@ priv fn updates_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
             let label = "Open the releases page"
             let bw = std.num.min(app.button_span(mut v, label), card_w)
             v.row("updates_releases_row", ui.Box { w: .Fixed(card_w), h: .Fixed(app.BUTTON_H), gap: 8.0, align: .Center }) { mut v =>
-                app.wide_button(mut v, "open_releases", label, .Glass, bw, .OpenReleases, m.releases_enabled)
+                app.wide_button(mut v, "open_releases", label, .Plain, bw, .OpenReleases, m.releases_enabled)
                 if m.releases_tip.len() > 0u64 { tell_tip(mut v, m.releases_tip) }
             }
         }

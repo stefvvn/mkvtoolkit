@@ -82,7 +82,7 @@ priv fn foot_where_key(mut v: ui.View<Msg>, label: str, tip: str, width: f32) {
     v.stack("where", ui.Box { w: .Fixed(width), h: .Fixed(BUTTON_H) }) { mut v =>
         let hit_id = v.scope_id().child("hit")
         let hit = v.style(ui.Style {
-            font: ui.Font.sized(0.0, 0u8), color: .Some(text_ink()), hover_color: .Some(tint(0xffffff, 1.0)),
+            font: ui.Font.sized(0.0, 0u8), color: .Some(text_ink()), hover_color: .Some(ui.Color.from_rgb(0xffffff, 1.0)),
             focus_for: hit_id, ..ground(.Key, 8.0)
         })
         v.button_box("hit", label, .Fill, .Fill, hit, .OpenMenu { menu: .Where { at: [0.0, 0.0, width, BUTTON_H] } })
@@ -134,7 +134,7 @@ pub fn foot(s: State, mut v: ui.View<Msg>, w: f32) {
     }) { mut v =>
         foot_where_key(mut v, where_label, where_tip, where_w)
         if out_shown.len() > 0u64 {
-            v.text("film_name", out_shown.clone(), v.style(ui.Style { font: FOOT_NAME_FONT, color: .Some(tint(0x8294b8, 1.0)) }))
+            v.text("film_name", out_shown.clone(), v.style(ui.Style { font: FOOT_NAME_FONT, color: .Some(ui.Color.from_rgb(0x8294b8, 1.0)) }))
             if out_shown != out_text { tell(mut v, out_text, { move opt => .Tell { tip: opt } }) }
         } else {
             v.spacer("film_name", .Fixed(0.0), .Fixed(1.0))
@@ -142,11 +142,11 @@ pub fn foot(s: State, mut v: ui.View<Msg>, w: f32) {
         v.space()
         // Cancel comes to the left of the others, so neither moves and it leaves no hole.
         if running {
-            app.wide_button(mut v, "cancel", "Cancel", .Glass, cancel_w, .Cancel, can_cancel(s))
+            app.wide_button(mut v, "cancel", "Cancel", .Plain, cancel_w, .Cancel, can_cancel(s))
             tell(mut v, if can_cancel(s) { "Stop the conversion" } else { "Cancelling…" }, { move opt => .Tell { tip: opt } })
         }
         if open is .Some(place) {
-            app.wide_button(mut v, "all", "Use for all films", .Glass, all_w, .UseForAll, can_use_for_all(s))
+            app.wide_button(mut v, "all", "Use for all films", .Plain, all_w, .UseForAll, can_use_for_all(s))
             tell(mut v, foot_all_tip(s, place), { move opt => .Tell { tip: opt } })
         }
         let g = go_key(s)

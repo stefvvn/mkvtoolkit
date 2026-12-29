@@ -54,7 +54,7 @@ priv fn gallery_lines() -> Vec<str> {
 
 priv fn gallery_label(mut v: ui.View<GalleryMsg>, key: str, text: str) {
     let label_ink = app.muted()
-    let label_style = app.typeset(11.0, ui.FACE_SEMIBOLD, label_ink)
+    let label_style = app.typeset(.Small, label_ink)
     v.text(key, text, v.style(label_style))
 }
 
@@ -63,20 +63,20 @@ priv fn gallery_main(s: GalleryState, mut v: ui.View<GalleryMsg>) {
         app.page_ground(mut v)
         v.col("page", ui.Box { h: .Fill, w: .Fill, pad: ui.Insets.all(22.0), gap: 14.0 }) { mut v =>
             v.col("heading", ui.Box { gap: 2.0 }) { mut v =>
-                v.text("title", "MKV Toolkit  ·  Parts Gallery", v.style(app.typeset(20.0, ui.FACE_SEMIBOLD, app.text_ink())))
-                v.text("sub", "Astral theme · every part, its states, long text, Japanese and empty names", v.style(app.typeset(11.5, ui.FACE_REGULAR, app.muted())))
+                v.text("title", "MKV Toolkit  ·  Parts Gallery", v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD), color: .Some(app.text_ink()) }))
+                v.text("sub", "Astral theme · every part, its states, long text, Japanese and empty names", v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(app.muted()) }))
             }
             v.row("cols", ui.Box { gap: 22.0, w: .Fill }) { mut v =>
                 v.col("left", ui.Box { w: .Fixed(480.0), gap: 10.0 }) { mut v =>
                     gallery_label(mut v, "lbl-buttons", "BUTTONS")
                     v.row("btnrow", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                        app.wide_button(mut v, "g-glass", "Glass", .Glass, 106.0, .NoOp)
-                        app.wide_button(mut v, "g-blood", "\u{25b6}  Convert audio", .Blood, 158.0, .NoOp)
+                        app.wide_button(mut v, "g-glass", "Glass", .Plain, 106.0, .NoOp)
+                        app.wide_button(mut v, "g-filled", "\u{25b6}  Convert audio", .Filled, 158.0, .NoOp)
                     }
                     v.row("btnrow2", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                        app.wide_button(mut v, "g-long", G_LONG, .Glass, 272.0, .NoOp)
-                        app.wide_button(mut v, "g-off", "Off", .Glass, 78.0, .NoOp, false)
-                        app.wide_button(mut v, "g-empty", "", .Glass, 74.0, .NoOp)
+                        app.wide_button(mut v, "g-long", G_LONG, .Plain, 272.0, .NoOp)
+                        app.wide_button(mut v, "g-off", "Off", .Plain, 78.0, .NoOp, false)
+                        app.wide_button(mut v, "g-empty", "", .Plain, 74.0, .NoOp)
                     }
 
                     gallery_label(mut v, "lbl-choices", "RADIO AND CHECK ROWS")
@@ -95,11 +95,11 @@ priv fn gallery_main(s: GalleryState, mut v: ui.View<GalleryMsg>) {
                     app.typing(mut v, "g-type3", "HH:MM:SS", s.field_empty, .Fixed(228.0), 30.0, { move _c => .Edit })
                     gallery_label(mut v, "lbl-scroll", "SCROLL PAGE")
                     v.stack("g-scroll-box", ui.Box { w: .Fixed(480.0), h: .Fixed(78.0), style: v.style(ui.Style {
-                        radius: 8.0, bg: .Some(app.card_bg()), border_w: 1.0, border: .Some(app.tint(0x223055, 1.0)), clip_children: true
+                        radius: 8.0, bg: .Some(app.card_bg()), border_w: 1.0, border: .Some(ui.Color.from_rgb(0x223055, 1.0)), clip_children: true
                     }) }) { mut v =>
-                        app.scroll_page(mut v, "g-scroll", 8.0, 2.0, |mut v| {
+                        app.scroll_page(mut v, "g-scroll", 8.0, 2.0, { mut v =>
                             for i in 0..9u64 {
-                                v.text("s${i}", "Line ${i} in a page that scrolls when the wheel turns", v.style(app.typeset(11.5, ui.FACE_REGULAR, app.muted())))
+                                v.text("s${i}", "Line ${i} in a page that scrolls when the wheel turns", v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(app.muted()) }))
                             }
                         })
                     }
@@ -111,9 +111,9 @@ priv fn gallery_main(s: GalleryState, mut v: ui.View<GalleryMsg>) {
                     app.timeline(mut v, "g-timeline", s.range, 480.0, { end, seconds => .Timeline { end, seconds } }, true, s.fill)
                     gallery_label(mut v, "lbl-timeline-off", "TIMELINE  ·  OFF")
                     app.timeline(mut v, "g-timeline-off", app.Range { total: 125.0, start: 12.0, end: 70.0 }, 480.0, { _e, _s => .NoOp }, false, s.fill)
-                    app.card(mut v, "g-card", "FILE DETAILS", 480.0, |mut v| {
-                        v.text("d2", "1920×1080 · 23.976 fps · 2:04:31 · 8.4 GB", v.style(app.typeset(12.5, ui.FACE_REGULAR, app.text_ink())))
-                        v.text("d3", "A very long path segment that ends in a quiet ellipsis when it does not fit", v.style(app.typeset(12.0, ui.FACE_REGULAR, app.muted())))
+                    app.card(mut v, "g-card", "FILE DETAILS", 480.0, { mut v =>
+                        v.text("d2", "1920×1080 · 23.976 fps · 2:04:31 · 8.4 GB", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(app.text_ink()) }))
+                        v.text("d3", "A very long path segment that ends in a quiet ellipsis when it does not fit", v.style(app.typeset(.Note, app.muted())))
                     })
                 }
             }
@@ -125,7 +125,7 @@ priv fn gallery_controls(s: GalleryState, mut v: ui.View<GalleryMsg>) {
     v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(app.bg()) }) }) { mut v =>
         app.page_ground(mut v)
         v.col("page", ui.Box { h: .Fill, w: .Fill, pad: ui.Insets.all(18.0), gap: 8.0 }) { mut v =>
-            v.text("title", "MKV Toolkit  ·  Controls", v.style(app.typeset(19.0, ui.FACE_SEMIBOLD, app.text_ink())))
+            v.text("title", "MKV Toolkit  ·  Controls", v.style(ui.Style { font: ui.Font.sized(19.0, ui.FACE_SEMIBOLD), color: .Some(app.text_ink()) }))
             v.row("cols", ui.Box { gap: 22.0, w: .Fill }) { mut v =>
                 v.col("left", ui.Box { w: .Fixed(480.0), gap: 7.0 }) { mut v =>
                     gallery_label(mut v, "lbl-fill", "FILL  ·  TEXTURE AND GRADIENT")
@@ -213,7 +213,7 @@ priv fn gallery_menu(s: GalleryState, mut v: ui.View<GalleryMsg>) {
     v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(app.bg()) }) }) { mut v =>
         app.page_ground(mut v)
         v.col("page", ui.Box { h: .Fill, w: .Fill, pad: ui.Insets.all(24.0), gap: 10.0 }) { mut v =>
-            v.text("title", "MKV Toolkit  ·  Menu", v.style(app.typeset(19.0, ui.FACE_SEMIBOLD, app.text_ink())))
+            v.text("title", "MKV Toolkit  ·  Menu", v.style(ui.Style { font: ui.Font.sized(19.0, ui.FACE_SEMIBOLD), color: .Some(app.text_ink()) }))
             app.segments(mut v, "mseg", ["For my TV", "My own"], 0, { i => .Pick(i) }, s.fill, 240.0)
             app.picker(mut v, "mpick", 240.0, "E-AC-3 5.1", .Makes, true, { _r => .Pick(0u64) })
             app.vessel_button(mut v, "mgo", 220.0, "Convert 3 films", 1.0, true, s.fill, .NoOp)
@@ -232,8 +232,8 @@ priv fn gallery_menu_long(s: GalleryState, mut v: ui.View<GalleryMsg>) {
     v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(app.bg()) }) }) { mut v =>
         app.page_ground(mut v)
         v.col("page", ui.Box { h: .Fill, w: .Fill, pad: ui.Insets.all(24.0), gap: 10.0 }) { mut v =>
-            v.text("title", "MKV Toolkit  ·  Long menu at the edge", v.style(app.typeset(19.0, ui.FACE_SEMIBOLD, app.text_ink())))
-            v.text("note", "A list taller than the window is capped and scrolls; the sheet stays inside at a corner.", v.style(app.typeset(12.0, ui.FACE_REGULAR, app.muted())))
+            v.text("title", "MKV Toolkit  ·  Long menu at the edge", v.style(ui.Style { font: ui.Font.sized(19.0, ui.FACE_SEMIBOLD), color: .Some(app.text_ink()) }))
+            v.text("note", "A list taller than the window is capped and scrolls; the sheet stays inside at a corner.", v.style(app.typeset(.Note, app.muted())))
         }
         let rows: Vec<app.MenuRow<GalleryMsg>> = []
         for i in 0..26u64 {
@@ -277,14 +277,15 @@ priv fn gallery_job_chip(mut v: ui.View<GalleryMsg>, key: str, text: str, meanin
     }
 }
 
-priv fn gallery_menu_line<M: std.Clone>(
-    mut v: ui.View<M>, key: str, label: str, on: bool, danger: bool, line_before: bool, index: u64,
-    width: f32, is_cur: bool, look: app.Look, forced: bool, move msg: M,
+@inline
+priv fn gallery_menu_line(
+    mut v: ui.View<GalleryMsg>, key: str, label: str, on: bool, danger: bool, line_before: bool, index: u64,
+    width: f32, is_cur: bool, look: app.Look, forced: bool, move msg: GalleryMsg,
 ) {
     if line_before {
         let rule_pad = ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 }
         v.row("line${index}", ui.Box { h: .Fixed(9.0), w: .Fill, align: .Center, pad: rule_pad }) { mut v =>
-            let rule_ink = app.tint(0x223055, 1.0)
+            let rule_ink = ui.Color.from_rgb(0x223055, 1.0)
             v.rect("rule", ui.Box {
                 h: .Fixed(1.0), w: .Fill, style: v.style(ui.Style { bg: .Some(rule_ink) })
             })
@@ -295,14 +296,14 @@ priv fn gallery_menu_line<M: std.Clone>(
     let fitted = app.fit_text(mut v, label, row_font, std.num.max(width - 50.0, 0.0))
     let ink_c = if danger { app.bad() } else if on { app.gold() } else { app.text_ink() }
     let hover_c = if danger { app.bad() } else if on {
-        app.tint(0xf7dca4, 1.0)
+        ui.Color.from_rgb(0xf7dca4, 1.0)
     } else {
-        app.tint(0xffffff, 1.0)
+        ui.Color.from_rgb(0xffffff, 1.0)
     }
     let forced_look = forced && look != .Auto
     let active: app.Look = if forced_look { look } else { .Auto }
-    let hot_bg = app.tint(0x22345e, 1.0)
-    let down_bg = app.tint(0x18274c, 1.0)
+    let hot_bg = ui.Color.from_rgb(0x22345e, 1.0)
+    let down_bg = ui.Color.from_rgb(0x18274c, 1.0)
     let resting: Option<ui.Color> = if forced_look {
         match look {
             .Hover => .Some(hot_bg),
@@ -342,34 +343,42 @@ priv fn gallery_menu_line<M: std.Clone>(
     }
 }
 
-priv fn gallery_menu_preview<M: std.Clone>(
-    mut v: ui.View<M>, key: str, width: f32, rows: [app.MenuRow<M>], look: app.Look,
-    look_row: u64 = 0u64,
+@inline
+priv fn gallery_menu_sheet(
+    mut v: ui.View<GalleryMsg>, key: str, width: f32, height: f32,
+    rows: [app.MenuRow<GalleryMsg>], look: app.Look, look_row: u64, panel: ui.Style,
 ) {
-    let count = rows.len()
-    let rules: u64 = 0u64
-    for i in 0..count { if rows[i].line_before { rules += 1u64 } }
-    let height = 10.0 + count.to_f32() * 32.0 + rules.to_f32() * 9.0
-    let opacity = if look == .Off { 0.55 } else { 1.0 }
-    let panel = ui.Style {
-        pad: ui.Insets.all(5.0), radius: 10.0, bg: .Some(app.tint(app.MENU_HEX, 1.0)),
-        border_w: 1.0, border: .Some(app.tint(0xe0c284, 0.40)),
-        shadow_blur: 24.0, shadow_dy: 10.0, shadow_alpha: 0.65, opacity
-    }
-    v.col(key, ui.Box { w: .Fixed(width), h: .Fixed(height), style: v.style(panel) }) { mut v =>
-        app.sheet_glint(mut v, width)
-        for i in 0..count {
+    app.sheet_panel(mut v, key, ui.Box { w: .Fixed(width), h: .Fixed(height) }, panel, width, { mut v =>
+        let i = 0u64
+        while i < rows.len() {
             gallery_menu_line(mut v, rows[i].key, rows[i].label, rows[i].on, rows[i].danger,
                 rows[i].line_before, i, width, false, look, i == look_row, rows[i].msg.clone())
+            i += 1u64
         }
+    })
+}
+
+priv fn gallery_menu_preview(
+    mut v: ui.View<GalleryMsg>, key: str, width: f32, rows: [app.MenuRow<GalleryMsg>], look: app.Look,
+    look_row: u64 = 0u64,
+) {
+    let rules: u64 = 0u64
+    for i in 0..rows.len() { if rows[i].line_before { rules += 1u64 } }
+    let height = 10.0 + rows.len().to_f32() * 32.0 + rules.to_f32() * 9.0
+    let opacity = if look == .Off { 0.55 } else { 1.0 }
+    let panel = ui.Style {
+        pad: ui.Insets.all(5.0), radius: 10.0, bg: .Some(ui.Color.from_rgb(app.MENU_HEX, 1.0)),
+        border_w: 1.0, border: .Some(ui.Color.from_rgb(0xe0c284, 0.40)),
+        shadow_blur: 24.0, shadow_dy: 10.0, shadow_alpha: 0.65, opacity
     }
+    gallery_menu_sheet(mut v, key, width, height, rows, look, look_row, panel)
 }
 
 priv fn gallery_states(s: GalleryState, mut v: ui.View<GalleryMsg>) {
     v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(app.bg()) }) }) { mut v =>
         app.page_ground(mut v)
         v.col("page", ui.Box { h: .Fill, w: .Fill, pad: ui.Insets.all(18.0), gap: 10.0 }) { mut v =>
-            v.text("title", "MKV Toolkit  ·  Controls in every state", v.style(app.typeset(19.0, ui.FACE_SEMIBOLD, app.text_ink())))
+            v.text("title", "MKV Toolkit  ·  Controls in every state", v.style(ui.Style { font: ui.Font.sized(19.0, ui.FACE_SEMIBOLD), color: .Some(app.text_ink()) }))
             v.row("head", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
                 v.row("hl", ui.Box { w: .Fixed(120.0) }) { mut v => v.text("t", "Control", v.style(ui.Style {
                     font: ui.Font.aligned(11.5, ui.FACE_SEMIBOLD, .Left), color: .Some(app.muted())
@@ -379,7 +388,7 @@ priv fn gallery_states(s: GalleryState, mut v: ui.View<GalleryMsg>) {
                 }
             }
             v.row("r-vb", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
-                v.row("lbl", ui.Box { w: .Fixed(120.0) }) { mut v => v.text("t", "Go key", v.style(app.typeset(12.5, ui.FACE_MEDIUM, app.text_ink()))) }
+                v.row("lbl", ui.Box { w: .Fixed(120.0) }) { mut v => v.text("t", "Go key", v.style(app.typeset(.Label, app.text_ink()))) }
                 v.row("c0", ui.Box { w: .Fixed(190.0) }) { mut v =>
                     app.vessel_button(mut v, "st-vb-hover", 170.0, "Convert 3 films", 1.0, true, s.fill, .NoOp, .Hover)
                 }
@@ -394,7 +403,7 @@ priv fn gallery_states(s: GalleryState, mut v: ui.View<GalleryMsg>) {
                 }
             }
             v.row("r-pick", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
-                v.row("lbl", ui.Box { w: .Fixed(120.0) }) { mut v => v.text("t", "Picker", v.style(app.typeset(12.5, ui.FACE_MEDIUM, app.text_ink()))) }
+                v.row("lbl", ui.Box { w: .Fixed(120.0) }) { mut v => v.text("t", "Picker", v.style(app.typeset(.Label, app.text_ink()))) }
                 v.row("c0", ui.Box { w: .Fixed(190.0) }) { mut v =>
                     app.picker(mut v, "st-pick-hover", 170.0, "E-AC-3 5.1", .Makes, true, { _r => .Pick(0u64) }, .Hover)
                 }
@@ -409,7 +418,7 @@ priv fn gallery_states(s: GalleryState, mut v: ui.View<GalleryMsg>) {
                 }
             }
             v.row("r-seg", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
-                v.row("lbl", ui.Box { w: .Fixed(120.0) }) { mut v => v.text("t", "Segments", v.style(app.typeset(12.5, ui.FACE_MEDIUM, app.text_ink()))) }
+                v.row("lbl", ui.Box { w: .Fixed(120.0) }) { mut v => v.text("t", "Segments", v.style(app.typeset(.Label, app.text_ink()))) }
                 v.row("c0", ui.Box { w: .Fixed(190.0) }) { mut v =>
                     app.segments(mut v, "st-seg-hover", ["For my TV", "My own"], 0, { i => .Pick(i) }, s.fill, 190.0, true, .Hover)
                 }
@@ -424,7 +433,7 @@ priv fn gallery_states(s: GalleryState, mut v: ui.View<GalleryMsg>) {
                 }
             }
             v.row("r-tile", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
-                v.row("lbl", ui.Box { w: .Fixed(120.0) }) { mut v => v.text("t", "Picture tile", v.style(app.typeset(12.5, ui.FACE_MEDIUM, app.text_ink()))) }
+                v.row("lbl", ui.Box { w: .Fixed(120.0) }) { mut v => v.text("t", "Picture tile", v.style(app.typeset(.Label, app.text_ink()))) }
                 v.row("c0", ui.Box { w: .Fixed(190.0) }) { mut v =>
                     app.picture_tile(mut v, "st-tile-hover", 170.0, 96.0,
                         app.TileFace { image: s.sample, badge: "DTS-HD", badge_ink: .Gold, length: "1:46:12", share: .None },
@@ -432,7 +441,7 @@ priv fn gallery_states(s: GalleryState, mut v: ui.View<GalleryMsg>) {
                 }
             }
             v.row("r-tl", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
-                v.row("lbl", ui.Box { w: .Fixed(120.0) }) { mut v => v.text("t", "Cut strip", v.style(app.typeset(12.5, ui.FACE_MEDIUM, app.text_ink()))) }
+                v.row("lbl", ui.Box { w: .Fixed(120.0) }) { mut v => v.text("t", "Cut strip", v.style(app.typeset(.Label, app.text_ink()))) }
                 v.row("c0", ui.Box { w: .Fixed(190.0) }) { mut v =>
                     app.timeline(mut v, "st-tl-hover", app.Range { total: 125.0, start: 20.0, end: 95.0 }, 190.0,
                         { end, seconds => .Timeline { end, seconds } }, true, s.fill, .Hover)
@@ -451,7 +460,7 @@ priv fn gallery_states(s: GalleryState, mut v: ui.View<GalleryMsg>) {
                 }
             }
             v.row("r-menu", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
-                v.row("lbl", ui.Box { w: .Fixed(120.0) }) { mut v => v.text("t", "Menu rows", v.style(app.typeset(12.5, ui.FACE_MEDIUM, app.text_ink()))) }
+                v.row("lbl", ui.Box { w: .Fixed(120.0) }) { mut v => v.text("t", "Menu rows", v.style(app.typeset(.Label, app.text_ink()))) }
                 let states: [app.Look; 4] = [.Hover, .Pressed, .Focused, .Off]
                 for i in 0..4u64 {
                     let key = match i { 0u64 => "st-menu-hover", 1u64 => "st-menu-pressed", 2u64 => "st-menu-focused", _ => "st-menu-off" }
@@ -473,29 +482,29 @@ priv fn gallery_question(_s: GalleryState, mut v: ui.View<GalleryMsg>) {
     v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(app.bg()) }) }) { mut v =>
         app.page_ground(mut v)
         v.col("page", ui.Box { h: .Fill, pad: ui.Insets.all(24.0), gap: 12.0 }) { mut v =>
-            v.text("title", "MKV Toolkit", v.style(app.typeset(20.0, ui.FACE_SEMIBOLD, app.text_ink())))
-            v.text("sub", "The page waits under the sheet.", v.style(app.typeset(12.0, ui.FACE_REGULAR, app.muted())))
+            v.text("title", "MKV Toolkit", v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD), color: .Some(app.text_ink()) }))
+            v.text("sub", "The page waits under the sheet.", v.style(app.typeset(.Note, app.muted())))
         }
-        app.ask_sheet(mut v, "Run 3 file(s)?", GAL_QUESTION_W, .NoOp, |mut v| {
-            v.text("lead", "Dry Run is off, so ffmpeg will write three outputs beside their sources.", v.style(app.typeset(13.0, ui.FACE_REGULAR, app.text_ink())))
+        app.ask_sheet(mut v, "Run 3 file(s)?", GAL_QUESTION_W, .NoOp, { mut v =>
+            v.text("lead", "Dry Run is off, so ffmpeg will write three outputs beside their sources.", v.style(app.typeset(.Body, app.text_ink())))
             v.col("jobs", ui.Box { gap: 4.0 }) { mut v =>
                 v.row("j1", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                     gallery_job_chip(mut v, "j1f", "Ready", .Good)
-                    v.text("j1t", "episode-01.mkv", v.style(app.typeset(12.0, ui.FACE_MONO, app.text_ink())))
+                    v.text("j1t", "episode-01.mkv", v.style(app.typeset(.Mono, app.text_ink())))
                 }
                 v.row("j2", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                     gallery_job_chip(mut v, "j2f", "Ready", .Good)
-                    v.text("j2t", "日本語のアニメ第01話.mkv", v.style(app.typeset(12.0, ui.FACE_MONO, app.text_ink())))
+                    v.text("j2t", "日本語のアニメ第01話.mkv", v.style(app.typeset(.Mono, app.text_ink())))
                 }
                 v.row("j3", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                     gallery_job_chip(mut v, "j3f", "Skipped", .Warning)
-                    v.text("j3t", "episode-03.mkv  ·  Output already exists", v.style(app.typeset(12.0, ui.FACE_MONO, app.muted())))
+                    v.text("j3t", "episode-03.mkv  ·  Output already exists", v.style(app.typeset(.Mono, app.muted())))
                 }
             }
             v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 v.space()
-                app.button(mut v, "q-cancel", "Cancel", .Glass, .NoOp)
-                app.button(mut v, "q-run", "Run 3 file(s)", .Blood, .NoOp)
+                app.button(mut v, "q-cancel", "Cancel", .Plain, .NoOp)
+                app.button(mut v, "q-run", "Run 3 file(s)", .Filled, .NoOp)
             }
         })
     }
@@ -505,18 +514,18 @@ priv fn gallery_tip(s: GalleryState, mut v: ui.View<GalleryMsg>) {
     v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(app.bg()) }) }) { mut v =>
         app.page_ground(mut v)
         v.col("page", ui.Box { h: .Fill, pad: ui.Insets.all(24.0), gap: 12.0 }) { mut v =>
-            v.text("title", "MKV Toolkit  ·  Tooltip", v.style(app.typeset(20.0, ui.FACE_SEMIBOLD, app.text_ink())))
+            v.text("title", "MKV Toolkit  ·  Tooltip", v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD), color: .Some(app.text_ink()) }))
             v.row("bar", ui.Box { gap: 10.0, align: .Center, w: .Fixed(480.0) }) { mut v =>
-                app.wide_button(mut v, "t-browse", "Browse Files", .Blood, 132.0, .NoOp)
+                app.wide_button(mut v, "t-browse", "Browse Files", .Filled, 132.0, .NoOp)
                 app.tell(mut v, G_TIP, { move opt => match opt {
                     .Some(t) => .Tell { tip: .Some(t) },
                     .None => .Tell { tip: .None },
                 } })
-                app.wide_button(mut v, "t-settings", "Settings", .Glass, 100.0, .NoOp)
-                app.wide_button(mut v, "t-details", "Details", .Glass, 92.0, .NoOp)
+                app.wide_button(mut v, "t-settings", "Settings", .Plain, 100.0, .NoOp)
+                app.wide_button(mut v, "t-details", "Details", .Plain, 92.0, .NoOp)
             }
             v.spacer("gap", .Fill, .Fixed(140.0))
-            v.text("note", "The tip waits 450 ms, sits above its control when there is room, goes below at the top, and stays inside the window.", v.style(app.typeset(12.0, ui.FACE_REGULAR, app.muted())))
+            v.text("note", "The tip waits 450 ms, sits above its control when there is room, goes below at the top, and stays inside the window.", v.style(app.typeset(.Note, app.muted())))
         }
         app.tip_label(s.hint, mut v)
     }

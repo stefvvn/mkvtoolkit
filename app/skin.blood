@@ -2,8 +2,6 @@
 /// nothing shifts when the pointer arrives, and no glow reaches farther than 8 px.
 namespace app
 
-// ---- Colours ----------------------------------------------------------------------------------
-
 pub const TEXT_HEX: u32 = 0xeef3fc
 pub const MUTED_HEX: u32 = 0x9eb0cf
 pub const VIDEO_HEX: u32 = 0x8fb4ff
@@ -56,9 +54,6 @@ pub fn veil_step() -> f32 {
     (1.0 - std.f64.pow(1.0 - VEIL_ALPHA.to_f64(), 1.0 / VEIL_STEPS.to_f64())).to_f32()
 }
 
-/// A hexadecimal sRGB colour with `alpha` (0 to 1).
-pub fn tint(hex: u32, alpha: f32) -> ui.Color { ui.Color.from_rgb(hex, alpha) }
-
 /// A point on a canvas path.
 pub fn point(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
 
@@ -67,23 +62,23 @@ pub fn point(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
 @derive(Copy, Eq) pub enum Ink { Text, Muted, Video, Audio, Subtitle, Gold, Good, Warning, Bad }
 
 /// Primary text colour, #eef3fc.
-pub fn text_ink() -> ui.Color { tint(TEXT_HEX, 1.0) }
+pub fn text_ink() -> ui.Color { ui.Color.from_rgb(TEXT_HEX, 1.0) }
 /// Muted secondary text colour, #9eb0cf.
-pub fn muted() -> ui.Color { tint(MUTED_HEX, 1.0) }
+pub fn muted() -> ui.Color { ui.Color.from_rgb(MUTED_HEX, 1.0) }
 /// Meaning colour for video streams, #8fb4ff.
-pub fn video() -> ui.Color { tint(VIDEO_HEX, 1.0) }
+pub fn video() -> ui.Color { ui.Color.from_rgb(VIDEO_HEX, 1.0) }
 /// Meaning colour for audio streams, #7ed6a5.
-pub fn audio() -> ui.Color { tint(AUDIO_HEX, 1.0) }
+pub fn audio() -> ui.Color { ui.Color.from_rgb(AUDIO_HEX, 1.0) }
 /// Meaning colour for subtitles, #f0cd86.
-pub fn subtitle() -> ui.Color { tint(SUBTITLE_HEX, 1.0) }
+pub fn subtitle() -> ui.Color { ui.Color.from_rgb(SUBTITLE_HEX, 1.0) }
 /// Starlight gold, #f0cd86, for the current choice and things that need attention.
-pub fn gold() -> ui.Color { tint(GOLD_HEX, 1.0) }
+pub fn gold() -> ui.Color { ui.Color.from_rgb(GOLD_HEX, 1.0) }
 /// Meaning colour for good states, #7ed6a5.
-pub fn good() -> ui.Color { tint(GOOD_HEX, 1.0) }
+pub fn good() -> ui.Color { ui.Color.from_rgb(GOOD_HEX, 1.0) }
 /// Meaning colour for warnings, #e8bd6c.
-pub fn warning() -> ui.Color { tint(WARNING_HEX, 1.0) }
+pub fn warning() -> ui.Color { ui.Color.from_rgb(WARNING_HEX, 1.0) }
 /// Meaning colour for failures and danger, #ff8078.
-pub fn bad() -> ui.Color { tint(BAD_HEX, 1.0) }
+pub fn bad() -> ui.Color { ui.Color.from_rgb(BAD_HEX, 1.0) }
 
 /// The colour of an `Ink` meaning.
 pub fn ink(i: Ink) -> ui.Color {
@@ -101,50 +96,75 @@ pub fn ink(i: Ink) -> ui.Color {
 }
 
 /// The window backdrop, #060912.
-pub fn bg() -> ui.Color { tint(BG_HEX, 1.0) }
+pub fn bg() -> ui.Color { ui.Color.from_rgb(BG_HEX, 1.0) }
 /// Glass panel surface, #0f1629.
-pub fn surface() -> ui.Color { tint(SURFACE_HEX, 1.0) }
+pub fn surface() -> ui.Color { ui.Color.from_rgb(SURFACE_HEX, 1.0) }
 /// The darker card and console ground, #090e1c.
-pub fn card_bg() -> ui.Color { tint(CARD_HEX, 1.0) }
+pub fn card_bg() -> ui.Color { ui.Color.from_rgb(CARD_HEX, 1.0) }
 /// Resting key glass, #16213d.
-pub fn key_bg() -> ui.Color { tint(KEY_HEX, 1.0) }
+pub fn key_bg() -> ui.Color { ui.Color.from_rgb(KEY_HEX, 1.0) }
 /// Hovered key glass, #22345e.
-pub fn key_hover() -> ui.Color { tint(KEY_HOVER_HEX, 1.0) }
+pub fn key_hover() -> ui.Color { ui.Color.from_rgb(KEY_HOVER_HEX, 1.0) }
 /// Pressed key glass, #0c1324.
-pub fn key_pressed() -> ui.Color { tint(KEY_PRESSED_HEX, 1.0) }
+pub fn key_pressed() -> ui.Color { ui.Color.from_rgb(KEY_PRESSED_HEX, 1.0) }
 /// The ground under a hovered row, #1e2d52.
-pub fn row_hover() -> ui.Color { tint(ROW_HOVER_HEX, 1.0) }
+pub fn row_hover() -> ui.Color { ui.Color.from_rgb(ROW_HOVER_HEX, 1.0) }
 /// The ground under a picked row, #1e2d52.
-pub fn picked_bg() -> ui.Color { tint(PICKED_HEX, 1.0) }
+pub fn picked_bg() -> ui.Color { ui.Color.from_rgb(PICKED_HEX, 1.0) }
 /// The ground of sheets, flags and tooltips, #121a30.
-pub fn badge_bg() -> ui.Color { tint(BADGE_HEX, 1.0) }
+pub fn badge_bg() -> ui.Color { ui.Color.from_rgb(BADGE_HEX, 1.0) }
 /// The border of sheets, flags and tooltips, #2f4370.
-pub fn badge_border() -> ui.Color { tint(0x2f4370, 1.0) }
+pub fn badge_border() -> ui.Color { ui.Color.from_rgb(0x2f4370, 1.0) }
 /// The recessed ground inside a well, #0d1426.
-pub fn field_bg() -> ui.Color { tint(0x0d1426, 1.0) }
+pub fn field_bg() -> ui.Color { ui.Color.from_rgb(0x0d1426, 1.0) }
 /// The top of the filled gradient, #4c7dff.
-pub fn accent() -> ui.Color { tint(ACCENT_HEX, 1.0) }
+pub fn accent() -> ui.Color { ui.Color.from_rgb(ACCENT_HEX, 1.0) }
 /// The bottom of the filled gradient, #163894.
-pub fn accent_deep() -> ui.Color { tint(ACCENT_DEEP_HEX, 1.0) }
-/// The lighter dusk at the top of the backdrop, #0d1428.
+pub fn accent_deep() -> ui.Color { ui.Color.from_rgb(ACCENT_DEEP_HEX, 1.0) }
+/// The deep navy of the window bar, #0d1428.
 pub fn top_ink() -> u32 { TOP_HEX }
 
 /// The single Astral theme of this program.
 pub fn theme() -> ui.Theme {
     ui.Theme {
-        bg: bg(), surface: surface(), border: tint(0x223055, 1.0)
-        text: text_ink(), muted: muted(), subtle: tint(0x6e80a3, 1.0), accent: accent()
+        bg: bg(), surface: surface(), border: ui.Color.from_rgb(0x223055, 1.0)
+        text: text_ink(), muted: muted(), subtle: ui.Color.from_rgb(0x6e80a3, 1.0), accent: accent()
     }
 }
 
-/// Text in one face, size and ink, without a box.
-pub fn typeset(size: f32, face: u8, color: ui.Color) -> ui.Style {
+/// Text roles that recur across the window, each with its own size and weight.
+@derive(Copy, Eq) pub enum TextRole { Small, Note, Mono, Label, Heading, Body, Strong, Title }
+
+/// Text in the named role, coloured by `color`, with no box around it.
+pub fn typeset(role: TextRole, color: ui.Color) -> ui.Style {
+    let size: f32 = match role {
+        .Small => 11.0
+        .Note => 12.0
+        .Mono => 12.0
+        .Label => 12.5
+        .Heading => 12.5
+        .Body => 13.0
+        .Strong => 13.0
+        .Title => 17.0
+    }
+    let face: u8 = match role {
+        .Small => ui.FACE_SEMIBOLD
+        .Note => ui.FACE_REGULAR
+        .Mono => ui.FACE_MONO
+        .Label => ui.FACE_MEDIUM
+        .Heading => ui.FACE_SEMIBOLD
+        .Body => ui.FACE_REGULAR
+        .Strong => ui.FACE_SEMIBOLD
+        .Title => ui.FACE_SEMIBOLD
+    }
     ui.Style { font: ui.Font.sized(size, face), color: .Some(color) }
 }
 
 /// A top-to-bottom gradient between two palette colours.
 pub fn pair_gradient(top_hex: u32, bottom_hex: u32) -> ui.Gradient {
-    ui.Gradient { from: tint(top_hex, 1.0), to: tint(bottom_hex, 1.0), vertical: true }
+    ui.Gradient {
+        from: ui.Color.from_rgb(top_hex, 1.0), to: ui.Color.from_rgb(bottom_hex, 1.0), vertical: true
+    }
 }
 
 /// The gradient of a filled control: `#4c7dff` at the top to `#163894` at the bottom.
@@ -155,8 +175,8 @@ pub fn fill_gradient() -> ui.Gradient {
 /// The dark veil over the fill under white words, so their ground stays above 4.5:1.
 pub fn fill_scrim() -> ui.Gradient {
     ui.Gradient {
-        from: tint(FILL_SCRIM_TOP_HEX, FILL_SCRIM_TOP_A)
-        to: tint(FILL_SCRIM_BOTTOM_HEX, FILL_SCRIM_BOTTOM_A)
+        from: ui.Color.from_rgb(FILL_SCRIM_TOP_HEX, FILL_SCRIM_TOP_A)
+        to: ui.Color.from_rgb(FILL_SCRIM_BOTTOM_HEX, FILL_SCRIM_BOTTOM_A)
         vertical: true
     }
 }
@@ -226,25 +246,48 @@ pub fn look_border(look: Look, rest: ui.Color, hover: ui.Color, pressed: ui.Colo
     }
 }
 
-/// The ring the toolkit paints around a focused control (1.5 pt, 3.5 pt out, text at 80 %),
-/// for the gallery's forced focus state.
-pub fn focus_ring<M>(mut v: ui.View<M>, w: f32, h: f32, radius: f32) {
+/// Paints one rounded halo ring `spread` points outside the box.
+priv fn halo_ring<M>(
+    mut v: ui.View<M>, w: f32, h: f32, radius: f32, spread: f32,
+    fill: ui.Color, border_w: f32, border_color: ui.Color,
+) {
     let _ = v.paint_rect(ui.PaintRect {
-        at: ui.Rect.new(-3.5, -3.5, w + 7.0, h + 7.0), radius: radius + 3.5,
-        fill: ui.Color.clear(), border_w: 1.5, border_color: tint(TEXT_HEX, 0.80)
+        at: ui.Rect.new(0.0 - spread, 0.0 - spread, w + spread * 2.0, h + spread * 2.0),
+        radius: radius + spread, fill, border_w, border_color
     })
 }
 
-// ---- Surfaces ---------------------------------------------------------------------------------
+/// Spreads and opacities of the eight soft rings of `bloom`, from the outermost inward.
+priv const BLOOM_SPREAD: [f32; 8] = [8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0]
+priv const BLOOM_ALPHA: [f32; 8] = [
+    0.0011718750465661287, 0.004687500186264515, 0.010546875186264515, 0.01875000074505806,
+    0.02929687686264515, 0.04218750074505806, 0.05742187798023224, 0.07500000298023224
+]
 
-/// The kinds of ground a piece of glass can be: a panel, a key, a well, a sheet or an off face.
-@derive(Copy, Eq) pub enum Ground { Panel, Key, Well, Sheet, Off }
+/// The ring the toolkit paints around a focused control (1.5 pt, 3.5 pt out, text at 80 %),
+/// for the gallery's forced focus state.
+pub fn focus_ring<M>(mut v: ui.View<M>, w: f32, h: f32, radius: f32) {
+    halo_ring(mut v, w, h, radius, 3.5, ui.Color.clear(), 1.5, ui.Color.from_rgb(TEXT_HEX, 0.80))
+}
+
+/// A tight bloom around what matters most, `w` by `h` with `radius`: nothing past 8 points.
+pub fn bloom<M>(mut v: ui.View<M>, w: f32, h: f32, radius: f32) {
+    let glow = ui.Color.from_rgb(0x6b9aff, 1.0)
+    for i in 0..8u64 {
+        halo_ring(mut v, w, h, radius, BLOOM_SPREAD[i],
+            glow.with_alpha(BLOOM_ALPHA[i]), 0.0, ui.Color.clear())
+    }
+}
+
+/// The kinds of ground a piece of glass can be: a panel, a key, a well, a sheet, an off face or
+/// the bright filled control.
+@derive(Copy, Eq) pub enum Ground { Panel, Key, Well, Sheet, Off, Fill }
 
 /// The style of one ground at `radius`.
 pub fn ground(kind: Ground, radius: f32) -> ui.Style {
     match kind {
         .Panel => ui.Style {
-            radius, bg: .Some(surface()), border_w: 1.0, border: .Some(tint(0xb0ceff, 0.17))
+            radius, bg: .Some(surface()), border_w: 1.0, border: .Some(ui.Color.from_rgb(0xb0ceff, 0.17))
             glass: .Surface
             glass_rim: .Some(ui.GlassRim {
                 width: 1.0, glow_spread: 8.0, glow: 0.010, sheen: 0.4, corner: 0.35, wash: 0.014
@@ -253,8 +296,8 @@ pub fn ground(kind: Ground, radius: f32) -> ui.Style {
         .Key => ui.Style {
             radius
             bg: .Some(key_bg()), hover_bg: .Some(key_hover()), pressed_bg: .Some(key_pressed())
-            border_w: 1.0, border: .Some(tint(0xe0c284, 0.28))
-            hover_border: .Some(tint(0xebd29a, 0.54))
+            border_w: 1.0, border: .Some(ui.Color.from_rgb(0xe0c284, 0.28))
+            hover_border: .Some(ui.Color.from_rgb(0xebd29a, 0.54))
             glass: .Surface
             glass_rim: .Some(ui.GlassRim {
                 width: 1.0, glow_spread: 7.0, glow: 0.018, sheen: 0.4, corner: 0.35, wash: 0.045
@@ -262,8 +305,10 @@ pub fn ground(kind: Ground, radius: f32) -> ui.Style {
         }
         .Well => ui.Style {
             radius
-            gradient: .Some(ui.Gradient { from: tint(0x04060c, 1.0), to: tint(0x0d1426, 1.0), vertical: true })
-            border_w: 1.0, border: .Some(tint(0x223055, 1.0))
+            gradient: .Some(ui.Gradient {
+                from: ui.Color.from_rgb(0x04060c, 1.0), to: ui.Color.from_rgb(0x0d1426, 1.0), vertical: true
+            })
+            border_w: 1.0, border: .Some(ui.Color.from_rgb(0x223055, 1.0))
         }
         .Sheet => ui.Style {
             overlay: true, blocks_input: true, radius, bg: .Some(badge_bg()),
@@ -271,33 +316,36 @@ pub fn ground(kind: Ground, radius: f32) -> ui.Style {
             shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: 0.7
         }
         .Off => ui.Style {
-            radius, bg: .Some(surface()), border_w: 1.0, border: .Some(tint(0x223055, 1.0))
+            radius, bg: .Some(surface()), border_w: 1.0, border: .Some(ui.Color.from_rgb(0x223055, 1.0))
+        }
+        .Fill => ui.Style {
+            radius, gradient: .Some(fill_gradient()), border_w: 1.0,
+            border: .Some(ui.Color.from_rgb(0x9ec4ff, 0.55))
         }
     }
 }
 
-/// A tight bloom around what matters most, `w` by `h` with `radius`: nothing past 8 points.
-pub fn bloom<M>(mut v: ui.View<M>, w: f32, h: f32, radius: f32) {
-    let glow = tint(0x6b9aff, 1.0)
-    for step in 0..8u64 {
-        let reach = (8u64 - step).to_f32()
-        let strength = (step + 1u64).to_f32() / 8.0
-        let _ = v.paint_rect(ui.PaintRect {
-            at: ui.Rect.new(0.0 - reach, 0.0 - reach, w + reach * 2.0, h + reach * 2.0),
-            radius: radius + reach, fill: glow.with_alpha(strength * strength * 0.075)
-        })
-    }
-}
-
-/// The 1 px light on the upper edge of a sheet `w` wide. Call it first inside the sheet.
-pub fn sheet_glint<M>(mut v: ui.View<M>, w: f32) {
-    let line_w = std.num.max(w - 18.0, 0.0)
+/// The pale hairline drawn along the inside top edge of a sheet, under its contents.
+@inline
+priv fn sheet_glint<M>(mut v: ui.View<M>, width: f32) {
+    let line_w = std.num.max(width - 18.0, 0.0)
     let _ = v.paint_rect(ui.PaintRect {
-        at: ui.Rect.new(9.0, 0.0, line_w, 1.0), fill: tint(0xe8d09a, 0.30)
+        at: ui.Rect.new(9.0, 0.0, line_w, 1.0),
+        fill: ui.Color.from_rgb(0xe8d09a, 0.30)
     })
 }
 
-// ---- Text that fits ---------------------------------------------------------------------------
+/// A sheet panel with its top hairline already drawn, so callers only supply the frame and body.
+pub fn sheet_panel<M>(
+    mut v: ui.View<M>, key: str, frame: ui.Box, face: ui.Style, width: f32,
+    body: |mut ui.View<M>| -> (),
+) {
+    let shell = ui.Box { style: v.style(face), ..frame }
+    v.col(key, shell) { mut v =>
+        sheet_glint(mut v, width)
+        body(mut v)
+    }
+}
 
 /// `text` in `font`, cut to at most `max_w` and ended in "…". Empty text stays empty.
 pub fn fit_text<M>(mut v: ui.View<M>, text: str, font: ui.Font, max_w: f32) -> str {
@@ -328,18 +376,14 @@ pub fn fit_text<M>(mut v: ui.View<M>, text: str, font: ui.Font, max_w: f32) -> s
     "${text[..cut]}…"
 }
 
-// ---- What can be pressed ----------------------------------------------------------------------
-
-/// `Blood` is for what matters most, `Glass` for everything else.
-@derive(Copy, Eq) pub enum Kind { Glass, Blood }
+/// How a button is painted: `Plain` rests on the key ground, `Filled` on the bright fill.
+@derive(Copy, Eq) pub enum Kind { Plain, Filled }
 
 pub const BUTTON_H: f32 = 32.0
 
-priv fn label_font() -> ui.Font { ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center) }
-
 /// The natural width of a button with `label` in points.
 pub fn button_span<M>(mut v: ui.View<M>, label: str) -> f32 {
-    v.measure_text(label, label_font()) + 28.0
+    v.measure_text(label, ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)) + 28.0
 }
 
 /// The invisible box over a face that answers the mouse and keys, carries its hover and
@@ -353,7 +397,63 @@ priv fn press_target<M>(
     }), move msg)
 }
 
-/// A filled gradient button or glass button. Click, Space or Enter sends `msg`; Tab reaches it;
+/// A box of `width` that is a press target on `face_ground`, its off face, or its filled ground,
+/// with `face` painted above it.
+@inline
+priv fn press_face<M>(
+    mut v: ui.View<M>, key: str, width: f32, face_ground: Ground, label: str,
+    enabled: bool, move msg: M, face: |mut ui.View<M>| -> (),
+) {
+    v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(BUTTON_H) }) { mut v =>
+        if !enabled {
+            v.rect("off", ui.Box { h: .Fill, style: v.style(ground(.Off, 8.0)) })
+            v.describe(ui.DISABLED, label)
+        } else if face_ground == .Fill {
+            v.stack("ground", ui.Box { h: .Fill }) { mut v =>
+                v.decorative()
+                let scrim_face = ui.Style { radius: 8.0, gradient: .Some(fill_scrim()) }
+                two_tone(mut v, "gradient", ui.Box { h: .Fill }, ground(.Fill, 8.0),
+                    "scrim", ui.Box { h: .Fill }, scrim_face)
+            }
+            press_target(mut v, label, move msg, ui.Style {
+                radius: 8.0, bg: .Some(ui.Color.clear())
+                hover_bg: .Some(ui.Color.from_rgb(0xffffff, 0.10))
+                pressed_bg: .Some(ui.Color.from_rgb(0x02040d, 0.35))
+            })
+        } else {
+            press_target(mut v, label, move msg, ui.Style {
+                color: .Some(text_ink()), hover_color: .Some(ui.Color.from_rgb(0xffffff, 1.0)),
+                ..ground(face_ground, 8.0)
+            })
+        }
+        face(mut v)
+    }
+}
+
+/// The words of a button, centred over its face and never taking the pointer.
+@inline
+priv fn button_words<M>(mut v: ui.View<M>, label: str, width: f32, kind: Kind, enabled: bool) {
+    let th = theme()
+    let w = std.num.max(width, 24.0)
+    let fitted = fit_text(mut v, label, ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), std.num.max(w - 20.0, 0.0))
+    v.col("words", ui.Box {
+        h: .Fill, align: .Center, justify: .Center,
+        pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }
+    }) { mut v =>
+        v.decorative()
+        let c = if !enabled { muted() } else if kind == .Filled {
+            ui.Color.from_rgb(0xffffff, 1.0)
+        } else {
+            th.text
+        }
+        let label_style = ui.Style {
+            font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(c)
+        }
+        v.text("label", fitted, v.style(label_style))
+    }
+}
+
+/// A plain or filled button. Click, Space or Enter sends `msg`; Tab reaches it;
 /// when disabled it is marked off, painted muted and sends nothing. The filled button
 /// is `#4c7dff` to `#163894` with a thin dark scrim under its white label so the label keeps
 /// 4.5:1 wherever it sits on the gradient.
@@ -361,37 +461,10 @@ pub fn wide_button<M>(
     mut v: ui.View<M>, key: str, label: str, kind: Kind, width: f32, move msg: M, enabled: bool = true,
 ) {
     let w = std.num.max(width, 24.0)
-    let th = theme()
-    let font = label_font()
-    let fitted = fit_text(mut v, label, font, std.num.max(w - 20.0, 0.0))
-    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(BUTTON_H) }) { mut v =>
-        if !enabled {
-            v.rect("off", ui.Box { h: .Fill, style: v.style(ground(.Off, 8.0)) })
-            v.describe(ui.DISABLED, label)
-        } else if kind == .Blood {
-            v.stack("ground", ui.Box { h: .Fill }) { mut v =>
-                v.decorative()
-                v.rect("gradient", ui.Box { h: .Fill, style: v.style(ui.Style {
-                    radius: 8.0, gradient: .Some(fill_gradient()), border_w: 1.0, border: .Some(tint(0x9ec4ff, 0.55))
-                }) })
-                v.rect("scrim", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 8.0, gradient: .Some(fill_scrim()) }) })
-            }
-            press_target(mut v, label, move msg, ui.Style {
-                radius: 8.0, bg: .Some(ui.Color.clear())
-                hover_bg: .Some(tint(0xffffff, 0.10)), pressed_bg: .Some(tint(0x02040d, 0.35))
-            })
-        } else {
-            press_target(mut v, label, move msg, ui.Style {
-                color: .Some(th.text), hover_color: .Some(tint(0xffffff, 1.0)), ..ground(.Key, 8.0)
-            })
-        }
-        // The words sit above the fill and never take the pointer.
-        v.col("words", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
-            v.decorative()
-            let c = if !enabled { muted() } else if kind == .Blood { tint(0xffffff, 1.0) } else { th.text }
-            v.text("label", fitted, v.style(typeset(13.0, ui.FACE_MEDIUM, c)))
-        }
-    }
+    let face_ground: Ground = if kind == .Filled { Ground.Fill } else { Ground.Key }
+    press_face(mut v, key, w, face_ground, label, enabled, move msg, { mut v =>
+        button_words(mut v, label.clone(), width, kind, enabled)
+    })
 }
 
 /// A button as wide as its label, capped to the window so a very long name ends in "…" and pushes
@@ -403,23 +476,23 @@ pub fn button<M>(mut v: ui.View<M>, key: str, label: str, kind: Kind, move msg: 
     wide_button(mut v, key, label, kind, w, move msg, enabled)
 }
 
-/// A square glass button with a picture drawn by `face`, a label for its meaning. Click, Space or
-/// Enter sends `msg`; Tab reaches it; when off it sends nothing and is marked disabled.
-pub fn icon_button<M>(
-    mut v: ui.View<M>, key: str, label: str, move msg: M, enabled: bool, face: |mut ui.View<M>| -> (),
-) {
-    v.stack(key, ui.Box { w: .Fixed(BUTTON_H), h: .Fixed(BUTTON_H) }) { mut v =>
-        if enabled {
-            press_target(mut v, label, move msg, ground(.Key, 8.0))
-        } else {
-            v.rect("off", ui.Box { h: .Fill, style: v.style(ground(.Off, 8.0)) })
-            v.describe(ui.DISABLED, label)
-        }
-        v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.decorative(); face(mut v) }
+/// The centred picture inside an icon button.
+@inline
+priv fn icon_face<M>(mut v: ui.View<M>, face: |mut ui.View<M>| -> ()) {
+    v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.decorative()
+        face(mut v)
     }
 }
 
-// ---- Choices ----------------------------------------------------------------------------------
+/// A square key with a picture drawn by `face`, labelled for screen readers.
+pub fn icon_button<M>(
+    mut v: ui.View<M>, key: str, label: str, move msg: M, enabled: bool, face: |mut ui.View<M>| -> (),
+) {
+    press_face(mut v, key, BUTTON_H, .Key, label, enabled, move msg, { mut v =>
+        icon_face(mut v, face)
+    })
+}
 
 priv const RADIO_SIZE: f32 = 16.0
 priv const RADIO_DOT: f32 = 7.0
@@ -450,7 +523,8 @@ pub fn radio_row<M>(
             if move up is .Some(m) { v.on_key(.Up, ui.Mods {}, move m) }
             if move down is .Some(m) { v.on_key(.Down, ui.Mods {}, move m) }
         } else {
-            v.rect("off", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()) }) })
+            let empty = ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()) }
+            v.rect("off", ui.Box { h: .Fill, style: v.style(empty) })
             v.describe(ui.DISABLED | ui.SELECTABLE, "")
         }
         v.row("content", ui.Box {
@@ -463,16 +537,16 @@ pub fn radio_row<M>(
                     if enabled {
                         v.rect("fill", ui.Box { h: .Fill, style: v.style(ui.Style {
                             corners: .Circle, gradient: .Some(fill_gradient()), border_w: 1.0,
-                            border: .Some(tint(0x9ec4ff, 0.85))
+                            border: .Some(ui.Color.from_rgb(0x9ec4ff, 0.85))
                         }) })
                     } else {
                         v.rect("fill", ui.Box { h: .Fill, style: v.style(ui.Style {
-                            corners: .Circle, bg: .Some(tint(0x24324f, 1.0)), border_w: 1.0,
-                            border: .Some(tint(0x3a4a6b, 1.0))
+                            corners: .Circle, bg: .Some(ui.Color.from_rgb(0x24324f, 1.0)), border_w: 1.0,
+                            border: .Some(ui.Color.from_rgb(0x3a4a6b, 1.0))
                         }) })
                     }
                     v.col("dot_row", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                        let dot_ink = if enabled { tint(0xffffff, 1.0) } else { muted() }
+                        let dot_ink = if enabled { ui.Color.from_rgb(0xffffff, 1.0) } else { muted() }
                         v.rect("dot", ui.Box {
                             w: .Fixed(RADIO_DOT), h: .Fixed(RADIO_DOT),
                             style: v.style(ui.Style { corners: .Circle, bg: .Some(dot_ink) })
@@ -486,12 +560,10 @@ pub fn radio_row<M>(
                 }
             }
             let label_c = if enabled { th.text } else { muted() }
-            v.text("label", fitted, v.style(typeset(13.0, ui.FACE_REGULAR, label_c)))
+            v.text("label", fitted, v.style(typeset(.Body, label_c)))
         }
     }
 }
-
-// ---- Typing -----------------------------------------------------------------------------------
 
 /// A line to type in, `h` high, which shows `hint` while it is empty. Editing sends
 /// `send(change)`; Tab reaches it; when `enabled` is false it shows `text` muted, is marked
@@ -511,17 +583,17 @@ pub fn typing<M>(
         ui.Style { focus_for: field_id, clip_children: true, ..ground(.Well, 8.0) }
     } else {
         ui.Style {
-            clip_children: true, border: .Some(tint(0x223055, 0.55)), ..ground(.Off, 8.0)
+            clip_children: true, border: .Some(ui.Color.from_rgb(0x223055, 0.55)), ..ground(.Off, 8.0)
         }
     }
     v.stack(key, ui.Box { w, h: .Fixed(h), style: v.style(frame) }) { mut v =>
         if enabled {
             let ink_color = if text.value.len() == 0 { muted() } else { text_ink() }
-            let style = v.style(ui.Style {
+            let field_style = ui.Style {
                 font, color: .Some(ink_color), radius: 8.0, bg: .Some(ui.Color.clear())
                 pad: ui.Insets.xy(11.0, (h - 18.0) / 2.0)
-            })
-            v.text_field("text", hint, text, ui.FieldSpec { h: .Fixed(h), font: .Some(font), style }, send)
+            }
+            v.text_field("text", hint, text, ui.FieldSpec { h: .Fixed(h), font: .Some(font), style: v.style(field_style) }, send)
             if focus is .Some(changed) {
                 v.on_input({ move e => match e.kind {
                     .Focus => .Send(changed(true))
@@ -533,35 +605,96 @@ pub fn typing<M>(
             v.row("off", ui.Box { h: .Fill, w: .Fill, align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
                 let shown = if text.value.len() > 0 { text.value.clone() } else { hint.clone() }
                 let fitted = fit_text(mut v, shown, font, std.num.max(field_w - 22.0, 0.0))
-                v.text("value", fitted, v.style(typeset(13.0, ui.FACE_REGULAR, muted())))
+                v.text("value", fitted, v.style(typeset(.Body, muted())))
             }
             v.describe(ui.DISABLED, text.value)
         }
     }
 }
 
-// ---- Questions --------------------------------------------------------------------------------
-
 /// Between a sheet and the bar above it, and the window's lower edge.
 pub const SHEET_GAP: f32 = 8.0
 
-/// The dim layer the question puts over the waiting page.
-priv fn ask_scrim() -> ui.Style {
-    ui.Style { overlay: true, blocks_input: true, bg: .Some(tint(0x02040a, 0.74)) }
+/// How a layer reacts to a pointer outside its sheet.
+@derive(Copy, Eq) priv enum Away { None, Press, Click }
+
+/// The away target and closing keys of a layer, drawn before its sheet.
+@inline
+priv fn layer_away<M: std.Clone>(
+    mut v: ui.View<M>, away: Away, close: Option<M>,
+    down_key: Option<M>, up_key: Option<M>, enter_key: Option<M>,
+) {
+    if away != .None {
+        match close {
+            .Some(bye) => {
+                let clear = ui.Style { bg: .Some(ui.Color.clear()) }
+                let shut = bye.clone()
+                if away == .Press {
+                    v.rect("away", ui.Box { h: .Fill, style: v.style(clear) })
+                    v.on_input({ move e => match e.kind {
+                        .Down { .. } => .Send(shut.clone()),
+                        _ => .Pass,
+                    } })
+                } else {
+                    v.rect("away", ui.Box { h: .Fill, w: .Fill, style: v.style(clear) })
+                    v.on_click(bye.clone())
+                    v.on_input({ move e => match e.kind {
+                        .Down { button, .. } => if button == .Right { .Send(shut.clone()) } else { .Pass },
+                        _ => .Pass,
+                    } })
+                }
+                v.decorative()
+                v.key(.Escape, ui.Mods {}, bye.clone())
+            }
+            .None => {}
+        }
+    }
+    if down_key is .Some(m) { v.key(.Down, ui.Mods {}, m.clone()) }
+    if up_key is .Some(m) { v.key(.Up, ui.Mods {}, m.clone()) }
+    if enter_key is .Some(m) { v.key(.Enter, ui.Mods {}, m.clone()) }
 }
 
-/// What is not the sheet: a press on it sends `no`. The toolkit makes whatever hears the pointer a stop for
-/// Tab, also this. Not with `on_click`, so that Space and Enter do nothing there.
-priv fn click_outside<M: std.Clone>(mut v: ui.View<M>, no: M) {
-    v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
-    v.on_input({ move e => match e.kind {
-        .Down { .. } => .Send(no.clone())
-        _ => .Pass,
-    } })
-    v.decorative()
+/// The ground of a layer over the page, optionally dimmed and input-blocking.
+priv fn layer_style(dim: Option<ui.Color>, block: bool) -> ui.Style {
+    ui.Style { overlay: true, blocks_input: block, bg: dim }
+}
+
+/// A layer that covers the window and puts its body directly inside it.
+@inline
+priv fn bare_layer<M: std.Clone>(
+    mut v: ui.View<M>, key: str, shell: ui.Box, dim: Option<ui.Color>, block: bool,
+    away: Away, close: Option<M>, body: |mut ui.View<M>| -> (),
+) {
+    let box = ui.Box { style: v.style(layer_style(dim, block)), ..shell }
+    v.stack(key, box) { mut v =>
+        layer_away(mut v, away, close, Option<M>.None, Option<M>.None, Option<M>.None)
+        body(mut v)
+    }
+}
+
+/// A layer that covers the window and places a sheet panel with the body inside it.
+@inline
+priv fn sheet_layer<M: std.Clone>(
+    mut v: ui.View<M>, key: str, shell: ui.Box, dim: Option<ui.Color>, block: bool,
+    away: Away, close: Option<M>, down_key: Option<M>, up_key: Option<M>, enter_key: Option<M>,
+    place_key: str, place: ui.Box, panel_key: str, frame: ui.Box, face: ui.Style, panel_width: f32,
+    body: |mut ui.View<M>| -> (),
+) {
+    let box = ui.Box { style: v.style(layer_style(dim, block)), ..shell }
+    v.stack(key, box) { mut v =>
+        layer_away(mut v, away, close, down_key, up_key, enter_key)
+        v.col(place_key, place) { mut v =>
+            let panel = ui.Box { style: v.style(face), ..frame }
+            v.col(panel_key, panel) { mut v =>
+                sheet_glint(mut v, panel_width)
+                body(mut v)
+            }
+        }
+    }
 }
 
 /// The title row of a sheet: fitted title at the left and the closing key at the right.
+@inline
 priv fn sheet_title_row<M: std.Clone>(
     mut v: ui.View<M>, title: str, width: f32, move no: M,
 ) {
@@ -572,44 +705,54 @@ priv fn sheet_title_row<M: std.Clone>(
     let fitted = fit_text(mut v, title, title_font, title_room)
     let ink_color = theme().text
     v.row("head", ui.Box { w: .Fill, h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
-        v.text("title", fitted, v.style(typeset(16.0, ui.FACE_SEMIBOLD, ink_color)))
+        let title_style = ui.Style { font: title_font, color: .Some(ink_color) }
+        v.text("title", fitted, v.style(title_style))
         v.space()
-        wide_button(mut v, "close", close_label, .Glass, close_w, move no)
+        wide_button(mut v, "close", close_label, .Plain, close_w, move no)
     }
 }
 
-/// Asks something over the page, which waits: a scrim, a sheet with `title`, and `body` inside.
-/// A click outside, Escape, or whatever sends `no` closes it. Tab reaches the controls in `body`;
-/// the title ends in "…" if it is too long for the sheet, which is `width` wide.
+/// Puts a centred sheet with a title row and `body` over the page. A click outside, Escape or
+/// `no` closes it; Tab reaches the controls in the body, and a long title ends in "…".
 pub fn ask_sheet<M: std.Clone>(
     mut v: ui.View<M>, title: str, width: f32, no: M, body: |mut ui.View<M>| -> (),
 ) {
-    v.stack("question", ui.Box { h: .Fill, style: v.style(ask_scrim()) }) { mut v =>
-        click_outside(mut v, no.clone())
-        // Below the bar, whose keys lie over everything.
-        v.col("place", ui.Box {
-            h: .Fill, align: .Center, justify: .Center,
-            pad: ui.Insets { left: 0.0, top: HEADER_H + SHEET_GAP, right: 0.0, bottom: SHEET_GAP }
-        }) { mut v =>
-            let panel_face = ui.Style { pad: ui.Insets.all(22.0), ..ground(.Sheet, 14.0) }
-            v.col("panel", ui.Box { w: .Fixed(width), h: .Hug, gap: 14.0, style: v.style(panel_face) }) { mut v =>
-                v.describe_dialog()
-                sheet_glint(mut v, width)
-                v.key(.Escape, ui.Mods {}, no.clone())
-                sheet_title_row(mut v, title, width, no.clone())
-                body(mut v)
-            }
-        }
+    let place_pad = ui.Insets {
+        left: 0.0, top: HEADER_H + SHEET_GAP, right: 0.0, bottom: SHEET_GAP
     }
+    let place_box = ui.Box { h: .Fill, align: .Center, justify: .Center, pad: place_pad }
+    let dim = ui.Color.from_rgb(0x02040a, 0.74)
+    let face = ui.Style { pad: ui.Insets.all(22.0), ..ground(.Sheet, 14.0) }
+    let frame = ui.Box { w: .Fixed(width), h: .Hug, gap: 14.0 }
+    sheet_layer(mut v, "question", ui.Box { h: .Fill }, .Some(dim), true, .Press,
+        .Some(no.clone()), Option<M>.None, Option<M>.None, Option<M>.None,
+        "place", place_box, "panel", frame, face, width, { mut v =>
+            v.describe_dialog()
+            sheet_title_row(mut v, title, width, no.clone())
+            body(mut v)
+        })
 }
 
-// ---- The page ---------------------------------------------------------------------------------
+/// Height of the soft dawn gradient along the top of the window's page.
+priv const DAWN_HEIGHT: f32 = 340.0
 
-/// The near-black behind everything.
+/// Draws two sibling layers in the current stack: a ground fill and a second face above it.
+priv fn two_tone<M>(
+    mut v: ui.View<M>, lower_key: str, lower_box: ui.Box, lower_face: ui.Style,
+    upper_key: str, upper_box: ui.Box, upper_face: ui.Style,
+) {
+    v.rect(lower_key, ui.Box { style: v.style(lower_face), ..lower_box })
+    v.rect(upper_key, ui.Box { style: v.style(upper_face), ..upper_box })
+}
+
+/// Paints the window's dark base and the soft dawn over its top as two layers.
 pub fn page_ground<M>(mut v: ui.View<M>) {
-    v.col("backdrop", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
-        v.decorative()
-        let dusk = ui.Gradient { from: tint(top_ink(), 1.0), to: bg(), vertical: true }
-        v.rect("dusk", ui.Box { h: .Fixed(340.0), style: v.style(ui.Style { gradient: .Some(dusk) }) })
+    let base = ui.Style { bg: .Some(bg()) }
+    let dawn = ui.Style {
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.from_rgb(TOP_HEX, 1.0), to: bg(), vertical: true
+        })
     }
+    two_tone(mut v, "backdrop", ui.Box { h: .Fill }, base,
+        "dusk", ui.Box { h: .Fixed(DAWN_HEIGHT) }, dawn)
 }

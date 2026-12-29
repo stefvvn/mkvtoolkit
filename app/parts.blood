@@ -47,10 +47,10 @@ pub fn check_row<M>(
                         v.rect("gradient", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 4.0, gradient: .Some(fill_gradient()) }) })
                         v.rect("scrim", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 4.0, gradient: .Some(fill_scrim()) }) })
                     } else {
-                        v.rect("off_fill", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 4.0, bg: .Some(tint(0x24324f, 1.0)), border_w: 1.0, border: .Some(tint(0x3a4a6b, 1.0)) }) })
+                        v.rect("off_fill", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 4.0, bg: .Some(ui.Color.from_rgb(0x24324f, 1.0)), border_w: 1.0, border: .Some(ui.Color.from_rgb(0x3a4a6b, 1.0)) }) })
                     }
                     v.col("tick", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                        v.text("mark", "\u{2713}", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_BOLD), color: .Some(if enabled { tint(0xffffff, 1.0) } else { muted() }) }))
+                        v.text("mark", "\u{2713}", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_BOLD), color: .Some(if enabled { ui.Color.from_rgb(0xffffff, 1.0) } else { muted() }) }))
                     }
                 } else {
                     let border_c = if enabled { muted().with_alpha(0.75) } else { muted().with_alpha(0.45) }
@@ -59,7 +59,7 @@ pub fn check_row<M>(
                     }) })
                 }
             }
-            v.text("label", fitted, v.style(typeset(13.0, ui.FACE_REGULAR, if enabled { t.text } else { muted() })))
+            v.text("label", fitted, v.style(typeset(.Body, if enabled { t.text } else { muted() })))
         }
     }
 }
@@ -78,7 +78,7 @@ pub fn card<M>(
     v.col(key, ui.Box { w: if width > 0.0 { .Fixed(w) } else { .Fill }, gap: 6.0 }) { mut v =>
         if title.len() > 0 {
             let fitted = fit_text(mut v, title, ui.Font.sized(11.0, ui.FACE_SEMIBOLD), std.num.max(w - 2.0, 0.0))
-            v.text("title", fitted, v.style(typeset(11.0, ui.FACE_SEMIBOLD, muted())))
+            v.text("title", fitted, v.style(typeset(.Small, muted())))
         }
         v.col("frame", ui.Box {
             w: .Fill, gap: CARD_GAP, pad: ui.Insets.all(CARD_PAD),
@@ -180,7 +180,7 @@ pub fn console<M>(
     }
     let seen = console_seen(state, total_rows, h)
     let brand = v.style(ui.Style {
-        radius: 8.0, bg: .Some(card_bg()), border_w: 1.0, border: .Some(tint(0x223055, 1.0)), clip_children: true
+        radius: 8.0, bg: .Some(card_bg()), border_w: 1.0, border: .Some(ui.Color.from_rgb(0x223055, 1.0)), clip_children: true
     })
     v.stack(panel_key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: brand }) { mut v =>
         // Find the visible wrapped rows.
@@ -233,8 +233,8 @@ pub fn console<M>(
                 v.space()
                 v.stack("bar", ui.Box { w: .Fixed(CONSOLE_BAR_W), h: .Fill }) { mut v =>
                     v.decorative()
-                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(4.0, CONSOLE_PAD_Y, 3.0, seen.tall), radius: 1.5, fill: tint(0x1a2540, 1.0) })
-                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(3.0, gy, 5.0, grip_h), radius: 2.5, fill: tint(0x8fa1c1, 0.75) })
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(4.0, CONSOLE_PAD_Y, 3.0, seen.tall), radius: 1.5, fill: ui.Color.from_rgb(0x1a2540, 1.0) })
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(3.0, gy, 5.0, grip_h), radius: 2.5, fill: ui.Color.from_rgb(0x8fa1c1, 0.75) })
                 }
             }
         }
@@ -351,7 +351,7 @@ pub fn fill<M>(mut v: ui.View<M>, key: str, w: f32, h: f32, radius: f32, image: 
     let span_w = std.num.max(w, 1.0)
     let span_h = std.num.max(h, 1.0)
     let corner = std.num.max(std.num.min(radius, std.num.min(span_w, span_h) * 0.5), 0.0)
-    let deep = tint(FILL_DEEP_HEX, 1.0)
+    let deep = ui.Color.from_rgb(FILL_DEEP_HEX, 1.0)
     v.stack(key, ui.Box {
         w: .Fixed(span_w), h: .Fixed(span_h),
         style: v.style(ui.Style { radius: corner, clip_children: true, bg: .Some(deep) })
@@ -387,7 +387,7 @@ priv fn label_veil<M>(mut v: ui.View<M>, width: f32, height: f32) {
             let out = VEIL_FADE * (VEIL_STEPS - 1u64 - i).to_f32() / (VEIL_STEPS - 1u64).to_f32()
             let _ = v.paint_rect(ui.PaintRect {
                 at: ui.Rect.new(0.0 - out, 0.0 - out, w + out * 2.0, h + out * 2.0),
-                radius: 3.0 + out, fill: tint(VEIL_HEX, veil_step())
+                radius: 3.0 + out, fill: ui.Color.from_rgb(VEIL_HEX, veil_step())
             })
         }
     }
@@ -405,7 +405,7 @@ priv fn vessel_fill<M>(
         v.decorative()
         fill(mut v, "fill", grown_w, inner_h, 0.0, image)
         if amount < 1.0 {
-            let rim = tint(FILL_LINE_HEX, 0.9)
+            let rim = ui.Color.from_rgb(FILL_LINE_HEX, 0.9)
             v.rect("edge", ui.Box {
                 w: .Fixed(2.0), h: .Fill, style: v.style(ui.Style { bg: .Some(rim) })
             })
@@ -428,7 +428,7 @@ pub fn vessel<M>(
     let inner_h = std.num.max(height - 2.0, 0.0)
     let grown = ratio * inner_w
     let tray = ui.Style {
-        clip_children: true, border: .Some(tint(0x6b83b8, 0.85)), ..ground(.Well, corner)
+        clip_children: true, border: .Some(ui.Color.from_rgb(0x6b83b8, 0.85)), ..ground(.Well, corner)
     }
     v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(height), style: v.style(tray) }) { mut v =>
         if grown > 0.5 { vessel_fill(mut v, grown, inner_h, ratio, image) }
@@ -447,7 +447,7 @@ pub fn vessel<M>(
             v.decorative()
             if fitted.len() > 0 {
                 v.text("label", fitted, v.style(ui.Style {
-                    font, color: .Some(tint(0xffffff, 1.0)), text_trim: .Cap
+                    font, color: .Some(ui.Color.from_rgb(0xffffff, 1.0)), text_trim: .Cap
                 }))
             }
         }
@@ -505,14 +505,14 @@ pub fn vessel_button<M>(
         let clear = ui.Color.clear()
         let hit = v.style(ui.Style {
             font, radius: 8.0,
-            bg: look_bg(look, .Some(clear), tint(HOVER_HEX, 0.14), tint(0x02040d, 0.28)),
-            hover_bg: .Some(tint(HOVER_HEX, 0.14)), pressed_bg: .Some(tint(0x02040d, 0.28)),
-            color: .Some(tint(0xffffff, 1.0)), hover_color: .Some(tint(0xffffff, 1.0)),
-            pressed_color: .Some(tint(0xffffff, 1.0)),
+            bg: look_bg(look, .Some(clear), ui.Color.from_rgb(HOVER_HEX, 0.14), ui.Color.from_rgb(0x02040d, 0.28)),
+            hover_bg: .Some(ui.Color.from_rgb(HOVER_HEX, 0.14)), pressed_bg: .Some(ui.Color.from_rgb(0x02040d, 0.28)),
+            color: .Some(ui.Color.from_rgb(0xffffff, 1.0)), hover_color: .Some(ui.Color.from_rgb(0xffffff, 1.0)),
+            pressed_color: .Some(ui.Color.from_rgb(0xffffff, 1.0)),
             text_align: .Some(.Center), text_trim: .Cap, pad: words_pad,
             border_w: 1.0,
-            border: .Some(look_border(look, tint(0x8fb2ff, 0.95), tint(0xdce8ff, 1.0), tint(0x8fb2ff, 0.95))),
-            hover_border: .Some(tint(0xdce8ff, 1.0)), pressed_border: .Some(tint(0x8fb2ff, 0.95)),
+            border: .Some(look_border(look, ui.Color.from_rgb(0x8fb2ff, 0.95), ui.Color.from_rgb(0xdce8ff, 1.0), ui.Color.from_rgb(0x8fb2ff, 0.95))),
+            hover_border: .Some(ui.Color.from_rgb(0xdce8ff, 1.0)), pressed_border: .Some(ui.Color.from_rgb(0x8fb2ff, 0.95)),
             focus_for: hit_id
         })
         v.button_box("hit", fitted, .Fill, .Fill, hit, move msg)
@@ -540,7 +540,7 @@ pub fn picker<M>(
     let fitted = fit_text(mut v, label, font, std.num.max(width - 34.0, 0.0))
     v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(height) }) { mut v =>
         if !enabled || look == .Off {
-            let dim_face = ui.Style { border: .Some(tint(0x223055, 0.55)), ..ground(.Off, 7.0) }
+            let dim_face = ui.Style { border: .Some(ui.Color.from_rgb(0x223055, 0.55)), ..ground(.Off, 7.0) }
             v.rect("off", ui.Box { h: .Fill, style: v.style(dim_face) })
             v.describe(ui.DISABLED, label)
             let pad = ui.Insets { left: 9.0, top: 0.0, right: 9.0, bottom: 0.0 }
@@ -555,13 +555,13 @@ pub fn picker<M>(
             }
         } else {
             let (top_hex, low_hex, border_c, hover_c, ink_c) = match tone {
-                .Plain => (PICK_TOP_HEX, PICK_LOW_HEX, tint(0xe0c284, 0.28), tint(0xebd29a, 0.54), text_ink())
-                .Makes => (PICK_MAKE_TOP_HEX, PICK_MAKE_LOW_HEX, tint(0x6b9aff, 0.67), tint(0x9ec4ff, 0.88), text_ink())
-                .Gone => (PICK_TOP_HEX, PICK_LOW_HEX, tint(0xe0c284, 0.28), tint(0xebd29a, 0.54), tint(0x8294b8, 1.0))
+                .Plain => (PICK_TOP_HEX, PICK_LOW_HEX, ui.Color.from_rgb(0xe0c284, 0.28), ui.Color.from_rgb(0xebd29a, 0.54), text_ink())
+                .Makes => (PICK_MAKE_TOP_HEX, PICK_MAKE_LOW_HEX, ui.Color.from_rgb(0x6b9aff, 0.67), ui.Color.from_rgb(0x9ec4ff, 0.88), text_ink())
+                .Gone => (PICK_TOP_HEX, PICK_LOW_HEX, ui.Color.from_rgb(0xe0c284, 0.28), ui.Color.from_rgb(0xebd29a, 0.54), ui.Color.from_rgb(0x8294b8, 1.0))
             }
             if look == .Focused { focus_ring(mut v, width, height, 7.0) }
             v.rect("base", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, gradient: .Some(pair_gradient(top_hex, low_hex)) }) })
-            let chev_ink = if tone == .Gone { tint(0x8294b8, 1.0) } else { muted() }
+            let chev_ink = if tone == .Gone { ui.Color.from_rgb(0x8294b8, 1.0) } else { muted() }
             let chev_pad = ui.Insets { left: 0.0, top: 0.0, right: 9.0, bottom: 0.0 }
             v.row("chev_row", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .End, pad: chev_pad }) { mut v =>
                 v.decorative()
@@ -571,13 +571,13 @@ pub fn picker<M>(
             let clear = ui.Color.clear()
             let hit = v.style(ui.Style {
                 font, radius: 7.0,
-                bg: look_bg(look, .Some(clear), tint(HOVER_HEX, 0.10), tint(0x02040d, 0.28)),
+                bg: look_bg(look, .Some(clear), ui.Color.from_rgb(HOVER_HEX, 0.10), ui.Color.from_rgb(0x02040d, 0.28)),
                 color: .Some(ink_c),
-                hover_color: .Some(if tone == .Gone { tint(0xb9c9e4, 1.0) } else { tint(0xffffff, 1.0) }),
-                pressed_color: .Some(tint(0xffffff, 1.0)),
+                hover_color: .Some(if tone == .Gone { ui.Color.from_rgb(0xb9c9e4, 1.0) } else { ui.Color.from_rgb(0xffffff, 1.0) }),
+                pressed_color: .Some(ui.Color.from_rgb(0xffffff, 1.0)),
                 text_align: .Some(.Left), text_trim: .Cap,
                 pad: ui.Insets { left: 9.0, top: 0.0, right: 31.0, bottom: 0.0 },
-                hover_bg: .Some(tint(HOVER_HEX, 0.10)), pressed_bg: .Some(tint(0x02040d, 0.28)),
+                hover_bg: .Some(ui.Color.from_rgb(HOVER_HEX, 0.10)), pressed_bg: .Some(ui.Color.from_rgb(0x02040d, 0.28)),
                 border_w: 1.0,
                 border: .Some(look_border(look, border_c, hover_c, hover_c)),
                 hover_border: .Some(hover_c), pressed_border: .Some(hover_c),
@@ -644,7 +644,7 @@ priv fn menu_row_face<M: std.Clone>(
     if line_before {
         let rule_pad = ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 }
         v.row("line${index}", ui.Box { h: .Fixed(9.0), w: .Fill, align: .Center, pad: rule_pad }) { mut v =>
-            let rule_c = tint(0x223055, 1.0)
+            let rule_c = ui.Color.from_rgb(0x223055, 1.0)
             v.rect("rule", ui.Box {
                 h: .Fixed(1.0), w: .Fill, style: v.style(ui.Style { bg: .Some(rule_c) })
             })
@@ -654,11 +654,11 @@ priv fn menu_row_face<M: std.Clone>(
     let row_font = ui.Font.aligned(13.0, weight, .Left)
     let fitted = fit_text(mut v, label, row_font, std.num.max(width - 50.0, 0.0))
     let ink_c = if danger { bad() } else if on { gold() } else { text_ink() }
-    let hover_c = if danger { bad() } else if on { tint(0xf7dca4, 1.0) } else { tint(0xffffff, 1.0) }
+    let hover_c = if danger { bad() } else if on { ui.Color.from_rgb(0xf7dca4, 1.0) } else { ui.Color.from_rgb(0xffffff, 1.0) }
     let forced_look = forced && look != .Auto
     let active: Look = if forced_look { look } else { .Auto }
-    let hot_bg = tint(0x22345e, 1.0)
-    let down_bg = tint(0x18274c, 1.0)
+    let hot_bg = ui.Color.from_rgb(0x22345e, 1.0)
+    let down_bg = ui.Color.from_rgb(0x18274c, 1.0)
     let rest_bg: Option<ui.Color> = if forced_look {
         match look {
             .Hover => .Some(hot_bg),
@@ -700,6 +700,35 @@ priv fn menu_row_face<M: std.Clone>(
     }
 }
 
+/// The scrolling rows of the sheet menu.
+@inline
+priv fn menu_sheet_body<M: std.Clone>(
+    mut v: ui.View<M>, rows: [MenuRow<M>], width: f32, count: u64, has_cur: bool, cur: u64,
+) {
+    v.describe(ui.EXPANDED, "menu")
+    v.scroll("rows", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+        for i in 0..count {
+            menu_row_face(mut v, rows[i].key, rows[i].label, rows[i].on, rows[i].danger,
+                rows[i].line_before, i, width, has_cur && i == cur, .Auto, false, rows[i].msg.clone())
+        }
+    }
+}
+
+/// The menu layer, with all placement data already settled into parameters.
+@inline
+priv fn menu_sheet_layer<M: std.Clone>(
+    mut v: ui.View<M>, rows: [MenuRow<M>], width: f32, count: u64, has_cur: bool, cur: u64,
+    move close: M, move down_msg: M, move up_msg: M, move enter_msg: Option<M>,
+    frame: ui.Box, sheet_face: ui.Style, place_pad: ui.Insets,
+) {
+    let place_box = ui.Box { h: .Fill, w: .Fill, pad: place_pad }
+    sheet_layer(mut v, "menu", ui.Box { h: .Fill, w: .Fill }, Option<ui.Color>.None, true, .Click,
+        .Some(close), .Some(down_msg), .Some(up_msg), enter_msg,
+        "place", place_box, "sheet", frame, sheet_face, width, { mut v =>
+            menu_sheet_body(mut v, rows, width, count, has_cur, cur)
+        })
+}
+
 /// The sheet menu. Rows show a gold tick for the current choice, gold words, danger words and a
 /// hairline before rows that ask for one. Up and Down send `mark(row)` for the row they reach;
 /// Enter picks the row at `cursor`; Escape or a press elsewhere sends `close`. A `cursor` past the
@@ -729,42 +758,18 @@ pub fn menu<M: std.Clone>(
     let (left, top) = menu_place(at, width, panel_h, win_w, win_h)
     let has_cur = cursor < count
     let cur = if has_cur { cursor } else { 0u64 }
-    let flat = ui.Style { overlay: true, blocks_input: true }
+    let down_msg = mark(menu_step(cursor, 1i64, count))
+    let up_msg = mark(menu_step(cursor, -1i64, count))
+    let enter_msg: Option<M> = if has_cur { .Some(rows[cur].msg.clone()) } else { .None }
     let sheet_face = ui.Style {
-        pad: ui.Insets.all(5.0), radius: 10.0, bg: .Some(tint(MENU_HEX, 1.0)),
-        border_w: 1.0, border: .Some(tint(0xe0c284, 0.40)),
+        pad: ui.Insets.all(5.0), radius: 10.0, bg: .Some(ui.Color.from_rgb(MENU_HEX, 1.0)),
+        border_w: 1.0, border: .Some(ui.Color.from_rgb(0xe0c284, 0.40)),
         shadow_blur: 24.0, shadow_dy: 10.0, shadow_alpha: 0.65, clip_children: true
     }
-    let clear = ui.Style { bg: .Some(ui.Color.clear()) }
+    let frame = ui.Box { w: .Fixed(width), h: .Fixed(panel_h) }
     let place_pad = ui.Insets { left, top, right: 0.0, bottom: 0.0 }
-    v.stack("menu", ui.Box { h: .Fill, w: .Fill, style: v.style(flat) }) { mut v =>
-        v.rect("away", ui.Box { h: .Fill, w: .Fill, style: v.style(clear) })
-        v.on_click(close.clone())
-        let right_close = close.clone()
-        v.on_input({ move e => match e.kind {
-            .Down { button, .. } => if button == .Right { .Send(right_close.clone()) } else { .Pass },
-            _ => .Pass,
-        } })
-        v.decorative()
-        v.key(.Escape, ui.Mods {}, close.clone())
-        v.key(.Down, ui.Mods {}, mark(menu_step(cursor, 1i64, count)))
-        v.key(.Up, ui.Mods {}, mark(menu_step(cursor, -1i64, count)))
-        if has_cur {
-            v.key(.Enter, ui.Mods {}, rows[cur].msg.clone())
-        }
-        v.col("place", ui.Box { h: .Fill, w: .Fill, pad: place_pad }) { mut v =>
-            v.col("sheet", ui.Box { w: .Fixed(width), h: .Fixed(panel_h), style: v.style(sheet_face) }) { mut v =>
-                v.describe(ui.EXPANDED, "menu")
-                sheet_glint(mut v, width)
-                v.scroll("rows", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-                    for i in 0..count {
-                        menu_row_face(mut v, rows[i].key, rows[i].label, rows[i].on, rows[i].danger,
-                            rows[i].line_before, i, width, has_cur && i == cur, .Auto, false, rows[i].msg.clone())
-                    }
-                }
-            }
-        }
-    }
+    menu_sheet_layer(mut v, rows, width, count, has_cur, cur, close.clone(), down_msg.clone(),
+        up_msg.clone(), enter_msg.clone(), frame, sheet_face, place_pad)
 }
 
 /// Side-by-side choices in a groove. The picked one fills with the texture and its veil, with
@@ -818,16 +823,16 @@ pub fn segments<M>(
             let ink_c = if muted_mode {
                 muted()
             } else if chosen || (preview && look == .Hover) {
-                tint(0xffffff, 1.0)
+                ui.Color.from_rgb(0xffffff, 1.0)
             } else {
-                tint(0xa9b9d6, 1.0)
+                ui.Color.from_rgb(0xa9b9d6, 1.0)
             }
             v.stack("seg${i}", ui.Box { w: .Fixed(slot_w), h: .Fixed(inner_h) }) { mut v =>
                 if muted_mode {
                     if chosen {
                         let picked_off = ui.Style {
-                            radius: 7.0, bg: .Some(tint(0x24324f, 1.0)), border_w: 1.0,
-                            border: .Some(tint(0x3a4a6b, 1.0))
+                            radius: 7.0, bg: .Some(ui.Color.from_rgb(0x24324f, 1.0)), border_w: 1.0,
+                            border: .Some(ui.Color.from_rgb(0x3a4a6b, 1.0))
                         }
                         v.rect("off_sel", ui.Box { h: .Fill, style: v.style(picked_off) })
                     } else {
@@ -853,18 +858,18 @@ pub fn segments<M>(
                             label_veil(mut v, plate_w, inner_h - 2.0)
                         }
                     }
-                    let lit = if chosen { tint(HOVER_HEX, 0.14) } else { tint(HOVER_HEX, 0.08) }
-                    let down = tint(0x02040d, 0.30)
-                    let edge_rest = if chosen { tint(0x8fb2ff, 0.95) } else { ui.Color.clear() }
-                    let edge_hot = if chosen { tint(0xdce8ff, 1.0) } else { ui.Color.clear() }
+                    let lit = if chosen { ui.Color.from_rgb(HOVER_HEX, 0.14) } else { ui.Color.from_rgb(HOVER_HEX, 0.08) }
+                    let down = ui.Color.from_rgb(0x02040d, 0.30)
+                    let edge_rest = if chosen { ui.Color.from_rgb(0x8fb2ff, 0.95) } else { ui.Color.clear() }
+                    let edge_hot = if chosen { ui.Color.from_rgb(0xdce8ff, 1.0) } else { ui.Color.clear() }
                     let forced_look: Look = if preview { look } else { Look.Auto }
                     let hit_id = v.scope_id().child("hit")
                     let pad = ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 }
                     let hit = v.style(ui.Style {
                         font, radius: 7.0,
                         bg: look_bg(forced_look, .Some(ui.Color.clear()), lit, down),
-                        color: .Some(ink_c), hover_color: .Some(tint(0xffffff, 1.0)),
-                        pressed_color: .Some(tint(0xffffff, 1.0)),
+                        color: .Some(ink_c), hover_color: .Some(ui.Color.from_rgb(0xffffff, 1.0)),
+                        pressed_color: .Some(ui.Color.from_rgb(0xffffff, 1.0)),
                         text_align: .Some(.Center), text_trim: .Cap, pad,
                         hover_bg: .Some(lit), pressed_bg: .Some(down),
                         border_w: 1.0,
@@ -888,15 +893,15 @@ priv fn tile_tag<M>(mut v: ui.View<M>, key: str, text: str, meaning: Ink, badge:
     let w = std.num.max(std.num.min(natural, std.num.max(max_w, 16.0)), 16.0)
     let fitted = fit_text(mut v, text, font, std.num.max(w - 16.0, 0.0))
     let (ink_c, border_c) = match meaning {
-        .Gold => (tint(TAG_GOLD_HEX, 1.0), tint(GOLD_HEX, 0.60)),
-        .Bad => (bad(), tint(BAD_HEX, 0.55)),
-        _ => (text_ink(), tint(0xb0ceff, 0.25)),
+        .Gold => (ui.Color.from_rgb(TAG_GOLD_HEX, 1.0), ui.Color.from_rgb(GOLD_HEX, 0.60)),
+        .Bad => (bad(), ui.Color.from_rgb(BAD_HEX, 0.55)),
+        _ => (text_ink(), ui.Color.from_rgb(0xb0ceff, 0.25)),
     }
     v.col(key, ui.Box {
         w: .Fixed(w), h: .Hug, align: .Center, justify: .Center,
         pad: ui.Insets { left: 7.0, top: 2.0, right: 7.0, bottom: 2.0 },
         style: v.style(ui.Style {
-            radius: 5.0, bg: .Some(tint(TAG_HEX, TAG_ALPHA)), border_w: 1.0, border: .Some(border_c)
+            radius: 5.0, bg: .Some(ui.Color.from_rgb(TAG_HEX, TAG_ALPHA)), border_w: 1.0, border: .Some(border_c)
         })
     }) { mut v =>
         v.text("text", fitted, v.style(ui.Style { font, color: .Some(ink_c) }))
@@ -934,7 +939,7 @@ pub fn picture_tile<M>(
     let r: f32 = 9.0
     v.stack(key, ui.Box {
         w: .Fixed(rw), h: .Fixed(rh),
-        style: v.style(ui.Style { radius: r, clip_children: true, bg: .Some(tint(0x05070d, 1.0)) })
+        style: v.style(ui.Style { radius: r, clip_children: true, bg: .Some(ui.Color.from_rgb(0x05070d, 1.0)) })
     }) { mut v =>
         v.decorative()
         if !face.image.is_none() {
@@ -966,7 +971,7 @@ pub fn picture_tile<M>(
             h: .Fill, w: .Fill,
             style: v.style(ui.Style {
                 radius: r, bg: .Some(ui.Color.clear()), border_w: 1.0,
-                border: .Some(if hot { tint(0x8fb2ff, 1.0) } else { tint(0xb0ceff, 0.18) })
+                border: .Some(if hot { ui.Color.from_rgb(0x8fb2ff, 1.0) } else { ui.Color.from_rgb(0xb0ceff, 0.18) })
             })
         })
     }
@@ -1002,8 +1007,8 @@ priv fn tile_tube<M>(mut v: ui.View<M>, w: f32, share: f32, image: ui.ImageId) {
         v.stack("tube", ui.Box {
             w: .Fixed(tube_w), h: .Fixed(tube_h),
             style: v.style(ui.Style {
-                radius: 6.0, clip_children: true, bg: .Some(tint(0x060a16, 0.85)),
-                border_w: 1.0, border: .Some(tint(0x6b83b8, 1.0))
+                radius: 6.0, clip_children: true, bg: .Some(ui.Color.from_rgb(0x060a16, 0.85)),
+                border_w: 1.0, border: .Some(ui.Color.from_rgb(0x6b83b8, 1.0))
             })
         }) { mut v =>
             if amount > 0.0 { vessel_fill(mut v, fill_w, tube_h - 2.0, amount, image) }
@@ -1019,7 +1024,7 @@ priv fn tile_tube<M>(mut v: ui.View<M>, w: f32, share: f32, image: ui.ImageId) {
                 v.decorative()
                 v.spacer("before", .Fixed(label_x), .Fill)
                 v.text("label", pct, v.style(ui.Style {
-                    font, color: .Some(tint(0xffffff, 1.0)), text_trim: .Cap
+                    font, color: .Some(ui.Color.from_rgb(0xffffff, 1.0)), text_trim: .Cap
                 }))
             }
         }

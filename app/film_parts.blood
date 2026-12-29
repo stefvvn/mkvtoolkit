@@ -38,7 +38,7 @@ pub fn film_done_line(f: Film) -> str {
 priv fn fp_row_rule(mut v: ui.View<Msg>) {
     v.col("sep", ui.Box { w: .Fill, h: .Fill, justify: .Start }) { mut v =>
         v.decorative()
-        let hair = tint(FP_RULE_HEX, 0.09)
+        let hair = ui.Color.from_rgb(FP_RULE_HEX, 0.09)
         v.rect("rule", ui.Box {
             h: .Fixed(1.0), w: .Fill, style: v.style(ui.Style { bg: .Some(hair) })
         })
@@ -49,7 +49,7 @@ priv fn fp_empty_row(mut v: ui.View<Msg>, key: str, h: f32, text: str, pad_left:
     let side = ui.Insets { left: pad_left, top: 0.0, right: 10.0, bottom: 0.0 }
     let ink_color = muted()
     v.row(key, ui.Box { w: .Fill, h: .Fixed(h), align: .Center, pad: side }) { mut v =>
-        v.text("text", text, v.style(typeset(12.0, ui.FACE_REGULAR, ink_color)))
+        v.text("text", text, v.style(typeset(.Note, ink_color)))
     }
 }
 
@@ -64,11 +64,11 @@ priv fn fp_star(
         if on { "Played first" } else { "Play first" }
     }
     let glyph_ink = if !enabled {
-        if on { tint(GOLD_HEX, 0.50) } else { tint(FP_QUIET_HEX, 0.70) }
+        if on { ui.Color.from_rgb(GOLD_HEX, 0.50) } else { ui.Color.from_rgb(FP_QUIET_HEX, 0.70) }
     } else if on {
         gold()
     } else {
-        tint(FP_QUIET_HEX, 1.0)
+        ui.Color.from_rgb(FP_QUIET_HEX, 1.0)
     }
     v.stack(key, ui.Box { w: .Fixed(18.0), h: .Fixed(30.0) }) { mut v =>
         if enabled {
@@ -76,8 +76,8 @@ priv fn fp_star(
             let hit = v.style(ui.Style {
                 font: ui.Font.sized(0.0, 0u8), radius: 6.0,
                 bg: .Some(ui.Color.clear()),
-                hover_bg: .Some(tint(HOVER_HEX, 0.10)),
-                pressed_bg: .Some(tint(0x02040d, 0.28)),
+                hover_bg: .Some(ui.Color.from_rgb(HOVER_HEX, 0.10)),
+                pressed_bg: .Some(ui.Color.from_rgb(0x02040d, 0.28)),
                 focus_for: hit_id
             })
             let msg = if sub {
@@ -173,12 +173,12 @@ priv fn fp_track_row_two(
                 let full_name = media.track_name(stream, track)
                 let name_font = ui.Font.sized(13.0, ui.FACE_REGULAR)
                 let name_fit = fit_text(mut v, full_name, name_font, text_room)
-                v.text("name", name_fit, v.style(typeset(13.0, ui.FACE_REGULAR, text_ink())))
+                v.text("name", name_fit, v.style(typeset(.Body, text_ink())))
                 if name_fit != full_name { tell_tip(mut v, full_name) }
                 let full_codec = media.track_codec(stream)
                 let codec_font = ui.Font.sized(12.0, ui.FACE_REGULAR)
                 let codec_fit = fit_text(mut v, full_codec, codec_font, text_room)
-                v.text("codec", codec_fit, v.style(typeset(12.0, ui.FACE_REGULAR, tint(FP_LINE_HEX, 1.0))))
+                v.text("codec", codec_fit, v.style(typeset(.Note, ui.Color.from_rgb(FP_LINE_HEX, 1.0))))
                 if codec_fit != full_codec { tell_tip(mut v, full_codec) }
             }
             fp_picker(mut v, id, sub, track, label, tone, enabled, 136.0)
@@ -201,7 +201,7 @@ pub fn tracks_two(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
     v.row("tracks_two", ui.Box { w: .Fixed(width), gap }) { mut v =>
         v.col("sound_col", ui.Box { w: .Fixed(col_w), gap: 6.0 }) { mut v =>
             v.text("sound_heading", "Sound",
-                v.style(typeset(12.5, ui.FACE_SEMIBOLD, tint(FP_HEAD_HEX, 1.0))))
+                v.style(typeset(.Heading, ui.Color.from_rgb(FP_HEAD_HEX, 1.0))))
             v.col("sound_card", ui.Box { w: .Fixed(col_w), gap: 0.0, style: v.style(ground(.Panel, 11.0)) }) { mut v =>
                 if audio.len() == 0u64 {
                     fp_empty_row(mut v, "sound_empty", 50.0, "No sound tracks", 12.0)
@@ -218,7 +218,7 @@ pub fn tracks_two(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
         }
         v.col("sub_col", ui.Box { w: .Fixed(col_w), gap: 6.0 }) { mut v =>
             v.text("sub_heading", "Subtitles",
-                v.style(typeset(12.5, ui.FACE_SEMIBOLD, tint(FP_HEAD_HEX, 1.0))))
+                v.style(typeset(.Heading, ui.Color.from_rgb(FP_HEAD_HEX, 1.0))))
             v.col("sub_card", ui.Box { w: .Fixed(col_w), gap: 0.0, style: v.style(ground(.Panel, 11.0)) }) { mut v =>
                 if subs.len() == 0u64 {
                     fp_empty_row(mut v, "sub_empty", 50.0, "No subtitles", 12.0)
@@ -239,8 +239,8 @@ pub fn tracks_two(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
 // ---- Workbench: In the film -> In the new file ------------------------------------------------
 
 priv fn fp_table_header(mut v: ui.View<Msg>, width: f32) {
-    let glow = tint(FP_HEAD_HEX, 1.0)
-    let head_style = v.style(typeset(12.5, ui.FACE_SEMIBOLD, glow))
+    let glow = ui.Color.from_rgb(FP_HEAD_HEX, 1.0)
+    let head_style = v.style(typeset(.Heading, glow))
     let side = ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 0.0 }
     v.row("header", ui.Box {
         w: .Fixed(width), h: .Fixed(24.0), align: .Center, gap: 8.0, pad: side
@@ -258,9 +258,9 @@ priv fn fp_table_header(mut v: ui.View<Msg>, width: f32) {
 
 priv fn fp_section_label(mut v: ui.View<Msg>, key: str, text: str, width: f32) {
     let pad = ui.Insets { left: 2.0, top: 10.0, right: 2.0, bottom: 5.0 }
-    let ink_color = tint(FP_FAINT_HEX, 1.0)
+    let ink_color = ui.Color.from_rgb(FP_FAINT_HEX, 1.0)
     v.col(key, ui.Box { w: .Fixed(width), pad }) { mut v =>
-        v.text("text", text, v.style(typeset(12.5, ui.FACE_MEDIUM, ink_color)))
+        v.text("text", text, v.style(typeset(.Label, ink_color)))
     }
 }
 
@@ -291,15 +291,15 @@ priv fn fp_track_row_table(
             let codec_room = std.num.max(text_room - name_w - 7.0, 12.0)
             let codec_fit = fit_text(mut v, full_codec, codec_font, codec_room)
             v.row("words", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 7.0 }) { mut v =>
-                v.text("name", name_fit, v.style(typeset(13.0, ui.FACE_REGULAR, text_ink())))
+                v.text("name", name_fit, v.style(typeset(.Body, text_ink())))
                 if name_fit != full_name { tell_tip(mut v, full_name) }
-                v.text("codec", codec_fit, v.style(typeset(12.0, ui.FACE_REGULAR, tint(FP_LINE_HEX, 1.0))))
+                v.text("codec", codec_fit, v.style(typeset(.Note, ui.Color.from_rgb(FP_LINE_HEX, 1.0))))
                 if codec_fit != full_codec { tell_tip(mut v, full_codec) }
             }
             v.row("arrow", ui.Box { w: .Fixed(22.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.text("glyph", "\u{2192}", v.style(ui.Style {
                     font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center),
-                    color: .Some(if changed { gold() } else { tint(FP_QUIET_HEX, 1.0) })
+                    color: .Some(if changed { gold() } else { ui.Color.from_rgb(FP_QUIET_HEX, 1.0) })
                 }))
             }
             fp_picker(mut v, id, sub, track, label, tone, enabled, 162.0)
@@ -326,7 +326,7 @@ pub fn tracks_table(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
             v.row("tracks_two", ui.Box { w: .Fixed(width), gap }) { mut v =>
                 v.col("sound_col", ui.Box { w: .Fixed(col_w), gap: 6.0 }) { mut v =>
                     v.text("sound_heading", "Sound",
-                        v.style(typeset(12.5, ui.FACE_SEMIBOLD, tint(FP_HEAD_HEX, 1.0))))
+                        v.style(typeset(.Heading, ui.Color.from_rgb(FP_HEAD_HEX, 1.0))))
                     v.col("sound_card", ui.Box { w: .Fixed(col_w), gap: 0.0, style: v.style(ground(.Panel, 11.0)) }) { mut v =>
                         if audio.len() == 0u64 {
                             fp_empty_row(mut v, "sound_empty", 43.0, "No sound tracks", 12.0)
@@ -344,7 +344,7 @@ pub fn tracks_table(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
                 }
                 v.col("sub_col", ui.Box { w: .Fixed(col_w), gap: 6.0 }) { mut v =>
                     v.text("sub_heading", "Subtitles",
-                        v.style(typeset(12.5, ui.FACE_SEMIBOLD, tint(FP_HEAD_HEX, 1.0))))
+                        v.style(typeset(.Heading, ui.Color.from_rgb(FP_HEAD_HEX, 1.0))))
                     v.col("sub_card", ui.Box { w: .Fixed(col_w), gap: 0.0, style: v.style(ground(.Panel, 11.0)) }) { mut v =>
                         if subs.len() == 0u64 {
                             fp_empty_row(mut v, "sub_empty", 43.0, "No subtitles", 12.0)
@@ -444,8 +444,8 @@ priv fn fp_mode_button(
                 v.rect("off_sel", ui.Box {
                     h: .Fill,
                     style: v.style(ui.Style {
-                        radius: 7.0, bg: .Some(tint(0x24324f, 1.0)),
-                        border_w: 1.0, border: .Some(tint(0x3a4a6b, 1.0))
+                        radius: 7.0, bg: .Some(ui.Color.from_rgb(0x24324f, 1.0)),
+                        border_w: 1.0, border: .Some(ui.Color.from_rgb(0x3a4a6b, 1.0))
                     })
                 })
             } else {
@@ -469,21 +469,21 @@ priv fn fp_mode_button(
                 })
             }
             let hit_id = v.scope_id().child("hit")
-            let ink_c = if on { tint(0xffffff, 1.0) } else { tint(0xa9b9d6, 1.0) }
+            let ink_c = if on { ui.Color.from_rgb(0xffffff, 1.0) } else { ui.Color.from_rgb(0xa9b9d6, 1.0) }
             let hit = v.style(ui.Style {
                 font: if on { font_on } else { font_off }, radius: 7.0,
                 bg: .Some(ui.Color.clear()),
-                hover_bg: .Some(if on { tint(HOVER_HEX, 0.14) } else { tint(HOVER_HEX, 0.08) }),
-                pressed_bg: .Some(tint(0x02040d, 0.30)),
+                hover_bg: .Some(if on { ui.Color.from_rgb(HOVER_HEX, 0.14) } else { ui.Color.from_rgb(HOVER_HEX, 0.08) }),
+                pressed_bg: .Some(ui.Color.from_rgb(0x02040d, 0.30)),
                 color: .Some(ink_c),
-                hover_color: .Some(tint(0xffffff, 1.0)),
-                pressed_color: .Some(tint(0xffffff, 1.0)),
+                hover_color: .Some(ui.Color.from_rgb(0xffffff, 1.0)),
+                pressed_color: .Some(ui.Color.from_rgb(0xffffff, 1.0)),
                 text_align: .Some(.Center), text_trim: .Cap,
                 pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 },
                 border_w: 1.0,
-                border: .Some(if on { tint(0x8fb2ff, 0.95) } else { ui.Color.clear() }),
-                hover_border: .Some(if on { tint(0xdce8ff, 1.0) } else { ui.Color.clear() }),
-                pressed_border: .Some(if on { tint(0x8fb2ff, 0.95) } else { ui.Color.clear() }),
+                border: .Some(if on { ui.Color.from_rgb(0x8fb2ff, 0.95) } else { ui.Color.clear() }),
+                hover_border: .Some(if on { ui.Color.from_rgb(0xdce8ff, 1.0) } else { ui.Color.clear() }),
+                pressed_border: .Some(if on { ui.Color.from_rgb(0x8fb2ff, 0.95) } else { ui.Color.clear() }),
                 focus_for: hit_id
             })
             v.button_box("hit", label.clone(), .Fill, .Fill, hit, move msg)
@@ -510,7 +510,7 @@ priv fn fp_quality_row(
         room - field_w - 8.0 - (if show_hint { hint_w + 8.0 } else { 0.0 }), 20.0)
     let label_fit = fit_text(mut v, label, label_font, label_room)
     let label_fit_w = v.measure_text(label_fit, label_font)
-    v.text("cq_lbl", label_fit, v.style(typeset(12.0, ui.FACE_REGULAR, text_ink())))
+    v.text("cq_lbl", label_fit, v.style(typeset(.Note, text_ink())))
     if label_fit != label { tell_tip(mut v, label) }
     typing(mut v, "cut-quality", "", s.cq, .Fixed(field_w), 28.0,
         { move c => Msg.EditCq { change: c } }, enabled, .Some(cut_focus))
@@ -518,7 +518,7 @@ priv fn fp_quality_row(
     if show_hint {
         let hint_fit = fit_text(mut v, hint, hint_font, std.num.max(
             room - label_fit_w - field_w - 16.0, 10.0))
-        v.text("cq_hint", hint_fit, v.style(typeset(11.0, ui.FACE_REGULAR, muted())))
+        v.text("cq_hint", hint_fit, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(muted()) }))
         if hint_fit != hint { tell_tip(mut v, hint) }
     }
 }
@@ -531,9 +531,9 @@ priv fn fp_note_row(
     let note_room = std.num.max(room - btn_w - 8.0, 20.0)
     let note_font = ui.Font.sized(12.0, ui.FACE_REGULAR)
     let shown = fit_text(mut v, note, note_font, note_room)
-    v.text("cut_note", shown, v.style(typeset(12.0, ui.FACE_REGULAR, warning())))
+    v.text("cut_note", shown, v.style(typeset(.Note, warning())))
     if shown != note { tell_tip(mut v, note) }
-    wide_button(mut v, "cut-there", "Start there", .Glass, btn_w, .StartAtKeyframe, enabled)
+    wide_button(mut v, "cut-there", "Start there", .Plain, btn_w, .StartAtKeyframe, enabled)
     if enabled { tell_tip(mut v, "Move the start time to where the fast cut really starts") }
 }
 
@@ -571,10 +571,10 @@ pub fn cut_strip(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
             }) { mut v =>
                 v.col("summary", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
                     let shown = fit_text(mut v, whole_text, font, text_room)
-                    v.text("whole", shown, v.style(typeset(13.0, ui.FACE_REGULAR, muted())))
+                    v.text("whole", shown, v.style(typeset(.Body, muted())))
                     if shown != whole_text { tell_tip(mut v, whole_text) }
                 }
-                wide_button(mut v, "cut-open", cut_label, .Glass, btn_w, .OpenCut { id }, enabled)
+                wide_button(mut v, "cut-open", cut_label, .Plain, btn_w, .OpenCut { id }, enabled)
             }
             if encoded {
                 v.spacer("gap_cut_quality", .Fixed(1.0), .Fixed(4.0))
@@ -615,14 +615,14 @@ pub fn cut_strip(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
                 w: .Fixed(width), h: .Fixed(TUBE_H), align: .Center, justify: .Center
             }) { mut v =>
                 v.text("no_length", "This film does not say how long it is",
-                    v.style(typeset(12.5, ui.FACE_REGULAR, muted())))
+                    v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(muted()) }))
             }
         }
         v.spacer("gap_tube_fields", .Fixed(1.0), .Fixed(6.0))
         v.row("time_row", ui.Box {
             w: .Fixed(width), h: .Fixed(30.0), align: .Center, gap: 8.0
         }) { mut v =>
-            v.text("start_lbl", "Start", v.style(typeset(12.0, ui.FACE_REGULAR, muted())))
+            v.text("start_lbl", "Start", v.style(typeset(.Note, muted())))
             typing(mut v, "cut-start", "00:00:00", s.start, .Fixed(field_w), 30.0,
                 { move c => Msg.EditStart { change: c } }, enabled, .Some(cut_focus))
             if enabled { tell_tip(mut v, "Format: HH:MM:SS  or  MM:SS  or  seconds") }
@@ -636,7 +636,7 @@ pub fn cut_strip(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
                 }))
                 if mid_fit != start_text { tell_tip(mut v, start_text) }
             }
-            v.text("end_lbl", "End", v.style(typeset(12.0, ui.FACE_REGULAR, muted())))
+            v.text("end_lbl", "End", v.style(typeset(.Note, muted())))
             typing(mut v, "cut-end", "00:00:00", s.end, .Fixed(field_w), 30.0,
                 { move c => Msg.EditEnd { change: c } }, enabled, .Some(cut_focus))
             if enabled { tell_tip(mut v, "Format: HH:MM:SS  or  MM:SS  or  seconds") }
@@ -687,7 +687,7 @@ pub fn cut_strip(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
             v.row("whole_place", ui.Box {
                 w: .Fixed(whole_w), h: .Fill, align: .Center
             }) { mut v =>
-                wide_button(mut v, "cut-whole", "Whole film", .Glass, whole_w, .WholeFilm, enabled)
+                wide_button(mut v, "cut-whole", "Whole film", .Plain, whole_w, .WholeFilm, enabled)
                 if enabled { tell_tip(mut v, "Use the whole film, with no cut") }
             }
         }

@@ -96,10 +96,10 @@ priv fn seconds_label(seconds: f64) -> str {
 /// `held_by` is the press target that moves this grip: its focus ring is drawn around the grip,
 /// not around half of the tube.
 priv fn timeline_grip<M>(mut v: ui.View<M>, key: str, off: bool, held_by: ui.Id, ring: bool) {
-    let rim = if off { tint(0x5a6a88, 0.65) } else { tint(0xd9b96f, 1.0) }
-    let head = if off { tint(0x202737, 1.0) } else { tint(0x2b2d3a, 1.0) }
-    let foot = if off { tint(0x141a2a, 1.0) } else { tint(0x161b2c, 1.0) }
-    let mark = if off { tint(0x9eb0cf, 0.45) } else { tint(0xcfdcf5, 0.92) }
+    let rim = if off { ui.Color.from_rgb(0x5a6a88, 0.65) } else { ui.Color.from_rgb(0xd9b96f, 1.0) }
+    let head = if off { ui.Color.from_rgb(0x202737, 1.0) } else { ui.Color.from_rgb(0x2b2d3a, 1.0) }
+    let foot = if off { ui.Color.from_rgb(0x141a2a, 1.0) } else { ui.Color.from_rgb(0x161b2c, 1.0) }
+    let mark = if off { ui.Color.from_rgb(0x9eb0cf, 0.45) } else { ui.Color.from_rgb(0xcfdcf5, 0.92) }
     let grip_face = ui.Style {
         radius: GRIP_R,
         gradient: .Some(ui.Gradient { from: head, to: foot, vertical: true }),
@@ -143,10 +143,10 @@ pub fn timeline<M>(
             let middle = std.num.clamp(
                 ((start_raw + end_raw) * 0.5).to_f32() - PAD_X, 1.0, std.num.max(w - 1.0, 1.0))
             let surface_id = v.scope_id().child("surface")
-            let rim = if active { tint(0x223055, 1.0) } else { tint(0x1a2234, 1.0) }
+            let rim = if active { ui.Color.from_rgb(0x223055, 1.0) } else { ui.Color.from_rgb(0x1a2234, 1.0) }
             let kept_w = std.num.max(ex - sx, 0.0)
-            let trough_top = if active { tint(0x04060c, 1.0) } else { tint(0x090c14, 1.0) }
-            let trough_low = if active { tint(0x0d1426, 1.0) } else { tint(0x0f1420, 1.0) }
+            let trough_top = if active { ui.Color.from_rgb(0x04060c, 1.0) } else { ui.Color.from_rgb(0x090c14, 1.0) }
+            let trough_low = if active { ui.Color.from_rgb(0x0d1426, 1.0) } else { ui.Color.from_rgb(0x0f1420, 1.0) }
             let trough = ui.Style {
                 radius: TUBE_R,
                 gradient: .Some(ui.Gradient { from: trough_top, to: trough_low, vertical: true }),
@@ -163,13 +163,13 @@ pub fn timeline<M>(
                     v.decorative()
                     fill(mut v, "fill", std.num.max(kept_w - 2.0, 1.0), TUBE_H - 2.0, 6.5, image)
                     if !active {
-                        let shade = ui.Style { radius: 6.5, bg: .Some(tint(0x060912, 0.55)) }
+                        let shade = ui.Style { radius: 6.5, bg: .Some(ui.Color.from_rgb(0x060912, 0.55)) }
                         v.rect("off_veil", ui.Box { w: .Fill, h: .Fill, style: v.style(shade) })
                     }
                 }
             }
             if kept_w <= 0.5 && !active {
-                let dark = ui.Style { radius: TUBE_R, bg: .Some(tint(0x060912, 0.35)) }
+                let dark = ui.Style { radius: TUBE_R, bg: .Some(ui.Color.from_rgb(0x060912, 0.35)) }
                 v.rect("off_dark", ui.Box { h: .Fill, style: v.style(dark) })
             }
             let grip_max = std.num.max(w - GRIP_W, 0.0)
@@ -189,13 +189,13 @@ pub fn timeline<M>(
             }
             if active && look != .Auto && look != .Off {
                 if look == .Hover {
-                    let warm = ui.Style { radius: 6.0, bg: .Some(tint(HOVER_HEX, 0.07)) }
+                    let warm = ui.Style { radius: 6.0, bg: .Some(ui.Color.from_rgb(HOVER_HEX, 0.07)) }
                     v.row("look_hover", ui.Box { h: .Fill, w: .Fill }) { mut v =>
                         v.decorative()
                         v.rect("half", ui.Box { w: .Fixed(middle), h: .Fill, style: v.style(warm) })
                     }
                 } else if look == .Pressed {
-                    let down = ui.Style { radius: 6.0, bg: .Some(tint(0x000000, 0.16)) }
+                    let down = ui.Style { radius: 6.0, bg: .Some(ui.Color.from_rgb(0x000000, 0.16)) }
                     v.row("look_press", ui.Box { h: .Fill, w: .Fill }) { mut v =>
                         v.decorative()
                         v.rect("half", ui.Box { w: .Fixed(middle), h: .Fill, style: v.style(down) })
@@ -210,8 +210,8 @@ pub fn timeline<M>(
                         let hit_key = if is_end { "end" } else { "start" }
                         let hit_face = ui.Style {
                             font: ui.Font.sized(0.0, 0u8), radius: 6.0, bg: .Some(ui.Color.clear()),
-                            hover_bg: .Some(tint(HOVER_HEX, 0.07)),
-                            pressed_bg: .Some(tint(0x000000, 0.16)),
+                            hover_bg: .Some(ui.Color.from_rgb(HOVER_HEX, 0.07)),
+                            pressed_bg: .Some(ui.Color.from_rgb(0x000000, 0.16)),
                             // The grip shows the focus; nothing has this name, so the half shows none.
                             focus_for: surface_id.child("ringless")
                         }

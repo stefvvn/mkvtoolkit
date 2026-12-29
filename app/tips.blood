@@ -2,7 +2,7 @@
 /// is drawn: always inside the window, over everything, and broken into lines when it is long.
 namespace app
 
-/// How long the pointer rests before anything is said.
+/// Delay in nanoseconds before a pointer that rests on a control gets its tip.
 pub const WAIT_NS: u64 = 450_000_000
 pub const AWAY: f32 = 7.0
 pub const TIP_LINE_H: f32 = 16.0
@@ -127,9 +127,36 @@ pub fn wrap_text<M>(mut v: ui.View<M>, text: str, font: ui.Font, max_w: f32) -> 
     lines
 }
 
+/// The bubble and its lines inside a tip layer.
+@inline
+priv fn tip_bubble<M>(
+    mut v: ui.View<M>, lines: [str], count: u64, width: f32, height: f32,
+    font: ui.Font, face: ui.Style,
+) {
+    v.decorative()
+    v.col("label", ui.Box { w: .Fixed(width), h: .Fixed(height), gap: 0.0, style: v.style(face) }) { mut v =>
+        for i in 0..count {
+            let line_style = ui.Style { font, color: .Some(text_ink()) }
+            v.text("line${i}", lines[i], v.style(line_style))
+        }
+    }
+}
+
+/// Places the tooltip layer, taking the measured bubble as parameters.
+@inline
+priv fn tip_layer<M: std.Clone>(
+    mut v: ui.View<M>, lines: [str], count: u64, width: f32, height: f32, pad: ui.Insets,
+    font: ui.Font, face: ui.Style,
+) {
+    bare_layer(mut v, "tip", ui.Box { h: .Fill, pad }, Option<ui.Color>.None, false,
+        .None, Option<M>.None, { mut v =>
+            tip_bubble(mut v, lines.clone(), count, width, height, font, face)
+        })
+}
+
 /// Draws the tooltip over the page when the hint has waited 450 ms. The box is laid over its
 /// control, always clipped inside the window; long text wraps to several lines.
-pub fn tip_label<M>(h: Hint, mut v: ui.View<M>) {
+pub fn tip_label<M: std.Clone>(h: Hint, mut v: ui.View<M>) {
     if !h.shown { return }
     let .Some(t) = h.tip else { return }
     if t.said.len() == 0 { return }
@@ -159,19 +186,11 @@ pub fn tip_label<M>(h: Hint, mut v: ui.View<M>) {
     let n = lines.len()
     let box_h = n.to_f32() * TIP_LINE_H + 2.0 * TIP_PAD_Y
     let (left, top) = place(t.at, w, box_h, win_w, win_h)
-    let overlay = ui.Style { overlay: true, blocks_input: false }
     let place_pad = ui.Insets { left, top, right: 0.0, bottom: 0.0 }
     let box_style = ui.Style {
         pad: ui.Insets.xy(TIP_PAD_X, TIP_PAD_Y), radius: 7.0, border_w: 1.0, border: .Some(badge_border())
         bg: .Some(badge_bg()), shadow_blur: 10.0, shadow_dy: 3.0, shadow_alpha: 0.5
     }
-    v.col("tip", ui.Box { h: .Fill, style: v.style(overlay), pad: place_pad }) { mut v =>
-        v.decorative()
-        v.col("label", ui.Box { w: .Fixed(w), h: .Fixed(box_h), gap: 0.0, style: v.style(box_style) }) { mut v =>
-            for i in 0..n {
-                let line_style = ui.Style { font, color: .Some(text_ink()) }
-                v.text("line${i}", lines[i], v.style(line_style))
-            }
-        }
-    }
+    let drawn = lines.view_of()
+    tip_layer(mut v, drawn, n, w, box_h, place_pad, font, box_style)
 }

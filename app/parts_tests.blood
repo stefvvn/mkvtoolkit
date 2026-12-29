@@ -6,7 +6,7 @@ const PT_LONG: str = "A very long name that must end in an ellipsis instead of p
 const PT_JAPANESE: str = "日本語の字幕と音声のタイトル、とても長い名前"
 
 @derive(Copy, Eq) enum PTMsg {
-    Glass, Blood, Off, Long, Wide, EmptyBtn
+    Plain, Filled, Off, Long, Wide, EmptyBtn
     Radio, RadioOff, Check, CheckOff, Edited
     ConsoleWheel(f32)
     QYes, QNo
@@ -23,13 +23,13 @@ priv fn controls_draw(b: PTBoard, mut v: ui.View<PTMsg>) {
         page_ground(mut v)
         v.col("page", ui.Box { h: .Fill, w: .Fill, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
             v.row("btnrow", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                button(mut v, "glass", "Glass", .Glass, .Glass)
-                button(mut v, "blood", "Blood", .Blood, .Blood)
-                button(mut v, "off", "Off", .Glass, .Off, false)
+                button(mut v, "plain", "Plain", .Plain, .Plain)
+                button(mut v, "filled", "Filled", .Filled, .Filled)
+                button(mut v, "off", "Off", .Plain, .Off, false)
             }
-            button(mut v, "long", PT_LONG, .Glass, .Long)
-            wide_button(mut v, "wide", PT_LONG, .Blood, 180.0, .Wide)
-            wide_button(mut v, "empty_btn", "", .Glass, 80.0, .EmptyBtn)
+            button(mut v, "long", PT_LONG, .Plain, .Long)
+            wide_button(mut v, "wide", PT_LONG, .Filled, 180.0, .Wide)
+            wide_button(mut v, "empty_btn", "", .Plain, 80.0, .EmptyBtn)
             radio_row(mut v, "radio", "Replace audio", true, .Radio, .Enabled, 340.0)
             radio_row(mut v, "radio_off", PT_JAPANESE, true, .RadioOff, .Disabled, 340.0)
             check_row(mut v, "check", "Keep every stream", true, .Check, .Enabled, 340.0)
@@ -37,7 +37,7 @@ priv fn controls_draw(b: PTBoard, mut v: ui.View<PTMsg>) {
             typing(mut v, "typing", "HH:MM:SS", b.field, .Fixed(200.0), 30.0, { move _c => .Edited })
             typing(mut v, "typing_off", "HH:MM:SS", b.field_off, .Fixed(200.0), 30.0, { move _c => .Edited }, false)
             card(mut v, "card", PT_LONG, 360.0, |mut v| {
-                v.text("body", "Details inside a titled frame", v.style(typeset(12.0, ui.FACE_REGULAR, text_ink())))
+                v.text("body", "Details inside a titled frame", v.style(typeset(.Note, text_ink())))
             })
         }
     }
@@ -77,7 +77,7 @@ test "controls are pressed, off controls send nothing, and long text is cut with
     let btns = page.child("btnrow")
     // Every enabled button and row sends its message on a press.
     let cases: [(ui.Id, PTMsg); 6] = [
-        (btns.child("glass"), .Glass), (btns.child("blood"), .Blood),
+        (btns.child("plain"), .Plain), (btns.child("filled"), .Filled),
         (page.child("long"), .Long), (page.child("wide"), .Wide),
         (page.child("empty_btn"), .EmptyBtn), (page.child("radio"), .Radio),
     ]
@@ -118,9 +118,9 @@ test "controls are pressed, off controls send nothing, and long text is cut with
     scene.input_with(mut board, .Commit { text: "00:01:02" }, controls_draw, controls_hear)
     assert board.said.len() > 0 && board.said[board.said.len() - 1] == .Edited
 
-    // Hover and press states are seen on a glass button, and focus is visible after Tab.
-    let glass = btns.child("glass");
-    let (gx, gy) = pt_center(scene, glass)
+    // Hover and press states are seen on a plain button, and focus is visible after Tab.
+    let plain = btns.child("plain");
+    let (gx, gy) = pt_center(scene, plain)
     scene.input_with(mut board, .Move { x: gx, y: gy }, controls_draw, controls_hear)
     assert !scene.hovered().is_none()
     scene.input_with(mut board, .Down { x: gx, y: gy }, controls_draw, controls_hear)
@@ -171,7 +171,7 @@ test "Tab reaches every enabled control and skips the off ones with a visible fo
     }
     // Every enabled kind of control is reached: buttons, rows and the field.
     let wanted: [ui.Id; 8] = [
-        btns.child("glass").child("hit"), btns.child("blood").child("hit"),
+        btns.child("plain").child("hit"), btns.child("filled").child("hit"),
         page.child("long").child("hit"), page.child("wide").child("hit"),
         page.child("empty_btn").child("hit"), page.child("radio").child("hit"),
         page.child("check").child("hit"), page.child("typing").child("text"),
@@ -191,10 +191,10 @@ struct PTQBoard { said: Vec<PTMsg> = [] }
 priv fn q_draw(_b: PTQBoard, mut v: ui.View<PTMsg>) {
     v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
         ask_sheet(mut v, PT_LONG, 420.0, .QNo, |mut v| {
-            v.text("body", "This cannot be undone.", v.style(typeset(13.0, ui.FACE_REGULAR, muted())))
+            v.text("body", "This cannot be undone.", v.style(typeset(.Body, muted())))
             v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 v.space()
-                button(mut v, "yes", "Delete", .Blood, .QYes)
+                button(mut v, "yes", "Delete", .Filled, .QYes)
             }
         })
     }
@@ -347,7 +347,7 @@ priv fn scroll_page_draw(_s: PTScrollPage, mut v: ui.View<PTMsg>) {
     v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
         scroll_page(mut v, "page", 8.0, 4.0, |mut v| {
             for i in 0..60u64 {
-                v.text("line${i}", "Scrollable line ${i} with enough words to be tall", v.style(typeset(12.0, ui.FACE_REGULAR, text_ink())))
+                v.text("line${i}", "Scrollable line ${i} with enough words to be tall", v.style(typeset(.Note, text_ink())))
             }
         })
     }

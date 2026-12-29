@@ -177,14 +177,14 @@ fn shelf_card(mut v: ui.View<Msg>, s: State, f: Film, card_w: f32, card_h: f32, 
                 v.text("card_name", name_fit, v.style(ui.Style { font: name_font, color: .Some(text_ink()) }))
             }
             v.row("line_row", ui.Box { w: .Fixed(card_w), h: .Fixed(SHELF_LINE_H), align: .Center }) { mut v =>
-                v.text("card_line", line_fit, v.style(ui.Style { font: line_font, color: .Some(tint(SHELF_LINE_HEX, 1.0)) }))
+                v.text("card_line", line_fit, v.style(ui.Style { font: line_font, color: .Some(ui.Color.from_rgb(SHELF_LINE_HEX, 1.0)) }))
             }
         }
         // One press target for the picture and its words, so Tab stops once at every film.
         let clear = ui.Color.clear()
         press_target(mut v, name, .Open { id }, ui.Style {
             radius: 9.0, bg: .Some(clear), hover_bg: .Some(clear),
-            pressed_bg: .Some(tint(0x02040d, 0.18))
+            pressed_bg: .Some(ui.Color.from_rgb(0x02040d, 0.18))
         })
         if close_shown && s.menu is .Closed && s.modal is .Closed {
             v.on_key(.Delete, ui.Mods {}, .TakeOff { id })
@@ -198,11 +198,11 @@ fn shelf_card(mut v: ui.View<Msg>, s: State, f: Film, card_w: f32, card_h: f32, 
             }) { mut v =>
                 v.button_box("film-${id}-off", "\u{2715}", .Fixed(SHELF_CLOSE), .Fixed(SHELF_CLOSE), v.style(ui.Style {
                     font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center), radius: SHELF_CLOSE / 2.0,
-                    bg: .Some(tint(TAG_HEX, TAG_ALPHA)), hover_bg: .Some(tint(0x22345e, 1.0)),
-                    pressed_bg: .Some(tint(0x0c1324, 1.0)),
-                    color: .Some(tint(0xffffff, 1.0)), hover_color: .Some(tint(0xffffff, 1.0)),
+                    bg: .Some(ui.Color.from_rgb(TAG_HEX, TAG_ALPHA)), hover_bg: .Some(ui.Color.from_rgb(0x22345e, 1.0)),
+                    pressed_bg: .Some(ui.Color.from_rgb(0x0c1324, 1.0)),
+                    color: .Some(ui.Color.from_rgb(0xffffff, 1.0)), hover_color: .Some(ui.Color.from_rgb(0xffffff, 1.0)),
                     text_align: .Some(.Center), text_trim: .Cap, pad: ui.Insets.all(0.0),
-                    border_w: 1.0, border: .Some(tint(0xb0ceff, 0.35)), hover_border: .Some(tint(0xebd29a, 0.75))
+                    border_w: 1.0, border: .Some(ui.Color.from_rgb(0xb0ceff, 0.35)), hover_border: .Some(ui.Color.from_rgb(0xebd29a, 0.75))
                 }), .TakeOff { id })
                 v.describe(ui.SELECTABLE, SHELF_CLOSE_SAYS)
             }
@@ -242,8 +242,8 @@ fn shelf_bar(mut v: ui.View<Msg>, s: State, w: f32, h: f32, most: f32, off: f32)
     let thumb_h = std.num.max(std.num.min(h * h / (h + most), h), 24.0)
     let room = std.num.max(h - thumb_h, 1.0)
     let thumb_y = std.num.clamp(off / most, 0.0, 1.0) * room
-    let track_style = v.style(ui.Style { radius: 2.0, bg: .Some(tint(0x1a2540, 0.55)) })
-    let thumb_style = v.style(ui.Style { radius: 3.0, bg: .Some(tint(0x8fa1c1, 0.75)) })
+    let track_style = v.style(ui.Style { radius: 2.0, bg: .Some(ui.Color.from_rgb(0x1a2540, 0.55)) })
+    let thumb_style = v.style(ui.Style { radius: 3.0, bg: .Some(ui.Color.from_rgb(0x8fa1c1, 0.75)) })
     // Beside the cards, in the window's edge, so it covers none of them.
     v.row("bar_row", ui.Box { h: .Fill, w: .Fixed(w + EDGE - 3.0), justify: .End }) { mut v =>
         v.stack("shelf-bar", ui.Box { w: .Fixed(SHELF_BAR_W), h: .Fill }) { mut v =>
@@ -272,7 +272,7 @@ fn shelf_bar(mut v: ui.View<Msg>, s: State, w: f32, h: f32, most: f32, off: f32)
 }
 
 fn shelf_dashed_border(mut v: ui.View<Msg>, w: f32, h: f32) {
-    let ink = tint(0x3a4c7a, 1.0)
+    let ink = ui.Color.from_rgb(0x3a4c7a, 1.0)
     let r: f32 = 12.0
     let rw = std.num.max(w, 2.0 * r + 2.0)
     let rh = std.num.max(h, 2.0 * r + 2.0)
@@ -318,7 +318,7 @@ pub fn nothing_yet(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
                     font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(muted())
                 }))
                 v.spacer("gap2", .Fixed(1.0), .Fixed(16.0))
-                app.wide_button(mut v, "choose", "Choose films", .Blood, button_w, .Add)
+                app.wide_button(mut v, "choose", "Choose films", .Filled, button_w, .Add)
             }
         }
     }
@@ -372,7 +372,7 @@ fn shelf_heading_item(
 ) {
     let title = shelf_heading(item.gi)
     let font = ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
-    let ink = tint(SHELF_HEAD_HEX, 1.0)
+    let ink = ui.Color.from_rgb(SHELF_HEAD_HEX, 1.0)
     let foldable = item.gi == 1u64 || item.gi == 2u64
     v.col_at("head", item.ix, ui.Box {
         w: .Fill, h: .Fixed(item.h), pad: ui.Insets {
@@ -388,8 +388,8 @@ fn shelf_heading_item(
             v.stack("fold", ui.Box { w: .Fill, h: .Fixed(SHELF_HEADING_H) }) { mut v =>
                 let fold_face = ui.Style {
                     radius: 6.0, bg: .Some(ui.Color.clear()),
-                    hover_bg: .Some(tint(HOVER_HEX, 0.10)),
-                    pressed_bg: .Some(tint(0x02040d, 0.20))
+                    hover_bg: .Some(ui.Color.from_rgb(HOVER_HEX, 0.10)),
+                    pressed_bg: .Some(ui.Color.from_rgb(0x02040d, 0.20))
                 }
                 press_target(mut v, full.clone(), .ToggleGroup { group }, fold_face)
                 v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
@@ -515,7 +515,7 @@ pub fn shelf(s: State, mut v: ui.View<Msg>, w: f32, h: f32) -> InSight {
                 w: .Fixed(ww), h: .Fixed(hh), align: .Center, justify: .Center
             }) { mut v =>
                 v.text("no_match_text", "No film is called that",
-                    v.style(typeset(13.0, ui.FACE_REGULAR, muted())))
+                    v.style(typeset(.Body, muted())))
             }
         }
         if most > 0.0 {

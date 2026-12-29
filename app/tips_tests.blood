@@ -81,7 +81,7 @@ priv fn tip_draw(b: TipBoard, mut v: ui.View<TipMsg>) {
     v.stack("root", ui.Box { h: .Fill }) { mut v =>
         page_ground(mut v)
         v.col("content", ui.Box { h: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
-            button(mut v, "browse", "Browse Files", .Glass, .Gone)
+            button(mut v, "browse", "Browse Files", .Plain, .Gone)
             tell(mut v, "Select one or more video files", { move opt => match opt {
                 .Some(t) => .See { x: t.at[0], y: t.at[1], w: t.at[2], len: t.said.len() },
                 .None => .Gone,

@@ -92,7 +92,7 @@ test "the palette uses the Astral token values" {
     assert GOOD_HEX == 0x7ed6a5 && WARNING_HEX == 0xe8bd6c && BAD_HEX == 0xff8078
     assert ACCENT_HEX == 0x4c7dff && ACCENT_DEEP_HEX == 0x163894
     let th = theme()
-    assert th.subtle == tint(0x6e80a3, 1.0)
+    assert th.subtle == ui.Color.from_rgb(0x6e80a3, 1.0)
     assert th.accent == accent()
     assert ink(.Video) == video() && ink(.Audio) == audio() && ink(.Subtitle) == subtitle()
     assert ink(.Good) == good() && ink(.Warning) == warning() && ink(.Bad) == bad()
