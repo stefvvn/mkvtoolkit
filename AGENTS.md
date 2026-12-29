@@ -31,7 +31,7 @@ media/   pure code: no files, no processes, no window
   package.blood     package manifest
   golden_data_*_tests.blood   generated golden constants (see below)
 win/     Win32, COM, dialogs, clipboard, console, drops, disk, HTTP, notifications
-  api, com, sdk, window, turn, place, clipboard, console, dialog,
+  api, com, memory, text16, window, turn, place, clipboard, console, dialog,
   disk, http, process, notify, taskbar, top, package, awake, recycle
 app/     window, state, worker, command line
   types.blood       app State/Film/Msg/Effect and config types
@@ -69,7 +69,7 @@ app/     window, state, worker, command line
    end_tests, run_log_tests, probe_cache_tests)
 gallery/ gallery entry for tools/shots.py: main, shelf_pages, film_pages,
          workbench_pages, chrome_pages, common, preview_png, pages_tests, package
-tools/   check.sh, golden.py, samples.py, shots.py, fill.py, icon.py, finish.py, pack.sh, release.py, release_tests.py
+tools/   check.sh, golden.py, samples.py, shots.py, fill.py, icon.py, finish.py, pack.sh, release.py, release_tests.py, finish_tests.py
 reference/mkvtoolkit.py   the original, never edited
 spec/    contract/, probes/, mockups/, harness.py, redesign.md, improvements.md, ...
 docs/    shelf.png, film.png, workbench.png, replace.png (README pictures)
@@ -88,7 +88,7 @@ Naming in `app`: `f` is always a place in `s.films` (`0..s.films.len()`), `id` i
 - Keep commands short (about a minute). At most two ffmpeg runs and one GPU encode at a time; do not skip slow tests.
 - Do not open a window, move the pointer, take focus or change the clipboard. Use headless tests and `tools/shots.py` for pictures.
 - Test files go under `E:\mkvtoolkit-test\` in a folder of your own, 1 GB at most in all, deleted afterwards (`C:` is nearly full).
-- Samples come from `tools/samples.py` and live in a temporary folder. Never read or write the owner's videos, their `.mkvtoolkit_config.json`, or anything in `C:\Users\Stefan\Documents\repos\vial` (read-only reference; never build or write there).
+- Samples come from `tools/samples.py` and live in a temporary folder. Never read or write the owner's videos or their `.mkvtoolkit_config.json`.
 - Do not delete files you did not make, do not push or publish.
 - Comments say why, not what, in plain style.
 - Report: done; each acceptance item with its command and result; differences from the original/spec; unfinished work; any failing test shown.

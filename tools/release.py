@@ -213,7 +213,7 @@ def release_names_problems(names: list[str], version: str) -> list[str]:
 
 
 def licence_problems(names: list[str]) -> list[str]:
-    needed = ["LICENSE", "LICENSE-THIRD-PARTY.md"]
+    needed = ["LICENSE"]
     have = {
         posixpath.basename(name.replace("\\", "/").rstrip("/"))
         for name in names

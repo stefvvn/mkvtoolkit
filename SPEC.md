@@ -151,7 +151,7 @@ the user chooses otherwise. Built after T11a. The command line stays as it is.
 - **F3** Preview of a burn: one frame with the subtitle on it, before the long encode.
 - **F4** Output folder, and what happens when the output exists.
 - **F5** The last tab, choices and window size come back.
-- **F6** An installer, and updates from inside the app, as Phial has them.
+- **F6** An installer, and updates from inside the app.
 
 Also agreed on 2026-12-27, after the owner said that the original was written haphazardly. These do change what the app does at the
 start, and go before W5, W6, W9, W10 and W17 where they differ. What the original could do must stay possible. Later changes: `spec/improvements.md` N1 to N21.
@@ -173,7 +173,7 @@ The owner confirmed **D1** and **D2** on 2026-12-27. The others are defaults tha
 | Id | Original | Port | Why |
 | --- | --- | --- | --- |
 | **D1** | Burning fails for several common files (see 4) | Ported word for word, then repaired by T10 | Otherwise the feature stays broken |
-| **D2** | Light Tk palette | Phial's glass components in the Astral look, one theme, no textures or mist. The redesign adds the texture of what is filled | Reuse was offered; the components are made for dark glass |
+| **D2** | Light Tk palette | Dark glass in the Astral look, one theme, no textures or mist. The redesign adds the texture of what is filled | The look of the owner's Phial, whose texture and top bar are used too |
 | **D3** | "📊 Size: …" never appears: it is given paths, not sizes | Real sizes, in the places the original meant it (`py:3131`, `3205`, `3224`, `3268`) | Bug |
 | **D4** | ffprobe's output is read as cp1252, so accented and Asian titles are garbled, also in the output file | UTF-8 | Bug |
 | **D5** | The copied command has no quotes, so it breaks at the space in `E:\DoVi Scripts\…` | Arguments with spaces are quoted when copied. The log line stays as it was | Bug |
@@ -214,12 +214,11 @@ Apart from D18, never delete a user's file.
 | Python 3.14 with tkinter | `C:\Users\Stefan\AppData\Local\Python\pythoncore-3.14-64\python.exe`. Plain `python` in Git Bash is the Store stub |
 | ffmpeg (2024-02-22), ffprobe 6.1.1 | `E:\DoVi Scripts\tools\` |
 | GPU | RTX 3090; `hevc_nvenc`, `overlay_cuda`, `subtitles` present |
-| Phial (Vial), a working Blood app | `C:\Users\Stefan\Documents\repos\vial`. **Read only.** The owner allows reuse of its theme and components. MIT: keep its copyright notice with copied code |
 
 **Blood and its toolkit**
 
 1. `ui` and `ui.app` build and run on Windows with the manifest in `spec/contract/app/package.blood`. `ui.desktop` does
-   **not** build here (inline assembly). Do not use it; write the Win32 calls, as Phial's `win/shell.blood` does.
+   **not** build here (inline assembly). Do not use it; declare the Win32 calls in `win/api.blood`.
 2. `Runner.open_headless` with `WindowHost.screenshot` writes a true PNG in about a second and opens no window:
    `spec/probes/headless`. Use `ui.FACE_MONO` for paths, times and the console. It is
    drawn in Cascadia Mono; `r.font(ui.FACE_MONO, "Consolas")` before the window opens did not change that, and it is fine.
@@ -233,18 +232,15 @@ Apart from D18, never delete a user's file.
    (Windows 11 24H2 and later). From a shell it has the shell's console; started by a program without a console it has
    none, and none flashes: `spec/probes/console`. On older Windows, call `FreeConsole` when the program is the only one in
    its console (`GetConsoleProcessList` = 1) and has no arguments.
-7. The toolkit has no file drop and moves 24 pt per wheel notch. Phial puts a window procedure in front of the toolkit's
-   (`library/mouse.blood`); `WM_DROPFILES` goes the same way.
+7. The toolkit has no file drop and moves 24 pt per wheel notch. A window procedure in front of the toolkit's
+   (`win/window.blood`) handles both, `WM_DROPFILES` and the wheel.
 8. A window holds 256 nodes unless `WindowSpec.capacity` says more. Set 4096.
 9. Package names may not be Windows device names (`con`, `aux`, …).
 10. While the window is moved, resized or its menu is open, Windows runs a loop of its own, and the toolkit draws nothing
-    until that ends. Progress and log would stand still (R9). Phial hands such messages to Windows between two turns of its
-    loop and draws from a timer meanwhile: `library/drag.blood`.
+    until that ends. Progress and log would stand still (R9). Such messages are handed to Windows between two turns of our
+    loop, and a timer draws meanwhile: `win/turn.blood` and `app/drag.blood`.
 11. The toolkit also calls `draw` only to look what is under the pointer, and passes over most of it. What `draw` notes
-    (sizes, what is on show) counts only from a whole call: `Seen.free` in Phial.
-12. Phial encodes with Media Foundation, not ffmpeg, and starts no child processes: nothing to take over for T2, T4 or T10.
-    Its trim timeline (`library/view.blood`, `timeline`), long list (`library/grid.blood`) and jobs with progress and cancel
-    (`library/worker.blood`) do match ours.
+    (sizes, what is on show) counts only from a whole call.
 
 **The original**
 
@@ -363,9 +359,9 @@ draw(s: State, mut v: ui.View<Msg>)
 6. The owner may be using this computer. Do not open a window, move the pointer, take the focus or change the
    clipboard. Use headless tests and screenshots. Only T11 uses the screen, after the owner said it is free.
 7. Samples come from `tools/samples.py` and go in a temporary folder. Never read or write the owner's videos, their
-   `.mkvtoolkit_config.json`, or anything in `vial`.
+   `.mkvtoolkit_config.json`, or anything else outside this checkout.
 8. Do not delete files you did not make. Do not push or publish anything.
-9. Comments say why, not what, in the plain style of Phial's code.
+9. Comments say why, not what, in plain style.
 10. Report: what is done; each acceptance item with the command that shows it and its result; what differs from the
     original; what is not finished. If a test fails, say so and show it.
 
@@ -376,7 +372,7 @@ draw(s: State, mut v: ui.View<Msg>)
 ### T1. Foundation
 
 - **Needs** nothing. **Owns** `workspace.blood`, all `package.blood` and the lock, `media/types.blood`, `app/types*.blood`,
-  `tools/golden.py`, `tools/samples.py`, `tools/check.sh`, `media/golden_data_tests.blood`, `AGENTS.md`, `LICENSE-THIRD-PARTY.md`.
+  `tools/golden.py`, `tools/samples.py`, `tools/check.sh`, `media/golden_data_tests.blood`, `AGENTS.md`.
 1. Copy `spec/contract` into place, add `win` with an empty `api.blood`, and a `main` that returns 0. Everything checks and
    builds. Commit this first: the worktrees start from it.
 2. `tools/golden.py`, from `spec/harness.py`: runs the original and writes `media/golden_data_tests.blood`, the cases as JSON
@@ -408,7 +404,7 @@ draw(s: State, mut v: ui.View<Msg>)
 ### T3. Windows (`win`)
 
 - **Needs** T1. **Owns** `win/`.
-1. Take what is needed from Phial's `api`, `com`, `sdk`, `shell`, `mouse`; leave out the rest.
+1. Declare only the Windows functions that are used, from Microsoft's documentation; raw memory, UTF-16 and COM each have one place.
 2. `pick_files`: several files, several filters, title, owner window; empty when dismissed. The apartment is
    `CoInitializeEx(0, 2)`.
 3. `watch_window`: window procedure in front of the toolkit's. `WM_DROPFILES` (after `DragAcceptFiles`) collects all paths, also
@@ -416,7 +412,7 @@ draw(s: State, mut v: ui.View<Msg>)
    collection.
 4. Console: `start_console` sets UTF-8 for output and input when there is one, `end_console` puts the old code pages back,
    `leave_console` is fact 6 for older Windows.
-5. Title bar in the colour of the page (Phial's `set_title_colour`).
+5. Title bar in the colour of the page (`set_title_colour`).
 - **Accept when** tests cover text conversion, filter building, and a drop: a hidden test window of the test's own is sent
   `WM_DROPFILES` with a `DROPFILES` block holding three paths, one with Japanese. The dialog itself is tried by T11; say so.
 
@@ -436,14 +432,13 @@ draw(s: State, mut v: ui.View<Msg>)
 ### T5. Parts (`app/skin.blood` and controls)
 
 - **Needs** T1. **Owns** `app/{skin,tips,parts,timeline}.blood` and their tests, `tools/shots.py`.
-1. From Phial's `library/skin.blood`, for one theme (Astral), without `Skin`, textures, mist or `clip`: `rgb`, `look`, `key_glass`, `groove`,
-   `sheet`, `edge`, `button`, `radio_row`, `typing`, `question`, `chips`. Follow Phial's `DESIGN.md`: no idle motion, no wide glow, nothing
-   shifts. The filled button is the gradient `#4c7dff` to `#163894`.
+1. One theme (Astral): the palette, the grounds (panel, key, well, sheet, off), buttons, radio rows, fields to type in and questions
+   over the page. No idle motion, no wide glow, nothing shifts. The filled button is the gradient `#4c7dff` to `#163894`.
 2. New: `check_row`, `tab_bar`, `card` with a titled frame, `flag`, `progress` (blue, green, red), `table` (header, rows, colour per
    row, picked row), `console` (list that draws only what is on show, wraps, stays at the end unless scrolled up), `scroll_page`.
 3. Colours for meaning, each at least 4.5:1 on its ground: video `#8fb4ff`, audio `#7ed6a5`, subtitle `#f0cd86`, good `#7ed6a5`, warning
    `#e8bd6c`, bad `#ff8078`, text `#eef3fc`, muted `#9eb0cf`.
-4. Tips from Phial's `tips.blood`: after 450 ms, gone at a press, always inside the window, several lines when long.
+4. Tips: after 450 ms, gone at a press, always inside the window, several lines when long.
 5. Timeline (W8): geometry and dragging as pure functions, drawn with canvas and rects. Constants `py:1017-1022`, ticks
    `py:1155-1179`. Tick labels that would touch are left out.
 6. `tools/shots.py`: builds a gallery entry, makes PNGs headless at 1x and 2x.
@@ -461,7 +456,7 @@ draw(s: State, mut v: ui.View<Msg>)
 ### T7. The worker (`app/work.blood`)
 
 - **Needs** T2, T4, T6. **Owns** `app/work.blood` and its tests.
-1. `Desk`: mutex with an inbox and an outbox, and an event to wait on. See Phial's `library/worker.blood`. An idle worker uses no
+1. `Desk`: mutex with an inbox and an outbox, and an event to wait on. An idle worker uses no
    processor time.
 2. `Probe`, `Prepare` (the first file's probe is reused, the others are read; Cancel ends it), `Run`.
 3. `Run` is R1-R8: the four `_run_*` methods with their texts, in one loop where they are the same.
@@ -550,12 +545,12 @@ draw(s: State, mut v: ui.View<Msg>)
 Two agents, one after the other. The second must not have written any of the code.
 
 **T11a. Together.** Needs T3, T7, T8, T9. Owns `app/main.blood`, `app/cli.blood`, `tools/finish.py`, `README.md`.
-1. `main`: arguments decide between window and command line. The loop is Phial's (`library/main.blood`): messages are collected in
+1. `main`: arguments decide between window and command line. The loop: messages are collected in
    `r.next` and handled after it, then effects, then events of the worker; 33 ms between looks while busy, long waits
    while idle. The worker is a forked task. Closing kills ffmpeg (D15). Progress goes on while the window is dragged (fact 10).
 2. `cli`: L1-L5, D12.
-3. `tools/finish.py`: from Phial's, but the program stays a console program; manifest of fact 6 with PerMonitorV2; version; an icon
-   made for this app, not Phial's.
+3. `tools/finish.py`: the program stays a console program; manifest of fact 6 with PerMonitorV2; version; an icon
+   made for this app.
 4. `tools/check.sh`: check, lint, all tests, release build, finish, `--help`.
 - **Accept when** the command line's stdout in dry runs equals the original's (D4 aside), exit codes are right, a real `crop` and `audio` make
   good files, and an idle window uses no processor time over 10 s.
@@ -620,10 +615,9 @@ Later change: `spec/improvements.md` N12 (the cut strip's one row until it is op
 3. Written on closing and after Save. A place that lies on no screen any more is not used.
 - **Accept when** a round trip, damaged values and a file from the original are tested.
 
-**F6. Installer and updates.** Phial has all of it and is the pattern: `tools/pack.sh`, `library/update.blood`,
-`win/http.blood`, `recorder/main.blood:18` and `.agents/skills/phial-release/SKILL.md`. The packages come from the GitHub releases of `stefvvn/mkvtoolkit`, which is public.
+**F6. Installer and updates.** `tools/pack.sh`, `app/update.blood` and `win/http.blood`. The packages come from the GitHub releases of `stefvvn/mkvtoolkit`, which is public.
 1. `tools/pack.sh VERSION FOLDER` builds, finishes and packs with `vpk` (Velopack): `MKVToolkit-Setup.exe`, `MKVToolkit-<version>-full.nupkg`,
-   `releases.win.json`. Unsigned, like Phial. `vcruntime140.dll` goes in, since a fresh Windows lacks it. Per user, without administrator rights; a
+   `releases.win.json`. Unsigned. `vcruntime140.dll` goes in, since a fresh Windows lacks it. Per user, without administrator rights; a
    start menu entry; no portable package, but a plain exe goes on working from any folder.
 2. The program is started by the installer with `--veloapp-…`. Those end at once with 0, before the arguments are read.
 3. **Settings survive an update.** Velopack replaces the program's folder, so an installed copy keeps them in `%APPDATA%\MKV Toolkit\`. C1 stays
@@ -700,7 +694,7 @@ one frame, which a player may take for the film. `-map 0:V` leaves it out. Attac
 3. Crop offers a cover no more, and its command never gets one.
 - **Accept when** a sample with a cover and a font gives, for every action, one video track and, where subtitles stay, the font with its file name; golden cases it touches get D25.
 
-**F15. One bar.** Windows' own title bar is gone, as in Phial (`library/top.blood`, `drag.blood`, `mouse.blood`): the header moves the window and holds, from the left,
+**F15. One bar.** Windows' own title bar is gone, as in Phial (`win/top.blood`, `app/top.blood`, `app/drag.blood`): the header moves the window and holds, from the left,
 the icon and the name, on the right the update button when there is one, a hairline, and the window's keys: minimize, maximize or restore, close, in one piece of cut glass.
 1. Dragging, double click, the edges and corners, snapping, the layouts over the maximize key, the window's menu by a right click on the header, Alt+Space and Alt+F4 work as in any window; also maximised, on
    a second screen and at 100, 150 and 200 %. While a panel is open the keys still work, and a press beside the panel closes it instead of moving the window.

@@ -1,6 +1,6 @@
 # The redesign: two layouts, one plan for each film
 
-The window of 0.1.0 is the original's with Phial's materials: 17 actions as radio buttons, one choice for all files, a RESULT box, a review,
+The window of 0.1.0 is the original's in dark glass: 17 actions as radio buttons, one choice for all files, a RESULT box, a review,
 a console. The owner chose a new one on 2026-12-28 from three mockups: **Shelf** and **Workbench**, both, with a switch in Settings.
 `spec/improvements.md` (N1 to N21, 2026-12-29) holds later changes to the requirements below and wins where it differs.
 
@@ -220,8 +220,7 @@ Measured on 2026-12-28 with the ffmpeg of `SPEC.md` section 4, on a film with ke
    With no keyframe after `t` ffmpeg writes nothing and still ends with 0; then once more without `-skip_frame nokey`, and at last at 0.
 9. Reading a film takes 0.05 s.
 10. The toolkit's window holds 256 pictures. One of 480 x 270 takes half a megabyte.
-11. Phial has patterns for: the card grid (`library/grid.blood`), the menu (`library/view.blood`, `menu`), the fill texture (`library/skin.blood`, `load_fill`, `blood_in`; `library/pictures.blood`, `ASTRAL`), a button that is a vessel (`discord_vessel_button`), the grips (`grip`), and lists drawn only
-    where they are in sight (`v.list`). Read only; MIT, keep its notice.
+11. The toolkit draws a list only where it is in sight (`v.list`). The fill texture is Phial's Astral, cut to repeat (`spec/mockups/fill.png`).
 
 ---
 
@@ -312,9 +311,9 @@ In points, from `common.css`; colours by the names of `app/skin.blood`, which ha
 | Film page | Picture 16:9, a third of the width, 252 to 420; title 17 semibold; tracks in two cards with a gap of 12, rows of 50, pickers 136 x 30 |
 | Workbench | Rows of 50 with radius 9, the picked one `#1b2750` → `#142042` with a rim; table rows 43, pickers 162 x 30 |
 | Cut strip | Tube 38, radius 8, grips 13 wide in gold; rows of 30 and 16 below |
-| Texture | Only in: the go key, the picked segment, running tubes, the kept part of the cut strip. A dark veil under white words (Phial's `blood_under_text`) |
+| Texture | Only in: the go key, the picked segment, running tubes, the kept part of the cut strip. A dark veil under white words |
 
-1. Phial's rules hold (`vial/DESIGN.md`): nothing moves by itself, nothing shifts, glow at most 8 pt, gold is for what can be pressed or needs attention.
+1. The rules of the look: nothing moves by itself, nothing shifts, glow at most 8 pt, gold is for what can be pressed or needs attention.
 2. Text that does not fit ends in "…" and has a tip with all of it. Every key that is only a picture has a tip and a name for screen readers. Words on a texture or picture keep a contrast of 4.5 : 1.
 3. Wide windows (2560) get more columns, not larger ones; the film's page and Workbench's right side are at most 1100 wide, at the left.
 4. No picture yet: dark glass, nothing that spins. A film without one: the same glass with a film sign.

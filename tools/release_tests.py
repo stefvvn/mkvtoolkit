@@ -191,12 +191,11 @@ class FeedAndPackageTests(unittest.TestCase):
 
     def test_licence_problems_looks_in_any_folder(self):
         self.assertEqual(
-            release.licence_problems(["mkvtoolkit.exe", "LICENSE", "sub/LICENSE-THIRD-PARTY.md"]),
+            release.licence_problems(["mkvtoolkit.exe", "sub/LICENSE"]),
             [],
         )
         problems = release.licence_problems(["mkvtoolkit.exe", "LICENSE/"])
-        self.assertEqual(len(problems), 2)
-        self.assertIn("LICENSE-THIRD-PARTY.md", " ".join(problems))
+        self.assertEqual(problems, ["missing LICENSE"])
 
     def test_release_names_are_exact(self):
         names = release.release_file_names(self.version)
@@ -211,7 +210,7 @@ class FeedAndPackageTests(unittest.TestCase):
 
 
 class InspectReleaseTests(unittest.TestCase):
-    def _make(self, root, *, feed_version="0.3.0", licences=("LICENSE", "LICENSE-THIRD-PARTY.md"),
+    def _make(self, root, *, feed_version="0.3.0", licences=("LICENSE",),
               extra=False, feed_sha=None):
         version = "0.3.0"
         release_dir = pathlib.Path(root) / "release"
@@ -254,7 +253,7 @@ class InspectReleaseTests(unittest.TestCase):
         cases = [
             ({"feed_version": "0.2.9"}, "version"),
             ({"feed_sha": "0" * 64}, "SHA256"),
-            ({"licences": ("LICENSE",)}, "LICENSE-THIRD-PARTY.md"),
+            ({"licences": ()}, "LICENSE"),
             ({"extra": True}, "unexpected extra.txt"),
         ]
         for options, wanted in cases:

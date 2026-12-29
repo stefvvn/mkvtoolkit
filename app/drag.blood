@@ -1,4 +1,3 @@
-// Adapted from Phial (MIT); see LICENSE-THIRD-PARTY.md.
 /// Progress and log go on while the window is moved or resized, or its menu is open. Windows then runs a
 /// loop of its own (see `win/turn.blood`); everything a turn of ours needs is put where its timer finds it.
 namespace app

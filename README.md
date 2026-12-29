@@ -380,10 +380,10 @@ no-reply address and no `Co-Authored-By` line. It runs `tools/check.sh` and
 - `releases.win.json`, the feed the app reads
 
 It also checks that the feed names the version with the right package size and
-hashes, and that the package holds both licence files. Finally it prints what
+hashes, and that the package holds the licence file. Finally it prints what
 `--publish` would do. `--skip-build` uses the files already in `dist/0.2.2`
 instead of running the check and pack scripts. The pack script builds and
-finishes `app`, includes both licence files, copies `vcruntime140.dll` from the
+finishes `app`, includes the licence file, copies `vcruntime140.dll` from the
 Visual Studio redistributable, and runs Velopack's `vpk` (from `PATH`, or from
 the NuGet cache through `dotnet tool exec`).
 
@@ -411,6 +411,4 @@ code 0.
 
 MKV Toolkit is available under the [MIT licence](LICENSE).
 
-Parts of this program are adapted from Phial (formerly Vial) under the MIT
-licence; the notices are in [LICENSE-THIRD-PARTY.md](LICENSE-THIRD-PARTY.md).
 FFmpeg and MKVToolNix are not bundled and are used under their own licences.

@@ -1,4 +1,3 @@
-// Adapted from Phial (MIT); see LICENSE-THIRD-PARTY.md.
 /// While a window is moved or resized, or its menu is open, Windows runs a loop of its own and only
 /// returns when that has ended. Started from inside the toolkit, the progress and the log would stand
 /// still meanwhile. So what starts such a loop waits until the toolkit's turn is over, and is handed to

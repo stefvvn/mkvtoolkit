@@ -78,8 +78,8 @@ build app "$work/app/mkvtoolkit.exe" "MKV Toolkit"
 # Shipped along, because the program does not start on a PC without the Visual C++ runtime.
 runtime=$(find_runtime)
 cp -- "$runtime" "$work/app/vcruntime140.dll"
-# Both licence files travel with every copy.
-cp -- LICENSE LICENSE-THIRD-PARTY.md "$work/app/"
+# The licence travels with every copy.
+cp -- LICENSE "$work/app/"
 
 choose_vpk
 "${VPK[@]}" pack -u MKVToolkit -v "$version" -p "$work/app" -e mkvtoolkit.exe \

@@ -1,4 +1,3 @@
-// Adapted from Phial (MIT); see LICENSE-THIRD-PARTY.md.
 /// The top of the window. Windows' own bar is gone: the header is what the window is moved by, and the
 /// keys that minimize, maximize and close it are drawn there. Windows is told what is where, so that
 /// dragging, double clicks, the edges, snapping and the layouts it offers over the middle key all work.
