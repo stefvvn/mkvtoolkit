@@ -50,6 +50,21 @@ pub const SIZEOF_WINDOWPLACEMENT: u64 = 44
 pub const WINDOWPLACEMENT_showCmd: u64 = 8
 pub const WINDOWPLACEMENT_rcNormalPosition: u64 = 28
 
+// IFileOperation and IShellItem, for putting an original film in the Recycle Bin (N9).
+pub const CLSID_FileOperation: Guid = Guid { lo: 0x485088573ad05575u64, hi: 0x098edb5bb8117792u64 }
+pub const IID_IFileOperation: Guid = Guid { lo: 0x4c130a5c947aab5fu64, hi: 0xf8c96f83f74bd6b4u64 }
+pub const IID_IShellItem: Guid = Guid { lo: 0x42eee71843826d1eu64, hi: 0xfe7bc361e2a155bcu64 }
+pub const IFileOperation_SetOperationFlags: u64 = 5
+pub const IFileOperation_SetOwnerWindow: u64 = 9
+pub const IFileOperation_DeleteItem: u64 = 18
+pub const IFileOperation_PerformOperations: u64 = 21
+pub const IFileOperation_GetAnyOperationsAborted: u64 = 22
+
+// FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING: recycle, and ask before a permanent delete.
+pub const FOF_ALLOWUNDO: u32 = 0x0040
+pub const FOF_NOCONFIRMATION: u32 = 0x0010
+pub const FOF_WANTNUKEWARNING: u32 = 0x4000
+
 pub const SIZEOF_WNDCLASSEXW: u64 = 80
 pub const WNDCLASSEXW_lpfnWndProc: u64 = 8
 pub const WNDCLASSEXW_hInstance: u64 = 24

@@ -186,15 +186,58 @@ test "header and turn properties are removed when a window is finished" {
         set_top(hwnd, [0.0, 10.0, 20.0, 30.0], true)
         let _ = Api.set_prop(hwnd, wide("MkvTurn").view_of(), 99)
         let _ = Api.set_prop(hwnd, wide("MkvWaits").view_of(), 5)
+        set_run_on(hwnd, true)
+        let _ = Api.send_message(hwnd, 0x10, 0, 0)
+        assert Api.is_window(hwnd) != 0 && take_close(hwnd)
         assert Api.get_prop(hwnd, wide("MkvTop").view_of()) != 0
         assert Api.get_prop(hwnd, wide("MkvTurn").view_of()) != 0
         assert Api.get_prop(hwnd, wide("MkvDropState").view_of()) != 0
+        assert Api.get_prop(hwnd, wide("MkvRun").view_of()) != 0
         let _ = finish_window(hwnd, 0, 0)
         assert Api.get_prop(hwnd, wide("MkvTop").view_of()) == 0
         assert Api.get_prop(hwnd, wide("MkvTurn").view_of()) == 0
         assert Api.get_prop(hwnd, wide("MkvWaits").view_of()) == 0
         assert Api.get_prop(hwnd, wide("MkvDropState").view_of()) == 0
+        assert Api.get_prop(hwnd, wide("MkvRun").view_of()) == 0
         let _ = Api.destroy_window(hwnd)
+    } }
+}
+
+test "a close during a run is held back once, while shutdown messages are not" {
+    provide { std.Unsafe } { provide { Os, WindowProc, OldProc } {
+        let hwnd = test_window()
+        assert hwnd != 0
+        watch_window(hwnd)
+        set_run_on(hwnd, true)
+        assert !take_close(hwnd)
+        assert Api.send_message(hwnd, 0x10, 0, 0) == 0
+        assert Api.is_window(hwnd) != 0
+        assert take_close(hwnd) && !take_close(hwnd)
+        // WM_QUERYENDSESSION and WM_ENDSESSION go straight through while a run is on.
+        assert Api.send_message(hwnd, 0x11, 0, 0) != 0
+        let _ = Api.send_message(hwnd, 0x16, 0, 0)
+        assert Api.is_window(hwnd) != 0
+        // close_window clears the run mark and posts a close that is no longer held back.
+        close_window(hwnd)
+        assert Api.get_prop(hwnd, wide("MkvRun").view_of()) == 0
+        assert Api.get_prop(hwnd, wide("MkvClose").view_of()) == 0
+        assert !take_close(hwnd)
+        // The hidden window has no message loop here, so send the close directly to end it.
+        let _ = Api.send_message(hwnd, 0x10, 0, 0)
+        assert Api.is_window(hwnd) == 0
+    } }
+}
+
+test "a close without a run is not held back" {
+    provide { std.Unsafe } { provide { Os, WindowProc, OldProc } {
+        let hwnd = test_window()
+        assert hwnd != 0
+        watch_window(hwnd)
+        set_run_on(hwnd, true)
+        set_run_on(hwnd, false)
+        assert !take_close(hwnd)
+        let _ = Api.send_message(hwnd, 0x10, 0, 0)
+        assert Api.is_window(hwnd) == 0
     } }
 }
 

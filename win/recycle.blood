@@ -1,0 +1,104 @@
+/// N9: puts a source film in the Recycle Bin and lets the new file take its name, never replacing
+/// another file and never going on unless the source is gone.
+namespace win
+
+/// The name the new file gets for a source: the source without its extension and `.mkv`.
+pub fn replace_name(source: str) -> str {
+    let n = source.len()
+    let cut = n
+    while cut > 0 {
+        let b = source.byte(cut - 1)
+        if b == '\\' || b == '/' { break }
+        cut -= 1
+    }
+    let folder: view str = source[0..cut]
+    let name: view str = source[cut..n]
+    let name_len = name.len()
+    let dot = name_len
+    while dot > 0 {
+        if name.byte(dot - 1) == '.' { break }
+        dot -= 1
+    }
+    let lead: u64 = 0
+    while lead < name_len && name.byte(lead) == '.' { lead += 1 }
+    let stem_len = if dot > lead { dot - 1 } else { name_len }
+    let stem: view str = name[0..stem_len]
+    "${folder}${stem}.mkv"
+}
+
+/// A path compared the way Windows compares file names.
+priv fn same_path(a: str, b: str) -> bool {
+    std.text.lower(a.replace("/", "\\")) == std.text.lower(b.replace("/", "\\"))
+}
+
+/// The order of steps for one replacement, over the file operations so every failure can be tested
+/// without the Recycle Bin. Returns why it failed, or empty when the new file took the name.
+pub fn replace_in_order(
+    source: str,
+    made: str,
+    name: str,
+    exists: str -> bool,
+    recycle: str -> bool,
+    rename: (str, str) -> bool,
+) -> str {
+    if !exists(source) {
+        return "The original is not there: ${source}. The new file stays at ${made}."
+    }
+    if !exists(made) {
+        return "The new file is not there: ${made}. The original stays at ${source}."
+    }
+    if !same_path(name, source) && exists(name) {
+        return "${name} is already there. The new file stays at ${made}; the original stays at ${source}."
+    }
+    if same_path(made, source) {
+        return "The new file is the original: ${source}."
+    }
+    if !recycle(source) {
+        return "Could not put the original in the Recycle Bin: ${source}. The new file stays at ${made}."
+    }
+    // Windows can say it worked while a cancelled prompt left the file in place.
+    if exists(source) {
+        return "The original is still at ${source}. The new file stays at ${made}."
+    }
+    if !rename(made, name) {
+        if !same_path(name, source) && exists(name) {
+            return "${name} is already there. The new file stays at ${made}; the original is in the Recycle Bin."
+        }
+        return "Could not rename ${made} to ${name}. The new file stays at ${made}; the original is in the Recycle Bin."
+    }
+    ""
+}
+
+/// Puts `path` in the Recycle Bin with `IFileOperation`. `owner` is the window Windows parents a
+/// prompt to, or 0. False on any failure or when an operation was aborted.
+pub fn recycle(owner: u64, path: str) -> bool needs { Os, std.Unsafe } {
+    if path.len() == 0 { return false }
+    let entered = enter_com()
+    defer leave_com(entered)
+    let op = try { create(CLSID_FileOperation, IID_IFileOperation, "open the Recycle Bin")? } catch {
+        Error { .. } => return false,
+    }
+    defer release(op)
+    let flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING
+    if Call.i1(method(op, IFileOperation_SetOperationFlags), op, flags.to_u64()) < 0 { return false }
+    if owner != 0 { let _ = Call.i1(method(op, IFileOperation_SetOwnerWindow), op, owner) }
+    let item: u64 = 0
+    let path_w = wide(path)
+    let made_item = Api.shell_item_from_parsing_name(path_w.view_of(), 0, [IID_IShellItem], mut item)
+    if made_item < 0 || item == 0 { return false }
+    defer release(item)
+    if Call.i2(method(op, IFileOperation_DeleteItem), op, item, 0) < 0 { return false }
+    if Call.i0(method(op, IFileOperation_PerformOperations), op) < 0 { return false }
+    // Windows writes a 32-bit BOOL into the low half of the slot.
+    let any_aborted: u64 = 0
+    if Call.out1(method(op, IFileOperation_GetAnyOperationsAborted), op, mut any_aborted) < 0 { return false }
+    (any_aborted & 0xffff_ffffu64) == 0u64
+}
+
+/// Moves `from` to `to` only when nothing is at `to` (`MoveFileExW` without the replace flag).
+pub fn rename_no_replace(from: str, to: str) -> bool needs { Os } {
+    if from.len() == 0 || to.len() == 0 { return false }
+    let from_w = wide(from)
+    let to_w = wide(to)
+    Api.move_file(from_w.view_of(), to_w.view_of(), 0) != 0
+}

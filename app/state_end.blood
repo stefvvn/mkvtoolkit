@@ -1,17 +1,140 @@
 /// What follows a run: closing during one (N3), taking the source's place (N9) and the log's folder (N4).
 namespace app
 
-pub fn handle_ask_close(mut s: State, mut out: Vec<Effect>) {}
+pub fn handle_ask_close(mut s: State, mut out: Vec<Effect>) {
+    if !in_run(s) {
+        out.push(.CloseWindow)
+        return
+    }
+    if s.modal is .Closing { return }
+    if s.modal is .Preview {
+        preview_close(mut s, mut out)
+    } else if s.modal is .Replace {
+        s.swaps = Vec.new<Swap>()
+    }
+    s.modal = .Closing
+}
 
-pub fn handle_close_anyway(mut s: State, mut out: Vec<Effect>) {}
+pub fn handle_close_anyway(mut s: State, mut out: Vec<Effect>) {
+    if s.modal is .Closing { s.modal = .Closed }
+    s.swaps = Vec.new<Swap>()
+    out.push(.CloseWindow)
+}
 
-pub fn handle_ask_replace(mut s: State, id: Option<u64>, mut out: Vec<Effect>) needs { std.sys.Fs } {}
+/// The drive or UNC share a path is on, in small letters. Empty when it has none.
+priv fn volume_of(path: str) -> str {
+    let clean = path.replace("/", "\\")
+    if clean.len() >= 2u64 && clean.byte(1u64) == ':' {
+        return std.text.lower(clean[0..2].clone())
+    }
+    if clean.len() >= 2u64 && clean.starts_with("\\\\") {
+        let i = 2u64
+        while i < clean.len() && clean.byte(i) != '\\' { i += 1u64 }
+        if i < clean.len() {
+            let share_start = i + 1u64
+            let j = share_start
+            while j < clean.len() && clean.byte(j) != '\\' { j += 1u64 }
+            if j > share_start { return std.text.lower(clean[0..j].clone()) }
+        }
+    }
+    ""
+}
 
-pub fn handle_replace_now(mut s: State, mut out: Vec<Effect>) {}
+/// N9: a finished film whose new film is on the same drive and may take its source's place.
+pub fn can_replace_film(f: Film) -> bool {
+    if f.stage != .Done || f.replaced { return false }
+    if f.plan.cut is .Some(_) || !f.plan.picture { return false }
+    let .Some(made) = f.outs.film else { return false }
+    if f.path.len() == 0u64 || made.len() == 0u64 { return false }
+    let (from_vol, made_vol) = (volume_of(f.path), volume_of(made))
+    from_vol.len() > 0u64 && from_vol == made_vol
+}
 
-pub fn handle_replaced(mut s: State, id: u64, path: str, why: str, mut out: Vec<Effect>) needs { std.sys.Fs } {}
+/// Whether any film on the list may take its source's place now.
+pub fn has_replace_candidates(s: State) -> bool {
+    if in_run(s) { return false }
+    for f in s.films {
+        if can_replace_film(f) { return true }
+    }
+    false
+}
 
-/// Where the logs of the runs are, beside the settings.
-pub fn log_folder(s: State) -> str { join_path(update_folder_of(s.config_path), "logs") }
+pub fn handle_ask_replace(mut s: State, id: Option<u64>, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    let _ = out
+    if in_run(s) || !(s.modal is .Closed) { return }
+    let swaps = Vec.new<Swap>()
+    match id {
+        .Some(want) => {
+            let .Some(pos) = film_of(s, want) else { return }
+            let f = s.films[pos].clone()
+            if !can_replace_film(f) { return }
+            let .Some(made) = f.outs.film.clone() else { return }
+            if !disk_exists(made) { return }
+            swaps.push(Swap {
+                id: f.id, original: f.path.clone(), made,
+                name: win.replace_name(f.path),
+            })
+        }
+        .None => {
+            for item in s.films {
+                let f = item.clone()
+                if !can_replace_film(f) { continue }
+                let .Some(made) = f.outs.film.clone() else { continue }
+                if !disk_exists(made) { continue }
+                swaps.push(Swap {
+                    id: f.id, original: f.path.clone(), made,
+                    name: win.replace_name(f.path),
+                })
+            }
+        }
+    }
+    if swaps.len() == 0u64 { return }
+    s.swaps = swaps
+    s.modal = .Replace
+}
 
-pub fn handle_open_log_folder(mut s: State, mut out: Vec<Effect>) needs { std.sys.Fs } {}
+pub fn handle_replace_now(mut s: State, mut out: Vec<Effect>) {
+    if !(s.modal is .Replace) { return }
+    let films = s.swaps.clone()
+    s.swaps = Vec.new<Swap>()
+    s.modal = .Closed
+    if films.len() > 0u64 { out.push(.Replace { films }) }
+}
+
+pub fn handle_replaced(mut s: State, id: u64, path: str, why: str, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    if why.len() > 0u64 {
+        // The line at the bottom goes away and shows one film only; the log keeps every answer.
+        append_log(mut s, "${why}\n")
+        say(mut s, why, mut out)
+        return
+    }
+    if path.len() == 0u64 { return }
+    let .Some(f) = film_of(s, id) else { return }
+    s.films[f].path = path.clone()
+    s.films[f].outs.film = .Some(path.clone())
+    s.films[f].replaced = true
+    s.films[f].why = ""
+    if s.films[f].wrote is .None {
+        let measured: Result<std.sys.Stat, std.sys.IoError> = try { std.sys.Fs.stat(path)? }
+        match measured {
+            .Ok(st) => s.films[f].wrote = .Some(st.len),
+            .Err(_) => {}
+        }
+    }
+}
+
+/// Where the logs of the runs are, beside the settings. Empty when the settings have no folder.
+pub fn log_folder(s: State) -> str {
+    let base = update_folder_of(s.config_path)
+    if base.len() == 0u64 { return "" }
+    join_path(base, "logs")
+}
+
+/// Whether the Log panel can open the log folder.
+pub fn can_open_log_folder(s: State) -> bool { log_folder(s).len() > 0u64 }
+
+pub fn handle_open_log_folder(mut s: State, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    let folder = log_folder(s)
+    if folder.len() == 0u64 { return }
+    if disk_exists(folder) { out.push(.OpenFolder { path: folder }) }
+}

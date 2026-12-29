@@ -161,7 +161,8 @@ priv fn settings_changed(
         while idx < s.films.len() {
             let id = s.films[idx].id
             let skip_run = in_run(s) && s.run.contains(id)
-            if film_is_read(s.films[idx]) && !s.films[idx].by_hand && !skip_run {
+            let fixed = s.films[idx].by_hand || s.films[idx].replaced
+            if film_is_read(s.films[idx]) && !fixed && !skip_run {
                 let probe_opt = s.films[idx].probe.clone()
                 match probe_opt {
                     .Some(probe) => {

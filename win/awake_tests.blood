@@ -1,0 +1,11 @@
+namespace win
+
+test "keep awake asks for system required with continuous and never the display" {
+    assert awake_flags(true) == 0x8000_0001u32
+    assert awake_flags(false) == 0x8000_0000u32
+    assert awake_flags(true) & 0x0000_0002u32 == 0u32
+    provide { std.Unsafe } { provide { Os } {
+        assert keep_awake(true)
+        assert keep_awake(false)
+    } }
+}

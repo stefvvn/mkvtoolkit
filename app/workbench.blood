@@ -22,6 +22,9 @@ priv fn wb_rail_w(w: f32) -> f32 {
 
 priv fn wb_muted() -> ui.Color { rgb(0x93a5c7, 1.0) }
 
+/// N9: the Workbench's line for a Done film, replaced or not.
+pub fn workbench_done_line(f: Film) -> str { shelf_done_line(f) }
+
 /// The second line of a rail row: the film's badge and words, or what its stage says.
 priv fn wb_status(f: Film) -> WbWord {
     if f.probe is .None {
@@ -47,7 +50,7 @@ priv fn wb_status(f: Film) -> WbWord {
             let pct = std.f64.round(p).to_u64()
             WbWord { text: "${pct}%", color: gold() }
         }
-        .Done => WbWord { text: "Done", color: gold(), tip: film_done_line(f) },
+        .Done => WbWord { text: "Done", color: gold(), tip: workbench_done_line(f) },
         .Failed => {
             let text = if f.why.len() > 0u64 { "Failed · ${f.why}" } else { "Failed" }
             WbWord { text, color: bad(), tip: f.why.clone() }

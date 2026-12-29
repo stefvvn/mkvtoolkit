@@ -3,6 +3,7 @@
 namespace win
 
 priv const WM_NCDESTROY: u32 = 0x82
+priv const WM_CLOSE: u32 = 0x10
 priv const WM_MOUSEWHEEL: u32 = 0x20a
 priv const WM_DROPFILES: u32 = 0x233
 priv const WM_RBUTTONUP: u32 = 0x205
@@ -17,6 +18,9 @@ priv const WNDPROC: [u16; 14] = [77, 107, 118, 87, 105, 110, 100, 111, 119, 80, 
 priv const DROPS: [u16; 13] = [77, 107, 118, 68, 114, 111, 112, 83, 116, 97, 116, 101, 0]
 priv const BACK: [u16; 8] = [77, 107, 118, 66, 97, 99, 107, 0]
 priv const RIGHT: [u16; 9] = [77, 107, 118, 82, 105, 103, 104, 116, 0]
+/// N3: whether a run is on, and that closing was asked for and waits for the loop.
+priv const RUN: [u16; 7] = [77, 107, 118, 82, 117, 110, 0]
+priv const CLOSE_ASK: [u16; 9] = [77, 107, 118, 67, 108, 111, 115, 101, 0]
 /// The critical section occupies the first 40 bytes of the drop state; the list head is at 48.
 priv const STATE_BYTES: u64 = 64
 priv const STATE_HEAD: u64 = 48
@@ -82,6 +86,11 @@ pub fn take_dropped(hwnd: u64) -> Vec<str> needs { Os, std.Unsafe } {
 priv fn answer(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 needs { Os, std.Unsafe } {
     if msg == WM_NCDESTROY { return finish_window(hwnd, w, l) }
     let old = Api.get_prop(hwnd, WNDPROC)
+    if msg == WM_CLOSE && Api.get_prop(hwnd, RUN) != 0 {
+        let _ = Api.set_prop(hwnd, CLOSE_ASK, 1)
+        let _ = Api.post_message(hwnd, WAKE, 0, 0)
+        return 0
+    }
     if msg == WM_DROPFILES {
         collect_drop(hwnd, w)
         return 0
@@ -117,6 +126,27 @@ priv fn is_back(msg: u32, w: u64, l: u64) -> bool {
 
 /// Whether "back" was pressed since the last call. The toolkit does not know of it.
 pub fn take_back(hwnd: u64) -> bool needs { Os } { hwnd != 0 && Api.remove_prop(hwnd, BACK) != 0 }
+
+/// N3: says whether a run is on, so a request to close is held back while it is.
+pub fn set_run_on(hwnd: u64, on: bool) needs { Os } {
+    if hwnd == 0 { return }
+    if on {
+        let _ = Api.set_prop(hwnd, RUN, 1)
+    } else {
+        let _ = Api.remove_prop(hwnd, RUN)
+    }
+}
+
+/// Whether closing was asked for during a run since the last call.
+pub fn take_close(hwnd: u64) -> bool needs { Os } { hwnd != 0 && Api.remove_prop(hwnd, CLOSE_ASK) != 0 }
+
+/// N3: clears the run mark and asks Windows to close the window, without asking again.
+pub fn close_window(hwnd: u64) needs { Os } {
+    if hwnd == 0 { return }
+    let _ = Api.remove_prop(hwnd, RUN)
+    let _ = Api.remove_prop(hwnd, CLOSE_ASK)
+    let _ = Api.post_message(hwnd, WM_CLOSE, 0, 0)
+}
 
 /// Where the right button was let go since the last call, in the toolkit's points. The toolkit does not
 /// hear that button.
@@ -164,6 +194,8 @@ priv fn finish_window(hwnd: u64, w: u64, l: u64) -> u64 needs { Os, std.Unsafe }
     let _ = Api.remove_prop(hwnd, TURN)
     let _ = Api.remove_prop(hwnd, BACK)
     let _ = Api.remove_prop(hwnd, RIGHT)
+    let _ = Api.remove_prop(hwnd, RUN)
+    let _ = Api.remove_prop(hwnd, CLOSE_ASK)
     let old = Api.remove_prop(hwnd, WNDPROC)
     let state = Api.remove_prop(hwnd, DROPS)
     if state != 0 {

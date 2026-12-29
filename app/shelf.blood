@@ -108,9 +108,20 @@ fn shelf_badge(f: Film) -> (str, Ink) {
     }
 }
 
+/// N9: a film whose new file took its source's place says so, with the new file's size.
+pub fn shelf_done_line(f: Film) -> str {
+    if !f.replaced { return film_done_line(f) }
+    let size = match f.wrote {
+        .Some(bytes) => media.human_size(.Some("${bytes}")),
+        .None => "",
+    }
+    if size.len() > 0u64 && size != "N/A" { return "In the original's place, ${size}" }
+    "In the original's place"
+}
+
 fn shelf_line(f: Film) -> str {
     match f.stage {
-        .Done => film_done_line(f),
+        .Done => shelf_done_line(f),
         .Failed => if f.why.len() > 0u64 { f.why.clone() } else { f.words.line.clone() },
         .Waiting | .Running => f.words.line.clone(),
         _ => if f.why.len() > 0u64 { f.why.clone() } else { f.words.line.clone() },

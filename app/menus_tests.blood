@@ -330,6 +330,63 @@ test "where and More menus list their rows, tick the current folder and send the
     }
 }
 
+test "N9 the replace rows appear only for finished films that can take their source's place" {
+    let s = mn_state()
+    mn_add(mut s, 1u64, "C:\\Videos\\Film.mkv")
+    s.films[0].stage = .Done
+    s.films[0].group = .Converted
+    s.films[0].outs.film = .Some("C:\\Videos\\Out\\Film.tv.mkv")
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+
+    let film_menu = s.clone()
+    film_menu.menu = .OfFilm { id: 1u64, at: [300.0, 300.0, 180.0, 30.0] }
+    let b = MN { s: film_menu }
+    mn_redraw(b, mut scene)
+    mn_expect_film_rows(scene, ["Open", "Leave the picture out", "Show in folder", "Replace the original", "Take off the list"])
+    mn_press_row(mut b, mut scene, 3u64)
+    assert b.said.len() == 1u64
+    match b.said[0].clone() {
+        .AskReplace { id } => assert id == .Some(1u64),
+        _ => assert false,
+    }
+
+    let more = s.clone()
+    more.menu = .More { at: [700.0, 60.0, 32.0, 32.0] }
+    let bm = MN { s: more }
+    mn_redraw(bm, mut scene)
+    mn_expect_rows(scene, ["Show the commands", "Show the log", "Replace the originals", "Take all films off the list"])
+    mn_press_row(mut bm, mut scene, 2u64)
+    assert bm.said.len() == 1u64
+    match bm.said[0].clone() {
+        .AskReplace { id } => assert id is .None,
+        _ => assert false,
+    }
+
+    // Not during a run, not with a cut, and not after it took the place.
+    let run = s.clone()
+    run.busy = .Running
+    run.menu = .OfFilm { id: 1u64, at: [300.0, 300.0, 180.0, 30.0] }
+    let br = MN { s: run }
+    mn_redraw(br, mut scene)
+    assert scene.rect_of(mn_row_id(3u64).child("hit")).is_some()
+    assert !scene.a11y.speak(mn_row_id(3u64).child("hit")).contains("Replace the original")
+
+    let cut = s.clone()
+    cut.films[0].plan.cut = .Some(media.Cut { start: "0", end: "1" })
+    cut.menu = .OfFilm { id: 1u64, at: [300.0, 300.0, 180.0, 30.0] }
+    let bc = MN { s: cut }
+    mn_redraw(bc, mut scene)
+    assert !scene.a11y.speak(mn_row_id(3u64).child("hit")).contains("Replace the original")
+
+    let replaced = s.clone()
+    replaced.films[0].replaced = true
+    replaced.menu = .OfFilm { id: 1u64, at: [300.0, 300.0, 180.0, 30.0] }
+    let bp = MN { s: replaced }
+    mn_redraw(bp, mut scene)
+    assert !scene.a11y.speak(mn_row_id(3u64).child("hit")).contains("Replace the original")
+}
+
 test "menu layer moves by arrows and closes by Escape, outside and its close message" {
     let s = mn_state()
     mn_add(mut s, 1u64, "C:\\Videos\\Film.mkv")

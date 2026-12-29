@@ -1,6 +1,105 @@
 /// The questions before the window closes during a run (N3) and before new files take their sources' place (N9).
 namespace app
 
-pub fn closing_modal(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {}
+pub fn closing_unfinished(s: State) -> u64 {
+    let n = 0u64
+    for id in s.run {
+        let .Some(f) = film_of(s, id) else { continue }
+        let st = s.films[f].stage
+        if st != .Done && st != .Failed { n += 1u64 }
+    }
+    n
+}
 
-pub fn replace_modal(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {}
+pub fn closing_title() -> str { "Stop converting?" }
+
+pub fn closing_text(n: u64) -> str {
+    let lead = if n == 1u64 { "1 film is not finished." } else { "${n} films are not finished." }
+    "${lead} The film at work starts over next time."
+}
+
+pub fn closing_first_focus_id() -> ui.Id {
+    ui.key("root").child("question").child("place").child("panel").child("modal")
+        .child("closing_buttons").child("keep_converting").child("hit")
+}
+
+priv fn closing_body(text: str, inner: f32, keep_w: f32, stop_w: f32, mut v: ui.View<Msg>) {
+    v.col("modal", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+        v.text_box("closing_text", text, .Fixed(inner), .Hug,
+            v.style(text_style(13.0, ui.FACE_REGULAR, text_ink())))
+        v.row("closing_buttons", ui.Box {
+            w: .Fixed(inner), h: .Fixed(32.0), gap: 8.0, align: .Center, justify: .End
+        }) { mut v =>
+            app.wide_button(mut v, "keep_converting", "Keep converting", .Blood, keep_w, .CloseModal)
+            app.wide_button(mut v, "stop_close", "Stop and close", .Glass, stop_w, .CloseAnyway)
+        }
+    }
+}
+
+pub fn closing_modal(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {
+    let _ = win_h
+    let width = std.num.min(560.0, win_w - 48.0)
+    let text = closing_text(closing_unfinished(s))
+    let inner = std.num.max(width - 44.0, 100.0)
+    let keep_w = app.button_width(mut v, "Keep converting")
+    let stop_w = app.button_width(mut v, "Stop and close")
+    app.question(mut v, closing_title(), width, .CloseModal, { mut v =>
+        closing_body(text, inner, keep_w, stop_w, mut v)
+    })
+}
+
+pub fn replace_title(n: u64) -> str {
+    if n == 1u64 { "Replace the original?" } else { "Replace ${n} originals?" }
+}
+
+pub fn replace_first_focus_id() -> ui.Id {
+    ui.key("root").child("question").child("place").child("panel").child("modal")
+        .child("replace_buttons").child("cancel_replace").child("hit")
+}
+
+priv fn replace_body(
+    names: [str], count: u64, text: str, inner: f32, cancel_w: f32, replace_w: f32,
+    mut v: ui.View<Msg>,
+) {
+    v.col("modal", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+        v.text_box("replace_text", text, .Fixed(inner), .Hug,
+            v.style(text_style(13.0, ui.FACE_REGULAR, text_ink())))
+        if count > 0u64 {
+            let shown = std.num.min(count, 5u64)
+            let name_font = ui.Font.sized(13.0, ui.FACE_REGULAR)
+            v.col("replace_names", ui.Box { w: .Fixed(inner), gap: 2.0 }) { mut v =>
+                for i in 0..shown {
+                    let full = names[i].clone()
+                    let fitted = fit_text(mut v, full.clone(), name_font, inner)
+                    v.text("name_${i}", fitted, v.style(text_style(13.0, ui.FACE_REGULAR, text_ink())))
+                    if fitted != full { tell_tip(mut v, full) }
+                }
+                if count > shown {
+                    v.text("more", "and ${count - shown} more",
+                        v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
+                }
+            }
+        }
+        v.row("replace_buttons", ui.Box {
+            w: .Fixed(inner), h: .Fixed(32.0), gap: 8.0, align: .Center, justify: .End
+        }) { mut v =>
+            app.wide_button(mut v, "cancel_replace", "Cancel", .Glass, cancel_w, .CloseModal)
+            app.wide_button(mut v, "replace_now", "Replace", .Blood, replace_w, .ReplaceNow)
+        }
+    }
+}
+
+pub fn replace_modal(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {
+    let _ = win_h
+    let width = std.num.min(560.0, win_w - 48.0)
+    let inner = std.num.max(width - 44.0, 100.0)
+    let count = s.swaps.len()
+    let text = "The original goes to the Recycle Bin and the new file gets its name."
+    let cancel_w = app.button_width(mut v, "Cancel")
+    let replace_w = app.button_width(mut v, "Replace")
+    let names = Vec.new<str>()
+    for swap in s.swaps { names.push(media.file_name(swap.original)) }
+    app.question(mut v, replace_title(count), width, .CloseModal, { mut v =>
+        replace_body(names.view_of(), count, text, inner, cancel_w, replace_w, mut v)
+    })
+}

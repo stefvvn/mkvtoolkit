@@ -10,7 +10,8 @@ pub fn can_change(s: State, f: u64) -> bool {
     let film = s.films[f]
     if film.stage == .Reading || film.stage == .Unreadable || film.probe is .None { return false }
     if in_run(s) && s.run.contains(film.id) { return false }
-    true
+    // Its tracks are those of the source, which is in the Recycle Bin.
+    !film.replaced
 }
 
 /// A plan that writes something and is not blocked by its check can be converted (R10.3).

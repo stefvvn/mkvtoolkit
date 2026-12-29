@@ -55,6 +55,7 @@ priv fn pb_tag(m: Msg) -> str {
         .PreviewLater => "preview-later"
         .CopyCommands => "copy-commands"
         .CopyLog => "copy-log"
+        .OpenLogFolder => "open-log-folder"
         .ScrollLog { .. } => "scroll-log"
         _ => "other",
     }
@@ -297,6 +298,37 @@ test "Log panel shows 5000 lines fast, scrolls through the state and copies with
         assert !scrolled.log_at.follow && scrolled.log_at.scroll > 0.0
         // The panel closes through its button and Escape.
         assert pb_press(mut b, mut scene, modal.child("panel_buttons").child("panel_close"), "close-modal")
+    }
+}
+
+test "N4 the Log panel opens the log folder only when there is one" {
+    provide { std.sys.Host } {
+        let s = pb_state()
+        s.log.push("line")
+        s.modal = .Log
+        let b = PB { s: s.clone() }
+        let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+        scene.prefer(.Instant)
+        pb_redraw(b, mut scene)
+        let modal = ui.key("root").child("question").child("place").child("panel").child("modal")
+        let buttons = modal.child("panel_buttons")
+        let open_id = buttons.child("open_log_folder")
+        assert scene.rect_of(open_id).is_some()
+        assert scene.a11y.speak(open_id.child("hit")).contains("Open log folder")
+        assert pb_press(mut b, mut scene, open_id, "open-log-folder")
+
+        // With no settings folder there is no log folder, so the key is off.
+        let bare = pb_state()
+        bare.config_path = ""
+        bare.modal = .Log
+        let bb = PB { s: bare }
+        pb_redraw(bb, mut scene)
+        assert scene.rect_of(open_id).is_some()
+        assert scene.rect_of(open_id.child("hit")).is_none()
+        let r = if scene.rect_of(open_id) is .Some(r) { r } else { assert false; ui.Rect.zero() }
+        bb.said.clear()
+        pb_click(mut bb, mut scene, r.x + r.w / 2.0, r.y + r.h / 2.0)
+        assert bb.said.len() == 0u64
     }
 }
 

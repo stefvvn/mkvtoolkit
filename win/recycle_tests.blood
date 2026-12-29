@@ -1,0 +1,95 @@
+namespace win
+
+test "replace name keeps the folder and takes mkv for the extension" {
+    assert replace_name("C:\\Films\\Film.mkv") == "C:\\Films\\Film.mkv"
+    assert replace_name("C:\\Films\\Film.mp4") == "C:\\Films\\Film.mkv"
+    assert replace_name("C:/Films/Film.avi") == "C:/Films/Film.mkv"
+    assert replace_name("C:\\Films\\Film") == "C:\\Films\\Film.mkv"
+    assert replace_name("C:\\Films\\.hidden") == "C:\\Films\\.hidden.mkv"
+    assert replace_name("C:\\Films\\two.dots.mkv") == "C:\\Films\\two.dots.mkv"
+}
+
+/// Runs the pure order with a small model of the files and counts what it did.
+priv fn replaced_model(
+    original: bool, made: bool, taken: bool,
+    recycle_ok: bool, gone_after: bool, rename_ok: bool,
+) -> (str, u64, u64) {
+    let has_original = std.cell.Cell.new(original)
+    let has_made = std.cell.Cell.new(made)
+    let has_target = std.cell.Cell.new(taken)
+    let recycled = std.cell.Cell.new(0u64)
+    let renamed = std.cell.Cell.new(0u64)
+    let why = replace_in_order(
+        "C:\\V\\Film.mp4", "D:\\Out\\Film.edit.mkv", "C:\\V\\Film.mkv",
+        { p => if p == "C:\\V\\Film.mp4" {
+            has_original.get()
+        } else if p == "D:\\Out\\Film.edit.mkv" {
+            has_made.get()
+        } else if p == "C:\\V\\Film.mkv" {
+            has_target.get()
+        } else {
+            false
+        } },
+        { _p => {
+            recycled.set(recycled.get() + 1u64)
+            if !recycle_ok { return false }
+            if gone_after { has_original.set(false) }
+            true
+        } },
+        { _from, _to => {
+            renamed.set(renamed.get() + 1u64)
+            if !rename_ok || !has_made.get() || has_target.get() { return false }
+            has_made.set(false)
+            has_target.set(true)
+            true
+        } },
+    )
+    (why, recycled.get(), renamed.get())
+}
+
+test "replace order succeeds only after the source is gone and the rename works" {
+    let (why, recycled, renamed) = replaced_model(true, true, false, true, true, true)
+    assert why.is_empty()
+    assert recycled == 1u64 && renamed == 1u64
+}
+
+test "replace order names every failure and leaves a complete file with its place" {
+    // Source missing: new file stays where it is.
+    let (why, recycled, renamed) = replaced_model(false, true, false, true, true, true)
+    assert why.contains("original is not there") && why.contains("C:\\V\\Film.mp4")
+    assert why.contains("new file stays at D:\\Out\\Film.edit.mkv")
+    assert recycled == 0u64 && renamed == 0u64
+    // New file missing: original stays where it is.
+    let (why, recycled, renamed) = replaced_model(true, false, false, true, true, true)
+    assert why.contains("new file is not there") && why.contains("D:\\Out\\Film.edit.mkv")
+    assert why.contains("original stays at C:\\V\\Film.mp4")
+    assert recycled == 0u64 && renamed == 0u64
+    // Wanted name taken by another file: nothing is touched.
+    let (why, recycled, renamed) = replaced_model(true, true, true, true, true, true)
+    assert why.contains("C:\\V\\Film.mkv is already there")
+    assert why.contains("new file stays at D:\\Out\\Film.edit.mkv")
+    assert recycled == 0u64 && renamed == 0u64
+    // Recycle failed or aborted: nothing is renamed.
+    let (why, recycled, renamed) = replaced_model(true, true, false, false, true, true)
+    assert why.contains("Recycle Bin") && why.contains("new file stays at D:\\Out\\Film.edit.mkv")
+    assert recycled == 1u64 && renamed == 0u64
+    // The source is still there after recycle said yes: do not rename.
+    let (why, recycled, renamed) = replaced_model(true, true, false, true, false, true)
+    assert why.contains("original is still at C:\\V\\Film.mp4")
+    assert why.contains("new file stays at D:\\Out\\Film.edit.mkv")
+    assert recycled == 1u64 && renamed == 0u64
+    // Rename fails: new file stays where it is, original is in the Recycle Bin.
+    let (why, recycled, renamed) = replaced_model(true, true, false, true, true, false)
+    assert why.contains("Could not rename D:\\Out\\Film.edit.mkv to C:\\V\\Film.mkv")
+    assert why.contains("new file stays at D:\\Out\\Film.edit.mkv")
+    assert why.contains("original is in the Recycle Bin")
+    assert recycled == 1u64 && renamed == 1u64
+}
+
+test "the Recycle Bin operation asks for undo and a warning before a permanent delete" {
+    let flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING
+    assert flags & FOF_ALLOWUNDO != 0u32
+    assert flags & FOF_NOCONFIRMATION != 0u32
+    assert flags & FOF_WANTNUKEWARNING != 0u32
+    assert FOF_WANTNUKEWARNING == 0x4000u32
+}

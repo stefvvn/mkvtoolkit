@@ -80,6 +80,7 @@ pub fn start_run_positions(mut s: State, positions: Vec<u64>, mut out: Vec<Effec
     s.log = Vec.new<str>()
     s.log_at = ConsoleState {}
     if !(s.menu is .Closed) { s.menu = .Closed }
+    out.push(.KeepAwake { on: true })
     out.push(.Taskbar { progress: .Value { done: 0u64, total: 100u64 } })
     out.push(.Tell { ask: .Convert {
         films: orders, saving: s.saving.clone(), config: s.config.clone(),
@@ -188,6 +189,9 @@ pub fn handle_wrote(mut s: State, id: u64, bytes: u64, mut out: Vec<Effect>) {
 pub fn handle_finished(mut s: State, cancelled: bool, mut out: Vec<Effect>) needs { std.sys.Fs } {
     if s.busy == .Idle { return }
     s.busy = .Idle
+    out.push(.KeepAwake { on: false })
+    // The question about closing is only about the run that just ended.
+    if s.modal is .Closing { s.modal = .Closed }
     // Cancel goes away under the pointer, and nothing would take its tip along.
     s.hint = retune(s.hint, .None, 0u64)
     let done = 0u64

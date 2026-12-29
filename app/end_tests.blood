@@ -1,0 +1,395 @@
+namespace app
+
+priv fn et_state() -> State {
+    State {
+        config: Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" },
+        config_path: "",
+    }
+}
+
+priv fn et_probe() -> media.Probe { media.Probe { streams: [] } }
+
+priv fn et_film(id: u64, path: str) -> Film {
+    Film { id, path: path.clone(), stage: .Ready, group: .Convert, probe: .Some(et_probe()) }
+}
+
+priv fn et_done_film(id: u64, original: str, made: str, wrote: u64) -> Film {
+    Film {
+        id, path: original.clone(), stage: .Done, group: .Converted, probe: .Some(et_probe()),
+        plan: media.FilmPlan { picture: true },
+        outs: media.Outs { film: .Some(made.clone()) },
+        wrote: .Some(wrote),
+    }
+}
+
+priv fn et_has_keep_awake(e: [Effect], want: bool) -> bool {
+    for x in e {
+        if x is .KeepAwake { on } {
+            if on == want { return true }
+        }
+    }
+    false
+}
+
+priv fn et_has_close_window(e: [Effect]) -> bool {
+    for x in e { if x is .CloseWindow { return true } }
+    false
+}
+
+priv fn et_has_release(e: [Effect]) -> bool {
+    for x in e { if x is .ReleaseImage { .. } { return true } }
+    false
+}
+
+test "N2 and N3 main maps KeepAwake, CloseWindow and Replace to their actions" {
+    assert action_of(.KeepAwake { on: true }, 0u64) is .KeepAwake { on: true }
+    assert action_of(.KeepAwake { on: false }, 0u64) is .KeepAwake { on: false }
+    assert action_of(.CloseWindow, 0u64) is .CloseWindow
+    assert action_of(.Replace { films: Vec.new<Swap>() }, 0u64) is .Replace { .. }
+}
+
+test "N2 a run turns keep awake on at its start and off when it ends" {
+    provide { std.sys.Host } {
+        let s = et_state()
+        s.films.push(et_film(1u64, "C:\\V\\a.mkv"))
+        s.next_id = 2u64
+        let positions = Vec.new<u64>()
+        positions.push(0u64)
+        let out = Vec.new<Effect>()
+        start_run_positions(mut s, positions, mut out)
+        assert s.busy == .Running
+        assert et_has_keep_awake(out.view_of(), true)
+        assert !et_has_keep_awake(out.view_of(), false)
+        let finished = State.on(mut s, .From { event: .Finished { cancelled: false } })
+        assert s.busy == .Idle
+        assert et_has_keep_awake(finished.view_of(), false)
+        assert !et_has_keep_awake(finished.view_of(), true)
+    }
+}
+
+test "N3 closing during a run asks first and the question closes when the run ends" {
+    provide { std.sys.Host } {
+        // Without a run the window closes at once.
+        let idle = et_state()
+        let close = State.on(mut idle, .AskClose)
+        assert et_has_close_window(close.view_of()) && idle.modal is .Closed
+
+        // During a run the question opens.
+        let s = et_state()
+        s.busy = .Running
+        s.run = [1u64]
+        s.films.push(et_film(1u64, "C:\\V\\a.mkv"))
+        s.films[0].stage = .Running
+        let asked = State.on(mut s, .AskClose)
+        assert s.modal is .Closing && !et_has_close_window(asked.view_of())
+        // The question over another modal closes it properly.
+        let pv = et_state()
+        pv.busy = .Running
+        pv.modal = .Preview
+        pv.preview = PreviewState { id: 1u64, track: 0u64, image: ui.ImageId { raw: 7u32 } }
+        let over = State.on(mut pv, .AskClose)
+        assert pv.modal is .Closing && et_has_release(over.view_of())
+        // Stop and close sends the close effect.
+        let anyway = State.on(mut s, .CloseAnyway)
+        assert s.modal is .Closed && et_has_close_window(anyway.view_of())
+        // If the run ends while the question is open, it closes and the window stays.
+        let live = et_state()
+        live.busy = .Running
+        live.run = [1u64]
+        live.films.push(et_film(1u64, "C:\\V\\a.mkv"))
+        live.films[0].stage = .Running
+        let _ = State.on(mut live, .AskClose)
+        assert live.modal is .Closing
+        let end = State.on(mut live, .From { event: .Finished { cancelled: true } })
+        assert live.modal is .Closed && live.busy == .Idle
+        assert !et_has_close_window(end.view_of())
+    }
+}
+
+test "N4 the log folder is only there with a settings folder and opens when it exists" {
+    provide { std.sys.Host } {
+        let bare = et_state()
+        assert log_folder(bare) == "" && !can_open_log_folder(bare)
+        let none = State.on(mut bare, .OpenLogFolder)
+        assert none.len() == 0u64
+
+        let t = std.r#test.TempDir.with_prefix("p1log")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = et_state()
+        s.config_path = t.join(".mkvtoolkit_config.json")?
+        let folder = log_folder(s)
+        assert can_open_log_folder(s) && folder.ends_with("\\logs")
+        // The folder is not made yet, so pressing does not open it.
+        let no_folder = State.on(mut s, .OpenLogFolder)
+        assert no_folder.len() == 0u64
+        std.sys.Fs.make_dir_all(folder)?
+        let opened = State.on(mut s, .OpenLogFolder)
+        let found = false
+        for e in opened {
+            if e is .OpenFolder { path } { if path == folder { found = true } }
+        }
+        assert found
+    }
+}
+
+test "N9 state asks, answers and marks a film whose source was replaced" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("p1swap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let original = t.join("Film.mp4")?
+        let made = t.join("Out\\Film.edit.mkv")?
+        std.sys.Fs.make_dir_all(t.join("Out")?)?
+        std.sys.write_text(original, "old")?
+        std.sys.write_text(made, "new")?
+        let target = t.join("Film.mkv")?
+
+        let s = et_state()
+        s.config_path = t.join(".mkvtoolkit_config.json")?
+        s.films.push(et_done_film(1u64, original, made, 1024u64))
+        s.next_id = 2u64
+        assert can_replace_film(s.films[0])
+
+        // Not offered for a cut, without the picture, on another drive, or already replaced.
+        let cut = s.films[0].clone()
+        cut.plan.cut = .Some(media.Cut { start: "0", end: "1" })
+        assert !can_replace_film(cut)
+        let no_pic = s.films[0].clone()
+        no_pic.plan.picture = false
+        assert !can_replace_film(no_pic)
+        let other = s.films[0].clone()
+        other.outs.film = .Some("D:\\Out\\Film.edit.mkv")
+        assert !can_replace_film(other)
+        let done = s.films[0].clone()
+        done.replaced = true
+        assert !can_replace_film(done)
+
+        let asked = State.on(mut s, .AskReplace { id: .Some(1u64) })
+        assert asked.len() == 0u64 && s.modal is .Replace
+        assert s.swaps.len() == 1u64
+        assert s.swaps[0].id == 1u64 && s.swaps[0].original == original
+        assert s.swaps[0].made == made && s.swaps[0].name == target
+        let replaced = State.on(mut s, .ReplaceNow)
+        assert s.modal is .Closed && s.swaps.len() == 0u64
+        let sent = false
+        for e in replaced {
+            if e is .Replace { films } {
+                assert films.len() == 1u64 && films[0].id == 1u64 && films[0].name == target
+                sent = true
+            }
+        }
+        assert sent
+
+        let _ = State.on(mut s, .Replaced { id: 1u64, path: target.clone(), why: "" })
+        assert s.films[0].path == target
+        assert s.films[0].outs.film == .Some(target.clone())
+        assert s.films[0].replaced && !can_replace_film(s.films[0])
+        assert shelf_done_line(s.films[0]) == "In the original's place, 1.0 KB"
+        assert workbench_done_line(s.films[0]) == "In the original's place, 1.0 KB"
+        assert s.said == ""
+
+        // Its tracks are those of the source: no change by hand or from Settings may make it ready again.
+        assert !can_change(s, 0u64)
+        let plan = s.films[0].plan.clone()
+        let _ = State.on(mut s, .TogglePicture { id: 1u64 })
+        assert media.same_plan(s.films[0].plan, plan) && s.films[0].stage == .Done
+        assert s.said == IS_NEW_FILE
+        s.said = ""
+        s.films[0].probe = .Some(media.Probe { streams: [
+            media.Stream { index: 0, kind: "video", codec: .Some("h264") },
+            media.Stream { index: 1, kind: "audio", codec: .Some("truehd") },
+        ] })
+        let old_tv = s.tv.clone()
+        s.tv.audio = Vec.new<str>()
+        settings_changed(mut s, old_tv, s.saving.clone())
+        assert s.films[0].stage == .Done && media.same_plan(s.films[0].plan, plan)
+
+        // A failure leaves the film as it was and says where the complete new file is.
+        let f = et_state()
+        f.films.push(et_done_film(1u64, original, made, 1024u64))
+        f.next_id = 2u64
+        let why = "Could not rename. The new file stays at C:\\Out\\Film.edit.mkv."
+        let _ = State.on(mut f, .Replaced { id: 1u64, path: "", why: why.clone() })
+        assert f.said == why
+        assert f.films[0].path == original && !f.films[0].replaced
+        assert f.films[0].outs.film == .Some(made.clone())
+        assert !shelf_done_line(f.films[0]).contains("In the original's place")
+
+        // A new file that is gone is not offered.
+        std.sys.Fs.remove(made)?
+        let gone = et_state()
+        gone.films.push(et_done_film(1u64, original, made, 1024u64))
+        gone.next_id = 2u64
+        let _ = State.on(mut gone, .AskReplace { id: .None })
+        assert gone.modal is .Closed && gone.swaps.len() == 0u64
+    }
+}
+
+test "N3 main holds the close during a run, focuses Keep converting, and Stop and close ends the window" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, win.MonitorProc, win.WindowProc, win.NotifyProc, std.sys.Host, ui.WindowHost } {
+        let t = std.r#test.TempDir.with_prefix("p1close")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cfg = Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }
+        let cfg_path = t.join(".mkvtoolkit_config.json")?
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        let a = new_app(cfg, cfg_path, false)
+        let d = Desks.new()
+        assert turn(mut r, mut a, d)
+        assert a.window != 0u64
+        // A run is on: the next turn sets the window property.
+        a.s.busy = .Running
+        a.s.run = [1u64]
+        let f = et_film(1u64, "C:\\V\\a.mkv")
+        f.stage = .Running
+        a.s.films.push(f)
+        assert turn(mut r, mut a, d)
+        let _ = win.Api.post_message(a.window, 0x10, 0, 0)
+        for _ in 0..4u64 {
+            if a.s.modal is .Closing { break }
+            let _ = turn(mut r, mut a, d)
+        }
+        assert a.s.modal is .Closing && a.window != 0u64
+        let _ = turn(mut r, mut a, d)
+        assert focus_in(mut r, ui.app.MAIN) == closing_first_focus_id()
+        // Stop and close goes through the effect, clears the property and closes the window.
+        a.hear(.CloseAnyway)
+        a.carry_out(d)
+        assert a.closing_down
+        let alive = true
+        for _ in 0..4u64 {
+            if !alive { break }
+            alive = turn(mut r, mut a, d)
+        }
+        assert !alive
+        r.close()
+        d.close()
+    } }
+}
+
+test "N9 main opens the replace question with the focus on Cancel" {
+    provide { std.Unsafe } { provide { win.Api, win.Call, win.MonitorProc, win.WindowProc, win.NotifyProc, std.sys.Host, ui.WindowHost } {
+        let t = std.r#test.TempDir.with_prefix("p1focus")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let original = t.join("Film.mkv")?
+        let made = t.join("Out\\Film.tv.mkv")?
+        std.sys.Fs.make_dir_all(t.join("Out")?)?
+        std.sys.write_text(original, "old")?
+        std.sys.write_text(made, "new")?
+        let cfg = Config { ffmpeg: "C:\\X\\ffmpeg.exe", ffprobe: "C:\\X\\ffprobe.exe" }
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        let a = new_app(cfg, t.join(".mkvtoolkit_config.json")?, false)
+        let d = Desks.new()
+        assert turn(mut r, mut a, d)
+        a.s.films.push(et_done_film(1u64, original, made, 3u64))
+        a.s.next_id = 2u64
+        a.hear(.AskReplace { id: .Some(1u64) })
+        a.carry_out(d)
+        let _ = turn(mut r, mut a, d)
+        let _ = turn(mut r, mut a, d)
+        assert a.s.modal is .Replace
+        assert focus_in(mut r, ui.app.MAIN) == replace_first_focus_id()
+        r.close()
+        d.close()
+    } }
+}
+
+// ---- Panels ----------------------------------------------------------------------------------
+
+struct ET {
+    s: State,
+    said: Vec<Msg> = [],
+}
+
+priv fn et_draw(b: ET, mut v: ui.View<Msg>) { draw(b.s, mut v) }
+
+priv fn et_hear(mut b: ET, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    b.said.push(m)
+    c
+}
+
+priv fn et_redraw(b: ET, mut scene: ui.Scene<Msg>) {
+    scene.invalidate()
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(b, mut sh, ui.OutlineText {}, et_draw)
+}
+
+priv fn et_click(mut b: ET, mut scene: ui.Scene<Msg>, x: f32, y: f32) {
+    scene.input_with(mut b, .Move { x, y }, et_draw, et_hear)
+    scene.input_with(mut b, .Down { x, y }, et_draw, et_hear)
+    scene.input_with(mut b, .Up { x, y }, et_draw, et_hear)
+}
+
+priv fn et_press(mut b: ET, mut scene: ui.Scene<Msg>, id: ui.Id) {
+    let .Some(r) = scene.rect_of(id) else {
+        assert false
+        return
+    }
+    b.said.clear()
+    et_click(mut b, mut scene, r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+test "N3 the closing question says how many films are unfinished and sends its two answers" {
+    let s = et_state()
+    s.busy = .Running
+    s.run = [1u64, 2u64]
+    let a = et_film(1u64, "C:\\V\\a.mkv")
+    a.stage = .Running
+    let b = et_film(2u64, "C:\\V\\b.mkv")
+    b.stage = .Waiting
+    s.films = [a, b]
+    s.modal = .Closing
+    assert closing_title() == "Stop converting?"
+    assert closing_text(2u64) == "2 films are not finished. The film at work starts over next time."
+    assert closing_text(1u64) == "1 film is not finished. The film at work starts over next time."
+    assert closing_unfinished(s) == 2u64
+
+    let b_ui = ET { s }
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    et_redraw(b_ui, mut scene)
+    let panel = ui.key("root").child("question").child("place").child("panel")
+    assert scene.a11y.speak(panel.child("head").child("title")).contains("Stop converting?")
+    let body = panel.child("modal")
+    assert scene.a11y.speak(body.child("closing_text")).contains("2 films are not finished.")
+    assert scene.a11y.speak(body.child("closing_buttons").child("keep_converting").child("hit")).contains("Keep converting")
+    assert scene.a11y.speak(body.child("closing_buttons").child("stop_close").child("hit")).contains("Stop and close")
+    assert scene.rect_of(closing_first_focus_id()).is_some()
+    et_press(mut b_ui, mut scene, closing_first_focus_id())
+    assert b_ui.said.len() == 1u64 && b_ui.said[0] is .CloseModal
+    et_redraw(b_ui, mut scene)
+    et_press(mut b_ui, mut scene, body.child("closing_buttons").child("stop_close").child("hit"))
+    assert b_ui.said.len() == 1u64 && b_ui.said[0] is .CloseAnyway
+}
+
+test "N9 the replace question names up to five films then says how many more" {
+    assert replace_title(1u64) == "Replace the original?"
+    assert replace_title(3u64) == "Replace 3 originals?"
+    let s = et_state()
+    s.modal = .Replace
+    for i in 0..7u64 {
+        s.swaps.push(Swap {
+            id: i + 1u64,
+            original: "C:\\V\\Film ${i + 1u64}.mkv",
+            made: "C:\\V\\Out\\Film ${i + 1u64}.tv.mkv",
+            name: "C:\\V\\Film ${i + 1u64}.mkv",
+        })
+    }
+    let b_ui = ET { s }
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    et_redraw(b_ui, mut scene)
+    let panel = ui.key("root").child("question").child("place").child("panel")
+    assert scene.a11y.speak(panel.child("head").child("title")).contains("Replace 7 originals?")
+    let body = panel.child("modal")
+    assert scene.a11y.speak(body.child("replace_text")).contains("The original goes to the Recycle Bin and the new file gets its name.")
+    let names = body.child("replace_names")
+    assert scene.rect_of(names.child("name_0")).is_some()
+    assert scene.rect_of(names.child("name_4")).is_some()
+    assert scene.rect_of(names.child("name_5")).is_none()
+    assert scene.a11y.speak(names.child("more")).contains("and 2 more")
+    assert scene.rect_of(replace_first_focus_id()).is_some()
+    et_press(mut b_ui, mut scene, replace_first_focus_id())
+    assert b_ui.said.len() == 1u64 && b_ui.said[0] is .CloseModal
+    et_redraw(b_ui, mut scene)
+    et_press(mut b_ui, mut scene, body.child("replace_buttons").child("replace_now").child("hit"))
+    assert b_ui.said.len() == 1u64 && b_ui.said[0] is .ReplaceNow
+}

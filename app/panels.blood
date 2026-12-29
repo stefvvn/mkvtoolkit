@@ -441,10 +441,13 @@ priv fn log_body(s: State, mut v: ui.View<Msg>, width: f32, win_h: f32) {
             .Some(.ScrollLog { dy, most })
         })
         let copy_w = panel_copy_width(mut v, "Copy log")
+        let folder_w = app.button_width(mut v, "Open log folder")
         let close_w = app.button_width(mut v, "Close")
         let copy_label = if s.flash == .Copied { "Copied" } else { "Copy log" }
+        let folder_on = can_open_log_folder(s)
         v.row("panel_buttons", ui.Box { w: .Fixed(inner), h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
             app.wide_button(mut v, "copy_log", copy_label, .Glass, copy_w, .CopyLog)
+            app.wide_button(mut v, "open_log_folder", "Open log folder", .Glass, folder_w, .OpenLogFolder, folder_on)
             v.space()
             app.wide_button(mut v, "panel_close", "Close", .Glass, close_w, .CloseModal)
         }

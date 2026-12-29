@@ -340,12 +340,17 @@ pub fn handle_back(mut s: State) {
 // ---- Plan edits ------------------------------------------------------------------------------
 
 const NOT_NOW: str = "Not while it is being converted"
+const IS_NEW_FILE: str = "This is the new file already; add it again to change it"
 
 /// The place when that film can be changed now; says why when a run has it.
 priv fn changeable(mut s: State, place: Option<u64>, mut out: Vec<Effect>) -> Option<u64> {
     let .Some(f) = place else { return .None }
     if can_change(s, f) { return .Some(f) }
-    if in_active_run(s, s.films[f].id) { say(mut s, NOT_NOW, mut out) }
+    if in_active_run(s, s.films[f].id) {
+        say(mut s, NOT_NOW, mut out)
+    } else if s.films[f].replaced {
+        say(mut s, IS_NEW_FILE, mut out)
+    }
     .None
 }
 

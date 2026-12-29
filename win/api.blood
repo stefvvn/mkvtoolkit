@@ -97,6 +97,11 @@ pub shareable extern service Api {
     fn co_create(@ptr clsid: [Guid], outer: u64, ctx: u32, @ptr iid: [Guid], mut out: u64) -> i32 = "CoCreateInstance";
     fn co_free(p: u64) = "CoTaskMemFree";
     fn co_task_alloc(bytes: u64) -> u64 = "CoTaskMemAlloc";
+
+    // keeping the PC awake and replacing a file without overwriting another
+    fn set_thread_execution_state(flags: u32) -> u32 = "SetThreadExecutionState";
+    fn move_file(@ptr from: [u16], @ptr to: [u16], flags: u32) -> i32 = "MoveFileExW";
+    fn shell_item_from_parsing_name(@ptr path: [u16], ctx: u64, @ptr iid: [Guid], mut out: u64) -> i32 = "SHCreateItemFromParsingName";
 }
 
 /// Calls through a function pointer: `fp` is the method's address and `me` its object. Integers

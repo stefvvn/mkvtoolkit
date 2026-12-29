@@ -1,0 +1,14 @@
+/// N2: keeps the PC awake while a run is on. The display may sleep.
+namespace win
+
+pub const ES_CONTINUOUS: u32 = 0x8000_0000
+pub const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001
+
+pub fn awake_flags(on: bool) -> u32 {
+    if on { ES_CONTINUOUS | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS }
+}
+
+/// Turns the system-required state on or off for the calling thread.
+pub fn keep_awake(on: bool) -> bool needs { Os } {
+    Api.set_thread_execution_state(awake_flags(on)) != 0
+}
