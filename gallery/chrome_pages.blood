@@ -159,6 +159,69 @@ priv fn cp_settings_state(layout: app.Layout) -> app.State {
     s
 }
 
+/// Settings with the new Tracks card filled in, and optionally one unknown language.
+priv fn cp_settings_tracks_state(layout: app.Layout, unknown: bool) -> app.State {
+    let s = cp_base_state()
+    s.layout = layout
+    s.tv = media.TvFormats { audio: ["aac", "ac3", "flac", "flac_stereo"] }
+    s.tv.rules = media.TrackRules { sound: ["eng", "jpn"], subs: ["eng", "ger"], commentary: true }
+    s.saving.high_sound = true
+    app.open_settings(mut s)
+    if unknown {
+        s.form.sound_languages.set("English, Englsh")
+    }
+    s
+}
+
+priv fn cp_settings_tv_state(layout: app.Layout) -> app.State {
+    let s = cp_base_state()
+    s.layout = layout
+    s.tv = media.TvFormats { audio: ["aac", "ac3", "flac", "flac_stereo"] }
+    s.tv.rules = media.TrackRules { sound: ["eng"], subs: ["eng"], commentary: false }
+    app.open_settings(mut s)
+    s
+}
+
+struct CPShot {
+    s: app.State,
+}
+
+/// Like `page_shot`, with a wheel scroll before the picture so the whole card stack can be seen.
+priv fn cp_settings_scrolled_shot(
+    move s: app.State, w: f32, h: f32, scroll: f32, path: str,
+) -> bool needs { ui.WindowHost } {
+    let shot = CPShot { s }
+    let r = ui.app.Runner.open_headless<ui.app.Main, app.Msg>(.Scale1x)
+    r.set_idle_wait_ms(10u64)
+    let ok = for n in 0..8u32 {
+        let on = r.next(mut shot, { _ws, mut sh => sh.window_with(ui.app.MAIN, "MKV Toolkit", ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.app.Size { w, h }, visible: true }
+            capacity: 4096u64
+        }) }, { _, ws, mut v => app.draw(ws.s, mut v) }, { mut _ws, move _m, mut _c => {} })
+        if !on { break false }
+        if n == 0u32 {
+            let host = r.window_handle(ui.app.MAIN)
+            shot.s.fill = gallery_upload(host, app.FILL_PNG[..])
+            shot.s.icon = gallery_upload(host, app.ICON_24[..])
+            if scroll > 0.0 {
+                let px: i32 = (w * 0.5 * 16.0).to_i32()
+                let py: i32 = (h * 0.5 * 16.0).to_i32()
+                let _ = r.with_window(ui.app.MAIN, { mut win => {
+                    let _ = win.post_event(3u32, 0u32, px, py)
+                } })
+                let _ = r.with_window(ui.app.MAIN, { mut win => {
+                    let dy: i32 = if scroll >= 1000.0 { 0 - 2000 * 16 } else { 0 - (scroll * 16.0).to_i32() }
+                    let _ = win.post_event(6u32, 0u32, 0, dy)
+                } })
+            }
+        }
+        r.invalidate(ui.app.MAIN)
+    } else { true }
+    let wrote = ok && gallery_wrote(r.window_handle(ui.app.MAIN), path)
+    r.close()
+    wrote
+}
+
 priv fn cp_commands_state() -> app.State {
     let s = cp_base_state()
     cp_add(mut s, 1u64, "C:\\Videos\\Sintel.mkv", cp_probe(["dts"], ["hdmv_pgs_subtitle"], "6372"))
@@ -239,9 +302,27 @@ pub fn chrome_shots(out: str) -> bool needs { ui.WindowHost, std.sys.Host } {
     ok = cp_shot(cp_run_state(true), 820.0, 780.0, "${out}\\chrome-go-cancelling-820x780.png") && ok
     ok = cp_shot(cp_done_state(), 820.0, 780.0, "${out}\\chrome-go-show-820x780.png") && ok
 
-    // Settings with the Layout card in both layouts; the smaller window shows it fits.
-    ok = cp_shot(cp_settings_state(.Shelf), 700.0, 650.0, "${out}\\chrome-settings-shelf-700x650.png") && ok
-    ok = cp_shot(cp_settings_state(.Workbench), 820.0, 780.0, "${out}\\chrome-settings-workbench-820x780.png") && ok
+    // Settings from top to bottom in both layouts, with the Tracks card filled and with an unknown language.
+    ok = cp_settings_scrolled_shot(cp_settings_state(.Shelf), 700.0, 650.0, 0.0,
+        "${out}\\chrome-settings-shelf-700x650.png") && ok
+    ok = cp_settings_scrolled_shot(cp_settings_tv_state(.Shelf), 700.0, 650.0, 290.0,
+        "${out}\\chrome-settings-shelf-tv-700x650.png") && ok
+    ok = cp_settings_scrolled_shot(cp_settings_tracks_state(.Shelf, false), 700.0, 650.0, 480.0,
+        "${out}\\chrome-settings-shelf-tracks-700x650.png") && ok
+    ok = cp_settings_scrolled_shot(cp_settings_tracks_state(.Shelf, true), 700.0, 650.0, 480.0,
+        "${out}\\chrome-settings-shelf-unknown-700x650.png") && ok
+    ok = cp_settings_scrolled_shot(cp_settings_tracks_state(.Shelf, false), 700.0, 650.0, 2000.0,
+        "${out}\\chrome-settings-shelf-bottom-700x650.png") && ok
+    ok = cp_settings_scrolled_shot(cp_settings_state(.Workbench), 820.0, 780.0, 0.0,
+        "${out}\\chrome-settings-workbench-820x780.png") && ok
+    ok = cp_settings_scrolled_shot(cp_settings_tv_state(.Workbench), 820.0, 780.0, 260.0,
+        "${out}\\chrome-settings-workbench-tv-820x780.png") && ok
+    ok = cp_settings_scrolled_shot(cp_settings_tracks_state(.Workbench, false), 820.0, 780.0, 400.0,
+        "${out}\\chrome-settings-workbench-tracks-820x780.png") && ok
+    ok = cp_settings_scrolled_shot(cp_settings_tracks_state(.Workbench, true), 820.0, 780.0, 400.0,
+        "${out}\\chrome-settings-workbench-unknown-820x780.png") && ok
+    ok = cp_settings_scrolled_shot(cp_settings_tracks_state(.Workbench, false), 820.0, 780.0, 2000.0,
+        "${out}\\chrome-settings-workbench-bottom-820x780.png") && ok
 
     // Commands, Log, the update offer at 700 wide and a very long folder and film name.
     ok = cp_shot(cp_commands_state(), 820.0, 780.0, "${out}\\chrome-commands-820x780.png") && ok

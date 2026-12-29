@@ -134,6 +134,14 @@ fn append_log(mut s: State, text: str) {
     for i in 0..limit { s.log.push(pieces[i].clone()) }
 }
 
+priv fn rules_same(a: media.TrackRules, b: media.TrackRules) -> bool {
+    if a.commentary != b.commentary { return false }
+    if a.sound.len() != b.sound.len() || a.subs.len() != b.subs.len() { return false }
+    for i in 0..a.sound.len() { if a.sound[i] != b.sound[i] { return false } }
+    for i in 0..a.subs.len() { if a.subs[i] != b.subs[i] { return false } }
+    true
+}
+
 priv fn tv_same(a: media.TvFormats, b: media.TvFormats) -> bool {
     if a.video.len() != b.video.len() || a.audio.len() != b.audio.len() || a.subs.len() != b.subs.len() {
         return false
@@ -141,11 +149,11 @@ priv fn tv_same(a: media.TvFormats, b: media.TvFormats) -> bool {
     for i in 0..a.video.len() { if a.video[i] != b.video[i] { return false } }
     for i in 0..a.audio.len() { if a.audio[i] != b.audio[i] { return false } }
     for i in 0..a.subs.len() { if a.subs[i] != b.subs[i] { return false } }
-    true
+    rules_same(a.rules, b.rules)
 }
 
 priv fn saving_same(a: media.Saving, b: media.Saving) -> bool {
-    a.folder == b.folder && a.numbered == b.numbered
+    a.folder == b.folder && a.numbered == b.numbered && a.high_sound == b.high_sound
 }
 
 /// Settings can change the TV formats (every film not changed by hand gets a new plan) or where

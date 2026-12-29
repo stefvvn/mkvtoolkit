@@ -28,6 +28,7 @@ fn load_settings_file(path: str) -> SettingsFile needs { std.sys.Fs } {
 fn parse_settings_file(src: [u8]) -> SettingsFile fails { std.json.Bad } {
     let p = std.json.Pull.new(src)
     let file = SettingsFile {}
+    let rules = media.TrackRules {}
     p.enter_object()?
     loop {
         let .Some(key) = p.next_field_key()? else { break }
@@ -37,6 +38,9 @@ fn parse_settings_file(src: [u8]) -> SettingsFile fails { std.json.Bad } {
             file.ffprobe = read_path(mut p)?
         } else if std.json.key_eq(key, "tv") {
             if p.peek_kind()? is .Object { file.tv = read_tv_object(mut p)? ?? media.TvFormats {} }
+            else { p.skip_value()? }
+        } else if std.json.key_eq(key, "tracks") {
+            if p.peek_kind()? is .Object { rules = read_tracks_object(mut p)? ?? media.TrackRules {} }
             else { p.skip_value()? }
         } else if std.json.key_eq(key, "output") {
             if p.peek_kind()? is .Object { file.output = read_output_object(mut p)? ?? media.Saving {} }
@@ -49,6 +53,7 @@ fn parse_settings_file(src: [u8]) -> SettingsFile fails { std.json.Bad } {
         }
     }
     if !p.at_end() { return SettingsFile {} }
+    file.tv.rules = rules
     file
 }
 
@@ -113,10 +118,18 @@ priv fn push_tv_and_output(mut out: str, tv: media.TvFormats, output: media.Savi
     push_str_array(mut out, tv.audio.view_of())
     out.push(",\r\n    \"subs\": ")
     push_str_array(mut out, tv.subs.view_of())
+    out.push("\r\n  },\r\n  \"tracks\": {\r\n    \"sound\": ")
+    push_str_array(mut out, tv.rules.sound.view_of())
+    out.push(",\r\n    \"subs\": ")
+    push_str_array(mut out, tv.rules.subs.view_of())
+    out.push(",\r\n    \"commentary\": ")
+    out.push(if tv.rules.commentary { "true" } else { "false" })
     out.push("\r\n  },\r\n  \"output\": {\r\n    \"folder\": ")
     push_json_string(mut out, output.folder)
     out.push(",\r\n    \"numbered\": ")
     out.push(if output.numbered { "true" } else { "false" })
+    out.push(",\r\n    \"high_sound\": ")
+    out.push(if output.high_sound { "true" } else { "false" })
     out.push("\r\n  }")
 }
 
@@ -168,8 +181,8 @@ priv fn push_str_array(mut out: str, values: [str]) {
 
 pub fn tv_video_codes() -> [str; 6] { ["h264", "hevc", "av1", "vp9", "mpeg2video", "dolby_vision"] }
 pub fn tv_video_labels() -> [str; 6] { ["H.264", "HEVC", "AV1", "VP9", "MPEG-2", "Dolby Vision"] }
-pub fn tv_audio_codes() -> [str; 10] { ["aac", "ac3", "mp3", "dts", "truehd", "flac", "opus", "pcm", "vorbis", "eac3"] }
-pub fn tv_audio_labels() -> [str; 10] { ["AAC", "AC-3", "MP3", "DTS", "TrueHD", "FLAC", "Opus", "PCM", "Vorbis", "E-AC-3"] }
+pub fn tv_audio_codes() -> [str; 12] { ["aac", "ac3", "mp3", "dts", "truehd", "pcm", "flac", "flac_stereo", "opus", "opus_stereo", "vorbis", "eac3"] }
+pub fn tv_audio_labels() -> [str; 12] { ["AAC", "AC-3", "MP3", "DTS", "TrueHD", "PCM", "FLAC", "FLAC stereo", "Opus", "Opus stereo", "Vorbis", "E-AC-3"] }
 pub fn tv_sub_codes() -> [str; 4] { ["subrip", "ass", "hdmv_pgs_subtitle", "dvd_subtitle"] }
 pub fn tv_sub_labels() -> [str; 4] { ["SRT", "ASS/SSA (both)", "PGS", "DVD"] }
 
@@ -248,6 +261,7 @@ priv fn read_utf8_document(path: str) -> Option<str> needs { std.sys.Fs } {
 priv fn read_output_object(mut p: std.json.Pull) -> Option<media.Saving> fails { std.json.Bad } {
     let folder: Option<str> = .None
     let numbered: Option<bool> = .None
+    let high_sound: Option<bool> = .None
     p.enter_object()?
     loop {
         let .Some(key) = p.next_field_key()? else { break }
@@ -263,13 +277,75 @@ priv fn read_output_object(mut p: std.json.Pull) -> Option<media.Saving> fails {
             } else {
                 p.skip_value()?
             }
+        } else if std.json.key_eq(key, "high_sound") {
+            if p.peek_kind()? is .Bool {
+                high_sound = .Some(p.read_bool()?)
+            } else {
+                p.skip_value()?
+            }
         } else {
             p.skip_value()?
         }
     }
     let f = match folder { .Some(v) => v, .None => "" }
     let n = match numbered { .Some(v) => v, .None => false }
-    .Some(media.Saving { folder: f, numbered: n })
+    let h = match high_sound { .Some(v) => v, .None => false }
+    .Some(media.Saving { folder: f, numbered: n, high_sound: h })
+}
+
+/// N8: track rules stored under the config's own `tracks` key. Each value falls back on its own.
+priv fn read_tracks_object(mut p: std.json.Pull) -> Option<media.TrackRules> fails { std.json.Bad } {
+    let d = media.TrackRules {}
+    let sound: Option<Vec<str>> = .None
+    let subs: Option<Vec<str>> = .None
+    let commentary: Option<bool> = .None
+    p.enter_object()?
+    loop {
+        let .Some(key) = p.next_field_key()? else { break }
+        if std.json.key_eq(key, "sound") {
+            sound = read_language_codes(mut p)?
+        } else if std.json.key_eq(key, "subs") {
+            subs = read_language_codes(mut p)?
+        } else if std.json.key_eq(key, "commentary") {
+            if p.peek_kind()? is .Bool {
+                commentary = .Some(p.read_bool()?)
+            } else {
+                p.skip_value()?
+            }
+        } else {
+            p.skip_value()?
+        }
+    }
+    let s = match sound { .Some(x) => x, .None => d.sound }
+    let u = match subs { .Some(x) => x, .None => d.subs }
+    let c = match commentary { .Some(v) => v, .None => d.commentary }
+    .Some(media.TrackRules { sound: s, subs: u, commentary: c })
+}
+
+priv fn read_language_codes(mut p: std.json.Pull) -> Option<Vec<str>> fails { std.json.Bad } {
+    if p.peek_kind()? != .Array {
+        p.skip_value()?
+        return .None
+    }
+    p.enter_array()?
+    let out = Vec.new<str>()
+    let ok = true
+    loop {
+        let .Some(kind) = p.next_elem_kind()? else { break }
+        if kind != .Str {
+            ok = false
+            p.skip_value()?
+        } else {
+            let raw = p.read_str()?
+            let word = raw.trim()
+            if word.len() == 0u64 {
+                ok = false
+            } else if !out.contains(word) {
+                out.push(word.clone())
+            }
+        }
+    }
+    if ok { .Some(out) } else { .None }
 }
 
 priv fn read_tv_object(mut p: std.json.Pull) -> Option<media.TvFormats> fails { std.json.Bad } {

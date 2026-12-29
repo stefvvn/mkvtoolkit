@@ -245,3 +245,230 @@ test "layout, folder and numbering are remembered and saved with the settings" {
         assert reset.folder == "" && !reset.numbered
     }
 }
+
+priv fn st_replace(text: str, old_len: u64) -> ui.FieldChange {
+    ui.FieldChange {
+        operation: ui.FieldOperation.Type,
+        selection: ui.FieldSelection { anchor: 0, caret: old_len },
+        text: text.clone(),
+    }
+}
+
+priv fn st_audio_probe(codec: str, ch: u64) -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(media.Stream {
+        index: 0u64, kind: "video", codec: .Some("hevc"), width: .Some(1920), height: .Some(1080),
+        pix_fmt: "yuv420p"
+    })
+    streams.push(media.Stream {
+        index: 1u64, kind: "audio", codec: .Some(codec.clone()), channels: .Some(ch), language: "eng"
+    })
+    media.Probe { streams, size: .Some("1048576"), duration: .Some("60.0") }
+}
+
+priv fn st_track_probe() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(media.Stream {
+        index: 0u64, kind: "video", codec: .Some("hevc"), width: .Some(1920), height: .Some(1080),
+        pix_fmt: "yuv420p"
+    })
+    streams.push(media.Stream {
+        index: 1u64, kind: "audio", codec: .Some("dts"), channels: .Some(6), language: "eng"
+    })
+    streams.push(media.Stream {
+        index: 2u64, kind: "audio", codec: .Some("ac3"), channels: .Some(6), language: "jpn"
+    })
+    media.Probe { streams, size: .Some("1048576"), duration: .Some("60.0") }
+}
+
+test "N6 stereo sound formats toggle, save, and stay stored while the wider format is ticked" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t30stereo")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cfg_path = t.join("config.json")?
+        let s = st_state()
+        s.config_path = cfg_path.clone()
+        let _ = state_on(mut s, .ToggleTv { group: .Audio, codec: "flac_stereo" })
+        assert !tv_on(s.form.tv, .Audio, "flac_stereo")
+        let _ = state_on(mut s, .OpenSettings)
+        assert !tv_on(s.form.tv, .Audio, "flac_stereo") && !tv_on(s.form.tv, .Audio, "opus_stereo")
+        // Each stereo format ticks and unticks like the others.
+        let _ = state_on(mut s, .ToggleTv { group: .Audio, codec: "flac_stereo" })
+        assert tv_on(s.form.tv, .Audio, "flac_stereo") && !tv_on(s.tv, .Audio, "flac_stereo")
+        let _ = state_on(mut s, .ToggleTv { group: .Audio, codec: "flac_stereo" })
+        assert !tv_on(s.form.tv, .Audio, "flac_stereo")
+        let _ = state_on(mut s, .ToggleTv { group: .Audio, codec: "flac_stereo" })
+        let _ = state_on(mut s, .ToggleTv { group: .Audio, codec: "opus_stereo" })
+        let _ = state_on(mut s, .SaveSettings)
+        assert tv_on(s.tv, .Audio, "flac_stereo") && tv_on(s.tv, .Audio, "opus_stereo")
+        let tv_saved = load_tv(cfg_path)
+        assert tv_on(tv_saved, .Audio, "flac_stereo") && tv_on(tv_saved, .Audio, "opus_stereo")
+        // Ticking FLAC freezes FLAC stereo as it was, and ticking it sends nothing.
+        let _ = state_on(mut s, .ToggleTv { group: .Audio, codec: "flac" })
+        assert tv_on(s.form.tv, .Audio, "flac") && tv_on(s.form.tv, .Audio, "flac_stereo")
+        let _ = state_on(mut s, .ToggleTv { group: .Audio, codec: "flac_stereo" })
+        assert tv_on(s.form.tv, .Audio, "flac_stereo")
+        let _ = state_on(mut s, .ToggleTv { group: .Audio, codec: "opus" })
+        let _ = state_on(mut s, .ToggleTv { group: .Audio, codec: "opus_stereo" })
+        assert tv_on(s.form.tv, .Audio, "opus_stereo")
+        // Unticking the wider format brings the stored value back.
+        let _ = state_on(mut s, .ToggleTv { group: .Audio, codec: "flac" })
+        assert !tv_on(s.form.tv, .Audio, "flac") && tv_on(s.form.tv, .Audio, "flac_stereo")
+        let _ = state_on(mut s, .SaveSettings)
+        let both = load_tv(cfg_path)
+        assert tv_on(both, .Audio, "opus") && tv_on(both, .Audio, "opus_stereo")
+        assert tv_on(both, .Audio, "flac_stereo") && !tv_on(both, .Audio, "flac")
+        // Reset puts both back off.
+        let _ = state_on(mut s, .ResetSettings)
+        assert !tv_on(s.form.tv, .Audio, "flac_stereo") && !tv_on(s.form.tv, .Audio, "opus_stereo")
+        assert !tv_on(load_tv(cfg_path), .Audio, "flac_stereo") && !tv_on(load_tv(cfg_path), .Audio, "opus_stereo")
+    }
+}
+
+test "N8 track fields save languages and commentary, show unknown words, and reset" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t30tracks")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cfg_path = t.join("config.json")?
+        let s = st_state()
+        s.config_path = cfg_path.clone()
+        // Controls do nothing while Settings is closed.
+        let _ = state_on(mut s, .ToggleCommentary)
+        assert s.form.tv.rules.commentary
+        let _ = state_on(mut s, .EditSoundLanguages { change: st_type("English") })
+        assert s.form.sound_languages.value == ""
+        let _ = state_on(mut s, .OpenSettings)
+        assert s.form.sound_languages.value == "" && s.form.sub_languages.value == ""
+        assert s.form.tv.rules.commentary
+        // A sound field with one unknown word names it while the known code still counts.
+        let _ = state_on(mut s, .EditSoundLanguages { change: st_type("English, jpn, Englsh") })
+        assert s.form.sound_languages.value == "English, jpn, Englsh"
+        assert s.form.tv.rules.sound.len() == 2u64 && s.form.tv.rules.sound[0] == "eng"
+        assert s.form.tv.rules.sound[1] == "jpn"
+        let failed = state_on(mut s, .SaveSettings)
+        assert failed.len() == 0u64
+        assert s.form.note == "I don't know the language 'Englsh'" && s.form.tone == .Bad
+        assert s.tv.rules.sound.len() == 0u64
+        assert !st_exists(cfg_path)
+        // Fixing it and setting both fields and commentary saves everything.
+        let _ = state_on(mut s, .EditSoundLanguages {
+            change: st_replace("English, Japanese", s.form.sound_languages.value.len())
+        })
+        let _ = state_on(mut s, .EditSubLanguages { change: st_type("German, fre") })
+        let _ = state_on(mut s, .ToggleCommentary)
+        assert s.form.sound_languages.value == "English, Japanese"
+        assert s.form.tv.rules.subs.len() == 2u64 && s.form.tv.rules.subs[0] == "ger"
+        assert s.form.tv.rules.subs[1] == "fre"
+        let saved = state_on(mut s, .SaveSettings)
+        assert saved.len() == 0u64 && s.form.note == "✅ Settings saved." && s.form.tone == .Good
+        assert s.tv.rules.sound.len() == 2u64 && s.tv.rules.sound[0] == "eng" && s.tv.rules.sound[1] == "jpn"
+        assert s.tv.rules.subs.len() == 2u64 && s.tv.rules.subs[0] == "ger" && s.tv.rules.subs[1] == "fre"
+        assert !s.tv.rules.commentary
+        let stored = load_tv(cfg_path)
+        assert stored.rules.sound.len() == 2u64 && stored.rules.subs.len() == 2u64 && !stored.rules.commentary
+        // Opening again shows the saved languages by their names.
+        let _ = state_on(mut s, .CloseModal)
+        let _ = state_on(mut s, .OpenSettings)
+        assert s.form.sound_languages.value == "English, Japanese"
+        assert s.form.sub_languages.value == "German, French"
+        assert !s.form.tv.rules.commentary
+        // Closing without Save drops unsaved edits like the other fields.
+        let _ = state_on(mut s, .EditSoundLanguages { change: st_type("Korean") })
+        let _ = state_on(mut s, .EditSubLanguages { change: st_type("Italian") })
+        let _ = state_on(mut s, .ToggleCommentary)
+        let _ = state_on(mut s, .PickHighSound { on: true })
+        let _ = state_on(mut s, .CloseModal)
+        assert s.tv.rules.sound.len() == 2u64 && s.tv.rules.sound[0] == "eng"
+        assert s.tv.rules.subs.len() == 2u64 && s.tv.rules.subs[0] == "ger"
+        assert !s.tv.rules.commentary && !s.saving.high_sound
+        let _ = state_on(mut s, .OpenSettings)
+        assert s.form.sound_languages.value == "English, Japanese"
+        assert s.form.sub_languages.value == "German, French"
+        assert !s.form.tv.rules.commentary && !s.form.high_sound
+        // Reset empties the fields, turns commentary and high sound back on/off as defaults.
+        let _ = state_on(mut s, .PickHighSound { on: true })
+        let _ = state_on(mut s, .SaveSettings)
+        assert s.saving.high_sound && load_output(cfg_path).high_sound
+        let _ = state_on(mut s, .ResetSettings)
+        assert s.form.sound_languages.value == "" && s.form.sub_languages.value == ""
+        assert s.form.tv.rules.sound.len() == 0u64 && s.form.tv.rules.subs.len() == 0u64
+        assert s.form.tv.rules.commentary && !s.form.high_sound
+        assert s.tv.rules.commentary && !s.saving.high_sound
+        let reset = load_tv(cfg_path)
+        assert reset.rules.sound.len() == 0u64 && reset.rules.commentary && !load_output(cfg_path).high_sound
+    }
+}
+
+test "N8 changed rules give new plans to films not changed by hand" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t30rules")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cfg_path = t.join("config.json")?
+        let s = st_state()
+        s.config_path = cfg_path.clone()
+        let p1 = st_track_probe()
+        let plan1 = media.tv_plan(p1, s.tv)
+        assert plan1.audio.len() == 2u64 && plan1.audio[0] == media.AudioDo.Convert && plan1.audio[1] == media.AudioDo.Keep
+        s.films.push(Film {
+            id: 1u64, path: "C:\\V\\A.mkv", stage: .Ready, group: .Convert,
+            probe: .Some(p1.clone()), plan: plan1.clone()
+        })
+        let p2 = st_track_probe()
+        let plan2 = media.tv_plan(p2, s.tv)
+        s.films.push(Film {
+            id: 2u64, path: "C:\\V\\B.mkv", stage: .Ready, group: .Convert, by_hand: true,
+            probe: .Some(p2.clone()), plan: plan2.clone()
+        })
+        let _ = state_on(mut s, .OpenSettings)
+        let _ = state_on(mut s, .EditSoundLanguages { change: st_type("English") })
+        let _ = state_on(mut s, .SaveSettings)
+        assert s.tv.rules.sound.len() == 1u64 && s.tv.rules.sound[0] == "eng"
+        // The untouched film drops the Japanese sound; the one changed by hand stays.
+        assert s.films[0].plan.audio.len() == 2u64
+        assert s.films[0].plan.audio[0] == media.AudioDo.Convert && s.films[0].plan.audio[1] == media.AudioDo.Remove
+        assert s.films[1].by_hand && media.same_plan(s.films[1].plan.clone(), plan2)
+        assert s.films[1].plan.audio[1] == media.AudioDo.Keep
+    }
+}
+
+test "N10 high sound saves, compares in saving_same and reaches Ask.Convert and the command" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("t30high")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cfg_path = t.join("config.json")?
+        let s = st_state()
+        s.config_path = cfg_path.clone()
+        assert !saving_same(media.Saving {}, media.Saving { folder: "", numbered: false, high_sound: true })
+        let probe = st_audio_probe("truehd", 6)
+        let plan = media.tv_plan(probe, s.tv)
+        assert plan.audio.len() == 1u64 && plan.audio[0] == media.AudioDo.Convert
+        s.films.push(Film {
+            id: 1u64, path: "C:\\V\\Lossless.mkv", stage: .Ready, group: .Convert,
+            probe: .Some(probe.clone()), plan
+        })
+        let _ = state_on(mut s, .OpenSettings)
+        let _ = state_on(mut s, .PickHighSound { on: true })
+        assert s.form.high_sound && !s.saving.high_sound
+        let _ = state_on(mut s, .SaveSettings)
+        assert s.saving.high_sound && load_output(cfg_path).high_sound
+        let _ = state_on(mut s, .CloseModal)
+        let effects = state_on(mut s, .ConvertAll)
+        let found = false
+        for e in effects {
+            if e is .Tell { ask } {
+                match ask {
+                    .Convert { films, saving, .. } => {
+                        found = true
+                        assert films.len() == 1u64 && saving.high_sound
+                        let args = media.film_command(
+                            s.config.ffmpeg, films[0].path, films[0].probe, films[0].plan, films[0].outs,
+                            saving.high_sound)
+                        assert media.as_logged(args.view_of()).contains("-b:a:0 1024k")
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert found
+    }
+}

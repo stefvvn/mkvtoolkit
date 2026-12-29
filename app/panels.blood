@@ -157,6 +157,9 @@ fn settings_output_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
             .PickNumbered { numbered: true }, .Enabled, num_w)
         tell_tip(mut v, "Add the first free number, as in Film.tv (2).mkv")
     }
+    app.check_row(mut v, "high_sound", "1024 kbps for lossless 5.1 sound", s.form.high_sound,
+        .PickHighSound { on: !s.form.high_sound }, .Enabled, card_w)
+    tell_tip(mut v, "Use 1024 kbps for 5.1 sound made from TrueHD, FLAC, PCM, ALAC or DTS-HD MA")
 }
 
 fn tv_group(
@@ -179,11 +182,20 @@ fn tv_group(
                             let codec = codes[idx]
                             let label = labels[idx]
                             let always = group == .Audio && codec == "eac3"
-                            let on = tv_on(s.form.tv.clone(), group, codec)
+                            let covered = group == .Audio && stereo_covered(s.form.tv.clone(), codec)
+                            let stored = tv_on(s.form.tv.clone(), group, codec)
+                            let on = stored && !covered
                             app.check_row(mut v, "tv-${gkey}-${codec}", label, on,
-                                .ToggleTv { group, codec: codec.clone() }, if always { .Disabled } else { .Enabled }, col_w)
+                                .ToggleTv { group, codec: codec.clone() },
+                                if always || covered { .Disabled } else { .Enabled }, col_w)
                             if always {
                                 tell_tip(mut v, "E-AC-3 is what this app makes, so it is always played.")
+                            } else if covered {
+                                if codec == "flac_stereo" {
+                                    tell_tip(mut v, "FLAC is ticked, so FLAC stereo adds nothing.")
+                                } else {
+                                    tell_tip(mut v, "Opus is ticked, so Opus stereo adds nothing.")
+                                }
                             } else if codec == "ass" {
                                 tell_tip(mut v, "Covers both ASS and SSA subtitles.")
                             }
@@ -202,9 +214,64 @@ fn settings_tv_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
         tv_group(s, mut v, "tv_video", "Video", .Video,
             tv_video_codes(), tv_video_labels(), 4u64, card_w)
         tv_group(s, mut v, "tv_audio", "Audio", .Audio,
-            tv_audio_codes(), tv_audio_labels(), 5u64, card_w)
+            tv_audio_codes(), tv_audio_labels(), 4u64, card_w)
         tv_group(s, mut v, "tv_subs", "Subtitles", .Subs,
             tv_sub_codes(), tv_sub_labels(), 4u64, card_w)
+    }
+}
+
+fn settings_language_block(s: State, mut v: ui.View<Msg>, width: f32, sub: bool) {
+    let label = if sub { "Keep subtitles in" } else { "Keep sound in" }
+    let key = if sub { "sub_languages" } else { "sound_languages" }
+    let label_font = ui.Font.sized(12.0, ui.FACE_REGULAR)
+    let label_w = std.num.max(
+        v.measure_text("Keep sound in", label_font),
+        v.measure_text("Keep subtitles in", label_font)) + 4.0
+    let field_w = std.num.max(width - label_w - 8.0, 80.0)
+    v.col("${key}_block", ui.Box { w: .Fixed(width), gap: 2.0 }) { mut v =>
+        v.row("${key}_row", ui.Box { w: .Fixed(width), h: .Fixed(30.0), gap: 8.0, align: .Center }) { mut v =>
+            v.text_box("lbl", label, .Fixed(label_w), .Hug, v.style(text_style(12.0, ui.FACE_REGULAR, text_ink())))
+            if sub {
+                app.typing(mut v, "settings_sub_languages", "All languages", s.form.sub_languages,
+                    .Fixed(field_w), 28.0, { move c => .EditSubLanguages { change: c } })
+            } else {
+                app.typing(mut v, "settings_sound_languages", "All languages", s.form.sound_languages,
+                    .Fixed(field_w), 28.0, { move c => .EditSoundLanguages { change: c } })
+            }
+        }
+        let (_, unknown) = if sub {
+            media.language_codes(s.form.sub_languages.value.clone())
+        } else {
+            media.language_codes(s.form.sound_languages.value.clone())
+        }
+        if unknown.len() > 0u64 {
+            let said = language_unknown_note(unknown.view_of())
+            let error_font = ui.Font.sized(12.0, ui.FACE_REGULAR)
+            let error_w = std.num.max(width - label_w - 8.0, 20.0)
+            let shown = fit_text(mut v, said, error_font, error_w)
+            v.row("${key}_error_row", ui.Box {
+                w: .Fixed(width), h: .Fixed(18.0), align: .Center,
+                pad: ui.Insets { left: label_w + 8.0, top: 0.0, right: 0.0, bottom: 0.0 }
+            }) { mut v =>
+                v.text("${key}_error", shown, v.style(text_style(12.0, ui.FACE_REGULAR, bad())))
+                if shown != said { tell_tip(mut v, said) }
+            }
+        }
+    }
+}
+
+fn settings_tracks_body(s: State, mut v: ui.View<Msg>, card_w: f32) {
+    v.col("tracks_body", ui.Box { w: .Fixed(card_w), gap: 4.0 }) { mut v =>
+        settings_language_block(s, mut v, card_w, false)
+        settings_language_block(s, mut v, card_w, true)
+        app.check_row(mut v, "keep_commentary", "Keep commentary", s.form.tv.rules.commentary,
+            .ToggleCommentary, .Enabled, card_w)
+        tell_tip(mut v, "Keep commentary tracks when a film is made again anyway")
+        let note = "Only for films that are converted anyway."
+        let note_font = ui.Font.sized(12.0, ui.FACE_REGULAR)
+        let shown = fit_text(mut v, note, note_font, card_w)
+        v.text("tracks_note", shown, v.style(text_style(12.0, ui.FACE_REGULAR, muted())))
+        if shown != note { tell_tip(mut v, note) }
     }
 }
 
@@ -226,6 +293,9 @@ fn settings_cards(s: State, mut v: ui.View<Msg>, inner_w: f32) {
     })
     app.card(mut v, "settings_tv", "TV Formats", inner_w, { mut v =>
         settings_tv_body(s, mut v, card_w)
+    })
+    app.card(mut v, "settings_tracks", "Tracks", inner_w, { mut v =>
+        settings_tracks_body(s, mut v, card_w)
     })
     app.updates_card(s, mut v, inner_w)
 }

@@ -320,3 +320,86 @@ test "settings save writes tv beside the original keys and both programs read it
         save_settings_all(t.join("missing\\sub\\cfg.json")?, cfg, media.TvFormats {}, media.Saving {})
     }
 }
+
+test "N6 stereo sound formats are listed, saved, and off in an older config" {
+    provide { std.sys.Host } {
+        let codes = tv_audio_codes()
+        let labels = tv_audio_labels()
+        assert codes.len() == 12u64 && labels.len() == 12u64
+        assert codes[6] == "flac" && labels[6] == "FLAC"
+        assert codes[7] == "flac_stereo" && labels[7] == "FLAC stereo"
+        assert codes[8] == "opus" && labels[8] == "Opus"
+        assert codes[9] == "opus_stereo" && labels[9] == "Opus stereo"
+        let t = std.r#test.TempDir.with_prefix("cfgstereo")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("cfg.json")?
+        // A config from before N6 has neither stereo format, so both load off.
+        std.sys.write_text(path, r#"{"ffmpeg":"C:\\ffmpeg.exe","tv":{"video":["h264"],"audio":["aac","ac3"],"subs":["subrip"]}}"#)?
+        let old = load_tv(path)
+        assert !tv_on(old, .Audio, "flac_stereo") && !tv_on(old, .Audio, "opus_stereo")
+        assert tv_on(old, .Audio, "aac") && tv_on(old, .Audio, "ac3")
+        // They are accepted when listed and written back.
+        std.sys.write_text(path, r#"{"tv":{"video":["h264"],"audio":["flac_stereo","opus_stereo"],"subs":[]}}"#)?
+        let stereo = load_tv(path)
+        assert tv_on(stereo, .Audio, "flac_stereo") && tv_on(stereo, .Audio, "opus_stereo")
+        assert !tv_on(stereo, .Audio, "flac") && !tv_on(stereo, .Audio, "opus")
+        let cfg = Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" }
+        save_settings_all(path, cfg, stereo, media.Saving {})
+        let text = std.sys.Fs.read_text(path)?
+        assert text.contains("\"audio\": [\"flac_stereo\", \"opus_stereo\"]")
+        assert cfg_tv_eq(load_tv(path), stereo)
+    }
+}
+
+test "N8 and N10 tracks and high_sound round trip and damaged values fall back" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("cfgtracks")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("cfg.json")?
+        // Missing file: empty lists, commentary on, high sound off.
+        let d_tv = load_tv(path)
+        assert d_tv.rules.sound.len() == 0u64 && d_tv.rules.subs.len() == 0u64 && d_tv.rules.commentary
+        assert !load_output(path).high_sound
+        // Round trip of the tracks object and output.high_sound.
+        let cfg = Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" }
+        let tv = media.TvFormats {}
+        tv.rules = media.TrackRules { sound: ["eng", "jpn"], subs: ["eng"], commentary: false }
+        let output = media.Saving { folder: "D:\\Out", numbered: true, high_sound: true }
+        save_settings_all(path, cfg, tv, output)
+        let text = std.sys.Fs.read_text(path)?
+        assert text.contains("\"tracks\": {")
+        assert text.contains("\"sound\": [\"eng\", \"jpn\"]")
+        assert text.contains("\"subs\": [\"eng\"]")
+        assert text.contains("\"commentary\": false")
+        assert text.contains("\"high_sound\": true")
+        let back_tv = load_tv(path)
+        assert cfg_list_eq(back_tv.rules.sound, tv.rules.sound)
+        assert cfg_list_eq(back_tv.rules.subs, tv.rules.subs)
+        assert !back_tv.rules.commentary
+        let back_out = load_output(path)
+        assert back_out.high_sound && back_out.folder == "D:\\Out" && back_out.numbered
+        // An older config without the keys gives their defaults.
+        std.sys.write_text(path, r#"{"ffmpeg":"C:\\ffmpeg.exe","output":{"folder":"D:\\Old","numbered":true}}"#)?
+        let old_tv = load_tv(path)
+        assert old_tv.rules.sound.len() == 0u64 && old_tv.rules.subs.len() == 0u64 && old_tv.rules.commentary
+        let old_out = load_output(path)
+        assert !old_out.high_sound && old_out.folder == "D:\\Old" && old_out.numbered
+        // Each damaged or wrongly typed value falls back alone, never as an error.
+        std.sys.write_text(path,
+            r#"{"tracks":{"sound":["eng",5],"subs":["jpn"],"commentary":"yes"},"output":{"folder":"D:\\Out","high_sound":"yes"}}"#)?
+        let partial = load_tv(path)
+        assert partial.rules.sound.len() == 0u64 && partial.rules.subs.len() == 1u64 && partial.rules.subs[0] == "jpn"
+        assert partial.rules.commentary
+        let out_partial = load_output(path)
+        assert out_partial.folder == "D:\\Out" && !out_partial.high_sound
+        std.sys.write_text(path, r#"{"tracks":{"sound":"eng","subs":42,"commentary":false},"output":[1]}"#)?
+        let wrong = load_tv(path)
+        assert wrong.rules.sound.len() == 0u64 && wrong.rules.subs.len() == 0u64 && !wrong.rules.commentary
+        assert load_output(path).folder == "" && !load_output(path).high_sound
+        std.sys.write_text(path, r#"{"tracks":[1,2],"output":{"high_sound":false}}"#)?
+        assert load_tv(path).rules.commentary && load_tv(path).rules.sound.len() == 0u64
+        assert !load_output(path).high_sound
+        std.sys.write_text(path, "{")?
+        assert load_tv(path).rules.commentary && !load_output(path).high_sound
+    }
+}

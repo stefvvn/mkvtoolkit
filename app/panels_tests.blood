@@ -51,6 +51,10 @@ priv fn pb_tag(m: Msg) -> str {
             "toggle-tv:${g}:${codec}"
         }
         .PickNumbered { numbered } => if numbered { "out-numbered" } else { "out-skip" }
+        .PickHighSound { on } => if on { "high-sound:on" } else { "high-sound:off" }
+        .EditSoundLanguages { .. } => "edit-sound-languages"
+        .EditSubLanguages { .. } => "edit-sub-languages"
+        .ToggleCommentary => "toggle-commentary"
         .PreviewEarlier => "preview-earlier"
         .PreviewLater => "preview-later"
         .CopyCommands => "copy-commands"
@@ -429,4 +433,146 @@ test "panels stay below the bar and inside 700 by 650, and Settings scrolls its 
             assert br.y >= pr.y && br.y + br.h <= pr.y + pr.h
         }
     }
+}
+
+priv fn pb_settings_scroll_to_end(mut b: PB, mut scene: ui.Scene<Msg>, cards_id: ui.Id) {
+    let .Some(cr) = scene.rect_of(cards_id) else { assert false; return }
+    let before = scene.scroll_of(cards_id)
+    scene.input_with(mut b, .Wheel { x: cr.x + cr.w * 0.5, y: cr.y + cr.h * 0.5, dy: 2000.0 }, pb_draw, pb_hear)
+    assert scene.scroll_of(cards_id) >= before
+    pb_redraw(b, mut scene)
+}
+
+test "N6, N8 and N10 Settings cards draw, send messages, and scroll at both sizes" {
+    for size in [(700.0f32, 650.0f32), (820.0f32, 780.0f32)] {
+        let (win_w, win_h) = size
+        let shot = pb_state()
+        shot.modal = .Settings
+        shot.form.tv = media.TvFormats { audio: ["aac", "ac3", "flac", "flac_stereo", "opus_stereo"] }
+        shot.form.sound_languages.set("English, Englsh")
+        let b = PB { s: shot }
+        let scene = ui.Scene.open<Msg>(4096, win_w, win_h)
+        scene.prefer(.Instant)
+        pb_redraw(b, mut scene)
+        let modal = ui.key("root").child("question").child("place").child("panel").child("modal")
+        let cards_id = modal.child("settings_cards")
+        let cards = if scene.rect_of(cards_id) is .Some(r) { r } else { assert false; ui.Rect.zero() }
+        assert cards.x >= 0.0 && cards.x + cards.w <= win_w + 0.5
+        assert cards.y >= 0.0 && cards.y + cards.h <= win_h - 4.0 + 0.5
+        let cards_root = cards_id
+        let output = cards_root.child("settings_output")
+        let tv = cards_root.child("settings_tv")
+        let audio = tv.child("frame").child("tv_groups").child("tv_audio")
+        let all_rows = ["row0", "row1", "row2"]
+        for r in all_rows { assert scene.rect_of(audio.child("grid").child(r)) is .Some(_) }
+        // Scroll down to see the Tracks card and its note.
+        pb_settings_scroll_to_end(mut b, mut scene, cards_id)
+        let tracks = cards_id.child("settings_tracks")
+        let tracks_f = tracks.child("frame")
+        let tracks_body = tracks_f.child("tracks_body")
+        let .Some(tracks_r) = scene.rect_of(tracks) else { assert false; continue }
+        assert tracks_r.y + tracks_r.h <= cards.y + cards.h + 0.5
+        let sound_row = tracks_body.child("sound_languages_block").child("sound_languages_row")
+        let sub_row = tracks_body.child("sub_languages_block").child("sub_languages_row")
+        assert scene.rect_of(sound_row.child("settings_sound_languages")) is .Some(_)
+        assert scene.rect_of(sub_row.child("settings_sub_languages")) is .Some(_)
+        let error_row = tracks_body.child("sound_languages_block").child("sound_languages_error_row")
+        assert scene.rect_of(error_row.child("sound_languages_error")) is .Some(_)
+        assert scene.a11y.speak(error_row.child("sound_languages_error")).contains("Englsh")
+        // Clicking the commentary check, the high sound check and typing in the fields send their messages.
+        assert pb_press(mut b, mut scene, tracks_body.child("keep_commentary"), "toggle-commentary")
+        // Scroll up a little or use the field's rectangle; Tracks is at the bottom in sight now.
+        let .Some(sr) = scene.rect_of(sound_row.child("settings_sound_languages")) else { assert false; continue }
+        b.said.clear()
+        pb_click(mut b, mut scene, sr.x + sr.w * 0.5, sr.y + sr.h * 0.5)
+        scene.input_with(mut b, .Commit { text: "Japanese" }, pb_draw, pb_hear)
+        assert pb_last(b) == "edit-sound-languages"
+        // Output high sound: scroll to top and press its check row.
+        let .Some(cr) = scene.rect_of(cards_id) else { assert false; continue }
+        scene.input_with(mut b, .Wheel { x: cr.x + cr.w * 0.5, y: cr.y + cr.h * 0.5, dy: -2000.0 }, pb_draw, pb_hear)
+        pb_redraw(b, mut scene)
+        assert scene.scroll_of(cards_id) == 0.0
+        assert pb_press(mut b, mut scene, output.child("frame").child("high_sound"), "high-sound:on")
+    }
+    // With FLAC ticked, FLAC stereo is dimmed (off, no hit target) and says why on a tip.
+    let flat = pb_state()
+    flat.modal = .Settings
+    flat.form.tv = media.TvFormats { audio: ["aac", "ac3", "flac", "flac_stereo"] }
+    let fb = PB { s: flat }
+    let fscene = ui.Scene.open<Msg>(4096, 820.0, 900.0)
+    fscene.prefer(.Instant)
+    pb_redraw(fb, mut fscene)
+    let frow = ui.key("root").child("question").child("place").child("panel").child("modal")
+        .child("settings_cards").child("settings_tv").child("frame").child("tv_groups")
+        .child("tv_audio").child("grid").child("row1").child("tv-audio-flac_stereo")
+    assert fscene.rect_of(frow.child("off")).is_some()
+    assert fscene.rect_of(frow.child("hit")).is_none()
+    let .Some(fr) = fscene.rect_of(frow) else { assert false; return }
+    fb.said.clear()
+    fscene.input_with(mut fb, .Move { x: fr.x + fr.w * 0.5, y: fr.y + fr.h * 0.5 }, pb_draw, pb_hear)
+    let tipped = false
+    for m in fb.said {
+        if m is .Tell { tip } {
+            if tip is .Some(t) && t.said.contains("adds nothing") { tipped = true }
+        }
+    }
+    assert tipped
+}
+
+priv fn pb_focus_seen_in_order(mut b: PB, mut scene: ui.Scene<Msg>, ids: [ui.Id]) -> bool {
+    scene.input_with(mut b, .Focus { id: ui.Id.none() }, pb_draw, pb_hear)
+    let pos = Vec.new<i64>()
+    for _ in 0..ids.len() { pos.push(-1i64) }
+    let seen_n = 0u64
+    for _ in 0..140u64 {
+        scene.input_with(mut b, .Key { key: .Tab }, pb_draw, pb_hear)
+        let f = scene.focused()
+        if f.is_none() { continue }
+        for i in 0..ids.len() {
+            if f == ids[i] && pos[i] < 0i64 {
+                pos[i] = seen_n.to_i64()
+                seen_n += 1u64
+            }
+        }
+    }
+    for i in 0..pos.len() {
+        if pos[i] < 0i64 { return false }
+        if i > 0u64 && pos[i - 1u64] >= pos[i] { return false }
+    }
+    true
+}
+
+test "Settings keyboard focus follows the reading order at the top and after scrolling" {
+    let s = pb_state()
+    s.modal = .Settings
+    let b = PB { s }
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    pb_redraw(b, mut scene)
+    let modal = ui.key("root").child("question").child("place").child("panel").child("modal")
+    let cards = modal.child("settings_cards")
+    let top_ids = [
+        cards.child("settings_layout").child("frame").child("layout-shelf").child("hit"),
+        cards.child("settings_layout").child("frame").child("layout-workbench").child("hit"),
+        cards.child("settings_paths").child("frame").child("ffmpeg_row").child("settings_ffmpeg").child("text"),
+        cards.child("settings_paths").child("frame").child("ffmpeg_row").child("browse_exe").child("hit"),
+        cards.child("settings_paths").child("frame").child("ffprobe_row").child("settings_ffprobe").child("text"),
+        cards.child("settings_paths").child("frame").child("ffprobe_row").child("browse_exe").child("hit"),
+        cards.child("settings_output").child("frame").child("out_exists_row").child("out-skip").child("hit"),
+        cards.child("settings_output").child("frame").child("out_exists_row").child("out-numbered").child("hit"),
+        cards.child("settings_output").child("frame").child("high_sound").child("hit"),
+    ]
+    assert pb_focus_seen_in_order(mut b, mut scene, top_ids)
+    pb_settings_scroll_to_end(mut b, mut scene, cards)
+    let bottom_ids = [
+        cards.child("settings_tracks").child("frame").child("tracks_body").child("sound_languages_block")
+            .child("sound_languages_row").child("settings_sound_languages").child("text"),
+        cards.child("settings_tracks").child("frame").child("tracks_body").child("sub_languages_block")
+            .child("sub_languages_row").child("settings_sub_languages").child("text"),
+        cards.child("settings_tracks").child("frame").child("tracks_body").child("keep_commentary").child("hit"),
+        modal.child("settings_buttons").child("save_settings").child("hit"),
+        modal.child("settings_buttons").child("verify_paths").child("hit"),
+        modal.child("settings_buttons").child("reset_settings").child("hit"),
+    ]
+    assert pb_focus_seen_in_order(mut b, mut scene, bottom_ids)
 }
