@@ -259,30 +259,55 @@ python tools/finish.py out/mkvtoolkit.exe "MKV Toolkit" "0.2.2"
 ## Releases
 
 Publishing a release is the owner's decision. The program reads the release feed
-from GitHub at `stefvvn/mkvtoolkit`. To make one, from a clean branch that passes
-`bash tools/check.sh`, set `APP_VERSION` in `app/update.blood` to the
-release version. Use that same version in the packaging command. For example,
-to package 0.2.2 run
+from GitHub at `stefvvn/mkvtoolkit`. To make one, set `APP_VERSION` in
+`app/update.blood` to the release version, update the version in this README's
+build and release examples, and commit both on `main` with a clean working tree.
+For example, to build and check 0.2.2 run:
 
 ```sh
-bash tools/pack.sh 0.2.2 dist/0.2.2
+python tools/release.py 0.2.2
 ```
 
-The script builds and finishes `app`, includes both licence files, copies
-`vcruntime140.dll` from the Visual Studio redistributable, and runs Velopack's `vpk` (from `PATH`, or from the NuGet
-cache through `dotnet tool exec`). `dist/0.2.2/release` then holds:
+Without `--publish` the script changes nothing in git and uses no network. It
+checks that the working tree is clean, the branch is `main`, `APP_VERSION` and
+this README name the version, the tag `v0.2.2` does not exist yet, and every
+commit since the last tag has the author and committer from git's config with a
+no-reply address and no `Co-Authored-By` line. It runs `tools/check.sh` and
+`bash tools/pack.sh 0.2.2 dist/0.2.2` with Git's own bash. Then it checks that
+`dist/0.2.2/release` holds exactly:
 
 - `MKVToolkit-Setup.exe`, the installer (per user, no administrator rights,
   Start menu entry)
 - `MKVToolkit-0.2.2-full.nupkg`, the package for an installed copy
 - `releases.win.json`, the feed the app reads
 
-Builds are unsigned, so SmartScreen warns. FFmpeg is not packed. Publishing means
-tagging the commit `v0.2.2`, creating a draft GitHub release with those three
-files and the note "This update is unsigned.", and publishing it as the latest
-release. Nothing in this repository publishes, tags or uploads by itself.
-Velopack starts the program with `--veloapp-…` around an install; those
-arguments end the program at once with code 0.
+It also checks that the feed names the version with the right package size and
+hashes, and that the package holds both licence files. Finally it prints what
+`--publish` would do. `--skip-build` uses the files already in `dist/0.2.2`
+instead of running the check and pack scripts. The pack script builds and
+finishes `app`, includes both licence files, copies `vcruntime140.dll` from the
+Visual Studio redistributable, and runs Velopack's `vpk` (from `PATH`, or from
+the NuGet cache through `dotnet tool exec`).
+
+`python tools/release.py 0.2.2 --publish` asks you to type the version again
+(unless `--yes` is given), checks that `origin/main` is an ancestor of `HEAD`,
+tags the commit `v0.2.2`, and pushes `main` and the tag together with
+`git push --atomic`. It creates a draft GitHub release for
+`stefvvn/mkvtoolkit` with the UTF-8 notes from `--notes FILE` plus the line
+"This update is unsigned.", uploads the three files, compares the size and
+SHA-256 GitHub reports, publishes the release as the latest, and downloads the
+three files without credentials to compare their SHA-256 with the local ones.
+The token comes from `git credential fill` for `https://github.com`; it is only
+sent to `api.github.com` and `uploads.github.com`, is not carried across
+redirects, and is never printed or written to a file. If a step fails, the
+script says what was done already and how to go on; running it again continues
+with the same tag, draft release and uploaded files instead of making
+duplicates.
+
+Builds are unsigned, so SmartScreen warns. FFmpeg is not packed, and nothing
+leaves this computer without `--publish`. Velopack starts the program with
+`--veloapp-…` around an install; those arguments end the program at once with
+code 0.
 
 ## Licences
 
