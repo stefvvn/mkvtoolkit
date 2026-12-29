@@ -342,7 +342,7 @@ blood lint
 blood test
 blood build app.main -o out/mkvtoolkit.exe --release
 python tools/icon.py
-python tools/finish.py out/mkvtoolkit.exe "MKV Toolkit" "0.2.2"
+python tools/finish.py out/mkvtoolkit.exe "MKV Toolkit" "0.3.0"
 ```
 
 `bash tools/check.sh` runs the checks, lint, all tests, the release build,
@@ -360,36 +360,36 @@ Publishing a release is the owner's decision. The program reads the release feed
 from GitHub at `stefvvn/mkvtoolkit`. To make one, set `APP_VERSION` in
 `app/update.blood` to the release version, update the version in this README's
 build and release examples, and commit both on `main` with a clean working tree.
-For example, to build and check 0.2.2 run:
+For example, to build and check 0.3.0 run:
 
 ```sh
-python tools/release.py 0.2.2
+python tools/release.py 0.3.0
 ```
 
 Without `--publish` the script changes nothing in git and uses no network. It
 checks that the working tree is clean, the branch is `main`, `APP_VERSION` and
-this README name the version, the tag `v0.2.2` does not exist yet, and every
+this README name the version, the tag `v0.3.0` does not exist yet, and every
 commit since the last tag has the author and committer from git's config with a
 no-reply address and no `Co-Authored-By` line. It runs `tools/check.sh` and
-`bash tools/pack.sh 0.2.2 dist/0.2.2` with Git's own bash. Then it checks that
-`dist/0.2.2/release` holds exactly:
+`bash tools/pack.sh 0.3.0 dist/0.3.0` with Git's own bash. Then it checks that
+`dist/0.3.0/release` holds exactly:
 
 - `MKVToolkit-Setup.exe`, the installer (per user, no administrator rights,
   Start menu entry)
-- `MKVToolkit-0.2.2-full.nupkg`, the package for an installed copy
+- `MKVToolkit-0.3.0-full.nupkg`, the package for an installed copy
 - `releases.win.json`, the feed the app reads
 
 It also checks that the feed names the version with the right package size and
 hashes, and that the package holds the licence file. Finally it prints what
-`--publish` would do. `--skip-build` uses the files already in `dist/0.2.2`
+`--publish` would do. `--skip-build` uses the files already in `dist/0.3.0`
 instead of running the check and pack scripts. The pack script builds and
 finishes `app`, includes the licence file, copies `vcruntime140.dll` from the
 Visual Studio redistributable, and runs Velopack's `vpk` (from `PATH`, or from
 the NuGet cache through `dotnet tool exec`).
 
-`python tools/release.py 0.2.2 --publish` asks you to type the version again
+`python tools/release.py 0.3.0 --publish` asks you to type the version again
 (unless `--yes` is given), checks that `origin/main` is an ancestor of `HEAD`,
-tags the commit `v0.2.2`, and pushes `main` and the tag together with
+tags the commit `v0.3.0`, and pushes `main` and the tag together with
 `git push --atomic`. It creates a draft GitHub release for
 `stefvvn/mkvtoolkit` with the UTF-8 notes from `--notes FILE` plus the line
 "This update is unsigned.", uploads the three files, compares the size and
