@@ -244,6 +244,7 @@ pub fn follow_shown_film(mut s: State) {
         .None => .None,
     }
     let id = match read { .Some(f) => s.films[f].id, .None => 0u64 }
+    if s.cut_open != 0u64 && s.cut_open != id { s.cut_open = 0u64 }
     if s.fields_of == id { return }
     s.fields_of = id
     s.editing_cut = false
@@ -273,6 +274,7 @@ priv fn keep_films(mut s: State, stays: |Film| -> bool, mut out: Vec<Effect>) ne
     if kept.len() == s.films.len() { return }
     s.films = kept
     if s.open is .Some(id) && film_of(s, id) is .None { s.open = .None }
+    if s.cut_open != 0u64 && film_of(s, s.cut_open) is .None { s.cut_open = 0u64 }
     let menu_of: Option<u64> = match s.menu {
         .Track { id, .. } => .Some(id),
         .OfFilm { id, .. } => .Some(id),
@@ -345,7 +347,7 @@ const NOT_NOW: str = "Not while it is being converted"
 const IS_NEW_FILE: str = "This is the new file already; add it again to change it"
 
 /// The place when that film can be changed now; says why when a run has it.
-priv fn changeable(mut s: State, place: Option<u64>, mut out: Vec<Effect>) -> Option<u64> {
+pub fn changeable(mut s: State, place: Option<u64>, mut out: Vec<Effect>) -> Option<u64> {
     let .Some(f) = place else { return .None }
     if can_change(s, f) { return .Some(f) }
     if in_active_run(s, s.films[f].id) {
@@ -366,7 +368,7 @@ priv fn ready_after_edit(mut s: State, f: u64) {
 }
 
 /// Gives the film a plan made by hand. One that changes nothing, such as the same choice again, leaves it.
-priv fn change_plan(mut s: State, f: u64, plan: media.FilmPlan) needs { std.sys.Fs } {
+pub fn change_plan(mut s: State, f: u64, plan: media.FilmPlan) needs { std.sys.Fs } {
     let .Some(probe) = s.films[f].probe.clone() else { return }
     let tidy = media.tidy_plan(probe, plan)
     if media.same_plan(s.films[f].plan.clone(), tidy) { return }
@@ -379,7 +381,7 @@ priv fn change_plan(mut s: State, f: u64, plan: media.FilmPlan) needs { std.sys.
 }
 
 /// The film's plan with an answer for every track it has.
-priv fn full_plan(f: Film) -> media.FilmPlan {
+pub fn full_plan(f: Film) -> media.FilmPlan {
     let .Some(probe) = f.probe else { return f.plan.clone() }
     media.tidy_plan(probe, f.plan)
 }
@@ -537,6 +539,7 @@ pub fn handle_drag_time(mut s: State, end: bool, seconds: f64, mut out: Vec<Effe
 
 pub fn handle_whole_film(mut s: State, mut out: Vec<Effect>) needs { std.sys.Fs } {
     let .Some(f) = changeable(mut s, open_place(s), mut out) else { return }
+    s.cut_open = 0u64
     let plan = full_plan(s.films[f])
     plan.cut = .None
     change_plan(mut s, f, plan)

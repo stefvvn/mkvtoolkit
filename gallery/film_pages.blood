@@ -14,6 +14,9 @@ const FPG_UNREADABLE: u64 = 8u64
 const FPG_RUNNING: u64 = 9u64
 const FPG_FAILED: u64 = 10u64
 const FPG_TABLE: u64 = 11u64
+const FPG_OPEN: u64 = 12u64
+const FPG_ENCODE: u64 = 13u64
+const FPG_BYHAND: u64 = 14u64
 
 priv fn fpg_video(i: u64, codec: str, w: u64, h: u64, transfer: str) -> media.Stream {
     media.Stream {
@@ -101,15 +104,16 @@ priv fn fpg_probe_many() -> media.Probe {
 }
 
 priv fn fpg_film(
-    id: u64, path: str, probe: media.Probe, plan: media.FilmPlan, stage: app.Stage,
+    id: u64, path: str, probe: media.Probe, plan: media.FilmPlan, stage: app.Stage, by_hand: bool,
 ) -> app.Film {
     let tv = media.TvFormats {}
     let outs = media.film_outs(path.clone(), probe.clone(), plan.clone(), tv.clone(), media.Saving {}, { _p => false })
     let check = media.Check {}
-    let words = media.film_words(probe, plan, tv, check, false)
+    let words = media.film_words(probe, plan, tv, check, by_hand)
     let group: app.Group = if media.work_of(probe, plan) == .Nothing { .Plays } else { .Convert }
     app.Film {
-        id, path: path.clone(), stage, group, probe: .Some(probe.clone()), plan: plan.clone(), outs, words, check
+        id, path: path.clone(), stage, group, probe: .Some(probe.clone()), plan: plan.clone(), by_hand,
+        outs, words, check
     }
 }
 
@@ -173,6 +177,7 @@ priv fn fpg_state(screen: u64, w: f32, h: f32) -> app.State {
         fpg_probe_main()
     }
     let plan = media.tv_plan(probe, media.TvFormats {})
+    let by_hand = screen == FPG_ENCODE || screen == FPG_BYHAND
     if screen == FPG_FAST || screen == FPG_TABLE {
         plan.cut = .Some(media.Cut { start: "00:08:00", end: "00:54:00", exact: false })
     } else if screen == FPG_EXACT {
@@ -180,6 +185,13 @@ priv fn fpg_state(screen: u64, w: f32, h: f32) -> app.State {
         plan.cq = "18"
     } else if screen == FPG_BURN {
         plan.subs[1] = media.SubDo.Burn
+        plan = media.tidy_plan(probe, plan)
+    } else if screen == FPG_ENCODE {
+        plan.encode = true
+        plan.cq = "18"
+        plan = media.tidy_plan(probe, plan)
+    } else if screen == FPG_BYHAND {
+        plan.audio[0] = media.AudioDo.Both
         plan = media.tidy_plan(probe, plan)
     }
     let stage = if screen == FPG_RUNNING {
@@ -189,7 +201,7 @@ priv fn fpg_state(screen: u64, w: f32, h: f32) -> app.State {
     } else {
         app.Stage.Ready
     }
-    let film = fpg_film(1u64, "C:\\Films\\Sintel.mkv", probe, plan, stage)
+    let film = fpg_film(1u64, "C:\\Films\\Sintel.mkv", probe, plan, stage, by_hand)
     if screen == FPG_NOPICTURE {
         film.picture.never = true
     }
@@ -213,6 +225,7 @@ priv fn fpg_state(screen: u64, w: f32, h: f32) -> app.State {
         s.run = [1u64]
     }
     fpg_apply_fields(mut s, 0u64)
+    if screen == FPG_OPEN { s.cut_open = 1u64 }
     if screen == FPG_FAST || screen == FPG_TABLE {
         s.keyframe = app.KeyframeState { id: 1u64, at: 480.0, starts: .Some(478.0) }
         s.picture_end = true
@@ -247,11 +260,14 @@ priv fn fpg_shot(
 
 /// Writes every picture of one film's page and of the 560 pt table into `out`.
 pub fn film_pages(out: str) -> bool needs { ui.WindowHost } {
-    let screens: [(u64, str); 12] = [
+    let screens: [(u64, str); 15] = [
         (FPG_MAIN, "film-main"),
+        (FPG_OPEN, "film-open"),
         (FPG_FAST, "film-fast"),
         (FPG_EXACT, "film-exact"),
         (FPG_BURN, "film-burn"),
+        (FPG_ENCODE, "film-encode"),
+        (FPG_BYHAND, "film-byhand"),
         (FPG_MANY, "film-many"),
         (FPG_NOLENGTH, "film-nolength"),
         (FPG_NOPICTURE, "film-nopicture"),

@@ -142,6 +142,9 @@ priv fn ft_tag(m: Msg) -> str {
     match m {
         .OpenLog => "open-log"
         .TakeOff { id } => "take-off:${id}"
+        .ForTvAgain { id } => "for-tv-again:${id}"
+        .OpenCut { id } => "open-cut:${id}"
+        .ToggleEncode { id } => "toggle-encode:${id}"
         .Tell { tip } => match tip {
             .Some(t) => "tip:${t.said}"
             .None => "tip:none"
@@ -208,14 +211,17 @@ test "film page keeps the order and measures at 700x650, 820x780 and 1600x900" {
         assert std.f32.abs(pic.h - want_pic_w * 9.0 / 16.0) < 0.7
         let .Some(title) = scene.rect_of(top.child("info").child("title")) else { assert false; return }
         assert title.x >= pic.x + pic.w + 13.0
-        let .Some(cut_strip) = scene.rect_of(content.child("cut_strip")) else { assert false; return }
-        let .Some(cut) = scene.rect_of(content.child("cut_strip").child("cut")) else { assert false; return }
-        assert cut_strip.y >= pic.y + pic.h - 0.5
-        assert std.f32.abs(cut.h - 38.0) < 0.7 && std.f32.abs(cut.w - page_w) < 0.7
+        let .Some(top_r) = scene.rect_of(top) else { assert false; return }
         let .Some(scroll) = scene.rect_of(content.child("tracks_scroll")) else { assert false; return }
-        assert scroll.y >= cut_strip.y + cut_strip.h - 0.5
+        let .Some(cut_strip) = scene.rect_of(content.child("cut_strip")) else { assert false; return }
+        assert scroll.y >= top_r.y + top_r.h - 0.5
+        assert cut_strip.y >= scroll.y + scroll.h - 0.5
         assert scroll.y + scroll.h <= 48.0 + body_h + 0.5
         assert scroll.h >= 40.0
+        let .Some(cut_row) = scene.rect_of(content.child("cut_strip").child("cut_row")) else { assert false; return }
+        assert std.f32.abs(cut_row.h - 32.0) < 0.7 && std.f32.abs(cut_row.w - page_w) < 0.7
+        assert scene.rect_of(content.child("cut_strip").child("cut")) is .None
+        assert scene.rect_of(content.child("cut_strip").child("cut_row").child("cut-open")).is_some()
         let two = content.child("tracks_scroll").child("tracks_two")
         let sound = two.child("sound_col").child("sound_card")
         let subs = two.child("sub_col").child("sub_card")
@@ -227,9 +233,8 @@ test "film page keeps the order and measures at 700x650, 820x780 and 1600x900" {
         assert inner
         assert !scene.wants_frame_now() && scene.next_deadline_ns().is_none()
         for id in [
-            content.child("cut_strip"), content.child("cut_strip").child("cut"),
-            content.child("cut_strip").child("time_row").child("cut-start"),
-            content.child("cut_strip").child("time_row").child("cut-end"),
+            content.child("cut_strip"), content.child("cut_strip").child("cut_row"),
+            content.child("cut_strip").child("cut_row").child("cut-open"),
             sound.child("row-0").child("content").child("sound-0"),
             sound.child("row-0").child("content").child("sound-star-0"),
             subs.child("row-0").child("content").child("subtitle-0"),
@@ -294,6 +299,96 @@ priv fn ft_page_redraw(b: FTBoard, mut scene: ui.Scene<Msg>) {
     scene.invalidate()
     let sh = ui.Window.headless(.Dark)
     let _ = scene.step_with(b, mut sh, ui.OutlineText {}, ft_page_draw)
+}
+
+test "film page puts tracks before the cut and opens the strip a row at a time" {
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    let closed = FTBoard { s: ft_state() }
+    ft_redraw(closed, mut scene)
+    let content = ft_page().child("content")
+    let .Some(scroll) = scene.rect_of(content.child("tracks_scroll")) else { assert false; return }
+    let .Some(cut) = scene.rect_of(content.child("cut_strip")) else { assert false; return }
+    assert cut.y >= scroll.y + scroll.h - 0.5
+    let closed_scroll_h = scroll.h
+    let .Some(row) = scene.rect_of(content.child("cut_strip").child("cut_row")) else { assert false; return }
+    assert std.f32.abs(row.h - 32.0) < 0.7
+
+    // Opening the strip shows today's strip and gives the room back to the tracks.
+    let opened = ft_state()
+    opened.cut_open = 1u64
+    let ob = FTBoard { s: opened }
+    ft_redraw(ob, mut scene)
+    let .Some(scroll2) = scene.rect_of(content.child("tracks_scroll")) else { assert false; return }
+    let .Some(cut2) = scene.rect_of(content.child("cut_strip")) else { assert false; return }
+    assert cut2.y >= scroll2.y + scroll2.h - 0.5
+    assert scene.rect_of(content.child("cut_strip").child("cut")).is_some()
+    assert scene.rect_of(content.child("cut_strip").child("extra_row").child("whole_place").child("cut-whole")).is_some()
+    assert scroll2.h < closed_scroll_h - 40.0
+
+    // A burn or encode without a cut puts the quality row directly under Cut...
+    let probe = ft_probe()
+    let burn_plan = media.tv_plan(probe, media.TvFormats {})
+    burn_plan.subs[0] = .Burn
+    let burn = FTBoard { s: ft_state_with(probe, media.tidy_plan(probe, burn_plan)) }
+    ft_redraw(burn, mut scene)
+    let .Some(cut_row) = scene.rect_of(content.child("cut_strip").child("cut_row")) else { assert false; return }
+    let .Some(q) = scene.rect_of(content.child("cut_strip").child("quality_row").child("cut-quality")) else { assert false; return }
+    assert q.y >= cut_row.y + cut_row.h + 3.5
+    assert scene.rect_of(content.child("cut_strip").child("cut")).is_none()
+    let enc = FTBoard { s: ft_state_with(probe, media.tidy_plan(probe, media.FilmPlan { encode: true, cq: "18" })) }
+    ft_redraw(enc, mut scene)
+    assert scene.rect_of(content.child("cut_strip").child("quality_row").child("cut-quality")).is_some()
+}
+
+test "Undo my changes stands at the right of the title only by hand and is off in a run" {
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    let plain = FTBoard { s: ft_state() }
+    ft_redraw(plain, mut scene)
+    let top = ft_page().child("content").child("top")
+    assert scene.rect_of(top.child("undo_place")).is_none()
+
+    // Long Japanese title leaves room for the key at 700 wide.
+    let probe = ft_long_probe()
+    let plan = media.tv_plan(probe, media.TvFormats {})
+    let s = ft_state_with(probe, plan)
+    s.films[0].by_hand = true
+    let long_title = "あなたのテレビではこの映画の音声を再生できません とても長い説明がここに続きます 日本語の長いタイトル"
+    s.films[0].words.title = long_title.clone()
+    let b = FTBoard { s }
+    ft_redraw(b, mut scene)
+    let .Some(title_r) = scene.rect_of(top.child("info").child("title")) else { assert false; return }
+    let .Some(undo_r) = scene.rect_of(top.child("undo_place").child("undo")) else { assert false; return }
+    let .Some(info_r) = scene.rect_of(top.child("info")) else { assert false; return }
+    assert title_r.x + title_r.w <= info_r.x + info_r.w + 0.5
+    assert undo_r.x >= title_r.x + title_r.w - 0.5
+    b.msgs.clear()
+    scene.input_with(mut b, .Move { x: title_r.x + 5.0, y: title_r.y + title_r.h / 2.0 }, ft_draw, ft_hear)
+    assert ft_has(b, "tip:${long_title}")
+    // The key sends ForTvAgain.
+    b.msgs.clear()
+    scene.input_with(mut b, .Move { x: undo_r.x + undo_r.w / 2.0, y: undo_r.y + undo_r.h / 2.0 }, ft_draw, ft_hear)
+    scene.input_with(mut b, .Down { x: undo_r.x + undo_r.w / 2.0, y: undo_r.y + undo_r.h / 2.0 }, ft_draw, ft_hear)
+    scene.input_with(mut b, .Up { x: undo_r.x + undo_r.w / 2.0, y: undo_r.y + undo_r.h / 2.0 }, ft_draw, ft_hear)
+    assert ft_last(b) == "for-tv-again:1"
+
+    // In a run the key is off, sends nothing, carries the usual tip, and Tab skips it.
+    b.s.busy = .Running
+    b.s.run = [1u64]
+    ft_redraw(b, mut scene)
+    assert scene.rect_of(top.child("undo_place").child("undo").child("hit")).is_none()
+    b.msgs.clear()
+    scene.input_with(mut b, .Move { x: undo_r.x + undo_r.w / 2.0, y: undo_r.y + undo_r.h / 2.0 }, ft_draw, ft_hear)
+    assert ft_has(b, "tip:Not while it is being converted")
+    b.msgs.clear()
+    scene.input_with(mut b, .Down { x: undo_r.x + undo_r.w / 2.0, y: undo_r.y + undo_r.h / 2.0 }, ft_draw, ft_hear)
+    scene.input_with(mut b, .Up { x: undo_r.x + undo_r.w / 2.0, y: undo_r.y + undo_r.h / 2.0 }, ft_draw, ft_hear)
+    for m in b.msgs { assert !(m is .ForTvAgain { .. }) }
+    let rscene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    rscene.prefer(.Instant)
+    ft_redraw(b, mut rscene)
+    assert rscene.rect_of(top.child("undo_place").child("undo").child("hit")).is_none()
 }
 
 test "a film without a probe reads calmly, and an unreadable one says why and can be taken off" {
@@ -488,6 +583,7 @@ test "a film without a length has no tube, and a film with only a picture has em
     let p2 = media.Probe { streams: probe.streams, size: probe.size, duration: .None }
     let plan = media.tv_plan(p2, media.TvFormats {})
     let s = ft_state_with(p2, plan)
+    s.cut_open = 1u64
     let b = FTBoard { s }
     let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
     scene.prefer(.Instant)

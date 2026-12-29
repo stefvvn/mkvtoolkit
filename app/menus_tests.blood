@@ -200,15 +200,17 @@ test "film menu shows R9.2 and leaves out rows that would be off, with danger on
     let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
     scene.prefer(.Instant)
 
-    // Ready, unchanged, picture kept, on the list: no For my TV again, Leave not ticked.
+    // Ready, unchanged, picture kept, on the list: no For my TV again, Leave not ticked,
+    // and Convert the picture to HEVC stands under it without a tick.
     let changed = s.clone()
     changed.menu = .OfFilm { id: 1u64, at: [300.0, 300.0, 180.0, 30.0] }
     let b = MN { s: changed }
     mn_redraw(b, mut scene)
-    mn_expect_film_rows(scene, ["Open", "Convert only this film", "Leave the picture out", "Show in folder", "Take off the list"])
+    mn_expect_film_rows(scene, ["Open", "Convert only this film", "Leave the picture out", "Convert the picture to HEVC", "Show in folder", "Take off the list"])
     assert scene.rect_of(mn_row_id(2u64).child("tick_row")).is_none()
-    assert scene.rect_of(mn_rows_id().child("line4")).is_some()
-    let wants: [u64; 5] = [0u64, 1u64, 2u64, 3u64, 4u64]
+    assert scene.rect_of(mn_row_id(3u64).child("tick_row")).is_none()
+    assert scene.rect_of(mn_rows_id().child("line5")).is_some()
+    let wants: [u64; 6] = [0u64, 1u64, 2u64, 3u64, 4u64, 5u64]
     for i in wants {
         mn_redraw(b, mut scene)
         mn_press_row(mut b, mut scene, i)
@@ -217,13 +219,15 @@ test "film menu shows R9.2 and leaves out rows that would be off, with danger on
             (0u64, .Open { id }) => assert id == 1u64,
             (1u64, .ConvertOne { id }) => assert id == 1u64,
             (2u64, .TogglePicture { id }) => assert id == 1u64,
-            (3u64, .ShowInFolder { id }) => assert id == .Some(1u64),
-            (4u64, .TakeOff { id }) => assert id == 1u64,
+            (3u64, .ToggleEncode { id }) => assert id == 1u64,
+            (4u64, .ShowInFolder { id }) => assert id == .Some(1u64),
+            (5u64, .TakeOff { id }) => assert id == 1u64,
             _ => assert false,
         }
     }
 
-    // Changed by hand and with the picture left out: For my TV again appears, Leave is ticked.
+    // Changed by hand and with the picture left out: For my TV again appears, Leave is ticked,
+    // and converting the picture is not offered while the picture is left out.
     let hand = s.clone()
     hand.films[0].by_hand = true
     hand.films[0].plan.picture = false
@@ -262,7 +266,7 @@ test "film menu shows R9.2 and leaves out rows that would be off, with danger on
     page.menu = .OfFilm { id: 1u64, at: [300.0, 300.0, 180.0, 30.0] }
     let bp = MN { s: page }
     mn_redraw(bp, mut scene)
-    mn_expect_film_rows(scene, ["Convert only this film", "Leave the picture out", "Show in folder", "Take off the list"])
+    mn_expect_film_rows(scene, ["Convert only this film", "Leave the picture out", "Convert the picture to HEVC", "Show in folder", "Take off the list"])
 
     // A film still being read: only Open, Show in folder and Take off the list.
     let reading = mn_state()
@@ -271,6 +275,40 @@ test "film menu shows R9.2 and leaves out rows that would be off, with danger on
     let bred = MN { s: reading }
     mn_redraw(bred, mut scene)
     mn_expect_film_rows(scene, ["Open", "Show in folder", "Take off the list"])
+}
+
+test "film menu ticks Convert the picture to HEVC and leaves it out for profile 5" {
+    let s = mn_state()
+    mn_add(mut s, 1u64, "C:\\Videos\\Film.mkv")
+    let on = s.clone()
+    on.films[0].plan.encode = true
+    on.films[0].by_hand = true
+    on.menu = .OfFilm { id: 1u64, at: [300.0, 300.0, 180.0, 30.0] }
+    let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    scene.prefer(.Instant)
+    let b = MN { s: on }
+    mn_redraw(b, mut scene)
+    mn_expect_film_rows(scene, ["Open", "Convert only this film", "For my TV again", "Leave the picture out", "Convert the picture to HEVC", "Show in folder", "Take off the list"])
+    assert scene.rect_of(mn_row_id(4u64).child("tick_row").child("tick")).is_some()
+
+    // Dolby Vision profile 5 cannot be encoded, so the entry is not offered.
+    let dv = s.clone()
+    let streams = Vec.new<media.Stream>()
+    let v = media.Stream { index: 0u64, kind: "video", codec: .Some("hevc"), width: .Some(3840), height: .Some(2160) }
+    let fields = Map.new<str, str>()
+    fields.insert("dv_profile", "5")
+    let side = Vec.new<media.SideData>()
+    side.push(media.SideData { kind: "DOVI configuration record", fields })
+    v.side_data = side
+    streams.push(v)
+    streams.push(media.Stream { index: 1u64, kind: "audio", codec: .Some("dts"), channels: .Some(6), language: "eng" })
+    let probe = media.Probe { streams, size: .Some("1000"), duration: .Some("60") }
+    dv.films[0].probe = .Some(probe.clone())
+    dv.films[0].plan = media.tv_plan(probe, dv.tv)
+    dv.menu = .OfFilm { id: 1u64, at: [300.0, 300.0, 180.0, 30.0] }
+    let bdv = MN { s: dv }
+    mn_redraw(bdv, mut scene)
+    mn_expect_film_rows(scene, ["Open", "Convert only this film", "Leave the picture out", "Show in folder", "Take off the list"])
 }
 
 test "where and More menus list their rows, tick the current folder and send their messages" {
@@ -330,6 +368,15 @@ test "where and More menus list their rows, tick the current folder and send the
     }
 }
 
+/// None of the rows on show says it, wherever it would stand.
+priv fn mn_expect_no_row(scene: ui.Scene<Msg>, text: str) {
+    assert scene.rect_of(mn_row_id(0u64).child("hit")).is_some()
+    for i in 0..12u64 {
+        let hit = mn_row_id(i).child("hit")
+        if scene.rect_of(hit) is .Some(_) { assert !scene.a11y.speak(hit).contains(text) }
+    }
+}
+
 test "N9 the replace rows appear only for finished films that can take their source's place" {
     let s = mn_state()
     mn_add(mut s, 1u64, "C:\\Videos\\Film.mkv")
@@ -343,8 +390,8 @@ test "N9 the replace rows appear only for finished films that can take their sou
     film_menu.menu = .OfFilm { id: 1u64, at: [300.0, 300.0, 180.0, 30.0] }
     let b = MN { s: film_menu }
     mn_redraw(b, mut scene)
-    mn_expect_film_rows(scene, ["Open", "Leave the picture out", "Show in folder", "Replace the original", "Take off the list"])
-    mn_press_row(mut b, mut scene, 3u64)
+    mn_expect_film_rows(scene, ["Open", "Leave the picture out", "Convert the picture to HEVC", "Show in folder", "Replace the original", "Take off the list"])
+    mn_press_row(mut b, mut scene, 4u64)
     assert b.said.len() == 1u64
     match b.said[0].clone() {
         .AskReplace { id } => assert id == .Some(1u64),
@@ -369,22 +416,21 @@ test "N9 the replace rows appear only for finished films that can take their sou
     run.menu = .OfFilm { id: 1u64, at: [300.0, 300.0, 180.0, 30.0] }
     let br = MN { s: run }
     mn_redraw(br, mut scene)
-    assert scene.rect_of(mn_row_id(3u64).child("hit")).is_some()
-    assert !scene.a11y.speak(mn_row_id(3u64).child("hit")).contains("Replace the original")
+    mn_expect_no_row(scene, "Replace the original")
 
     let cut = s.clone()
     cut.films[0].plan.cut = .Some(media.Cut { start: "0", end: "1" })
     cut.menu = .OfFilm { id: 1u64, at: [300.0, 300.0, 180.0, 30.0] }
     let bc = MN { s: cut }
     mn_redraw(bc, mut scene)
-    assert !scene.a11y.speak(mn_row_id(3u64).child("hit")).contains("Replace the original")
+    mn_expect_no_row(scene, "Replace the original")
 
     let replaced = s.clone()
     replaced.films[0].replaced = true
     replaced.menu = .OfFilm { id: 1u64, at: [300.0, 300.0, 180.0, 30.0] }
     let bp = MN { s: replaced }
     mn_redraw(bp, mut scene)
-    assert !scene.a11y.speak(mn_row_id(3u64).child("hit")).contains("Replace the original")
+    mn_expect_no_row(scene, "Replace the original")
 }
 
 test "menu layer moves by arrows and closes by Escape, outside and its close message" {

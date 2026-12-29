@@ -309,7 +309,8 @@ priv fn fp_track_row_table(
 }
 
 /// The "In the film -> In the new file" table for the film at place `f`. Its height is its own
-/// content's, so a page can scroll the whole of it together.
+/// content's, so a page can scroll the whole of it together. From 980 pt wide the sound and subtitle
+/// cards stand side by side as on the film page, with the Workbench's words (N16).
 pub fn tracks_table(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
     if f >= s.films.len() { return }
     let .Some(probe) = s.films[f].probe.clone() else { return }
@@ -320,34 +321,77 @@ pub fn tracks_table(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
     let enabled = can_change(s, f)
     let width = std.num.max(w, 220.0)
     v.col("tracks_table", ui.Box { w: .Fixed(width), gap: 0.0 }) { mut v =>
-        fp_table_header(mut v, width)
-        fp_section_label(mut v, "sound_label", "Sound", width)
-        v.col("sound_card", ui.Box { w: .Fixed(width), gap: 0.0, style: v.style(glass(11.0)) }) { mut v =>
-            if audio.len() == 0u64 {
-                fp_empty_row(mut v, "sound_empty", 43.0, "No sound tracks", 12.0)
-            } else {
-                for i in 0..audio.len() {
-                    let what = fp_audio_what(plan, i)
-                    let stays = what != media.AudioDo.Remove
-                    let star_on = plan.first_audio == .Some(i) && stays
-                    fp_track_row_table(mut v, width, id, false, i, audio[i],
-                        media.audio_word_new(audio[i], what), fp_audio_tone(what),
-                        what != media.AudioDo.Keep, star_on, enabled && stays, enabled)
+        if width >= 980.0 {
+            let gap = 12.0
+            let col_w = std.num.max((width - gap) / 2.0, 240.0)
+            v.row("tracks_two", ui.Box { w: .Fixed(width), gap }) { mut v =>
+                v.col("sound_col", ui.Box { w: .Fixed(col_w), gap: 6.0 }) { mut v =>
+                    v.text("sound_heading", "Sound",
+                        v.style(text_style(12.5, ui.FACE_SEMIBOLD, rgb(FP_HEAD_HEX, 1.0))))
+                    v.col("sound_card", ui.Box { w: .Fixed(col_w), gap: 0.0, style: v.style(glass(11.0)) }) { mut v =>
+                        if audio.len() == 0u64 {
+                            fp_empty_row(mut v, "sound_empty", 43.0, "No sound tracks", 12.0)
+                        } else {
+                            for i in 0..audio.len() {
+                                let what = fp_audio_what(plan, i)
+                                let stays = what != media.AudioDo.Remove
+                                let star_on = plan.first_audio == .Some(i) && stays
+                                fp_track_row_table(mut v, col_w, id, false, i, audio[i],
+                                    media.audio_word_new(audio[i], what), fp_audio_tone(what),
+                                    what != media.AudioDo.Keep, star_on, enabled && stays, enabled)
+                            }
+                        }
+                    }
+                }
+                v.col("sub_col", ui.Box { w: .Fixed(col_w), gap: 6.0 }) { mut v =>
+                    v.text("sub_heading", "Subtitles",
+                        v.style(text_style(12.5, ui.FACE_SEMIBOLD, rgb(FP_HEAD_HEX, 1.0))))
+                    v.col("sub_card", ui.Box { w: .Fixed(col_w), gap: 0.0, style: v.style(glass(11.0)) }) { mut v =>
+                        if subs.len() == 0u64 {
+                            fp_empty_row(mut v, "sub_empty", 43.0, "No subtitles", 12.0)
+                        } else {
+                            for i in 0..subs.len() {
+                                let what = fp_sub_what(plan, i)
+                                let stays = what != media.SubDo.Remove && what != media.SubDo.Burn
+                                let star_on = plan.first_sub == .Some(i) && stays
+                                fp_track_row_table(mut v, col_w, id, true, i, subs[i],
+                                    media.sub_word_new(what), fp_sub_tone(what),
+                                    what != media.SubDo.Keep, star_on, enabled && stays, enabled)
+                            }
+                        }
+                    }
                 }
             }
-        }
-        fp_section_label(mut v, "sub_label", "Subtitles", width)
-        v.col("sub_card", ui.Box { w: .Fixed(width), gap: 0.0, style: v.style(glass(11.0)) }) { mut v =>
-            if subs.len() == 0u64 {
-                fp_empty_row(mut v, "sub_empty", 43.0, "No subtitles", 12.0)
-            } else {
-                for i in 0..subs.len() {
-                    let what = fp_sub_what(plan, i)
-                    let stays = what != media.SubDo.Remove && what != media.SubDo.Burn
-                    let star_on = plan.first_sub == .Some(i) && stays
-                    fp_track_row_table(mut v, width, id, true, i, subs[i],
-                        media.sub_word_new(what), fp_sub_tone(what),
-                        what != media.SubDo.Keep, star_on, enabled && stays, enabled)
+        } else {
+            fp_table_header(mut v, width)
+            fp_section_label(mut v, "sound_label", "Sound", width)
+            v.col("sound_card", ui.Box { w: .Fixed(width), gap: 0.0, style: v.style(glass(11.0)) }) { mut v =>
+                if audio.len() == 0u64 {
+                    fp_empty_row(mut v, "sound_empty", 43.0, "No sound tracks", 12.0)
+                } else {
+                    for i in 0..audio.len() {
+                        let what = fp_audio_what(plan, i)
+                        let stays = what != media.AudioDo.Remove
+                        let star_on = plan.first_audio == .Some(i) && stays
+                        fp_track_row_table(mut v, width, id, false, i, audio[i],
+                            media.audio_word_new(audio[i], what), fp_audio_tone(what),
+                            what != media.AudioDo.Keep, star_on, enabled && stays, enabled)
+                    }
+                }
+            }
+            fp_section_label(mut v, "sub_label", "Subtitles", width)
+            v.col("sub_card", ui.Box { w: .Fixed(width), gap: 0.0, style: v.style(glass(11.0)) }) { mut v =>
+                if subs.len() == 0u64 {
+                    fp_empty_row(mut v, "sub_empty", 43.0, "No subtitles", 12.0)
+                } else {
+                    for i in 0..subs.len() {
+                        let what = fp_sub_what(plan, i)
+                        let stays = what != media.SubDo.Remove && what != media.SubDo.Burn
+                        let star_on = plan.first_sub == .Some(i) && stays
+                        fp_track_row_table(mut v, width, id, true, i, subs[i],
+                            media.sub_word_new(what), fp_sub_tone(what),
+                            what != media.SubDo.Keep, star_on, enabled && stays, enabled)
+                    }
                 }
             }
         }
@@ -494,8 +538,9 @@ priv fn fp_note_row(
     if enabled { tell_tip(mut v, "Move the start time to where the fast cut really starts") }
 }
 
-/// The cut strip for the film at place `f` (R8): the tube, the row of fields that is always
-/// there, and a second line that is always reserved for the keyframe note or the quality field.
+/// The cut strip for the film at place `f` (R8, N12). Without a cut it is one row that opens the
+/// strip of today; a cut always shows it. The quality field stands in a row of its own whenever the
+/// picture is encoded, in the reserved line of the open strip or under the closed row.
 pub fn cut_strip(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
     if f >= s.films.len() { return }
     let plan = s.films[f].plan.clone()
@@ -504,12 +549,49 @@ pub fn cut_strip(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
         .Some(probe) => media.of_kind(probe, "video").len() > 0u64,
         .None => false,
     }
+    let encoded = match probe_opt {
+        .Some(probe) => media.encodes_picture(probe, plan),
+        .None => false,
+    }
     let enabled = can_change(s, f)
     let width = std.num.max(w, 260.0)
     let has_cut = plan.cut is .Some
+    let opened = has_cut || s.cut_open == s.films[f].id
+    let id = s.films[f].id
+
+    if !opened {
+        let total = film_total(s.films[f])
+        let whole_text = if total > 0.0 { "Whole film, ${media.format_seconds(total)}" } else { "Whole film" }
+        let cut_label = "Cut\u{2026}"
+        let btn_w = app.button_width(mut v, cut_label)
+        let font = ui.Font.sized(13.0, ui.FACE_REGULAR)
+        let text_room = std.num.max(width - btn_w - 8.0, 40.0)
+        v.col("cut_strip", ui.Box { w: .Fixed(width), gap: 0.0 }) { mut v =>
+            v.row("cut_row", ui.Box {
+                w: .Fixed(width), h: .Fixed(app.BUTTON_H), align: .Center, gap: 8.0
+            }) { mut v =>
+                v.col("summary", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
+                    let shown = fit_text(mut v, whole_text, font, text_room)
+                    v.text("whole", shown, v.style(text_style(13.0, ui.FACE_REGULAR, muted())))
+                    if shown != whole_text { tell_tip(mut v, whole_text) }
+                }
+                wide_button(mut v, "cut-open", cut_label, .Glass, btn_w, .OpenCut { id }, enabled)
+            }
+            if encoded {
+                v.spacer("gap_cut_quality", .Fixed(1.0), .Fixed(4.0))
+                v.row("quality_row", ui.Box {
+                    w: .Fixed(width), h: .Fixed(30.0), align: .Center, gap: 8.0
+                }) { mut v =>
+                    fp_quality_row(mut v, s, enabled, width)
+                }
+            }
+        }
+        return
+    }
+
     let exact = match plan.cut { .Some(c) => c.exact, .None => false }
     let burns = fp_plan_burns(plan)
-    let show_quality = (has_cut && exact) || burns
+    let show_quality = encoded
     let field_font = ui.Font.sized(12.0, ui.FACE_REGULAR)
     let start_lbl_w = v.measure_text("Start", field_font)
     let end_lbl_w = v.measure_text("End", field_font)
@@ -572,12 +654,15 @@ pub fn cut_strip(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
                         w: .Fixed(mode_w), h: .Fixed(34.0), gap: 1.0, align: .Center,
                         style: v.style(ui.Style { pad: ui.Insets.all(3.0), ..groove(9.0) })
                     }) { mut v =>
+                        let forced = burns || plan.encode
                         let fast_tip = if burns {
                             "Burnt-in subtitles need the picture encoded, so the cut is exact"
+                        } else if plan.encode {
+                            "Converting the picture to HEVC encodes it, so the cut is exact"
                         } else {
                             "Copy the streams and start at the keyframe before the chosen time"
                         }
-                        fp_mode_button(mut v, "cut-fast", "Fast", fast_w, !exact, enabled && !burns,
+                        fp_mode_button(mut v, "cut-fast", "Fast", fast_w, !exact, enabled && !forced,
                             s.fill, .PickCut { exact: false }, if enabled { fast_tip } else { "" })
                         let exact_enabled = enabled && has_video
                         let exact_tip = if has_video {
@@ -603,10 +688,8 @@ pub fn cut_strip(s: State, f: u64, mut v: ui.View<Msg>, w: f32) {
             v.row("whole_place", ui.Box {
                 w: .Fixed(whole_w), h: .Fill, align: .Center
             }) { mut v =>
-                if has_cut {
-                    wide_button(mut v, "cut-whole", "Whole film", .Glass, whole_w, .WholeFilm, enabled)
-                    if enabled { tell_tip(mut v, "Use the whole film, with no cut") }
-                }
+                wide_button(mut v, "cut-whole", "Whole film", .Glass, whole_w, .WholeFilm, enabled)
+                if enabled { tell_tip(mut v, "Use the whole film, with no cut") }
             }
         }
     }

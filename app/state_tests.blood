@@ -1131,6 +1131,75 @@ test "a converted film keeps its names, and a newer line in the bar gets its ful
     }
 }
 
+test "cut_open opens one strip and resets with Whole film, another film and leaving" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        let files = Vec.new<str>()
+        files.push("C:\\V\\a.mkv")
+        files.push("C:\\V\\b.mkv")
+        let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        st29_read(mut s, 1u64, st29_probe(true, .Some("60.0"), false))
+        st29_read(mut s, 2u64, st29_probe(true, .Some("60.0"), false))
+        let _ = state_on(mut s, .Open { id: 1u64 })
+        let before = s.films[0].plan.clone()
+        let effects = state_on(mut s, .OpenCut { id: 1u64 })
+        assert effects.is_empty() && s.cut_open == 1u64
+        assert media.same_plan(before, s.films[0].plan.clone()) && !s.films[0].by_hand
+        // Whole film closes the strip even when there was no cut.
+        let _ = state_on(mut s, .WholeFilm)
+        assert s.cut_open == 0u64
+        // Opening it again and showing another film resets it.
+        let _ = state_on(mut s, .OpenCut { id: 1u64 })
+        assert s.cut_open == 1u64
+        let _ = state_on(mut s, .Open { id: 2u64 })
+        assert s.cut_open == 0u64
+        // Another film's OpenCut does not move to an unknown id; leaving clears it too.
+        let _ = state_on(mut s, .Open { id: 1u64 })
+        let _ = state_on(mut s, .OpenCut { id: 1u64 })
+        let _ = state_on(mut s, .TakeOff { id: 1u64 })
+        assert s.cut_open == 0u64
+        let _ = state_on(mut s, .OpenCut { id: 99u64 })
+        assert s.cut_open == 0u64
+    }
+}
+
+test "ToggleEncode changes the plan by hand and is refused in a run" {
+    provide { std.sys.Host } {
+        let s = st29_state()
+        let files = Vec.new<str>()
+        files.push("C:\\V\\a.mkv")
+        let _ = state_on(mut s, .From { event: .Gathered { files, why: "" } })
+        st29_read(mut s, 1u64, st29_probe(true, .Some("60.0"), false))
+        let _ = state_on(mut s, .Open { id: 1u64 })
+        assert !s.films[0].plan.encode
+        let _ = state_on(mut s, .ToggleEncode { id: 1u64 })
+        assert s.films[0].plan.encode && s.films[0].by_hand
+        assert s.films[0].outs.film is .Some(p) && p == "C:\\V\\a.edit.mkv"
+        assert s.films[0].words.line.contains("picture becomes HEVC") || s.films[0].words.line.contains("Picture becomes HEVC")
+        let _ = state_on(mut s, .ToggleEncode { id: 1u64 })
+        assert !s.films[0].plan.encode && s.films[0].by_hand
+        let _ = state_on(mut s, .ForTvAgain { id: 1u64 })
+        assert !s.films[0].plan.encode && !s.films[0].by_hand
+        // In a run it says why and changes nothing.
+        let _ = state_on(mut s, .ConvertOne { id: 1u64 })
+        let before = s.films[0].plan.clone()
+        let locked = state_on(mut s, .ToggleEncode { id: 1u64 })
+        assert st29_tell(locked.view_of(), "later") && s.said == "Not while it is being converted"
+        assert media.same_plan(before, s.films[0].plan.clone())
+        // A film with no picture cannot be encoded, and is not marked by hand for trying.
+        let s2 = st29_state()
+        let files2 = Vec.new<str>()
+        files2.push("C:\\V\\nosound.mkv")
+        let _ = state_on(mut s2, .From { event: .Gathered { files: files2, why: "" } })
+        let streams = Vec.new<media.Stream>()
+        streams.push(st29_audio(0, "ac3", 2, "eng"))
+        let probe = media.Probe { streams, size: .Some("1000"), duration: .Some("30.0") }
+        st29_read(mut s2, 1u64, probe)
+        let _ = state_on(mut s2, .ToggleEncode { id: 1u64 })
+        assert !s2.films[0].plan.encode && !s2.films[0].by_hand
+    }
+}
+
 test "a film picked by the arrows comes wholly into sight" {
     provide { std.sys.Host } {
         let s = st29_state()

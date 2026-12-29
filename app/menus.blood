@@ -56,6 +56,13 @@ priv fn menu_film(s: State, mut v: ui.View<Msg>, id: u64, at: [f32; 4]) {
     }
     if can_change(s, place) {
         menu_add(mut rows, "Leave the picture out", !film.plan.picture, false, false, .TogglePicture { id })
+        let can_encode = match film.probe {
+            .Some(probe) => film.plan.picture && media.can_encode(probe),
+            .None => false,
+        }
+        if can_encode {
+            menu_add(mut rows, "Convert the picture to HEVC", film.plan.encode, false, false, .ToggleEncode { id })
+        }
     }
     menu_add(mut rows, "Show in folder", false, false, false, .ShowInFolder { id: .Some(id) })
     if !in_run(s) && can_replace_film(film) {

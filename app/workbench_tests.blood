@@ -138,7 +138,7 @@ priv fn wb_film_off(id: u64) -> ui.Id { wb_film_id(id).child("close_row").child(
 priv fn wb_scroll(fid: u64) -> ui.Id {
     wb_work().child("detail_margin").child("detail_cap").child("film_scroll_${fid}")
 }
-priv fn wb_plan(fid: u64) -> ui.Id { wb_scroll(fid).child("head").child("plan-tv") }
+priv fn wb_undo(fid: u64) -> ui.Id { wb_scroll(fid).child("head").child("undo") }
 
 priv fn wb_last(b: WbBoard) -> Msg {
     if b.said.len() == 0u64 { return .CloseMenu }
@@ -397,19 +397,25 @@ test "workbench mouse and keyboard actions send the right messages" {
     assert wb_is_open(wb_last(board), 3u64)
     wb_redraw(board, mut scene)
 
-    // A right click opens the film's menu at the pointer.
-    // (Left clicks already work; the right click is covered by the picture tile test pattern.)
-    // For my TV and My own: only For my TV acts, and it sends ForTvAgain.
-    let plan = wb_plan(3u64)
-    let (fx, fy) = wb_center(scene, plan.child("seg0").child("hit"))
+    // N14: nothing for the TV's plan; by hand, Undo my changes sends ForTvAgain and is off in a run.
+    assert scene.rect_of(wb_undo(3u64)).is_none()
+    board.s.films[2].by_hand = true
+    wb_redraw(board, mut scene)
+    let undo = wb_undo(3u64)
+    let (ux, uy) = wb_center(scene, undo)
     board.said.clear()
-    wb_press(mut board, mut scene, fx, fy)
+    wb_press(mut board, mut scene, ux, uy)
     assert wb_last(board) is .ForTvAgain { id: 3u64 }
-    let (ox, oy) = wb_center(scene, plan.child("seg1").child("hit"))
+    board.s.busy = .Running
+    board.s.run = [3u64]
+    wb_redraw(board, mut scene)
     board.said.clear()
-    wb_press(mut board, mut scene, ox, oy)
-    let own = wb_last(board)
-    assert !(own is .ForTvAgain { .. })
+    wb_press(mut board, mut scene, ux, uy)
+    assert board.said.len() == 0u64 || !(wb_last(board) is .ForTvAgain { .. })
+    board.s.busy = .Idle
+    board.s.run = []
+    board.s.films[2].by_hand = false
+    wb_redraw(board, mut scene)
 
     // A failed film's right side offers the log key.
     board.s.films[2].stage = .Failed
@@ -468,6 +474,7 @@ priv fn wb_page_draw(b: WbBoard, mut v: ui.View<Msg>) {
 
 test "workbench list shortcuts stay quiet while typing in a field or behind a menu" {
     let s = wb_five()
+    s.cut_open = 1u64
     let board = WbBoard { s }
     let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
     scene.prefer(.Instant)
@@ -596,7 +603,7 @@ test "workbench right click on a row opens the film menu at the pointer" {
 
 test "workbench long names end in an ellipsis and carry the full path as a tip" {
     let s = wb_base()
-    let long = "C:\\Videos\\日本語のとても長い映画の名前 第二部 特別版 [BluRay 2160p HDR10].mkv"
+    let long = "C:\\Videos\\日本語のとても長い映画の名前 第二部 特別版 完全版 コレクターズエディション [BluRay 2160p HDR10].mkv"
     s.films.push(wb_film(1u64, long, .Some(wb_probe_convert())))
     s.open = .Some(1u64)
     let board = WbBoard { s }
@@ -826,4 +833,133 @@ test "workbench a film in a run has no close mark, and its row is the one the ri
         assert scene.rect_of(wb_film_off(id)).is_some() == (id == 2u64)
     }
     assert rail_row_id(1u64) == wb_film_hit(1u64)
+}
+test "workbench wide cards stand side by side with Workbench words close to their names" {
+    let s = wb_five()
+    s.open = .Some(1u64)
+    let board = WbBoard { s }
+    let scene = ui.Scene.open<Msg>(4096, 1600.0, 900.0)
+    scene.prefer(.Instant)
+    wb_redraw(board, mut scene)
+    let scroll = wb_scroll(1u64)
+    let table = scroll.child("plan_parts").child("tracks_table")
+    assert scene.rect_of(table.child("header")) is .None
+    let two = table.child("tracks_two")
+    let sound_col = two.child("sound_col")
+    let sub_col = two.child("sub_col")
+    let .Some(sr) = scene.rect_of(sound_col) else { assert false; return }
+    let .Some(ur) = scene.rect_of(sub_col) else { assert false; return }
+    assert std.f32.abs(ur.x - (sr.x + sr.w) - 12.0) < 0.7
+    assert scene.rect_of(sound_col.child("sound_card").child("row-0")).is_some()
+    assert scene.rect_of(sub_col.child("sub_card").child("row-0")).is_some()
+
+    // The pickers keep the Workbench's words (Same, not Keep) and stand near their track's name.
+    let probe = wb_probe_convert()
+    let audio = media.of_kind(probe, "audio")
+    let pick2 = sound_col.child("sound_card").child("row-1").child("content").child("sound-1")
+    assert scene.a11y.speak(pick2.child("pick").child("hit")).contains(media.audio_word_new(audio[1], media.AudioDo.Keep))
+    let pick_sub = sub_col.child("sub_card").child("row-0").child("content").child("subtitle-0")
+    assert scene.a11y.speak(pick_sub.child("pick").child("hit")).contains(media.sub_word_new(media.SubDo.Keep))
+    for (card, row, key) in [
+        (sound_col.child("sound_card"), 0u64, "sound-0"),
+        (sound_col.child("sound_card"), 1u64, "sound-1"),
+        (sub_col.child("sub_card"), 0u64, "subtitle-0"),
+    ] {
+        let content = card.child("row-${row}").child("content")
+        let .Some(nr) = scene.rect_of(content.child("words").child("name")) else { assert false; return }
+        let .Some(pr) = scene.rect_of(content.child(key)) else { assert false; return }
+        assert pr.x - (nr.x + nr.w) <= 340.0
+        assert pr.x - nr.x <= 340.0
+        assert std.f32.abs(pr.w - 162.0) < 0.7 && std.f32.abs(pr.h - 30.0) < 0.7
+    }
+
+    // Narrow at 820 keeps the single table with its headings.
+    let narrow = ui.Scene.open<Msg>(4096, 820.0, 780.0)
+    narrow.prefer(.Instant)
+    wb_redraw(board, mut narrow)
+    assert narrow.rect_of(table.child("header")).is_some()
+    assert narrow.rect_of(table.child("tracks_two")).is_none()
+}
+
+test "workbench wide long tables scroll together with the cut strip" {
+    let probe = wb_probe_convert()
+    for i in 0u64..30u64 {
+        probe.streams.push(wb_audio(10u64 + i, "dts", 6, "eng", "DTS-HD MA"))
+        probe.streams.push(wb_sub(40u64 + i, "subrip", "eng"))
+    }
+    let s = wb_base()
+    s.films.push(wb_film(1u64, "C:\\V\\Many tracks.mkv", .Some(probe)))
+    s.open = .Some(1u64)
+    let board = WbBoard { s }
+    let scene = ui.Scene.open<Msg>(4096, 1600.0, 900.0)
+    scene.prefer(.Instant)
+    wb_redraw(board, mut scene)
+    let scroll_id = wb_scroll(1u64)
+    let .Some(before_scroll) = scene.rect_of(scroll_id) else { assert false; return }
+    let table = scroll_id.child("plan_parts").child("tracks_table")
+    let cut = scroll_id.child("plan_parts").child("cut_strip")
+    let .Some(t0) = scene.rect_of(table) else { assert false; return }
+    let .Some(c0) = scene.rect_of(cut) else { assert false; return }
+    assert scene.rect_of(table.child("tracks_two").child("sound_col").child("sound_card").child("row-0")).is_some()
+    assert scene.scroll_of(scroll_id) == 0.0
+    let wx = before_scroll.x + before_scroll.w / 2.0
+    let wy = before_scroll.y + before_scroll.h / 2.0
+    assert scene.rect_of(table.child("tracks_two").child("sound_col").child("sound_card").child("row-10")).is_some()
+    scene.input_with(mut board, .Move { x: wx, y: wy }, wb_draw, wb_hear)
+    scene.input_with(mut board, .Wheel { x: wx, y: wy, dy: 240.0 }, wb_draw, wb_hear)
+    wb_redraw(board, mut scene)
+    assert scene.scroll_of(scroll_id) > 0.0
+    let .Some(t1) = scene.rect_of(table) else { assert false; return }
+    let .Some(c1) = scene.rect_of(cut) else { assert false; return }
+    assert t1.y < t0.y - 10.0 && c1.y < c0.y - 10.0
+    assert std.f32.abs((t0.y - t1.y) - (c0.y - c1.y)) < 0.7
+}
+
+test "workbench Undo my changes leaves room for long Japanese titles at 700 wide" {
+    let s = wb_base()
+    let long = "C:\\Videos\\日本語のとても長い映画の名前 第二部 特別版 完全版 コレクターズエディション [BluRay 2160p HDR10].mkv"
+    let f = wb_film(1u64, long, .Some(wb_probe_convert()))
+    f.by_hand = true
+    let probe = wb_probe_convert()
+    f.words = media.film_words(probe, f.plan, s.tv, media.Check {}, true)
+    s.films.push(f)
+    s.open = .Some(1u64)
+    let board = WbBoard { s }
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 650.0)
+    scene.prefer(.Instant)
+    wb_redraw(board, mut scene)
+    let head = wb_scroll(1u64).child("head")
+    let .Some(name_r) = scene.rect_of(head.child("head_words").child("name")) else { assert false; return }
+    let .Some(words_r) = scene.rect_of(head.child("head_words")) else { assert false; return }
+    let .Some(undo_r) = scene.rect_of(head.child("undo")) else { assert false; return }
+    assert name_r.x + name_r.w <= words_r.x + words_r.w + 0.5
+    assert undo_r.x >= words_r.x + words_r.w - 0.5
+    let (nx, ny) = wb_center(scene, head.child("head_words").child("name"))
+    board.said.clear()
+    scene.input_with(mut board, .Move { x: nx, y: ny }, wb_draw, wb_hear)
+    let got = wb_last(board)
+    match got {
+        .Tell { tip } => match tip {
+            .Some(t) => assert t.said == long,
+            .None => assert false,
+        }
+        _ => assert false,
+    }
+    // In a run the key is off with the usual tip and Tab skips it.
+    board.s.busy = .Running
+    board.s.run = [1u64]
+    board.s.films[0].stage = .Running
+    wb_redraw(board, mut scene)
+    let .Some(ur) = scene.rect_of(head.child("undo")) else { assert false; return }
+    board.said.clear()
+    scene.input_with(mut board, .Move { x: ur.x + ur.w / 2.0, y: ur.y + ur.h / 2.0 }, wb_draw, wb_hear)
+    let got_tip = wb_last(board)
+    match got_tip {
+        .Tell { tip } => match tip {
+            .Some(t) => assert t.said == "Not while it is being converted",
+            .None => assert false,
+        }
+        _ => assert false,
+    }
+    assert scene.rect_of(head.child("undo").child("hit")).is_none()
 }

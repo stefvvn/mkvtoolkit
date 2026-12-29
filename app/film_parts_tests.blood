@@ -113,6 +113,9 @@ priv fn nt_tag(m: Msg) -> str {
         }
         .PickCut { exact } => if exact { "pick-cut:exact" } else { "pick-cut:fast" }
         .WholeFilm => "whole-film"
+        .OpenCut { id } => "open-cut:${id}"
+        .ToggleEncode { id } => "toggle-encode:${id}"
+        .ForTvAgain { id } => "for-tv-again:${id}"
         .StartAtKeyframe => "start-there"
         .OpenLog => "open-log"
         .TakeOff { id } => "take-off:${id}"
@@ -481,49 +484,85 @@ priv fn nt_cut_tab_to(mut b: NTBoard, mut scene: ui.Scene<Msg>, target: ui.Id) -
     scene.focused() == target
 }
 
-test "cut_strip keeps its rows and presses fields, modes, whole film, note and quality" {
-    let b = NTBoard { s: nt_state(), w: 672.0 }
+test "cut_strip is one row closed, opens with Cut, and keeps its fields, modes, note and quality" {
     let scene = ui.Scene.open<Msg>(4096, 700.0, 640.0)
     scene.prefer(.Instant)
-    nt_cut_redraw(b, mut scene)
     let strip = ui.key("root").child("cut_strip")
-    let .Some(base_r) = scene.rect_of(strip) else { assert false; return }
+
+    // Without a cut the strip is one row: Whole film, its length and the Cut... key.
+    let b = NTBoard { s: nt_state(), w: 672.0 }
+    nt_cut_redraw(b, mut scene)
+    let .Some(row_r) = scene.rect_of(strip.child("cut_row")) else { assert false; return }
+    assert std.f32.abs(row_r.h - 32.0) < 0.7
+    assert scene.rect_of(strip.child("cut")) is .None
+    assert scene.rect_of(strip.child("time_row")) is .None
+    assert scene.rect_of(strip.child("extra_row")) is .None
+    assert scene.rect_of(strip.child("quality_row")) is .None
+    let whole = strip.child("cut_row").child("summary").child("whole")
+    assert scene.a11y.speak(whole).contains("Whole film, 1:46:12")
+    let cut_open = strip.child("cut_row").child("cut-open")
+    let (cx, cy) = nt_center(scene, cut_open)
+    b.msgs.clear()
+    nt_cut_press(mut b, mut scene, cx, cy)
+    assert nt_last(b) == "open-cut:7"
+
+    // Open with no cut yet: the strip of today, Whole film closes it, and the plan stays.
+    let opened = nt_state()
+    opened.cut_open = 7u64
+    let b_open = NTBoard { s: opened, w: 672.0 }
+    nt_cut_redraw(b_open, mut scene)
     let .Some(cut_r) = scene.rect_of(strip.child("cut")) else { assert false; return }
     assert std.f32.abs(cut_r.h - 38.0) < 0.7 && std.f32.abs(cut_r.w - 672.0) < 0.7
+    assert scene.rect_of(strip.child("cut_row")) is .None
     let .Some(sr) = scene.rect_of(strip.child("time_row").child("cut-start")) else { assert false; return }
     assert std.f32.abs(sr.h - 30.0) < 0.7
     assert scene.rect_of(strip.child("extra_row").child("mode_place").child("cut_mode").child("cut-fast")).is_none()
-    assert scene.rect_of(strip.child("extra_row").child("whole_place").child("cut-whole")).is_none()
-    // Without a cut a quality field for a burn still lives in the reserved line.
+    let whole_open = strip.child("extra_row").child("whole_place").child("cut-whole")
+    let .Some(whole_r) = scene.rect_of(whole_open) else { assert false; return }
+    b_open.msgs.clear()
+    nt_cut_press(mut b_open, mut scene, whole_r.x + whole_r.w / 2.0, whole_r.y + whole_r.h / 2.0)
+    assert nt_last(b_open) == "whole-film"
+
+    // A burn without a cut stands its quality field in its own row directly under Cut...
     let probe_burn = nt_probe()
     let burn_plan = media.tv_plan(probe_burn, media.TvFormats {})
     burn_plan.subs[0] = .Burn
     let burn_s = nt_state_with(probe_burn, media.tidy_plan(probe_burn, burn_plan))
     let bb = NTBoard { s: burn_s.clone(), w: 672.0 }
     nt_cut_redraw(bb, mut scene)
-    let q_plain = scene.rect_of(strip.child("extra_row").child("cut_middle").child("cut-quality"))
-    assert q_plain.is_some()
+    let .Some(brow) = scene.rect_of(strip.child("cut_row")) else { assert false; return }
+    let .Some(qrow) = scene.rect_of(strip.child("quality_row").child("cut-quality")) else { assert false; return }
+    assert qrow.y >= brow.y + brow.h + 3.5
+    assert scene.rect_of(strip.child("cut")) is .None
+    // With the strip open the quality stays in the reserved line where it was.
+    let burn_open = burn_s.clone()
+    burn_open.cut_open = 7u64
+    let bbo = NTBoard { s: burn_open, w: 672.0 }
+    nt_cut_redraw(bbo, mut scene)
+    let q_open = strip.child("extra_row").child("cut_middle").child("cut-quality")
+    assert scene.rect_of(q_open).is_some()
+    assert scene.rect_of(strip.child("quality_row")).is_none()
 
     // Typing the start and end fields sends EditStart and EditEnd.
     let (sx, sy) = nt_center(scene, strip.child("time_row").child("cut-start"))
-    b.msgs.clear()
-    nt_cut_press(mut b, mut scene, sx, sy)
-    nt_cut_redraw(b, mut scene)
-    scene.input_with(mut b, .Commit { text: "00:00:20" }, nt_cut_draw, nt_hear)
-    assert nt_has_said(b, "edit-start")
-    b.msgs.clear()
-    nt_cut_redraw(b, mut scene)
+    b_open.msgs.clear()
+    nt_cut_press(mut b_open, mut scene, sx, sy)
+    nt_cut_redraw(b_open, mut scene)
+    scene.input_with(mut b_open, .Commit { text: "00:00:20" }, nt_cut_draw, nt_hear)
+    assert nt_has_said(b_open, "edit-start")
+    b_open.msgs.clear()
+    nt_cut_redraw(b_open, mut scene)
     let (ex, ey) = nt_center(scene, strip.child("time_row").child("cut-end"))
-    nt_cut_press(mut b, mut scene, ex, ey)
-    nt_cut_redraw(b, mut scene)
-    scene.input_with(mut b, .Commit { text: "00:00:40" }, nt_cut_draw, nt_hear)
-    assert nt_has_said(b, "edit-end")
+    nt_cut_press(mut b_open, mut scene, ex, ey)
+    nt_cut_redraw(b_open, mut scene)
+    scene.input_with(mut b_open, .Commit { text: "00:00:40" }, nt_cut_draw, nt_hear)
+    assert nt_has_said(b_open, "edit-end")
     // The field's tip is the format hint.
-    b.msgs.clear()
-    scene.input_with(mut b, .Move { x: sx, y: sy }, nt_cut_draw, nt_hear)
-    assert nt_has_said(b, "tip:Format: HH:MM:SS  or  MM:SS  or  seconds")
+    b_open.msgs.clear()
+    scene.input_with(mut b_open, .Move { x: sx, y: sy }, nt_cut_draw, nt_hear)
+    assert nt_has_said(b_open, "tip:Format: HH:MM:SS  or  MM:SS  or  seconds")
 
-    // A fast cut brings Fast | Exact and Whole film into the reserved row.
+    // A fast cut brings Fast | Exact and the keyframe note into the reserved row.
     let fast_b = NTBoard { s: nt_cut_state("00:00:10", "00:00:50", false), w: 672.0 }
     fast_b.s.keyframe = KeyframeState { id: 7u64, at: 10.0, starts: .Some(8.0) }
     nt_cut_redraw(fast_b, mut scene)
@@ -533,8 +572,6 @@ test "cut_strip keeps its rows and presses fields, modes, whole film, note and q
     let there = strip.child("extra_row").child("cut_middle").child("cut-there")
     assert scene.rect_of(fast).is_some() && scene.rect_of(exact).is_some()
     assert scene.rect_of(whole).is_some() && scene.rect_of(there).is_some()
-    let .Some(strip2) = scene.rect_of(strip) else { assert false; return }
-    assert std.f32.abs(strip2.h - base_r.h) < 0.7
     // Start there sends StartAtKeyframe; its tip is the old one.
     let (tx, ty) = nt_center(scene, there)
     fast_b.msgs.clear()
@@ -614,17 +651,18 @@ test "cut_strip keeps its rows and presses fields, modes, whole film, note and q
     kbq.msgs.clear()
     skq.input_with(mut kbq, .Commit { text: "22" }, nt_cut_draw, nt_hear)
     assert nt_has_said(kbq, "edit-cq")
-    // Burn with and without a cut shows the same quality field in the same place.
+    // Burn with a cut keeps the quality in the same reserved line as Exact.
     let burn_cut = nt_cut_state("00:00:10", "00:00:50", true)
     burn_cut.films[0].plan.subs[0] = .Burn
     burn_cut.keyframe = KeyframeState {}
     let bbc = NTBoard { s: burn_cut, w: 672.0 }
     nt_cut_redraw(bbc, mut scene)
     let .Some(qcut) = scene.rect_of(qkey) else { assert false; return }
-    let bb2 = NTBoard { s: burn_s, w: 672.0 }
-    nt_cut_redraw(bb2, mut scene)
-    let .Some(qnocut) = scene.rect_of(qkey) else { assert false; return }
-    assert nt_same_rect(qcut, qnocut)
+    assert std.f32.abs(qcut.h - 28.0) < 0.7
+    // Burn without a cut opened has the quality in the same place in the reserved line.
+    nt_cut_redraw(bbo, mut scene)
+    let .Some(qopened) = scene.rect_of(q_open) else { assert false; return }
+    assert std.f32.abs(qopened.x - qcut.x) < 0.7 && std.f32.abs(qopened.y - qcut.y) < 0.7
 }
 
 test "cut_strip turns Fast off when a burn forces an exact cut" {
@@ -655,6 +693,43 @@ test "cut_strip turns Fast off when a burn forces an exact cut" {
     assert !nt_has_said(b, "pick-cut:fast")
     scene.input_with(mut b, .Move { x: fx, y: fy }, nt_cut_draw, nt_hear)
     assert nt_has_said(b, "tip:Burnt-in subtitles need the picture encoded, so the cut is exact")
+}
+
+test "cut_strip turns Fast off for an encoded picture with a tip that says why" {
+    let probe = nt_probe()
+    let plan = media.tv_plan(probe, media.TvFormats {})
+    plan.cut = .Some(media.Cut { start: "00:00:10", end: "00:00:50", exact: false })
+    plan.encode = true
+    let tidy = media.tidy_plan(probe, plan)
+    match tidy.cut {
+        .Some(c) => assert c.exact,
+        .None => assert false,
+    }
+    assert tidy.encode
+    let b = NTBoard { s: nt_state_with(probe, tidy), w: 672.0 }
+    let scene = ui.Scene.open<Msg>(4096, 700.0, 640.0)
+    scene.prefer(.Instant)
+    nt_cut_redraw(b, mut scene)
+    let strip = ui.key("root").child("cut_strip")
+    let fast = strip.child("extra_row").child("mode_place").child("cut_mode").child("cut-fast")
+    assert scene.rect_of(fast.child("hit")).is_none()
+    assert scene.rect_of(fast.child("off")).is_some()
+    // The quality field stands in the reserved line, also with no cut.
+    assert scene.rect_of(strip.child("extra_row").child("cut_middle").child("cut-quality")).is_some()
+    let (fx, fy) = nt_center(scene, fast)
+    b.msgs.clear()
+    nt_cut_press(mut b, mut scene, fx, fy)
+    assert !nt_has_said(b, "pick-cut:fast")
+    scene.input_with(mut b, .Move { x: fx, y: fy }, nt_cut_draw, nt_hear)
+    assert nt_has_said(b, "tip:Converting the picture to HEVC encodes it, so the cut is exact")
+    // Encoding with no cut: the quality field is under Cut..., and no cut strip tube.
+    let no_cut = media.tidy_plan(probe, media.FilmPlan { encode: true, cq: "18" })
+    let nb = NTBoard { s: nt_state_with(probe, no_cut), w: 672.0 }
+    nt_cut_redraw(nb, mut scene)
+    assert scene.rect_of(strip.child("cut")) is .None
+    let .Some(cr) = scene.rect_of(strip.child("cut_row")) else { assert false; return }
+    let .Some(qr) = scene.rect_of(strip.child("quality_row").child("cut-quality")) else { assert false; return }
+    assert qr.y >= cr.y + cr.h + 3.5
 }
 
 test "film names and done lines are shared with consistent edge cases" {
@@ -706,7 +781,9 @@ test "cut_strip without a length shows the sentence and still edits its fields" 
     let probe = nt_probe()
     let p2 = media.Probe { streams: probe.streams, size: probe.size, duration: .None }
     let plan = media.tv_plan(p2, media.TvFormats {})
-    let b = NTBoard { s: nt_state_with(p2, plan), w: 560.0 }
+    let opened = nt_state_with(p2, plan)
+    opened.cut_open = 7u64
+    let b = NTBoard { s: opened, w: 560.0 }
     let scene = ui.Scene.open<Msg>(4096, 600.0, 300.0)
     scene.prefer(.Instant)
     nt_cut_redraw(b, mut scene)
@@ -731,7 +808,9 @@ test "cut_strip without a length shows the sentence and still edits its fields" 
 }
 
 test "cut_strip drags and arrows through timeline and sends DragTime" {
-    let b = NTBoard { s: nt_state(), w: 400.0 }
+    let opened = nt_state()
+    opened.cut_open = 7u64
+    let b = NTBoard { s: opened, w: 400.0 }
     let scene = ui.Scene.open<Msg>(4096, 440.0, 260.0)
     scene.prefer(.Instant)
     nt_cut_redraw(b, mut scene)
@@ -816,9 +895,10 @@ test "cut_strip changes never move the other controls" {
     scene.prefer(.Instant)
     let ids = nt_all_control_ids()
 
-    // Whole film -> fast cut -> exact -> burn: existing keys keep their places.
+    // Open with no cut -> fast cut -> exact -> burn: existing keys keep their places.
     let whole = NTBoard { s: nt_cut_state("00:00:00", "00:01:46", false), w: 672.0 }
     whole.s.films[0].plan.cut = .None
+    whole.s.cut_open = 7u64
     whole.s.range.start = 0.0
     whole.s.range.end = 6372.0
     whole.s.start.set("00:00:00")

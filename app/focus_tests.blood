@@ -119,3 +119,40 @@ test "the ring goes along with the film that Down picks, and only from its own r
     let _ = k.after_turn(false, ui.key("go"))
     assert !k.follows(a, b)
 }
+test "the focus goes to the cut start after OpenCut and to Cut after Whole film" {
+    let film = Film {
+        id: 1u64, path: "C:\\V\\a.mkv", stage: .Ready, group: .Convert,
+        plan: media.FilmPlan { cut: .None },
+    }
+    let s = State {
+        config: Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" },
+        config_path: "C:\\Temp\\c.json",
+        films: [film], open: .Some(1u64), shown: 1u64, cut_open: 1u64,
+    }
+    let k = FocusKeeper {}
+    k.after_open_cut(s)
+    let want_start = k.take_wanted()
+    assert want_start == cut_start_id(s)
+    assert want_start == ui.key("root").child("frame").child("body").child("film_page").child("content")
+        .child("cut_strip").child("time_row").child("cut-start").child("text")
+    assert k.take_wanted().is_none()
+
+    let closed = s.clone()
+    closed.cut_open = 0u64
+    let k2 = FocusKeeper {}
+    k2.after_whole_film(closed)
+    let want_cut = k2.take_wanted()
+    assert want_cut == cut_open_id(closed)
+    assert want_cut == ui.key("root").child("frame").child("body").child("film_page").child("content")
+        .child("cut_strip").child("cut_row").child("cut-open").child("hit")
+
+    // The Workbench's film scroll is part of the path.
+    let wb = s.clone()
+    wb.layout = .Workbench
+    assert cut_start_id(wb) == ui.key("root").child("frame").child("body").child("workbench")
+        .child("detail_margin").child("detail_cap").child("film_scroll_1").child("plan_parts")
+        .child("cut_strip").child("time_row").child("cut-start").child("text")
+    assert cut_open_id(wb) == ui.key("root").child("frame").child("body").child("workbench")
+        .child("detail_margin").child("detail_cap").child("film_scroll_1").child("plan_parts")
+        .child("cut_strip").child("cut_row").child("cut-open").child("hit")
+}

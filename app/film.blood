@@ -149,6 +149,7 @@ pub fn film_page(s: State, f: u64, mut v: ui.View<Msg>, w: f32, h: f32) {
     let title = s.films[f].words.title.clone()
     let body = s.films[f].words.body.clone()
     let why = s.films[f].why.clone()
+    let by_hand = s.films[f].by_hand
     let gap: f32 = 14.0
     let pic_w = std.num.min(
         std.num.max(page_w / 3.0, 252.0), std.num.min(420.0, page_w))
@@ -156,7 +157,10 @@ pub fn film_page(s: State, f: u64, mut v: ui.View<Msg>, w: f32, h: f32) {
     // The top row keeps one height whatever the words or the failure line say, so nothing below
     // moves when a choice changes or a run ends.
     let top_h = std.num.max(pic_h, 154.0)
-    let info_w = std.num.max(page_w - pic_w - gap, 80.0)
+    let undo_label = "Undo my changes"
+    let undo_w = if by_hand { app.button_width(mut v, undo_label) } else { 0.0 }
+    let info_w = std.num.max(
+        page_w - pic_w - gap - (if by_hand { undo_w + gap } else { 0.0 }), 80.0)
     let title_font = ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
     let title_fit = fit_text(mut v, title, title_font, info_w)
     let body_font = ui.Font.sized(13.0, ui.FACE_REGULAR)
@@ -181,7 +185,7 @@ pub fn film_page(s: State, f: u64, mut v: ui.View<Msg>, w: f32, h: f32) {
                         }
                         if body_lines.len() > 1u64 {
                             let second = if body_more {
-                                fit_text(mut v, "${body_lines[1]}…", body_font, info_w)
+                                fit_text(mut v, "${body_lines[1]}\u{2026}", body_font, info_w)
                             } else {
                                 body_lines[1].clone()
                             }
@@ -216,11 +220,23 @@ pub fn film_page(s: State, f: u64, mut v: ui.View<Msg>, w: f32, h: f32) {
                         }
                     }
                 }
+                if by_hand {
+                    let enabled = can_change(s, f)
+                    v.col("undo_place", ui.Box {
+                        w: .Fixed(undo_w), h: .Fixed(top_h), align: .Start
+                    }) { mut v =>
+                        wide_button(mut v, "undo", undo_label, .Glass, undo_w, .ForTvAgain { id }, enabled)
+                    }
+                    if !enabled {
+                        tell_tip(mut v, "Not while it is being converted")
+                        v.decorative()
+                    }
+                }
             }
-            cut_strip(s, f, mut v, page_w)
             scroll_page(mut v, "tracks_scroll", 0.0, 0.0, { mut v =>
                 tracks_two(s, f, mut v, page_w)
             })
+            cut_strip(s, f, mut v, page_w)
         }
     }
 }

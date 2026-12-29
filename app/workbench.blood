@@ -646,11 +646,10 @@ priv fn wb_detail(s: State, place: u64, film: Film, width: f32, mut v: ui.View<M
     } else { "" }
     let name_font = ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
     let facts_font = ui.Font.sized(12.0, ui.FACE_REGULAR)
-    let seg_font = ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
-    let w_tv = std.num.max(v.measure_text("For my TV", seg_font) + 22.0, 30.0)
-    let w_own = std.num.max(v.measure_text("My own", seg_font) + 22.0, 30.0)
-    let seg_room = w_tv + w_own + 7.0
-    let words_w = std.num.max(width - seg_room - 10.0, 60.0)
+    let undo_label = "Undo my changes"
+    let undo_w = if film.by_hand { app.button_width(mut v, undo_label) } else { 0.0 }
+    let undo_gap = if film.by_hand { 10.0 } else { 0.0 }
+    let words_w = std.num.max(width - undo_w - undo_gap, 60.0)
 
     v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
         v.col("head_words", ui.Box { w: .Fixed(words_w), gap: 1.0 }) { mut v =>
@@ -663,15 +662,14 @@ priv fn wb_detail(s: State, place: u64, film: Film, width: f32, mut v: ui.View<M
                 if shown_facts != facts { tell_tip(mut v, facts.clone()) }
             }
         }
-        let pick = if film.by_hand { 1u64 } else { 0u64 }
-        segments(mut v, "plan-tv", ["For my TV", "My own"], pick, { i =>
-            if i == 0u64 { .ForTvAgain { id } } else { .FlashOver { flash: .Off } }
-        }, s.fill, seg_room + 8.0)
-        tell_tip(mut v, if film.by_hand {
-            "This plan was changed here. For my TV puts the TV's plan back."
-        } else {
-            "The plan made for your TV. Change a track to make it your own."
-        })
+        if film.by_hand {
+            let enabled = can_change(s, place)
+            wide_button(mut v, "undo", undo_label, .Glass, undo_w, .ForTvAgain { id }, enabled)
+            if !enabled {
+                tell_tip(mut v, "Not while it is being converted")
+                v.decorative()
+            }
+        }
     }
 
     // Words: title and body, each one line with a tip when it is cut.

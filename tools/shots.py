@@ -27,8 +27,9 @@ WINDOWS = ["redesign-empty", "redesign-settings", "redesign-settings-update"]
 GROUPS = ["controls", "workbench", "film", "shelf", "chrome"]
 SIZES = ["700x650", "820x780", "1600x900"]
 FILMS = [
-    "film-main", "film-fast", "film-exact", "film-burn", "film-many", "film-nolength",
-    "film-nopicture", "film-onlypicture", "film-unreadable", "film-running", "film-failed", "film-table",
+    "film-main", "film-open", "film-fast", "film-exact", "film-burn", "film-encode", "film-byhand",
+    "film-many", "film-nolength", "film-nopicture", "film-onlypicture", "film-unreadable",
+    "film-running", "film-failed", "film-table",
 ]
 SHOTS = [f"{base}-{scale}.png" for base in PARTS for scale in ("1x", "2x")]
 for _name in WINDOWS:

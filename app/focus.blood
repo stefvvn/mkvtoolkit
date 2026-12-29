@@ -5,6 +5,7 @@ namespace app
 @derive(Copy) pub struct FocusKeeper {
     priv place: ui.Id = ui.Id.none()
     priv covered: bool = false
+    priv wanted: ui.Id = ui.Id.none()
 }
 
 /// After each turn: `covered` while a menu or a panel is open, `focus` what has the focus now.
@@ -24,6 +25,49 @@ pub fn FocusKeeper.after_turn(mut k: FocusKeeper, covered: bool, focus: ui.Id) -
 /// would open the film it came from.
 pub fn FocusKeeper.follows(k: FocusKeeper, before: ui.Id, after: ui.Id) -> bool {
     before != after && !k.covered && k.place == before
+}
+
+/// Remembers a control the next turn has to focus, once the new page is drawn.
+pub fn FocusKeeper.wants(mut k: FocusKeeper, id: ui.Id) {
+    if !id.is_none() { k.wanted = id }
+}
+
+/// Takes the wanted focus, if any, so it is given once.
+pub fn FocusKeeper.take_wanted(mut k: FocusKeeper) -> ui.Id {
+    let id = k.wanted
+    k.wanted = ui.Id.none()
+    id
+}
+
+/// N12: after OpenCut the start's field has the focus.
+pub fn FocusKeeper.after_open_cut(mut k: FocusKeeper, s: State) {
+    if s.cut_open != 0u64 { k.wants(cut_start_id(s)) }
+}
+
+/// N12: after Whole film the Cut... key has the focus.
+pub fn FocusKeeper.after_whole_film(mut k: FocusKeeper, s: State) {
+    let .Some(f) = open_place(s) else { return }
+    if s.films[f].plan.cut is .None && s.cut_open == 0u64 { k.wants(cut_open_id(s)) }
+}
+
+/// The cut strip of the film on the right of the Workbench or on the Shelf's film page.
+pub fn cut_strip_id(s: State) -> ui.Id {
+    let body = ui.key("root").child("frame").child("body")
+    if s.layout == .Workbench {
+        let .Some(f) = open_place(s) else { return ui.Id.none() }
+        body.child("workbench").child("detail_margin").child("detail_cap")
+            .child("film_scroll_${s.films[f].id}").child("plan_parts").child("cut_strip")
+    } else {
+        body.child("film_page").child("content").child("cut_strip")
+    }
+}
+
+pub fn cut_start_id(s: State) -> ui.Id {
+    cut_strip_id(s).child("time_row").child("cut-start").child("text")
+}
+
+pub fn cut_open_id(s: State) -> ui.Id {
+    cut_strip_id(s).child("cut_row").child("cut-open").child("hit")
 }
 
 /// What shows the focus in window `id`. None when there is no such window, and none after the mouse:

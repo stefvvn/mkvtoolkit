@@ -528,6 +528,7 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desks) -> bo
     let busy_now = if a.s.busy != .Idle || d.at_work() { Busy.Running } else { Busy.Idle }
     // No rest before the window was found and may show itself: the start would last two seconds longer.
     r.set_idle_wait_ms(if a.window == 0u64 { 0u64 } else { wait_ms(busy_now, a.timers.view_of(), a.s.hint, std.sys.Clock.now()) })
+    let focus_wanted = a.focus.take_wanted()
     let drawn = Seen {}
     let has_drawn = false
     let drawn_modal = Modal.Closed
@@ -547,10 +548,14 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desks) -> bo
         { mut a, move msg, mut cmds => {
             let before = shown_row(a.s)
             let opened_search = msg is .OpenSearch
+            let opened_cut = msg is .OpenCut { .. }
+            let whole_film = msg is .WholeFilm
             a.hear(msg)
             if opened_search { a.want_focus_search = true }
             let after = shown_row(a.s)
             if a.focus.follows(before, after) { cmds.focus(after) }
+            if opened_cut { a.focus.after_open_cut(a.s) }
+            if whole_film { a.focus.after_whole_film(a.s) }
         } })
     if !on { return false }
     a.host = r.window_handle(ui.app.MAIN)
@@ -601,6 +606,8 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, d: Desks) -> bo
         settings_first_browse_id()
     } else if !modal_focus.is_none() {
         modal_focus
+    } else if !focus_wanted.is_none() {
+        focus_wanted
     } else if focus_search {
         app.search_field_id()
     } else {

@@ -1,6 +1,16 @@
 /// The open film's page: the cut strip that opens when it is wanted (N12) and the picture's own encode (N7).
 namespace app
 
-pub fn handle_open_cut(mut s: State, id: u64) {}
+pub fn handle_open_cut(mut s: State, id: u64) {
+    let .Some(f) = film_of(s, id) else { return }
+    if s.films[f].probe is .None { return }
+    if s.films[f].plan.cut is .Some(_) { return }
+    s.cut_open = id
+}
 
-pub fn handle_toggle_encode(mut s: State, id: u64, mut out: Vec<Effect>) needs { std.sys.Fs } {}
+pub fn handle_toggle_encode(mut s: State, id: u64, mut out: Vec<Effect>) needs { std.sys.Fs } {
+    let .Some(f) = changeable(mut s, film_of(s, id), mut out) else { return }
+    let plan = full_plan(s.films[f])
+    plan.encode = !plan.encode
+    change_plan(mut s, f, plan)
+}

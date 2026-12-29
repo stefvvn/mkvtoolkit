@@ -66,7 +66,7 @@ A task fills the stubs it owns. Only the orchestrator changes the types; if one 
 
 **N15. Clearer words.** Where-key: "Save beside each film", "Save in Films". A film whose only obstacle is that its own new file exists (`Check.there`) is in the group `Converted`, "Already converted", badge "Converted", line "Sintel.tv.mkv is already there".
 
-**N16. Wide windows.** In the Workbench, when the right side is at least 980 wide, sound and subtitles stand side by side as on the film page, with the Workbench's words, and no picker is more than 300 from its track's name.
+**N16. Wide windows.** In the Workbench, when the right side is at least 980 wide, sound and subtitles stand side by side as on the film page, with the Workbench's words, and no picker is more than 340 from its track's name.
 
 **N17. Films are read four at a time.** `Ask.ReadMany` with up to 16 films, those in sight first; the look desk reads four at once, answers each as it is ready, then `ReadsOver` once, also when killed. The film that is open is read alone and first, as before.
 - Cache: `<settings folder>/cache/probes/<hash of the lower-case path>.json` holds path, size, time of change, ffprobe's path and its JSON. It is used only when all of them match. Broken or foreign entries are read past and written again. Over 5000 entries the oldest go. The check at the start of a conversion always asks ffprobe. Uninstalling removes it with the settings.
