@@ -1,0 +1,17 @@
+/// What follows a run: closing during one (N3), taking the source's place (N9) and the log's folder (N4).
+namespace app
+
+pub fn handle_ask_close(mut s: State, mut out: Vec<Effect>) {}
+
+pub fn handle_close_anyway(mut s: State, mut out: Vec<Effect>) {}
+
+pub fn handle_ask_replace(mut s: State, id: Option<u64>, mut out: Vec<Effect>) needs { std.sys.Fs } {}
+
+pub fn handle_replace_now(mut s: State, mut out: Vec<Effect>) {}
+
+pub fn handle_replaced(mut s: State, id: u64, path: str, why: str, mut out: Vec<Effect>) needs { std.sys.Fs } {}
+
+/// Where the logs of the runs are, beside the settings.
+pub fn log_folder(s: State) -> str { join_path(update_folder_of(s.config_path), "logs") }
+
+pub fn handle_open_log_folder(mut s: State, mut out: Vec<Effect>) needs { std.sys.Fs } {}

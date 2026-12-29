@@ -466,5 +466,7 @@ pub fn panel(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {
         .Preview => preview_modal(s, mut v, win_w, win_h)
         .Commands => commands_modal(s, mut v, win_w, win_h)
         .Log => log_modal(s, mut v, win_w, win_h)
+        .Closing => closing_modal(s, mut v, win_w, win_h)
+        .Replace => replace_modal(s, mut v, win_w, win_h)
     }
 }

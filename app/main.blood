@@ -25,6 +25,9 @@ priv enum Action {
     OpenUrl { url: str }
     ScrollSettings
     SaveWindow
+    KeepAwake { on: bool }
+    CloseWindow
+    Replace { films: Vec<Swap> }
 }
 
 struct App {
@@ -187,6 +190,9 @@ priv fn action_of(move e: Effect, now_ns: u64) -> Action {
         .OpenUrl { url } => .OpenUrl { url },
         .ScrollSettings => .ScrollSettings,
         .SaveWindow => .SaveWindow,
+        .KeepAwake { on } => .KeepAwake { on },
+        .CloseWindow => .CloseWindow,
+        .Replace { films } => .Replace { films },
     }
 }
 
@@ -284,6 +290,9 @@ fn App.carry_out(mut a: App, d: Desks) needs { win.Os, win.NotifyProc, std.Unsaf
                 .OpenUrl { url } => { let _ = win.open_path(url, ""); }
                 .ScrollSettings => { a.want_scroll_updates = true }
                 .SaveWindow => save_on_close(a.s),
+                .KeepAwake { .. } => {}
+                .CloseWindow => {}
+                .Replace { .. } => {}
             }
         }
     }

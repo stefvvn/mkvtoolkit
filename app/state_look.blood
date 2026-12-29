@@ -6,7 +6,7 @@ namespace app
 /// The film a look is for; the preview answers with 0.
 fn look_id(look: Asked) -> u64 {
     match look {
-        .Nothing | .Preview => 0u64,
+        .Nothing | .Preview | .Reads { .. } => 0u64,
         .Read { id } => id,
         .Picture { id, .. } => id,
         .Keyframe { id, .. } => id,
@@ -135,6 +135,7 @@ priv fn still_wanted(s: State, look: Asked) -> bool {
         .Read { .. } => is_reading(s.films[f]),
         .Picture { at, .. } => picture_wanted(s, f) == .Some(at) && (film_is_open(s, f) || in_sight(s).contains(f)),
         .Keyframe { at, .. } => film_is_open(s, f) && keyframe_wanted(s, f) == .Some(at),
+        .Reads { .. } => true,
         .Nothing | .Preview | .Ended { .. } => false,
     }
 }
@@ -155,7 +156,7 @@ priv fn ask_for(s: State, look: Asked) -> Option<Ask> {
             let .Some(probe) = s.films[f].probe.clone() else { return .None }
             .Some(.Picture { id, path, at, probe, config })
         }
-        .Nothing | .Preview | .Ended { .. } => .None,
+        .Nothing | .Preview | .Reads { .. } | .Ended { .. } => .None,
     }
 }
 
@@ -257,4 +258,9 @@ pub fn handle_film_picture_is(mut s: State, id: u64, at: f64, image: ui.ImageId,
     s.films[f].picture.image = image
     s.films[f].picture.at = at
     if !old.is_none() && old != image { out.push(.ReleaseImage { image: old }) }
+}
+
+/// N17: the batch that is out has been answered.
+pub fn handle_reads_over(mut s: State, batch: u64) {
+    let _ = take_answer(mut s, .Reads { batch })
 }

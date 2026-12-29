@@ -60,6 +60,7 @@ priv fn st29_tell(e: [Effect], tag: str) -> bool {
             .Tell { ask } => match ask {
                 .Gather { .. } => "tell-gather"
                 .Read { .. } => "tell-read"
+                .ReadMany { .. } => "tell-read-many"
                 .Picture { .. } => "tell-picture"
                 .Convert { .. } => "tell-convert"
                 .Keyframe { .. } => "tell-keyframe"
@@ -83,6 +84,9 @@ priv fn st29_tell(e: [Effect], tag: str) -> bool {
             .OpenUrl { .. } => "open-url"
             .ScrollSettings => "scroll-settings"
             .SaveWindow => "save-window"
+            .KeepAwake { .. } => "keep-awake"
+            .CloseWindow => "close-window"
+            .Replace { .. } => "replace"
         }
         if got == tag { return true }
     }
@@ -95,6 +99,7 @@ priv fn st29_find_tell(e: [Effect], want: str) -> Option<Ask> {
             let tag = match ask {
                 .Gather { .. } => "tell-gather"
                 .Read { .. } => "tell-read"
+                .ReadMany { .. } => "tell-read-many"
                 .Picture { .. } => "tell-picture"
                 .Convert { .. } => "tell-convert"
                 .Keyframe { .. } => "tell-keyframe"
@@ -527,6 +532,7 @@ test "preview takes its turn ahead of readings and never sticks" {
             match out {
                 .Picture { id: oid, .. } => { let _ = state_on(mut s, .From { event: .LookEnded { id: oid } }) }
                 .Keyframe { id: oid, .. } => { let _ = state_on(mut s, .From { event: .LookEnded { id: oid } }) }
+                .Reads { batch } => { let _ = state_on(mut s, .From { event: .ReadsOver { batch } }) }
                 .Read { id: oid, .. } => { let _ = state_on(mut s, .From { event: .LookEnded { id: oid } }) }
                 .Preview => { let _ = state_on(mut s, .From { event: .LookEnded { id: 0u64 } }) }
                 .Ended { id: oid } => { let _ = state_on(mut s, .From { event: .LookEnded { id: oid } }) }
@@ -553,6 +559,7 @@ test "preview takes its turn ahead of readings and never sticks" {
             match s.looking {
                 .Picture { id: oid, .. } => { let _ = state_on(mut s, .From { event: .PictureIs { id: oid, at: 10.0, image: "C:\\Temp\\f2.png" } }) }
                 .Keyframe { id: oid, .. } => { let _ = state_on(mut s, .From { event: .KeyframeIs { id: oid, at: 10.0, starts: .Some(8.0) } }) }
+                .Reads { batch } => { let _ = state_on(mut s, .From { event: .ReadsOver { batch } }) }
                 .Read { id: oid, .. } => { let _ = state_on(mut s, .From { event: .LookEnded { id: oid } }) }
                 .Preview => { let _ = state_on(mut s, .From { event: .LookEnded { id: 0u64 } }) }
                 .Ended { id: oid } => { let _ = state_on(mut s, .From { event: .LookEnded { id: oid } }) }
@@ -762,6 +769,7 @@ test "all Events in every Busy and Modal leave a known state" {
                         let out = s.looking
                         match out {
                             .Preview => { let _ = state_on(mut s, .From { event: .LookEnded { id: 0u64 } }) }
+                            .Reads { batch } => { let _ = state_on(mut s, .From { event: .ReadsOver { batch } }) }
                             .Read { id, .. } => { let _ = state_on(mut s, .From { event: .LookEnded { id } }) }
                             .Picture { id, .. } => { let _ = state_on(mut s, .From { event: .LookEnded { id } }) }
                             .Keyframe { id, .. } => { let _ = state_on(mut s, .From { event: .LookEnded { id } }) }

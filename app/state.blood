@@ -23,7 +23,7 @@ pub fn film_of(s: State, id: u64) -> Option<u64> {
 /// Places in `s.films` in the order the groups are shown (R4.3): Needs converting, Plays, Left out, Reading.
 pub fn order_of(s: State) -> Vec<u64> {
     let out = Vec.new<u64>()
-    let ranks = [Group.Convert, Group.Plays, Group.LeftOut, Group.Reading]
+    let ranks = [Group.Convert, Group.Plays, Group.Converted, Group.LeftOut, Group.Reading]
     for want in ranks {
         for i in 0..s.films.len() {
             if s.films[i].group == want { out.push(i) }
@@ -36,7 +36,7 @@ pub fn order_of(s: State) -> Vec<u64> {
 pub fn shown_film(s: State) -> Option<u64> {
     if s.open is .Some(id) && film_of(s, id) is .Some(f) { return .Some(f) }
     if s.shown != 0u64 && film_of(s, s.shown) is .Some(f) { return .Some(f) }
-    for want in [Group.Convert, Group.Plays, Group.LeftOut, Group.Reading] {
+    for want in [Group.Convert, Group.Plays, Group.Converted, Group.LeftOut, Group.Reading] {
         for i in 0..s.films.len() {
             if s.films[i].group == want { return .Some(i) }
         }
@@ -232,12 +232,18 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
             }
             s.seen = seen
         }
+        .ToggleGroup { group } => handle_toggle_group(mut s, group),
+        .OpenSearch => handle_open_search(mut s),
+        .CloseSearch => handle_close_search(mut s),
+        .EditSearch { change } => handle_edit_search(mut s, change),
         .DoAudio { id, track, what } => handle_do_audio(mut s, id, track, what, mut out),
         .DoSub { id, track, what } => handle_do_sub(mut s, id, track, what, mut out),
         .StarAudio { id, track } => handle_star_audio(mut s, id, track, mut out),
         .StarSub { id, track } => handle_star_sub(mut s, id, track, mut out),
         .TogglePicture { id } => handle_toggle_picture(mut s, id, mut out),
         .ForTvAgain { id } => handle_for_tv_again(mut s, id, mut out),
+        .ToggleEncode { id } => handle_toggle_encode(mut s, id, mut out),
+        .OpenCut { id } => handle_open_cut(mut s, id),
         .UseForAll => handle_use_for_all(mut s, mut out),
         .CutFocus { editing } => s.editing_cut = editing,
         .EditStart { change } => handle_edit_time(mut s, false, change, mut out),
@@ -251,6 +257,12 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
         .ConvertOne { id } => handle_convert_one(mut s, id, mut out),
         .Cancel => handle_cancel(mut s, mut out),
         .ShowInFolder { id } => handle_show_in_folder(mut s, id, mut out),
+        .AskClose => handle_ask_close(mut s, mut out),
+        .CloseAnyway => handle_close_anyway(mut s, mut out),
+        .AskReplace { id } => handle_ask_replace(mut s, id, mut out),
+        .ReplaceNow => handle_replace_now(mut s, mut out),
+        .Replaced { id, path, why } => handle_replaced(mut s, id, path, why, mut out),
+        .OpenLogFolder => handle_open_log_folder(mut s, mut out),
         .OpenMenu { menu } => {
             if s.modal is .Closed {
                 let valid = match menu {
@@ -326,6 +338,10 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
         .EditFfmpeg { change } => settings_edit_ffmpeg(mut s, change),
         .EditFfprobe { change } => settings_edit_ffprobe(mut s, change),
         .PickNumbered { numbered } => settings_pick_numbered(mut s, numbered),
+        .PickHighSound { on } => settings_pick_high_sound(mut s, on),
+        .EditSoundLanguages { change } => settings_edit_sound_languages(mut s, change),
+        .EditSubLanguages { change } => settings_edit_sub_languages(mut s, change),
+        .ToggleCommentary => settings_toggle_commentary(mut s),
         .ToggleTv { group, codec } => settings_toggle_tv(mut s, group, codec),
         .BrowseExe { probe } => {
             for e in settings_browse_exe(s, probe) { out.push(e.clone()) }
@@ -385,6 +401,7 @@ priv fn state_on(mut s: State, move msg: Msg) -> Vec<Effect> needs { std.sys.Fs 
                 .Gathered { files, why } => handle_gathered(mut s, files.view_of(), why, mut out),
                 .Read { id, probe } => handle_read(mut s, id, probe),
                 .NotRead { id, why } => handle_not_read(mut s, id, why),
+                .ReadsOver { batch } => handle_reads_over(mut s, batch),
                 .PictureIs { id, at, image } => handle_picture_is(mut s, id, at, image, mut out),
                 .NoPicture { id, at } => handle_no_picture(mut s, id, at),
                 .LookEnded { id } => handle_look_ended(mut s, id),

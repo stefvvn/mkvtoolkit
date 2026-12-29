@@ -44,6 +44,9 @@ priv fn st_effect_tag(e: Effect) -> str {
         .OpenUrl { .. } => "open-url"
         .ScrollSettings => "scroll-settings"
         .SaveWindow => "save-window"
+        .KeepAwake { .. } => "keep-awake"
+        .CloseWindow => "close-window"
+        .Replace { .. } => "replace"
     }
 }
 

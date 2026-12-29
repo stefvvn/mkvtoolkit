@@ -47,6 +47,9 @@ priv fn pv_has(e: [Effect], tag: str) -> bool {
             .OpenUrl { .. } => "open-url"
             .ScrollSettings => "scroll-settings"
             .SaveWindow => "save-window"
+            .KeepAwake { .. } => "keep-awake"
+            .CloseWindow => "close-window"
+            .Replace { .. } => "replace"
         }
         if got == tag { return true }
     }

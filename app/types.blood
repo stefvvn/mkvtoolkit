@@ -8,15 +8,23 @@ pub struct Config { pub ffmpeg: str, pub ffprobe: str }
 /// A film as it goes to the worker. The plan was made for this probe.
 pub struct Order { pub id: u64, pub path: str, pub probe: media.Probe, pub plan: media.FilmPlan, pub outs: media.Outs }
 
+pub struct ToRead { pub id: u64, pub path: str }
+
+/// N9: a finished film that takes the place of its source. `name` is the path it gets.
+pub struct Swap { pub id: u64, pub original: str, pub made: str, pub name: str }
+
 /// Films are named by `Film.id`, never by their place in the list, which can change meanwhile. Two workers
 /// share these: one converts and updates, the other gathers, reads, looks and previews (R4).
 /// Each brings the config of its moment, since Settings can change the programs at any time.
 pub enum Ask {
     Gather { paths: Vec<str>, mine: Vec<str> }
     Read { id: u64, path: str, config: Config }
+    /// N17: several films at once. Each is answered by `Read` or `NotRead` as it is ready, then `ReadsOver` comes once.
+    ReadMany { batch: u64, films: Vec<ToRead>, config: Config }
     /// One frame near `at` seconds, 480 x 270, for the list and the film's page.
     Picture { id: u64, path: str, at: f64, probe: media.Probe, config: Config }
-    Convert { films: Vec<Order>, saving: media.Saving, config: Config }
+    /// N4: the run writes its log to a new file in `log_folder`; empty writes none.
+    Convert { films: Vec<Order>, saving: media.Saving, config: Config, log_folder: str = "" }
     /// F1: where a fast cut at `at` seconds really starts.
     Keyframe { id: u64, path: str, at: f64, config: Config }
     /// F3: the film with the subtitle on it.
@@ -33,6 +41,8 @@ pub enum Event {
     Gathered { files: Vec<str>, why: str }
     Read { id: u64, probe: media.Probe }
     NotRead { id: u64, why: str }
+    /// The batch is over, also after `KillLook`; films without an answer are asked for again.
+    ReadsOver { batch: u64 }
     /// `image` is a temporary PNG that the window deletes.
     PictureIs { id: u64, at: f64, image: str }
     NoPicture { id: u64, at: f64 }
@@ -63,7 +73,7 @@ pub enum Event {
 @derive(Copy, Eq) pub enum Stage { Reading, Unreadable, Ready, Waiting, Running, Done, Failed }
 
 /// Where a film stands in the list. A run never moves a film to another group.
-@derive(Copy, Eq) pub enum Group { Convert, Plays, LeftOut, Reading }
+@derive(Copy, Eq) pub enum Group { Convert, Plays, Converted, LeftOut, Reading }
 
 @derive(Copy) pub struct FilmPicture {
     pub image: ui.ImageId = ui.ImageId.none()
@@ -94,6 +104,8 @@ pub struct Film {
     pub left: Option<f64> = .None
     pub speed: Option<f64> = .None
     pub wrote: Option<u64> = .None
+    /// N9: the new file has taken the place of its source, which is in the Recycle Bin.
+    pub replaced: bool = false
 }
 
 // ---- The window ----
@@ -102,7 +114,7 @@ pub struct Film {
 @derive(Copy, Eq) pub enum Busy { Idle, Running, Cancelling }
 @derive(Copy, Eq) pub enum Flash { Off, Copied, Keyframe, Said }
 @derive(Copy, Eq) pub enum Tone { Plain, Good, Warn, Bad }
-@derive(Copy) pub enum Modal { Closed, Settings, Preview, Commands, Log }
+@derive(Copy) pub enum Modal { Closed, Settings, Preview, Commands, Log, Closing, Replace }
 
 /// Beside `at`, the place of what was pressed: left, top, width, height.
 @derive(Copy) pub enum Menu {
@@ -119,6 +131,7 @@ pub struct Film {
 @derive(Copy, Eq) pub enum Asked {
     Nothing
     Read { id: u64 }
+    Reads { batch: u64 }
     Picture { id: u64, at: f64 }
     Keyframe { id: u64, at: f64 }
     Preview
@@ -175,6 +188,9 @@ pub struct UpdateState {
 
 pub struct SettingsForm {
     pub ffmpeg: ui.TextField, pub ffprobe: ui.TextField, pub tv: media.TvFormats = media.TvFormats {}
+    pub high_sound: bool = false
+    /// N8: languages as typed, by name or code, with commas between them.
+    pub sound_languages: ui.TextField = ui.TextField {}, pub sub_languages: ui.TextField = ui.TextField {}
     pub numbered: bool = false, pub note: str = "", pub tone: Tone = .Plain
 }
 
@@ -182,6 +198,9 @@ pub struct SettingsForm {
 
 @derive(Eq) pub struct Tip { pub said: str, pub at: [f32; 4] }
 pub struct Hint { pub tip: Option<Tip> = .None, pub since_ns: u64 = 0, pub hushed: bool = false, pub shown: bool = false }
+
+/// N13: groups the person opened or folded. `None` leaves it to the window.
+@derive(Copy) pub struct Folds { pub plays: Option<bool> = .None, pub converted: Option<bool> = .None }
 
 /// What a whole `draw` found out. `app.main` hands it to the state when it changed.
 @derive(Copy) pub struct Seen {
@@ -250,6 +269,14 @@ pub struct State {
     pub update: UpdateState = UpdateState {}
     pub config_programs_unsaved: bool = false
     pub now_secs: i64 = 0
+    pub folds: Folds = Folds {}
+    pub searching: bool = false
+    pub search: ui.TextField = ui.TextField {}
+    /// N12: the film whose cut strip was opened without a cut yet; 0 for none.
+    pub cut_open: u64 = 0
+    /// N9: what `Modal.Replace` asks about.
+    pub swaps: Vec<Swap> = []
+    pub next_batch: u64 = 1
 }
 
 pub enum Msg {
@@ -263,6 +290,10 @@ pub enum Msg {
     TakeAllOff
     ScrollList { dy: f32 }
     Saw { seen: Seen }
+    ToggleGroup { group: Group }
+    OpenSearch
+    CloseSearch
+    EditSearch { change: ui.FieldChange }
     // The open film
     DoAudio { id: u64, track: u64, what: media.AudioDo }
     DoSub { id: u64, track: u64, what: media.SubDo }
@@ -271,6 +302,9 @@ pub enum Msg {
     StarSub { id: u64, track: u64 }
     TogglePicture { id: u64 }
     ForTvAgain { id: u64 }
+    ToggleEncode { id: u64 }
+    /// Opens the cut strip of a film that has no cut yet.
+    OpenCut { id: u64 }
     UseForAll
     CutFocus { editing: bool }
     EditStart { change: ui.FieldChange }
@@ -285,6 +319,15 @@ pub enum Msg {
     ConvertOne { id: u64 }
     Cancel
     ShowInFolder { id: Option<u64> }
+    /// The window is asked to close during a run.
+    AskClose
+    CloseAnyway
+    /// `None` means all finished films that can take their source's place.
+    AskReplace { id: Option<u64> }
+    ReplaceNow
+    /// `why` is empty when it worked; `path` is where the new film is now.
+    Replaced { id: u64, path: str, why: str }
+    OpenLogFolder
     // Menus and panels
     OpenMenu { menu: Menu }
     CloseMenu
@@ -311,6 +354,10 @@ pub enum Msg {
     EditFfmpeg { change: ui.FieldChange }
     EditFfprobe { change: ui.FieldChange }
     PickNumbered { numbered: bool }
+    PickHighSound { on: bool }
+    EditSoundLanguages { change: ui.FieldChange }
+    EditSubLanguages { change: ui.FieldChange }
+    ToggleCommentary
     ToggleTv { group: TvGroup, codec: str }
     BrowseExe { probe: bool }
     ChosenExe { probe: bool, path: str }
@@ -360,4 +407,10 @@ pub enum Effect {
     ScrollSettings
     /// Written at once: the layout and the folder do not wait for Save.
     SaveWindow
+    /// N2: the PC stays awake while films are converted.
+    KeepAwake { on: bool }
+    /// N3: closes the window without asking again.
+    CloseWindow
+    /// N9: answered with one `Replaced` for each.
+    Replace { films: Vec<Swap> }
 }

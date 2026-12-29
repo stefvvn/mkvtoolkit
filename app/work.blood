@@ -120,6 +120,7 @@ priv fn work_impl_with(
                 .Quit => return,
                 .Gather { paths, mine } => send(d.outbox, gather(paths, mine, { => state_is_quit(d.state) })),
                 .Read { id, .. } => send(d.outbox, .LookEnded { id }),
+                .ReadMany { batch, .. } => send(d.outbox, .ReadsOver { batch }),
                 .Picture { id, .. } => send(d.outbox, .LookEnded { id }),
                 .Keyframe { id, .. } => send(d.outbox, .LookEnded { id }),
                 .Preview { .. } => send(d.outbox, .LookEnded { id: 0u64 }),
@@ -144,6 +145,7 @@ priv fn work_impl_with(
                 { => desk_killed(d.state, ask_id) },
                 d.outbox,
                 { ffprobe, p, cancelled => live_probe(ffprobe, p, cancelled) }),
+            .ReadMany { batch, .. } => send(d.outbox, .ReadsOver { batch }),
             .Picture { id, path, at, probe, config } => perform_picture(
                 id, path, at, probe, config,
                 { => desk_killed(d.state, ask_id) }, d.outbox),

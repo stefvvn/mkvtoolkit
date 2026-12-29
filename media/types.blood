@@ -18,13 +18,19 @@ pub struct FilmPlan {
     pub first_sub: Option<u64> = .None
     /// Off leaves the picture out, as Crop always could.
     pub picture: bool = true
+    /// N7: makes HEVC of the whole picture. Only ever chosen by hand; a burn and an exact cut encode without it.
+    pub encode: bool = false
     pub cut: Option<Cut> = .None
     /// The quality of an encode, as typed; `cq_of` makes the number of it.
     pub cq: str = "15"
 }
 
 /// Where new files go, and whether a taken name gets a number. The same for every film.
-pub struct Saving { pub folder: str = "", pub numbered: bool = false }
+pub struct Saving {
+    pub folder: str = "", pub numbered: bool = false
+    /// N10: 5.1 made from lossless sound gets 1024 kbps instead of 640.
+    pub high_sound: bool = false
+}
 
 pub struct SubFile { pub track: u64, pub path: str }
 /// What a plan writes. No film when only subtitles are saved.
@@ -34,7 +40,11 @@ pub struct Outs { pub film: Option<str> = .None, pub files: Vec<SubFile> = [] }
 @derive(Copy, Eq) pub enum Work { Nothing, FilesOnly, Film }
 
 /// `why` is empty when the film can be converted. A warning does not stop it.
-pub struct Check { pub why: str = "", pub warning: str = "" }
+pub struct Check {
+    pub why: str = "", pub warning: str = ""
+    /// N15: `why` is only that the new file is there already, so the film counts as converted.
+    pub there: bool = false
+}
 
 /// What the window says of a film. `badge` lies on its picture, `line` stands under its name, `title` and `body` on its page.
 pub struct Words { pub badge: str = "", pub line: str = "", pub title: str = "", pub body: str = "" }
@@ -42,12 +52,21 @@ pub struct Words { pub badge: str = "", pub line: str = "", pub title: str = "",
 /// The CLI offers 1–6. ConvertOne preserves the original seventh action for the golden plans.
 @derive(Copy, Eq) pub enum AudioAction { Add, Replace, AddDefault, Strip, KeepOne, OnlyConverted, ConvertOne }
 
+/// N8: which tracks a film keeps when it is made again anyway. Languages as three-letter codes; an empty list keeps all.
+pub struct TrackRules {
+    pub sound: Vec<str> = []
+    pub subs: Vec<str> = []
+    pub commentary: bool = true
+}
+
 /// What the TV plays, by ffprobe's codec names; "pcm" stands for every `pcm_*` and "dolby_vision" for its profile 5. "eac3" need not be
 /// there. What is missing does not play. At the start it is what an LG C5 plays with the Plex client PlxNative.
 pub struct TvFormats {
     pub video: Vec<str> = ["h264", "hevc", "av1", "vp9", "dolby_vision"]
     pub audio: Vec<str> = ["aac", "ac3"]
     pub subs: Vec<str> = ["subrip", "ass", "hdmv_pgs_subtitle", "dvd_subtitle"]
+    /// Beside the formats, since whoever makes a plan for the TV needs both.
+    pub rules: TrackRules = TrackRules {}
 }
 
 pub struct SideData { pub kind: str, pub fields: Map<str, str> }

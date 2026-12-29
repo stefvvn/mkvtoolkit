@@ -1,0 +1,6 @@
+/// The open film's page: the cut strip that opens when it is wanted (N12) and the picture's own encode (N7).
+namespace app
+
+pub fn handle_open_cut(mut s: State, id: u64) {}
+
+pub fn handle_toggle_encode(mut s: State, id: u64, mut out: Vec<Effect>) needs { std.sys.Fs } {}

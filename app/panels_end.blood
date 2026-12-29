@@ -1,0 +1,6 @@
+/// The questions before the window closes during a run (N3) and before new files take their sources' place (N9).
+namespace app
+
+pub fn closing_modal(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {}
+
+pub fn replace_modal(s: State, mut v: ui.View<Msg>, win_w: f32, win_h: f32) {}

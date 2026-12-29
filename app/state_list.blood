@@ -1,0 +1,10 @@
+/// The list as it is looked at: folded groups and the search (N13).
+namespace app
+
+pub fn handle_toggle_group(mut s: State, group: Group) {}
+
+pub fn handle_open_search(mut s: State) {}
+
+pub fn handle_close_search(mut s: State) {}
+
+pub fn handle_edit_search(mut s: State, change: ui.FieldChange) {}
