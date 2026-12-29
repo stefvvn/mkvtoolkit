@@ -131,7 +131,7 @@ def version_block(version: str, title: str, program_path: str) -> bytes:
         ("ProductVersion", version),
         ("OriginalFilename", original_name),
     )
-    strings = [VersionBlock(key, (text + "\0").encode("utf-16-le"), text=True) for key, text in pairs]
+    strings = [_text_block(key, text) for key, text in pairs]
     string_table = VersionBlock("StringFileInfo", text=True, children=[
         VersionBlock("040904b0", children=strings),
     ])
@@ -236,7 +236,8 @@ def write_resources(path: str, resources: list[Resource], api=None) -> None:
     handle = api.BeginUpdateResourceW(str(path), False)
     if not handle:
         raise ctypes.WinError(ctypes.get_last_error())
-    committed = False
+    # EndUpdateResourceW ends the update either way, so it is only asked to discard when it was not called yet.
+    ended = False
     try:
         for resource in resources:
             ok = api.UpdateResourceW(
@@ -249,15 +250,12 @@ def write_resources(path: str, resources: list[Resource], api=None) -> None:
             )
             if not ok:
                 raise ctypes.WinError(ctypes.get_last_error())
+        ended = True
         if not api.EndUpdateResourceW(handle, False):
             raise ctypes.WinError(ctypes.get_last_error())
-        committed = True
     finally:
-        if not committed:
-            try:
-                api.EndUpdateResourceW(handle, True)
-            except Exception:
-                pass
+        if not ended:
+            api.EndUpdateResourceW(handle, True)
 
 
 def parse_args(argv=None):

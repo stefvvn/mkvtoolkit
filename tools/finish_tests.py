@@ -254,11 +254,11 @@ class WriteResourcesTests(unittest.TestCase):
         self.assertIn(("end", 7, True), api.calls)
         self.assertNotIn(("end", 7, False), api.calls)
 
-    def test_failed_commit_is_discarded(self):
+    def test_failed_commit_is_not_ended_twice(self):
         api = FakeApi(end_ok=False)
         with self.assertRaises(OSError):
             finish.write_resources("app.exe", self.RESOURCES, api)
-        self.assertEqual(api.calls[-2:], [("end", 7, False), ("end", 7, True)])
+        self.assertEqual([call for call in api.calls if call[0] == "end"], [("end", 7, False)])
 
     def test_failed_begin_raises(self):
         api = FakeApi(begin=0)

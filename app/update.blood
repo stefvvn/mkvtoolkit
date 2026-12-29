@@ -1,5 +1,5 @@
-/// F6: newer versions, the installed copy, and the settings path. The feed and packages are on
-/// GitHub releases; `Update.exe`, which the installer puts beside the program's own folder, applies them.
+/// F6: looking for a newer release, fetching it and handing it over, and where an installed copy keeps
+/// its settings. Releases are on GitHub in Velopack's format; its `Update.exe` does the replacing.
 namespace app
 
 /// The source version; `tools/pack.sh` refuses a VERSION argument that differs from this.
@@ -19,7 +19,7 @@ priv const CONFIG_NAME: str = ".mkvtoolkit_config.json"
 /// the program at once, before anything else is read.
 priv fn is_veloapp_flag(arg: str) -> bool { arg.starts_with("--veloapp-") }
 
-/// `C:\a\b.exe` to `C:\a`, with slashes made Windows ones.
+/// The folder part of a path, always with backslashes; empty when there is none.
 priv fn update_folder_of(path: str) -> str {
     let clean = path.replace("/", "\\")
     let cut: Option<u64> = .None
@@ -237,7 +237,7 @@ priv fn update_unavailable(asked: bool, why: str) -> Event {
     .UpdateIs { asked, to: .None, why: said }
 }
 
-/// The installed version from the manifest Velopack writes beside the program.
+/// Reads `<version>` out of `sq.version`, the package manifest an installed copy carries.
 priv fn parse_sq_version(text: str) -> Option<str> {
     let from = try { text.find("<version>")? } catch { std.NotFound { .. } => return .None }
     let rest = text[from + 9..]

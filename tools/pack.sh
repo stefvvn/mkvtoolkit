@@ -75,7 +75,7 @@ mkdir -p "$work/app" "$work/packed"
 
 build app "$work/app/mkvtoolkit.exe" "MKV Toolkit"
 
-# Blood programs need Microsoft's C runtime, which a fresh Windows does not have.
+# Shipped along, because the program does not start on a PC without the Visual C++ runtime.
 runtime=$(find_runtime)
 cp -- "$runtime" "$work/app/vcruntime140.dll"
 # Both licence files travel with every copy.
