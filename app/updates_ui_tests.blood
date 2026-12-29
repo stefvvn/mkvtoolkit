@@ -377,7 +377,7 @@ test "fetch update rejects too short, wrong hash and cancel, and accepts a check
     }
 }
 
-priv fn up_worker(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
+priv fn up_worker(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     work_with_waiting_check(d)
 }
 

@@ -40,10 +40,10 @@
 namespace app
 
 /// The worker task. Runs until `Ask.Quit`, `Desk.quit` or `Desk.add(.Quit)`.
-pub fn work(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs, std.tasks.Tasks } { work_impl_with(d, false) }
+pub fn work(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } { work_impl_with(d, false) }
 
 /// A stand-in check that waits for the kill, used by the interruption test without a network.
-priv fn work_with_waiting_check(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
+priv fn work_with_waiting_check(d: Desk) needs { win.Api, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     work_impl_with(d, true)
 }
 
@@ -95,7 +95,7 @@ priv fn drain_on_quit(
 priv fn work_impl_with(
     d: Desk,
     check_waits: bool,
-) needs { win.Api, std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
+) needs { win.Api, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let pending = Vec<Queued>.new()
     let probe_cache = d.probe_cache.clone()
     loop {
@@ -158,26 +158,22 @@ priv fn work_impl_with(
             .Picture { id, path, at, probe, config } => perform_picture(
                 id, path, at, probe, config,
                 { => desk_killed(d.state, ask_id) }, d.outbox),
-            .Convert { films, saving, config } => {
-                let keep_cfg = config.clone()
+            .Convert { films, saving, config, log_folder } => {
+                let platform: Platform<LiveCtx> = Platform {
+                    ctx: LiveCtx {},
+                    live: .Some(LivePlatform {
+                        keep_config: config.clone(),
+                        keep_places: d.mkv_places.clone(),
+                        log: run_log_begin(log_folder),
+                    }),
+                }
                 perform_convert(
                     films,
                     saving,
                     config,
                     { => desk_killed(d.state, ask_id) },
                     d.outbox,
-                    { ffprobe, p, cancelled => live_probe(ffprobe, p, cancelled) },
-                    { args, total, job, on_line, on_pct, cancelled =>
-                        live_run(args, total, job, on_line, on_pct, cancelled) },
-                    { path => live_exists(path) },
-                    { path => live_size(path) },
-                    { path => remove_file(path) },
-                    { folder => live_folder_problem(folder) },
-                    { folder => win.free_space(folder) },
-                    { p, at, cfg, killed => look_keyframe(p, at, cfg, killed) },
-                    { => live_clock_ms() },
-                    { path, out, video, image, cancelled =>
-                        keep_mastering(keep_cfg, d.mkv_places, path, out, video, image, cancelled) })
+                    platform)
             },
             .Keyframe { id, path, at, config } => {
                 let starts = look_keyframe(path, at, config, { => desk_killed(d.state, ask_id) })

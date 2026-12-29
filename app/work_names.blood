@@ -53,6 +53,16 @@ priv fn work_out_names(outs: media.Outs) -> Vec<str> {
     names
 }
 
+priv fn work_part_outs(outs: media.Outs) -> media.Outs {
+    let film: Option<str> = .None
+    if outs.film is .Some(f) { film = .Some(media.part_name(f)) }
+    let files = Vec.new<media.SubFile>()
+    for f in outs.files {
+        files.push(media.SubFile { track: f.track, path: media.part_name(f.path) })
+    }
+    media.Outs { film, files }
+}
+
 priv fn work_same_outs(a: media.Outs, b: media.Outs) -> bool {
     match (a.film, b.film) {
         (.Some(x), .Some(y)) => if x != y { return false },

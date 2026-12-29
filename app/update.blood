@@ -53,11 +53,31 @@ priv fn installed_settings_path(appdata: str) -> str {
     "${settings_folder(appdata)}\\${CONFIG_NAME}"
 }
 
-/// F6.8: the uninstaller removes this folder and nothing else.
+/// F6.8: the uninstaller removes the settings and the folders it knows, and nothing else.
 priv fn remove_installed_settings() needs { std.sys.Env, std.sys.Fs } {
     let .Some(appdata) = std.sys.Env.var_non_empty("APPDATA") else { return }
+    remove_installed_settings_in(settings_folder(appdata))
+}
+
+priv fn remove_installed_settings_in(folder: str) needs { std.sys.Fs } {
+    if folder.is_empty() { return }
     let _ = try {
-        std.sys.Fs.remove_tree(settings_folder(appdata))?
+        std.sys.Fs.remove(join_path(folder, CONFIG_NAME))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    for name in ["logs", "cache"] {
+        let _ = try {
+            std.sys.Fs.remove_tree(join_path(folder, name))?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+    // Remove the folder itself only when nothing unknown is left in it.
+    let _ = try {
+        std.sys.Fs.remove(folder)?
         true
     } catch {
         std.sys.IoError { .. } => false

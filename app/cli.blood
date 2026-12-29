@@ -181,7 +181,7 @@ priv fn run_cli_ffmpeg(args: [str], out: str, dry: bool) -> bool needs { std.sys
     if outcome is .Failed { .. } | .Cancelled { remove_file(out) }
     match outcome {
         .Done => true,
-        .Failed { code } => { fail_line("FFmpeg failed with exit code $code"); false }
+        .Failed { code, .. } => { fail_line("FFmpeg failed with exit code $code"); false }
         .Cancelled => { fail_line("FFmpeg was cancelled"); false }
         .NotStarted { why } => { fail_line(why); false }
     }

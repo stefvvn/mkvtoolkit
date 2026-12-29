@@ -80,3 +80,61 @@ priv fn live_folder_problem(folder: str) -> str needs { std.sys.Fs } {
 priv fn live_clock_ms() -> f64 {
     (std.perf.now_ns() / 1_000_000).to_f64()
 }
+
+/// What the live convert platform carries between calls: the mastering settings that the
+/// stand-in closures used to capture.
+priv struct LivePlatform {
+    keep_config: Config,
+    keep_places: MkvPlaces,
+    log: RunLogFile = RunLogFile {},
+}
+
+/// The context type production uses when the live platform answers every call.
+@derive(Copy) priv struct LiveCtx {}
+impl PlatformOps for LiveCtx {}
+
+priv fn live_copy_run(
+    source: str, args: [str], job: u64,
+    on_pct: (u64, f64) -> (),
+) -> Outcome needs { std.sys.Fs } {
+    if args.len() == 0 { return .NotStarted { why: "No program to run" } }
+    let target = args[args.len() - 1]
+    let read: Result<Vec<u8>, std.sys.IoError> = try { std.sys.Fs.read(source)? }
+    let bytes = match read {
+        .Ok(v) => v,
+        .Err(_) => return .Failed { code: 1, reason: "FFmpeg error" },
+    }
+    let wrote: Result<(), std.sys.IoError> = try { std.sys.Fs.write(target, bytes)? }
+    match wrote {
+        .Ok(_) => {
+            on_pct(job, 100.0)
+            .Done
+        }
+        .Err(_) => .Failed { code: 1, reason: "FFmpeg error" },
+    }
+}
+
+/// How often and how long a rename waits for a file that something holds, such as a virus scanner
+/// looking at what was just written: three seconds in all.
+priv const RENAME_TRIES: u64 = 15u64
+priv const RENAME_WAIT_MS: i64 = 200i64
+
+/// Renames without replacing. A name that is taken ends it at once, anything else is tried again.
+priv fn rename_patiently(
+    from: str, to: str,
+    rename: (str, str) -> bool, exists: str -> bool, wait: () -> (),
+) -> bool {
+    for i in 0..RENAME_TRIES {
+        if rename(from, to) { return true }
+        if exists(to) || !exists(from) { return false }
+        if i + 1u64 < RENAME_TRIES { wait() }
+    }
+    false
+}
+
+priv fn live_rename(from: str, to: str) -> bool needs { win.Api, std.sys.Fs, std.sys.Clock } {
+    rename_patiently(from, to,
+        { a, b => win.rename_no_replace(a, b) },
+        { p => live_exists(p) },
+        { => std.sys.Clock.sleep(std.time.millis(RENAME_WAIT_MS)) })
+}

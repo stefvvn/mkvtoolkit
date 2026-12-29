@@ -1,6 +1,72 @@
 /// Convert: one ffmpeg command per film, output checks, cancellation and the R11 log lines.
 namespace app
 
+/// What a stand-in platform does when no live platform is set. Blood's closures are second-class
+/// and cannot be held in a struct, so Platform keeps a live state for real work and a context
+/// whose pure operations serve tests.
+priv trait PlatformOps {
+    fn probe(c: Self, ffprobe: str, path: str, cancelled: () -> bool) -> ProbeResult { .Failed { why: "No platform" } }
+    fn run(
+        c: Self, args: [str], total: Option<f64>, job: u64,
+        on_line: str -> (), on_pct: (u64, f64) -> (), cancelled: () -> bool,
+    ) -> Outcome { .NotStarted { why: "No platform" } }
+    fn exists(c: Self, path: str) -> bool { false }
+    fn size(c: Self, path: str) -> Option<u64> { .None }
+    fn remove(c: Self, path: str) -> () {}
+    fn folder_problem(c: Self, folder: str) -> str { "" }
+    fn free_space(c: Self, folder: str) -> Option<u64> { .None }
+    fn keyframe(c: Self, path: str, at: f64, config: Config, cancelled: () -> bool) -> Option<f64> { .None }
+    fn clock_ms(c: Self) -> f64 { 0.0 }
+    fn keep(c: Self, path: str, out: str, video: media.Stream, image: bool, cancelled: () -> bool) -> Option<str> { .None }
+    fn rename(c: Self, from: str, to: str) -> bool { false }
+    fn log(c: Self, text: str) -> () {}
+    fn after_probe(c: Self, path: str) -> () {}
+    fn before_run(c: Self) -> () {}
+    fn after_free_space(c: Self, folder: str) -> () {}
+    fn after_size(c: Self, path: str) -> () {}
+    fn after_keep(c: Self, out: str) -> () {}
+    fn special_run(c: Self) -> Option<str> { .None }
+    fn special_free_space(c: Self) -> Option<Option<u64>> { .None }
+}
+
+/// The operations the convert worker needs from outside. Live work uses the real calls; tests
+/// leave `live` empty and answer from `ctx`.
+priv struct Platform<C: PlatformOps> {
+    ctx: C,
+    live: Option<LivePlatform> = .None,
+}
+
+/// What one step of a film answers: go on, fail with a reason a person can read, or stop.
+priv enum StepResult {
+    Go
+    Failed { why: str }
+    Cancelled
+}
+
+/// What happened to one film.
+priv enum FilmResult {
+    Done
+    Failed { why: str }
+    Cancelled
+}
+
+/// The working state of one film as its steps move from reading it again to finishing it.
+priv struct FilmJob {
+    order: Order,
+    idx: u64,
+    i: u64,
+    total: u64,
+    info: media.Probe = media.Probe { streams: [] },
+    outs: media.Outs = media.Outs {},
+    names: Vec<str> = [],
+    part_outs: media.Outs = media.Outs {},
+    part_names: Vec<str> = [],
+    cleanup: Vec<str> = [],
+    burn_active: bool = false,
+    cut_exact: bool = false,
+    film_out: Option<str> = .None,
+}
+
 /// Compares what the worker saw when the plan was made with what it reads now: number, kind,
 /// codec and language of the tracks (R11.4).
 priv fn work_tracks_changed(before: media.Probe, now: media.Probe) -> bool {
@@ -48,9 +114,43 @@ priv fn work_cancel_from(
     }
 }
 
-priv fn work_finish_cancelled(outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>) {
-    send(outbox, .Log { text: "\n⚠ Operation cancelled by user.\n" })
+priv fn work_emit<C: ?Discard + PlatformOps>(
+    platform: Platform<C>,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+    text: str,
+) needs { std.sys.Fs } {
+    Platform.log(platform, text.clone())
+    send(outbox, .Log { text: text.clone() })
+}
+
+priv fn work_finish_cancelled<C: ?Discard + PlatformOps>(
+    platform: Platform<C>,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+) needs { std.sys.Fs } {
+    work_emit(platform, outbox, "\n⚠ Operation cancelled by user.\n")
     send(outbox, .Finished { cancelled: true })
+}
+
+/// The one place that cleans up the film at work and ends the run after a cancel.
+priv fn work_cancel_run<C: ?Discard + PlatformOps>(
+    platform: Platform<C>,
+    films: [Order],
+    from: u64,
+    cleanup: [str],
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+) needs { std.sys.Fs } {
+    for path in cleanup { Platform.remove(platform, path.clone()) }
+    work_cancel_from(films, from, outbox)
+    work_finish_cancelled(platform, outbox)
+}
+
+/// The one place that marks a film failed with its reason.
+priv fn work_fail_film(
+    id: u64,
+    why: str,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+) {
+    send(outbox, .FilmIs { id, stage: .Failed, why: why.clone() })
 }
 
 priv fn emit_film_pct(
@@ -71,7 +171,8 @@ priv fn emit_film_pct(
     }
 }
 
-priv fn emit_line_paced(
+priv fn emit_line_paced<C: ?Discard + PlatformOps>(
+    platform: Platform<C>,
     h_line: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
     h_pace: std.sync.Shared<std.sync.Mutex<media.Pace>>,
     h_out: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
@@ -79,8 +180,8 @@ priv fn emit_line_paced(
     total: Option<f64>,
     line: str,
     now_ms: f64,
-) {
-    emit_line(h_line, line)
+) needs { std.sys.Fs } {
+    work_emit(platform, h_line, line.clone())
     let reading = h_pace.with_mutex { mut p => media.Pace.feed(mut p, line, total, now_ms) }
     if reading is .Some(r) {
         h_out.with_mutex { mut events => events.push(Event.Pace { id: job, left: r.left, speed: r.speed }) }
@@ -88,7 +189,8 @@ priv fn emit_line_paced(
 }
 
 /// Logs and runs the one ffmpeg command of a film, with monotonic progress and smoothed pace.
-priv fn execute_film(
+priv fn execute_film<C: ?Discard + PlatformOps>(
+    platform: Platform<C>,
     args: [str],
     total: Option<f64>,
     film_id: u64,
@@ -96,8 +198,8 @@ priv fn execute_film(
     is_killed: () -> bool,
     run: ([str], Option<f64>, u64, str -> (), (u64, f64) -> (), () -> bool) -> Outcome,
     clock_ms: () -> f64,
-) -> Outcome {
-    send(outbox, .Log { text: "▶ Command:\n  ${media.as_logged(args)}\n" })
+) -> Outcome needs { std.sys.Fs } {
+    work_emit(platform, outbox, "▶ Command:\n  ${media.as_logged(args)}\n")
     send(outbox, .Pace { id: film_id, left: Option<f64>.None, speed: Option<f64>.None })
     let last = std.sync.Shared.new_mutex(0.0f64)
     defer last.release_mutex()
@@ -114,7 +216,7 @@ priv fn execute_film(
     let pace_state = pace.share()
     defer pace_state.release_mutex()
     run(args, total, film_id,
-        { line => emit_line_paced(h_pace_line, pace_state, h_pace_out, film_id, total, line, clock_ms()) },
+        { line => emit_line_paced(platform, h_pace_line, pace_state, h_pace_out, film_id, total, line, clock_ms()) },
         { _j, p => emit_film_pct(h_pct, h_last, film_id, p) },
         { => is_killed() })
 }
@@ -146,7 +248,8 @@ priv enum CheckOut {
 
 /// F11: checks the film first and then every saved subtitle file; a fast cut allows the
 /// keyframe lead as extra length, an exact cut and a burn do not.
-priv fn work_check_all(
+priv fn work_check_all<C: ?Discard + PlatformOps>(
+    platform: Platform<C>,
     idx: u64,
     total: u64,
     path: str,
@@ -160,7 +263,7 @@ priv fn work_check_all(
     outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
     probe: (str, str, () -> bool) -> ProbeResult,
     keyframe: (str, f64, Config, () -> bool) -> Option<f64>,
-) -> CheckOut {
+) -> CheckOut needs { std.sys.Fs } {
     let ffprobe = config.ffprobe.clone()
     if film_out is .Some(out_film) {
         let longer_by = if plan.cut is .Some(c) && !cut_exact {
@@ -179,263 +282,590 @@ priv fn work_check_all(
         if is_killed() { return .Cancelled }
         let .Some(v) = verdict else { return .Cancelled }
         if !v.ok {
-            send(outbox, .Log { text: "[${idx + 1}/${total}] ❌ ${v.text}\n" })
-            return .Failed { why: v.text }
+            let why = "${v.text} The file is kept as ${out_film}"
+            work_emit(platform, outbox, "[${idx + 1}/${total}] ❌ ${why}\n")
+            return .Failed { why }
         }
-        send(outbox, .Log { text: "✅ Checked: ${v.text}\n" })
+        work_emit(platform, outbox, "✅ Checked: ${v.text}\n")
     }
     for f in files {
         let verdict = work_check_output(ffprobe, f.path, media.expected_file(), is_killed, probe)
         if is_killed() { return .Cancelled }
         let .Some(v) = verdict else { return .Cancelled }
         if !v.ok {
-            send(outbox, .Log { text: "[${idx + 1}/${total}] ❌ ${v.text}\n" })
-            return .Failed { why: v.text }
+            let why = "${v.text} The file is kept as ${f.path}"
+            work_emit(platform, outbox, "[${idx + 1}/${total}] ❌ ${why}\n")
+            return .Failed { why }
         }
-        send(outbox, .Log { text: "✅ Checked: ${v.text}\n" })
+        work_emit(platform, outbox, "✅ Checked: ${v.text}\n")
     }
     .Ok
 }
 
-priv fn work_fail_film(
-    id: u64,
-    why: str,
+// ---- One film, step by step ----------------------------------------------------------------
+
+priv fn work_step_read<C: ?Discard + PlatformOps>(
+    mut job: FilmJob,
+    config: Config,
+    platform: Platform<C>,
+    is_killed: () -> bool,
     outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
-) {
-    send(outbox, .FilmIs { id, stage: .Failed, why: why.clone() })
+) -> StepResult needs { win.Api, std.sys.Process, std.sys.Fs } {
+    let got = probe_path(
+        config.ffprobe.clone(),
+        job.order.path.clone(),
+        { => is_killed() },
+        { ffprobe, path, cancelled => Platform.probe(platform, ffprobe, path, cancelled) })
+    if is_killed() || got is .Cancelled { return .Cancelled }
+    let info = match got {
+        .Exited { why } => {
+            work_emit(platform, outbox, "[${job.i}/${job.total}] Error: ${why}\n")
+            return .Failed { why }
+        }
+        .Failed { why } => {
+            work_emit(platform, outbox, "[${job.i}/${job.total}] Error: ${why}\n")
+            return .Failed { why }
+        }
+        .Ok { probe: p } => p,
+        .Cancelled => return .Cancelled,
+    }
+    if work_tracks_changed(job.order.probe, info) {
+        let why = "The film was changed since it was read"
+        work_emit(platform, outbox, "[${job.i}/${job.total}] ❌ ${why}\n")
+        return .Failed { why }
+    }
+    job.info = info
+    .Go
+}
+
+priv fn work_step_names<C: ?Discard + PlatformOps>(
+    mut job: FilmJob,
+    saving: media.Saving,
+    mut claimed: Vec<str>,
+    platform: Platform<C>,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+) -> StepResult needs { std.sys.Fs } {
+    let chosen = work_choose_outs(
+        job.order, saving.numbered,
+        { path => Platform.exists(platform, path) },
+        claimed.view_of())
+    let outs = chosen.0
+    let changed = chosen.1
+    if changed {
+        send(outbox, .WritesTo { id: job.order.id, outs: outs.clone() })
+    }
+    let names = work_out_names(outs)
+    if names.len() == 0 {
+        let why = "Nothing is left of the film"
+        work_emit(platform, outbox, "[${job.i}/${job.total}] ❌ ${why}\n")
+        return .Failed { why }
+    }
+    let taken_now = for n in names {
+        if work_taken(n, { path => Platform.exists(platform, path) }, claimed.view_of()) { break media.file_name(n) }
+    } else { "" }
+    if !taken_now.is_empty() {
+        let why = "${taken_now} is already there"
+        work_emit(platform, outbox, "[${job.i}/${job.total}] ❌ ${why}\n")
+        return .Failed { why }
+    }
+    // Names of films earlier in the same run count as taken even if their file is gone.
+    for n in names { claimed.push(n.clone()) }
+    job.outs = outs
+    job.names = names
+    job.part_outs = work_part_outs(job.outs)
+    job.part_names = work_out_names(job.part_outs)
+    .Go
+}
+
+priv fn work_step_start<C: ?Discard + PlatformOps>(
+    job: FilmJob,
+    platform: Platform<C>,
+    is_killed: () -> bool,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+) -> StepResult needs { win.Api, std.sys.Fs } {
+    let needed = work_outs_needed(job.info, job.order.plan)
+    let reason = work_start_reason(
+        job.names.view_of(),
+        { folder => Platform.folder_problem(platform, folder) },
+        { path => Platform.exists(platform, path) },
+        needed,
+        { folder => Platform.free_space(platform, folder) })
+    if !reason.is_empty() {
+        work_emit(platform, outbox, "[${job.i}/${job.total}] ❌ ${reason}\n")
+        return .Failed { why: reason }
+    }
+    // A cancel between the start checks and the command must not start ffmpeg or make files.
+    if is_killed() { return .Cancelled }
+    .Go
+}
+
+priv fn work_step_run<C: ?Discard + PlatformOps>(
+    mut job: FilmJob,
+    high_sound: bool,
+    config: Config,
+    platform: Platform<C>,
+    is_killed: () -> bool,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+) -> StepResult needs { win.Api, std.sys.Process, std.sys.Fs } {
+    job.cleanup = job.part_names.clone()
+    // An old part file of the same name is the app's own leftover.
+    for part in job.part_names {
+        if Platform.exists(platform, part.clone()) { Platform.remove(platform, part.clone()) }
+    }
+    if is_killed() { return .Cancelled }
+    let name = media.file_name(job.order.path)
+    work_emit(platform, outbox, "\n=== [${job.i}/${job.total}] Processing: ${name} ===\n")
+    let cmd = media.film_command(
+        config.ffmpeg, job.order.path, job.info, job.order.plan, job.part_outs,
+        high_sound)
+    let total_seconds = media.film_seconds(job.info, job.order.plan)
+    let outcome = execute_film(
+        platform, cmd, total_seconds, job.order.id, outbox, is_killed,
+        { args, total, id, on_line, on_pct, cancelled =>
+            Platform.run(platform, args, total, id, on_line, on_pct, cancelled) },
+        { => Platform.clock_ms(platform) })
+    if is_killed() || outcome is .Cancelled { return .Cancelled }
+    match outcome {
+        .Failed { reason, .. } => {
+            work_remove_all(job.part_names.view_of(), { path => Platform.remove(platform, path) })
+            work_emit(platform, outbox, "[${job.i}/${job.total}] ❌ ${reason}\n")
+            return .Failed { why: reason }
+        }
+        .NotStarted { why } => {
+            work_emit(platform, outbox, "[${job.i}/${job.total}] Error: ${why}\n")
+            return .Failed { why }
+        }
+        .Done => {}
+        .Cancelled => return .Cancelled,
+    }
+    .Go
+}
+
+priv fn work_step_mastering<C: ?Discard + PlatformOps>(
+    mut job: FilmJob,
+    platform: Platform<C>,
+    is_killed: () -> bool,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+) -> StepResult needs { win.Api, std.sys.Process, std.sys.Fs } {
+    let videos = media.of_kind(job.info, "video")
+    let subs = media.of_kind(job.info, "subtitle")
+    job.film_out = job.outs.film.clone()
+    let part_film = job.part_outs.film.clone()
+    let film_picture = part_film is .Some && job.order.plan.picture && videos.len() > 0
+    let burn_track = if film_picture { work_burn_track(job.order.plan, subs.len()) } else { Option<u64>.None }
+    job.burn_active = burn_track is .Some
+    job.cut_exact = work_cut_is_exact(job.order.plan, job.burn_active)
+    let encoded = media.encodes_picture(job.info, job.order.plan)
+    // D17/T12: after a burn or an exact cut, restore what ffmpeg dropped.
+    if part_film is .Some(out_film) && encoded {
+        let image = if job.burn_active {
+            match burn_track {
+                .Some(t) => t < subs.len() && media.is_image_sub(subs[t]),
+                .None => false,
+            }
+        } else {
+            false
+        }
+        if Platform.keep(platform, job.order.path.clone(), out_film, videos[0], image, is_killed) is .Some(line) {
+            work_emit(platform, outbox, line.clone())
+        }
+        if is_killed() { return .Cancelled }
+    }
+    .Go
+}
+
+priv fn work_step_check<C: ?Discard + PlatformOps>(
+    job: FilmJob,
+    config: Config,
+    platform: Platform<C>,
+    is_killed: () -> bool,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+) -> StepResult needs { win.Api, std.sys.Process, std.sys.Fs } {
+    let check = work_check_all(
+        platform, job.idx, job.total, job.order.path, job.info, job.order.plan, job.part_outs.film.clone(),
+        job.part_outs.files.view_of(), job.cut_exact, config, is_killed, outbox,
+        { ffprobe, path, cancelled => Platform.probe(platform, ffprobe, path, cancelled) },
+        { path, at, cfg, cancelled => Platform.keyframe(platform, path, at, cfg, cancelled) })
+    match check {
+        .Cancelled => .Cancelled,
+        .Failed { why } => .Failed { why },
+        .Ok => .Go,
+    }
+}
+
+priv fn work_next_free_names<C: ?Discard + PlatformOps>(
+    names: [str],
+    platform: Platform<C>,
+    claimed: [str],
+) -> Vec<str> needs { std.sys.Fs } {
+    let bases = Vec.new<str>()
+    for n in names { bases.push(work_strip_number(n)) }
+    let n: u64 = 2
+    let chosen = Vec.new<str>()
+    let searching = true
+    while searching {
+        let candidates = Vec.new<str>()
+        let all_free = for i in 0..bases.len() {
+            let cand = media.numbered_name(bases[i], n)
+            if Platform.exists(platform, cand) || work_path_in(claimed, cand) {
+                break false
+            }
+            candidates.push(cand)
+        } else { true }
+        if all_free {
+            chosen = candidates
+            searching = false
+        } else {
+            n += 1
+        }
+    }
+    chosen
+}
+
+priv fn work_log_size<C: ?Discard + PlatformOps>(
+    platform: Platform<C>,
+    path: str,
+    out: str,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+) needs { std.sys.Fs } {
+    let before = Platform.size(platform, path)
+    let after = Platform.size(platform, out)
+    if before is .Some(b) && after is .Some(a) {
+        if media.size_line(b, a) is .Some(line) {
+            work_emit(platform, outbox, "${line}\n")
+        }
+    }
+}
+
+priv fn work_step_finish<C: ?Discard + PlatformOps>(
+    mut job: FilmJob,
+    saving: media.Saving,
+    mut claimed: Vec<str>,
+    platform: Platform<C>,
+    is_killed: () -> bool,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+) -> StepResult needs { win.Api, std.sys.Fs, std.sys.Clock } {
+    if is_killed() { return .Cancelled }
+    // A final name taken while ffmpeg ran is numbered again, or fails with the name.
+    let taken = ""
+    for n in job.names {
+        if Platform.exists(platform, n) {
+            taken = media.file_name(n)
+            break
+        }
+    }
+    if is_killed() { return .Cancelled }
+    if !taken.is_empty() {
+        if saving.numbered {
+            let new_names = work_next_free_names(job.names.view_of(), platform, claimed.view_of())
+            let new_outs = work_rebuild_outs(job.outs, new_names.view_of())
+            send(outbox, .WritesTo { id: job.order.id, outs: new_outs.clone() })
+            for n in new_names { claimed.push(n.clone()) }
+            job.outs = new_outs
+            job.names = new_names
+            job.film_out = job.outs.film.clone()
+        } else {
+            let why = "${taken} is already there"
+            work_emit(platform, outbox, "[${job.i}/${job.total}] ❌ ${why}\n")
+            work_remove_all(job.part_names.view_of(), { path => Platform.remove(platform, path) })
+            return .Failed { why }
+        }
+    }
+    let done = Vec.new<str>()
+    let renamed = true
+    let fail_to = ""
+    for i in 0..job.part_names.len() {
+        if is_killed() {
+            let cleanup = Vec.new<str>()
+            for k in i..job.part_names.len() { cleanup.push(job.part_names[k].clone()) }
+            for d in done { cleanup.push(d.clone()) }
+            job.cleanup = cleanup
+            return .Cancelled
+        }
+        let from = job.part_names[i].clone()
+        let to = job.names[i].clone()
+        if Platform.rename(platform, from, to.clone()) {
+            done.push(to)
+        } else {
+            renamed = false
+            // The ones already renamed stay. Without another file in the way the rest is good too, only
+            // held by something: hours of work are not thrown away for that.
+            if Platform.exists(platform, to) {
+                fail_to = "${media.file_name(to)} is already there"
+                for k in i..job.part_names.len() {
+                    Platform.remove(platform, job.part_names[k].clone())
+                }
+            } else {
+                fail_to = "${media.file_name(to)} could not be renamed. The file is kept as ${job.part_names[i]}"
+            }
+            break
+        }
+    }
+    if !renamed {
+        let why = fail_to.clone()
+        work_emit(platform, outbox, "[${job.i}/${job.total}] ❌ ${why}\n")
+        return .Failed { why }
+    }
+    if is_killed() {
+        // A cancel before the film is reported done leaves neither final nor part files.
+        job.cleanup = done.clone()
+        return .Cancelled
+    }
+    job.film_out = job.outs.film.clone()
+    // Wrote: all bytes this film wrote, then the size line of the film.
+    let wrote: u64 = 0
+    for n in job.names {
+        if Platform.size(platform, n) is .Some(s) { wrote += s }
+    }
+    send(outbox, .Wrote { id: job.order.id, bytes: wrote })
+
+    let film_out = job.film_out.clone()
+    if film_out is .Some(out_film) {
+        // A saved subtitle beside the size of a film would only say "-100%".
+        work_log_size(platform, job.order.path, out_film, outbox)
+        if job.burn_active {
+            work_emit(platform, outbox, "[${job.i}/${job.total}] Burn complete!\n")
+        } else {
+            work_emit(platform, outbox, "[${job.i}/${job.total}] Done!\n")
+        }
+        work_emit(platform, outbox, "Output: ${out_film}\n")
+    } else {
+        work_emit(platform, outbox, "[${job.i}/${job.total}] Extraction complete! — ${job.outs.files.len()} file(s)\n")
+    }
+    for f in job.outs.files {
+        work_emit(platform, outbox, "Output: ${f.path}\n")
+    }
+    send(outbox, .Percent { id: job.order.id, percent: 100.0 })
+    send(outbox, .FilmIs { id: job.order.id, stage: .Done, why: "" })
+    .Go
+}
+
+priv fn work_perform_film<C: ?Discard + PlatformOps>(
+    mut job: FilmJob,
+    saving: media.Saving,
+    config: Config,
+    platform: Platform<C>,
+    mut claimed: Vec<str>,
+    is_killed: () -> bool,
+    outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
+) -> FilmResult needs { win.Api, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    match work_step_read(mut job, config, platform, is_killed, outbox) {
+        .Go => {}
+        .Failed { why } => return .Failed { why },
+        .Cancelled => return .Cancelled,
+    }
+    match work_step_names(mut job, saving, mut claimed, platform, outbox) {
+        .Go => {}
+        .Failed { why } => return .Failed { why },
+        .Cancelled => return .Cancelled,
+    }
+    match work_step_start(job, platform, is_killed, outbox) {
+        .Go => {}
+        .Failed { why } => return .Failed { why },
+        .Cancelled => return .Cancelled,
+    }
+    match work_step_run(mut job, saving.high_sound, config, platform, is_killed, outbox) {
+        .Go => {}
+        .Failed { why } => return .Failed { why },
+        .Cancelled => return .Cancelled,
+    }
+    match work_step_mastering(mut job, platform, is_killed, outbox) {
+        .Go => {}
+        .Failed { why } => return .Failed { why },
+        .Cancelled => return .Cancelled,
+    }
+    match work_step_check(job, config, platform, is_killed, outbox) {
+        .Go => {}
+        .Failed { why } => return .Failed { why },
+        .Cancelled => return .Cancelled,
+    }
+    match work_step_finish(mut job, saving, mut claimed, platform, is_killed, outbox) {
+        .Go => .Done,
+        .Failed { why } => .Failed { why },
+        .Cancelled => .Cancelled,
+    }
 }
 
 /// Converts every ordered film in turn. A failure keeps the next film going; a cancel ends the
 /// film at work and leaves the waiting ones alone.
-priv fn perform_convert(
+priv fn perform_convert<C: ?Discard + PlatformOps>(
     films: Vec<Order>,
     saving: media.Saving,
     config: Config,
     is_killed: () -> bool,
     outbox: std.sync.Shared<std.sync.Mutex<Vec<Event>>>,
-    probe: (str, str, () -> bool) -> ProbeResult,
-    run: ([str], Option<f64>, u64, str -> (), (u64, f64) -> (), () -> bool) -> Outcome,
-    exists: str -> bool,
-    size: str -> Option<u64>,
-    remove: str -> (),
-    folder_problem: str -> str,
-    free_space: str -> Option<u64>,
-    keyframe: (str, f64, Config, () -> bool) -> Option<f64>,
-    clock_ms: () -> f64,
-    keep: (str, str, media.Stream, bool, () -> bool) -> Option<str>,
-) {
+    platform: Platform<C>,
+) needs { win.Api, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let total = films.len()
     let claimed = Vec<str>.new()
-    let ffprobe = config.ffprobe.clone()
-    let ffmpeg = config.ffmpeg.clone()
     let idx: u64 = 0
     while idx < total {
         if is_killed() {
-            work_cancel_from(films.view_of(), idx, outbox)
-            work_finish_cancelled(outbox)
+            work_cancel_run(platform, films.view_of(), idx, [], outbox)
             return
         }
         let order = films[idx].clone()
         let id = order.id
-        let path = order.path.clone()
-        let i = idx + 1
         send(outbox, .FilmIs { id, stage: .Running, why: "" })
         send(outbox, .Percent { id, percent: 0.0 })
-
-        // R11.4: read again and compare the tracks the plan was made for.
-        let got = probe_path(ffprobe, path, { => is_killed() }, probe)
-        if is_killed() || got is .Cancelled {
-            work_cancel_from(films.view_of(), idx, outbox)
-            work_finish_cancelled(outbox)
-            return
+        let job = FilmJob {
+            order: order.clone(),
+            idx: idx,
+            i: idx + 1,
+            total: total,
+            info: media.Probe { streams: [] },
+            outs: media.Outs {},
+            names: [],
+            part_outs: media.Outs {},
+            part_names: [],
+            cleanup: [],
+            burn_active: false,
+            cut_exact: false,
+            film_out: .None,
         }
-        let info = match got {
-            .Exited { why } => {
-                send(outbox, .Log { text: "[${i}/${total}] Error: ${why}\n" })
-                work_fail_film(id, why, outbox)
-                idx += 1
-                continue
-            }
+        let result = work_perform_film(
+            mut job, saving, config, platform, mut claimed, is_killed, outbox)
+        match result {
+            .Done => { idx += 1 }
             .Failed { why } => {
-                send(outbox, .Log { text: "[${i}/${total}] Error: ${why}\n" })
                 work_fail_film(id, why, outbox)
                 idx += 1
-                continue
             }
-            .Ok { probe: p } => p,
             .Cancelled => {
-                work_cancel_from(films.view_of(), idx, outbox)
-                work_finish_cancelled(outbox)
+                work_cancel_run(platform, films.view_of(), idx, job.cleanup.view_of(), outbox)
                 return
             }
         }
-        if work_tracks_changed(order.probe, info) {
-            let why = "The film was changed since it was read"
-            send(outbox, .Log { text: "[${i}/${total}] ❌ ${why}\n" })
-            work_fail_film(id, why, outbox)
-            idx += 1
-            continue
-        }
-
-        // F4.4: free names, all outputs of the film numbered together.
-        let chosen = work_choose_outs(order, saving.numbered, exists, claimed.view_of())
-        let outs = chosen.0
-        let changed = chosen.1
-        if changed {
-            send(outbox, .WritesTo { id, outs: outs.clone() })
-        }
-        let names = work_out_names(outs)
-        if names.len() == 0 {
-            let why = "Nothing is left of the film"
-            send(outbox, .Log { text: "[${i}/${total}] ❌ ${why}\n" })
-            work_fail_film(id, why, outbox)
-            idx += 1
-            continue
-        }
-        let taken_now = for n in names {
-            if work_taken(n, exists, claimed.view_of()) { break media.file_name(n) }
-        } else { "" }
-        if !taken_now.is_empty() {
-            let why = "${taken_now} is already there"
-            send(outbox, .Log { text: "[${i}/${total}] ❌ ${why}\n" })
-            work_fail_film(id, why, outbox)
-            idx += 1
-            continue
-        }
-        // Names of films earlier in the same run count as taken even if their file is gone.
-        for n in names { claimed.push(n.clone()) }
-
-        let needed = work_outs_needed(info, order.plan)
-        let reason = work_start_reason(names.view_of(), folder_problem, exists, needed, free_space)
-        if !reason.is_empty() {
-            send(outbox, .Log { text: "[${i}/${total}] ❌ ${reason}\n" })
-            work_fail_film(id, reason, outbox)
-            idx += 1
-            continue
-        }
-        // A cancel between the start checks and the command must not start ffmpeg or make files.
-        if is_killed() {
-            work_cancel_from(films.view_of(), idx, outbox)
-            work_finish_cancelled(outbox)
-            return
-        }
-
-        let name = media.file_name(path)
-        send(outbox, .Log { text: "\n=== [${i}/${total}] Processing: ${name} ===\n" })
-        let cmd = media.film_command(ffmpeg, path, info, order.plan, outs, saving.high_sound)
-        let total_seconds = media.film_seconds(info, order.plan)
-        let outcome = execute_film(
-            cmd, total_seconds, id, outbox, is_killed, run, clock_ms)
-
-        if is_killed() || outcome is .Cancelled {
-            work_remove_all(names.view_of(), remove)
-            work_cancel_from(films.view_of(), idx, outbox)
-            work_finish_cancelled(outbox)
-            return
-        }
-        match outcome {
-            .Failed { .. } => {
-                work_remove_all(names.view_of(), remove)
-                send(outbox, .Log { text: "[${i}/${total}] FFmpeg exited with an error. Check the log.\n" })
-                work_fail_film(id, "FFmpeg error", outbox)
-                idx += 1
-                continue
-            }
-            .NotStarted { why } => {
-                send(outbox, .Log { text: "[${i}/${total}] Error: ${why}\n" })
-                work_fail_film(id, why, outbox)
-                idx += 1
-                continue
-            }
-            .Done => {}
-            .Cancelled => {}
-        }
-
-        let videos = media.of_kind(info, "video")
-        let subs = media.of_kind(info, "subtitle")
-        let film_out = outs.film
-        let film_picture = film_out is .Some && order.plan.picture && videos.len() > 0
-        let burn_track = if film_picture { work_burn_track(order.plan, subs.len()) } else { Option<u64>.None }
-        let burn_active = burn_track is .Some
-        let cut_exact = work_cut_is_exact(order.plan, burn_active)
-
-        // D17/T12: after a burn or an exact cut, restore what ffmpeg dropped.
-        if film_out is .Some(out_film) && film_picture {
-            if burn_active || cut_exact {
-                let image = if burn_active {
-                    match burn_track {
-                        .Some(t) => t < subs.len() && media.is_image_sub(subs[t]),
-                        .None => false,
-                    }
-                } else {
-                    false
-                }
-                if keep(path.clone(), out_film.clone(), videos[0], image, is_killed) is .Some(line) {
-                    send(outbox, .Log { text: line })
-                }
-                if is_killed() {
-                    work_remove_all(names.view_of(), remove)
-                    work_cancel_from(films.view_of(), idx, outbox)
-                    work_finish_cancelled(outbox)
-                    return
-                }
-            }
-        }
-
-        let check = work_check_all(
-            idx, total, path, info, order.plan, film_out,
-            outs.files.view_of(), cut_exact, config, is_killed, outbox, probe, keyframe)
-        match check {
-            .Cancelled => {
-                work_remove_all(names.view_of(), remove)
-                work_cancel_from(films.view_of(), idx, outbox)
-                work_finish_cancelled(outbox)
-                return
-            }
-            .Failed { why } => {
-                // F11: the file is kept, since the check may be wrong.
-                work_fail_film(id, why, outbox)
-                idx += 1
-                continue
-            }
-            .Ok => {}
-        }
-        if is_killed() {
-            work_remove_all(names.view_of(), remove)
-            work_cancel_from(films.view_of(), idx, outbox)
-            work_finish_cancelled(outbox)
-            return
-        }
-
-        // Wrote: all bytes this film wrote, then the size line of the film.
-        let wrote: u64 = 0
-        for n in names {
-            if size(n) is .Some(s) { wrote += s }
-        }
-        send(outbox, .Wrote { id, bytes: wrote })
-
-        if film_out is .Some(out_film) {
-            // A saved subtitle beside the size of a film would only say "-100%".
-            log_size(path, out_film, outbox, size)
-            if burn_active {
-                send(outbox, .Log { text: "[${i}/${total}] Burn complete!\n" })
-            } else {
-                send(outbox, .Log { text: "[${i}/${total}] Done!\n" })
-            }
-            send(outbox, .Log { text: "Output: ${out_film}\n" })
-        } else {
-            send(outbox, .Log { text: "[${i}/${total}] Extraction complete! — ${outs.files.len()} file(s)\n" })
-        }
-        for f in outs.files {
-            send(outbox, .Log { text: "Output: ${f.path}\n" })
-        }
-        send(outbox, .Percent { id, percent: 100.0 })
-        send(outbox, .FilmIs { id, stage: .Done, why: "" })
-        idx += 1
     }
     if is_killed() {
-        work_finish_cancelled(outbox)
+        work_cancel_run(platform, films.view_of(), total, [], outbox)
         return
     }
     send(outbox, .Finished { cancelled: false })
+}
+
+priv fn Platform.probe<C: ?Discard + PlatformOps>(
+    p: Platform<C>, ffprobe: str, path: str, cancelled: () -> bool,
+) -> ProbeResult needs { std.sys.Process } {
+    if p.live is .Some(_) {
+        let got = live_probe(ffprobe, path, cancelled)
+        PlatformOps.after_probe(p.ctx, path)
+        got
+    } else {
+        PlatformOps.probe(p.ctx, ffprobe, path, cancelled)
+    }
+}
+
+priv fn Platform.run<C: ?Discard + PlatformOps>(
+    p: Platform<C>, args: [str], total: Option<f64>, job: u64,
+    on_line: str -> (), on_pct: (u64, f64) -> (), cancelled: () -> bool,
+) -> Outcome needs { std.sys.Process, std.sys.Fs } {
+    if p.live is .Some(_) {
+        PlatformOps.before_run(p.ctx)
+        match PlatformOps.special_run(p.ctx) {
+            .Some(source) => live_copy_run(source, args, job, on_pct),
+            .None => live_run(args, total, job, on_line, on_pct, cancelled),
+        }
+    } else {
+        PlatformOps.run(p.ctx, args, total, job, on_line, on_pct, cancelled)
+    }
+}
+
+priv fn Platform.exists<C: ?Discard + PlatformOps>(
+    p: Platform<C>, path: str,
+) -> bool needs { std.sys.Fs } {
+    if p.live is .Some(_) { live_exists(path) } else { PlatformOps.exists(p.ctx, path) }
+}
+
+priv fn Platform.size<C: ?Discard + PlatformOps>(
+    p: Platform<C>, path: str,
+) -> Option<u64> needs { std.sys.Fs } {
+    if p.live is .Some(_) {
+        let got = live_size(path)
+        PlatformOps.after_size(p.ctx, path)
+        got
+    } else {
+        PlatformOps.size(p.ctx, path)
+    }
+}
+
+priv fn Platform.remove<C: ?Discard + PlatformOps>(
+    p: Platform<C>, path: str,
+) -> () needs { std.sys.Fs } {
+    if p.live is .Some(_) { remove_file(path) } else { PlatformOps.remove(p.ctx, path) }
+}
+
+priv fn Platform.folder_problem<C: ?Discard + PlatformOps>(
+    p: Platform<C>, folder: str,
+) -> str needs { std.sys.Fs } {
+    if p.live is .Some(_) {
+        live_folder_problem(folder)
+    } else {
+        PlatformOps.folder_problem(p.ctx, folder)
+    }
+}
+
+priv fn Platform.free_space<C: ?Discard + PlatformOps>(
+    p: Platform<C>, folder: str,
+) -> Option<u64> needs { win.Api } {
+    if p.live is .Some(_) {
+        match PlatformOps.special_free_space(p.ctx) {
+            .Some(v) => v,
+            .None => {
+                let got = win.free_space(folder)
+                PlatformOps.after_free_space(p.ctx, folder)
+                got
+            }
+        }
+    } else {
+        PlatformOps.free_space(p.ctx, folder)
+    }
+}
+
+priv fn Platform.keyframe<C: ?Discard + PlatformOps>(
+    p: Platform<C>, path: str, at: f64, config: Config, cancelled: () -> bool,
+) -> Option<f64> needs { std.sys.Process } {
+    if p.live is .Some(_) {
+        look_keyframe(path, at, config, cancelled)
+    } else {
+        PlatformOps.keyframe(p.ctx, path, at, config, cancelled)
+    }
+}
+
+priv fn Platform.clock_ms<C: ?Discard + PlatformOps>(p: Platform<C>) -> f64 {
+    if p.live is .Some(_) { live_clock_ms() } else { PlatformOps.clock_ms(p.ctx) }
+}
+
+priv fn Platform.keep<C: ?Discard + PlatformOps>(
+    p: Platform<C>, path: str, out: str, video: media.Stream, image: bool,
+    cancelled: () -> bool,
+) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    if p.live is .Some(live) {
+        let line = keep_mastering(
+            live.keep_config, live.keep_places, path, out, video, image, cancelled)
+        PlatformOps.after_keep(p.ctx, out)
+        line
+    } else {
+        PlatformOps.keep(p.ctx, path, out, video, image, cancelled)
+    }
+}
+
+priv fn Platform.rename<C: ?Discard + PlatformOps>(
+    p: Platform<C>, from: str, to: str,
+) -> bool needs { win.Api, std.sys.Fs, std.sys.Clock } {
+    if p.live is .Some(_) {
+        live_rename(from, to)
+    } else {
+        PlatformOps.rename(p.ctx, from, to)
+    }
+}
+
+priv fn Platform.log<C: ?Discard + PlatformOps>(
+    p: Platform<C>, text: str,
+) -> () needs { std.sys.Fs } {
+    if p.live is .Some(live) {
+        run_log_write(live.log, text)
+    } else {
+        PlatformOps.log(p.ctx, text)
+    }
 }

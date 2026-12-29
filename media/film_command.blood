@@ -183,6 +183,13 @@ pub fn film_command(
             cmd.push("-ss")
             cmd.push("0")
         }
+        match part_format(out_film) {
+            .Some(format) => {
+                cmd.push("-f")
+                cmd.push(format)
+            }
+            .None => {}
+        }
         cmd.push(out_film.clone())
     }
 
@@ -190,12 +197,14 @@ pub fn film_command(
         let f = outs.files[i]
         cmd.push("-map")
         cmd.push("0:s:${f.track}")
+        let has_format = false
         if f.track < subs.len() {
             cmd.push("-c:s")
             cmd.push(saved_file_codec(subs[f.track]))
             if saved_file_matroska(subs[f.track]) {
                 cmd.push("-f")
                 cmd.push("matroska")
+                has_format = true
             }
         } else {
             cmd.push("-c:s")
@@ -204,6 +213,15 @@ pub fn film_command(
         if cut_exact {
             cmd.push("-ss")
             cmd.push("0")
+        }
+        if !has_format {
+            match part_format(f.path) {
+                .Some(format) => {
+                    cmd.push("-f")
+                    cmd.push(format)
+                }
+                .None => {}
+            }
         }
         cmd.push(f.path.clone())
     }

@@ -51,6 +51,12 @@ priv fn wc_out_paths(order: Order) -> Vec<str> {
     out
 }
 
+priv fn wc_part_paths(names: [str]) -> Vec<str> {
+    let out = Vec.new<str>()
+    for n in names { out.push(media.part_name(n)) }
+    out
+}
+
 priv fn wc_expected_json(expect: media.Expected) -> str {
     let out = "{\"streams\":["
     let idx: u64 = 0
@@ -82,7 +88,8 @@ priv fn wc_expected_json(expect: media.Expected) -> str {
 }
 
 priv fn wc_add_ok_output(mut st: WcState, path: str, expect: media.Expected) {
-    st.paths.push(path.clone())
+    let part = media.part_name(path)
+    st.paths.push(part)
     st.probes.push(WcProbe { kind: "json", text: wc_expected_json(expect), cancel: false })
 }
 
@@ -132,6 +139,7 @@ priv struct WcOut {
     has_cancel_after: bool = false,
     cancel_at_end: bool = false,
     writes: Vec<str> = [],
+    collide: Vec<str> = [],
     clocks: Vec<f64> = [],
 }
 
@@ -168,6 +176,10 @@ priv struct WcState {
     folder_problem: str = "",
     free_space: Option<u64> = .None,
     clock_ms: f64 = 0.0,
+    rename_attempts: u64 = 0,
+    rename_fail_at: u64 = 0,
+    cancel_on_rename: bool = false,
+    renames: Vec<str> = [],
 }
 
 priv struct WcResult {
@@ -178,6 +190,8 @@ priv struct WcResult {
     used: u64,
     problem: str,
     keyframes: Vec<str>,
+    existing: Vec<str>,
+    renamed: Vec<str>,
 }
 
 priv fn wc_list_has(items: [str], value: str) -> bool {
@@ -240,11 +254,16 @@ priv fn wc_fake_run(
     if out.status == "no_program" { return .NotStarted { why: out.message.clone() } }
     h.with_mutex { mut s =>
         for p in out.writes {
+            let part = media.part_name(p.clone())
+            if !wc_list_has(s.existing.view_of(), part) { s.existing.push(part) }
+        }
+        for p in out.collide {
             if !wc_list_has(s.existing.view_of(), p) { s.existing.push(p.clone()) }
         }
     }
     let li: u64 = 0
     let triggered = false
+    let tail = Vec<str>.new()
     while true {
         let limit = if out.has_cancel_after { out.cancel_after } else { out.lines.len() }
         if out.status == "cancel" && (li >= out.lines.len() || li >= limit) {
@@ -264,6 +283,8 @@ priv fn wc_fake_run(
             li += 1
             let line = rstrip_line(raw)
             if !line.is_empty() {
+                if tail.len() >= 40u64 { tail.truncate(39u64) }
+                tail.push(line.clone())
                 let logged = "${line}\n"
                 on_line(logged)
                 if total is .Some(secs) && secs > 0.0 {
@@ -287,7 +308,7 @@ priv fn wc_fake_run(
         on_pct(job, 100.0)
         return .Done
     }
-    .Failed { code: out.code }
+    .Failed { code: out.code, reason: media.failure_reason(tail.view_of()) }
 }
 
 priv fn wc_fake_exists(h: std.sync.Shared<std.sync.Mutex<WcState>>, path: str) -> bool {
@@ -353,50 +374,84 @@ priv fn wc_fake_keep(
     }
 }
 
-priv fn wc_drive(films: Vec<Order>, saving: media.Saving, state: WcState) -> WcResult {
+priv fn wc_fake_rename(
+    h: std.sync.Shared<std.sync.Mutex<WcState>>, from: str, to: str,
+) -> bool {
+    h.with_mutex { mut s =>
+        s.rename_attempts += 1
+        let fails = (s.rename_fail_at > 0 && s.rename_attempts == s.rename_fail_at)
+            || wc_list_has(s.existing.view_of(), to)
+        if fails {
+            false
+        } else {
+            let kept = Vec.new<str>()
+            for x in s.existing {
+                if x != from { kept.push(x.clone()) }
+            }
+            s.existing = kept
+            s.existing.push(to.clone())
+            s.renames.push("${from} -> ${to}")
+            if s.cancel_on_rename { s.cancelled = true }
+            true
+        }
+    }
+}
+
+priv struct WcCtx {
+    state: std.sync.Shared<std.sync.Mutex<WcState>>,
+}
+
+impl PlatformOps for WcCtx {
+    fn probe(c: WcCtx, _ffprobe: str, path: str, _cancelled: () -> bool) -> ProbeResult {
+        wc_fake_probe(c.state, path)
+    }
+    fn run(
+        c: WcCtx, args: [str], total: Option<f64>, job: u64,
+        on_line: str -> (), on_pct: (u64, f64) -> (), cancelled: () -> bool,
+    ) -> Outcome {
+        wc_fake_run(c.state, args, total, job, on_line, on_pct, cancelled)
+    }
+    fn exists(c: WcCtx, path: str) -> bool { wc_fake_exists(c.state, path) }
+    fn size(c: WcCtx, path: str) -> Option<u64> { wc_fake_size(c.state, path) }
+    fn remove(c: WcCtx, path: str) { wc_fake_remove(c.state, path) }
+    fn folder_problem(c: WcCtx, folder: str) -> str { wc_fake_folder(c.state, folder) }
+    fn free_space(c: WcCtx, folder: str) -> Option<u64> { wc_fake_free_space(c.state, folder) }
+    fn keyframe(
+        c: WcCtx, path: str, at: f64, _cfg: Config, _killed: () -> bool,
+    ) -> Option<f64> {
+        wc_fake_keyframe(c.state, path, at)
+    }
+    fn clock_ms(c: WcCtx) -> f64 { wc_fake_clock(c.state) }
+    fn keep(
+        c: WcCtx, path: str, out: str, _video: media.Stream, image: bool,
+        _cancelled: () -> bool,
+    ) -> Option<str> {
+        wc_fake_keep(c.state, path, out, image)
+    }
+    fn rename(c: WcCtx, from: str, to: str) -> bool {
+        wc_fake_rename(c.state, from, to)
+    }
+}
+
+priv fn wc_drive(films: Vec<Order>, saving: media.Saving, state: WcState) -> WcResult needs { win.Api, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let st = std.sync.Shared.new_mutex(state.clone())
     defer st.release_mutex()
     let outbox = std.sync.Shared.new_mutex(Vec.new<Event>())
     defer outbox.release_mutex()
     let hk = st.share()
     defer hk.release_mutex()
-    let hp = st.share()
-    defer hp.release_mutex()
-    let hr = st.share()
-    defer hr.release_mutex()
-    let he = st.share()
-    defer he.release_mutex()
-    let hs = st.share()
-    defer hs.release_mutex()
-    let hm = st.share()
-    defer hm.release_mutex()
-    let hf = st.share()
-    defer hf.release_mutex()
-    let hfree = st.share()
-    defer hfree.release_mutex()
-    let hkey = st.share()
-    defer hkey.release_mutex()
-    let hclk = st.share()
-    defer hclk.release_mutex()
-    let hkeep = st.share()
-    defer hkeep.release_mutex()
+    let hc = st.share()
+    let platform: Platform<WcCtx> = Platform {
+        ctx: WcCtx { state: hc },
+        live: .None,
+    }
     perform_convert(
         films,
         saving,
         wc_config(),
         { => wc_fake_is_killed(hk) },
         outbox,
-        { _ffprobe, path, _cancelled => wc_fake_probe(hp, path) },
-        { args, total, job, on_line, on_pct, cancelled =>
-            wc_fake_run(hr, args, total, job, on_line, on_pct, cancelled) },
-        { path => wc_fake_exists(he, path) },
-        { path => wc_fake_size(hs, path) },
-        { path => wc_fake_remove(hm, path) },
-        { folder => wc_fake_folder(hf, folder) },
-        { folder => wc_fake_free_space(hfree, folder) },
-        { path, at, _cfg, _killed => wc_fake_keyframe(hkey, path, at) },
-        { => wc_fake_clock(hclk) },
-        { path, out, _video, image, _cancelled => wc_fake_keep(hkeep, path, out, image) })
+        platform)
     let events = outbox.with_mutex { mut v => std.mem.take(mut v) }
     let removed = st.with_mutex { s => s.removed.clone() }
     let commands = st.with_mutex { s => s.commands.clone() }
@@ -404,7 +459,11 @@ priv fn wc_drive(films: Vec<Order>, saving: media.Saving, state: WcState) -> WcR
     let used = st.with_mutex { s => s.outcome_i }
     let problem = st.with_mutex { s => s.problem.clone() }
     let keyframes = st.with_mutex { s => s.keyframes.clone() }
-    WcResult { events, removed, commands, kept, used, problem, keyframes }
+    let existing = st.with_mutex { s => s.existing.clone() }
+    let renamed = st.with_mutex { s => s.renames.clone() }
+    let ctx = platform.ctx
+    ctx.state.release_mutex()
+    WcResult { events, removed, commands, kept, used, problem, keyframes, existing, renamed }
 }
 
 priv fn wc_config() -> Config {
@@ -561,7 +620,7 @@ test "convert run of three with the second failing finishes all in order with on
     st.outcomes.push(wc_ok())
     st.outcomes.push(mut_o2)
     st.outcomes.push(wc_ok())
-    let r = wc_drive(wc_three_orders(o1, o2, o3), saving, st)
+    let r = provide { win.Api, std.sys.Host } { wc_drive(wc_three_orders(o1, o2, o3), saving, st) }
     assert r.problem.is_empty()
     assert r.used == 3u64
     assert wc_count_finished(r.events.view_of()) == 1u64
@@ -569,11 +628,11 @@ test "convert run of three with the second failing finishes all in order with on
     assert wc_has_film(r.events.view_of(), 11u64, .Done, "")
     assert wc_has_film(r.events.view_of(), 12u64, .Failed, "FFmpeg error")
     assert wc_has_film(r.events.view_of(), 13u64, .Done, "")
-    assert wc_removed_list(r.removed.view_of()) == fail_out
+    assert wc_removed_list(r.removed.view_of()) == media.part_name(fail_out)
     assert wc_logs_with(r.events.view_of(), "\n=== [1/3] Processing: One.mkv ===\n")
     assert wc_logs_with(r.events.view_of(), "\n=== [2/3] Processing: Two.mkv ===\n")
     assert wc_logs_with(r.events.view_of(), "\n=== [3/3] Processing: Three.mkv ===\n")
-    assert wc_logs_with(r.events.view_of(), "[2/3] FFmpeg exited with an error. Check the log.\n")
+    assert wc_logs_with(r.events.view_of(), "[2/3] ❌ FFmpeg error\n")
     assert wc_logs_with(r.events.view_of(), "▶ Command:\n  E:\\DoVi Scripts\\tools\\ffmpeg.exe")
     assert wc_wrote(r.events.view_of(), 11u64) is .Some(800u64)
     assert wc_wrote(r.events.view_of(), 12u64) is .None
@@ -608,7 +667,7 @@ test "cancel while reading again leaves files and the waiting film untouched" {
     wc_add_ok_output(mut st, o1.outs.film ?? "", media.expected_film(probe, o1.plan, 0.0))
     wc_add_ok_output(mut st, o2.outs.film ?? "", media.expected_film(probe, o2.plan, 0.0))
     st.outcomes.push(wc_ok())
-    let r = wc_drive(wc_two_orders(o1, o2), saving, st)
+    let r = provide { win.Api, std.sys.Host } { wc_drive(wc_two_orders(o1, o2), saving, st) }
     assert r.problem.is_empty()
     assert r.used == 0u64 && r.removed.len() == 0u64
     assert wc_check_cancel_at(r.events.view_of(), 21u64, 22u64)
@@ -628,7 +687,7 @@ test "cancel before ffmpeg starts runs nothing and deletes nothing" {
     st.cancel_on_free_space = true
     st.free_space = .Some(1000000000u64)
     st.outcomes.push(wc_ok())
-    let r = wc_drive(wc_two_orders(o1, o2), saving, st)
+    let r = provide { win.Api, std.sys.Host } { wc_drive(wc_two_orders(o1, o2), saving, st) }
     assert r.problem.is_empty()
     assert r.used == 0u64 && r.removed.len() == 0u64
     assert wc_check_cancel_at(r.events.view_of(), 23u64, 24u64)
@@ -657,13 +716,14 @@ test "cancel during ffmpeg deletes the film and every saved file of the film at 
     let out = wc_cancel_lines([ "time=00:00:01.00 speed=1.0x" ], 0u64)
     out.writes = names.clone()
     st.outcomes.push(out)
-    let r = wc_drive(wc_two_orders(o1, o2), saving, st)
+    let r = provide { win.Api, std.sys.Host } { wc_drive(wc_two_orders(o1, o2), saving, st) }
     assert r.problem.is_empty()
     assert r.used == 1u64
     assert wc_check_cancel_at(r.events.view_of(), 25u64, 26u64)
-    // The source is never touched, every fresh output is removed.
+    // The source is never touched, every fresh part is removed and no final name appears.
     let removed = wc_removed_list(r.removed.view_of())
-    assert removed == wc_removed_list(names.view_of())
+    let parts = wc_part_paths(names.view_of())
+    assert removed == wc_removed_list(parts.view_of())
     assert !removed.contains(o1.path)
     assert wc_percents(r.events.view_of(), 25u64).len() == 1u64
 }
@@ -689,11 +749,12 @@ test "cancel during mastering deletes the film and files made before it" {
     out.writes = names.clone()
     st.outcomes.push(out)
     st.cancel_on_keep = true
-    let r = wc_drive(wc_two_orders(o1, o2), saving, st)
+    let r = provide { win.Api, std.sys.Host } { wc_drive(wc_two_orders(o1, o2), saving, st) }
     assert r.problem.is_empty()
     assert r.kept.len() == 1u64
     assert wc_check_cancel_at(r.events.view_of(), 27u64, 28u64)
-    assert wc_removed_list(r.removed.view_of()) == wc_removed_list(names.view_of())
+    let parts = wc_part_paths(names.view_of())
+    assert wc_removed_list(r.removed.view_of()) == wc_removed_list(parts.view_of())
     assert !wc_logs_with(r.events.view_of(), "✅ Checked:")
 }
 
@@ -710,7 +771,7 @@ test "cancel during the check deletes the outputs of the film at work" {
     let st = WcState {}
     wc_add_probe(mut st, o1.path.clone(), wc_probe_json(wc_fixture("subtitle_ass_only")?))
     let film_expected = media.expected_film(probe, o1.plan, 0.0)
-    wc_add_probe(mut st, o1.outs.film ?? "", wc_probe_json_cancel(wc_expected_json(film_expected)))
+    wc_add_probe(mut st, media.part_name(o1.outs.film ?? ""), wc_probe_json_cancel(wc_expected_json(film_expected)))
     for f in o1.outs.files {
         wc_add_ok_output(mut st, f.path, media.expected_file())
     }
@@ -720,10 +781,11 @@ test "cancel during the check deletes the outputs of the film at work" {
     let out = wc_ok()
     out.writes = names.clone()
     st.outcomes.push(out)
-    let r = wc_drive(wc_two_orders(o1, o2), saving, st)
+    let r = provide { win.Api, std.sys.Host } { wc_drive(wc_two_orders(o1, o2), saving, st) }
     assert r.problem.is_empty()
     assert wc_check_cancel_at(r.events.view_of(), 29u64, 30u64)
-    assert wc_removed_list(r.removed.view_of()) == wc_removed_list(names.view_of())
+    let parts = wc_part_paths(names.view_of())
+    assert wc_removed_list(r.removed.view_of()) == wc_removed_list(parts.view_of())
     assert !wc_logs_with(r.events.view_of(), "✅ Checked:")
 }
 
@@ -745,7 +807,7 @@ test "cancel between two films keeps the finished film and cancels the waiting o
     // The cancel arrives during the first film's size line, after its checks: that film is done,
     // the next loop sees the cancel before the second film starts.
     st.cancel_on_size = out1.clone()
-    let r = wc_drive(wc_two_orders(o1, o2), saving, st)
+    let r = provide { win.Api, std.sys.Host } { wc_drive(wc_two_orders(o1, o2), saving, st) }
     assert r.problem.is_empty()
     assert r.used == 1u64 && r.removed.len() == 0u64
     assert wc_has_film(r.events.view_of(), 31u64, .Done, "")
@@ -772,7 +834,7 @@ test "convert a film changed since it was read fails with the message and the ne
     wc_add_probe(mut st, o2.path.clone(), wc_probe_json(wc_fixture("mixed_basic")?))
     wc_add_ok_output(mut st, o2.outs.film ?? "", media.expected_film(probe, o2.plan, 0.0))
     st.outcomes.push(wc_ok())
-    let r = wc_drive(wc_two_orders(o1, o2), saving, st)
+    let r = provide { win.Api, std.sys.Host } { wc_drive(wc_two_orders(o1, o2), saving, st) }
     assert r.problem.is_empty()
     assert r.used == 1u64
     assert wc_has_film(r.events.view_of(), 41u64, .Failed, "The film was changed since it was read")
@@ -802,7 +864,7 @@ test "convert full drive fails before ffmpeg with needed and free amounts" {
     st.outcomes.push(wc_ok())
     let films = Vec.new<Order>()
     films.push(o1.clone())
-    let r = wc_drive(films, saving, st)
+    let r = provide { win.Api, std.sys.Host } { wc_drive(films, saving, st) }
     assert r.problem.is_empty()
     assert r.used == 0u64 && r.removed.len() == 0u64
     assert wc_has_film(r.events.view_of(), 43u64, .Failed, "Not enough free space: 701.0 B needed, 100.0 B free")
@@ -824,7 +886,7 @@ test "convert saved subtitles alone need no free space check" {
     st.outcomes.push(wc_ok())
     let films = Vec.new<Order>()
     films.push(o1.clone())
-    let r = wc_drive(films, saving, st)
+    let r = provide { win.Api, std.sys.Host } { wc_drive(films, saving, st) }
     assert r.problem.is_empty()
     assert r.used == 1u64
     assert wc_has_film(r.events.view_of(), 44u64, .Done, "")
@@ -850,7 +912,7 @@ test "convert two films with one name get numbers together, case-insensitively" 
     wc_add_ok_output(mut st, r#"C:\Out\Film.edit (2).mkv"#, media.expected_film(probe, o2.plan, 0.0))
     st.outcomes.push(wc_ok())
     st.outcomes.push(wc_ok())
-    let r = wc_drive(wc_two_orders(o1, o2), saving, st)
+    let r = provide { win.Api, std.sys.Host } { wc_drive(wc_two_orders(o1, o2), saving, st) }
     assert r.problem.is_empty()
     assert r.used == 2u64
     assert wc_has_film(r.events.view_of(), 45u64, .Done, "")
@@ -859,7 +921,7 @@ test "convert two films with one name get numbers together, case-insensitively" 
     let .Some(w) = written else { assert false; return }
     assert w.film == .Some(r#"C:\Out\Film.edit (2).mkv"#)
     assert r.commands.len() == 2u64
-    assert r.commands[1][r.commands[1].len() - 1] == r#"C:\Out\Film.edit (2).mkv"#
+    assert r.commands[1][r.commands[1].len() - 1] == media.part_name(r#"C:\Out\Film.edit (2).mkv"#)
 
     // Without numbering the second film is refused and its existing image is left alone.
     let plain_saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
@@ -870,7 +932,7 @@ test "convert two films with one name get numbers together, case-insensitively" 
     wc_add_probe(mut st2, p2.path.clone(), wc_probe_json(wc_fixture("mixed_basic")?))
     wc_add_ok_output(mut st2, p1.outs.film ?? "", media.expected_film(probe, p1.plan, 0.0))
     st2.outcomes.push(wc_ok())
-    let r2 = wc_drive(wc_two_orders(p1, p2), plain_saving, st2)
+    let r2 = provide { win.Api, std.sys.Host } { wc_drive(wc_two_orders(p1, p2), plain_saving, st2) }
     assert r2.used == 1u64
     assert wc_has_film(r2.events.view_of(), 47u64, .Done, "")
     assert wc_has_film(r2.events.view_of(), 48u64, .Failed, "${media.file_name(p2.outs.film ?? "")} is already there")
@@ -899,14 +961,14 @@ test "convert a prepared name is kept while free and WritesTo numbers all output
     st.outcomes.push(wc_ok())
     let films = Vec.new<Order>()
     films.push(o.clone())
-    let r = wc_drive(films, saving, st)
+    let r = provide { win.Api, std.sys.Host } { wc_drive(films, saving, st) }
     assert r.problem.is_empty()
     assert wc_has_film(r.events.view_of(), 49u64, .Done, "")
     assert wc_writes_to(r.events.view_of(), 49u64) is .None
-    assert wc_args_contain(r.commands[0], names[0])
-    assert wc_args_contain(r.commands[0], names[1])
-    assert wc_args_contain(r.commands[0], names[2])
-    assert r.commands[0][r.commands[0].len() - 1] == names[2]
+    assert wc_args_contain(r.commands[0], media.part_name(names[0]))
+    assert wc_args_contain(r.commands[0], media.part_name(names[1]))
+    assert wc_args_contain(r.commands[0], media.part_name(names[2]))
+    assert r.commands[0][r.commands[0].len() - 1] == media.part_name(names[2])
 
     // The film's own prepared name is taken meanwhile: all three take (2) together and the
     // window hears about it through WritesTo.
@@ -924,16 +986,16 @@ test "convert a prepared name is kept while free and WritesTo numbers all output
     wc_add_ok_output(mut st2, new_names[1].clone(), media.expected_file())
     wc_add_ok_output(mut st2, new_names[2].clone(), media.expected_file())
     st2.outcomes.push(wc_ok())
-    let r2 = wc_drive(films, saving, st2)
+    let r2 = provide { win.Api, std.sys.Host } { wc_drive(films, saving, st2) }
     assert r2.problem.is_empty()
     let told = wc_writes_to(r2.events.view_of(), 49u64)
     let .Some(w) = told else { assert false; return }
     assert w.film == .Some(new_names[0].clone())
     assert w.files.len() == 2u64
     assert w.files[0].path == new_names[1] && w.files[1].path == new_names[2]
-    assert wc_args_contain(r2.commands[0], new_names[0])
-    assert wc_args_contain(r2.commands[0], new_names[1])
-    assert r2.commands[0][r2.commands[0].len() - 1] == new_names[2]
+    assert wc_args_contain(r2.commands[0], media.part_name(new_names[0]))
+    assert wc_args_contain(r2.commands[0], media.part_name(new_names[1]))
+    assert r2.commands[0][r2.commands[0].len() - 1] == media.part_name(new_names[2])
 }
 
 test "convert an existing output or vanished folder fails before running and is left alone" {
@@ -949,7 +1011,7 @@ test "convert an existing output or vanished folder fails before running and is 
     st.outcomes.push(wc_ok())
     let films = Vec.new<Order>()
     films.push(o.clone())
-    let r = wc_drive(films, saving, st)
+    let r = provide { win.Api, std.sys.Host } { wc_drive(films, saving, st) }
     assert r.used == 0u64 && r.removed.len() == 0u64
     assert wc_has_film(r.events.view_of(), 50u64, .Failed, "${media.file_name(out)} is already there")
     assert r.problem.is_empty()
@@ -958,7 +1020,7 @@ test "convert an existing output or vanished folder fails before running and is 
     wc_add_probe(mut st2, o.path.clone(), wc_probe_json(wc_fixture("hdr10_no_mastering")?))
     st2.folder_problem = "Output folder does not exist"
     st2.outcomes.push(wc_ok())
-    let r2 = wc_drive(films, saving, st2)
+    let r2 = provide { win.Api, std.sys.Host } { wc_drive(films, saving, st2) }
     assert r2.used == 0u64 && r2.removed.len() == 0u64
     assert wc_has_film(r2.events.view_of(), 50u64, .Failed, "Output folder does not exist")
 }
@@ -993,7 +1055,7 @@ test "convert checks the film and every saved file, keeping a failed check's fil
     st.keep_line = ""
     let films = Vec.new<Order>()
     films.push(o.clone())
-    let r = wc_drive(films, saving, st)
+    let r = provide { win.Api, std.sys.Host } { wc_drive(films, saving, st) }
     assert r.problem.is_empty()
     assert wc_has_film(r.events.view_of(), 51u64, .Done, "")
     assert wc_log_count(r.events.view_of(), "✅ Checked: ") == 5u64
@@ -1012,18 +1074,20 @@ test "convert checks the film and every saved file, keeping a failed check's fil
     wc_add_probe(mut st2, o.path.clone(), wc_probe_json(wc_fixture("subtitle_text_only")?))
     let bad_expect = media.expected_film(probe, o.plan, 0.0)
     let short_expect = media.Expected { duration: .Some(10.0), ..bad_expect }
-    wc_add_probe(mut st2, names[0].clone(), wc_probe_json(wc_expected_json(short_expect)))
+    wc_add_probe(mut st2, media.part_name(names[0].clone()), wc_probe_json(wc_expected_json(short_expect)))
     for i in 1..names.len() {
         wc_add_ok_output(mut st2, names[i].clone(), media.expected_file())
     }
     let out2 = wc_ok()
     out2.writes = names.clone()
     st2.outcomes.push(out2)
-    let r2 = wc_drive(films, saving, st2)
-    assert wc_has_film(r2.events.view_of(), 51u64, .Failed, "Output is incomplete: 0:00:10 instead of 0:01:40")
+    let r2 = provide { win.Api, std.sys.Host } { wc_drive(films, saving, st2) }
+    let kept_as = media.part_name(names[0].clone())
+    let fail_why = "Output is incomplete: 0:00:10 instead of 0:01:40 The file is kept as ${kept_as}"
+    assert wc_has_film(r2.events.view_of(), 51u64, .Failed, fail_why)
     assert r2.removed.len() == 0u64
     assert wc_wrote(r2.events.view_of(), 51u64) is .None
-    assert wc_logs_with(r2.events.view_of(), "[1/1] ❌ Output is incomplete: 0:00:10 instead of 0:01:40\n")
+    assert wc_logs_with(r2.events.view_of(), "[1/1] ❌ ${fail_why}\n")
     assert wc_log_count(r2.events.view_of(), "✅ Checked: ") == 0u64
 }
 
@@ -1044,7 +1108,7 @@ test "convert logs the mastering line before the check and passes the image flag
     st.keep_line = "⚠ HDR10 mastering data was lost: not found.\n"
     let films = Vec.new<Order>()
     films.push(o.clone())
-    let r = wc_drive(films, saving, st)
+    let r = provide { win.Api, std.sys.Host } { wc_drive(films, saving, st) }
     assert r.problem.is_empty()
     assert wc_has_film(r.events.view_of(), 52u64, .Done, "")
     assert r.kept.len() == 1u64 && r.kept[0].contains("image=false")
@@ -1068,7 +1132,7 @@ test "convert logs the mastering line before the check and passes the image flag
     st2.outcomes.push(wc_ok())
     let films2 = Vec.new<Order>()
     films2.push(o2.clone())
-    let r2 = wc_drive(films2, saving, st2)
+    let r2 = provide { win.Api, std.sys.Host } { wc_drive(films2, saving, st2) }
     assert r2.kept.len() == 1u64 && r2.kept[0].contains("image=true")
 }
 
@@ -1088,14 +1152,14 @@ test "convert fast cut checks with the keyframe lead and exact cut without it" {
     assert expect.duration == .Some(5.0) && expect.longer_by == 1.5
     // 8 s is longer than 5 s + tolerance (7 s) unless the keyframe lead of 1.5 s is allowed.
     let long_expect = media.Expected { duration: .Some(8.0), ..expect }
-    wc_add_probe(mut st, out, wc_probe_json(wc_expected_json(long_expect)))
+    wc_add_probe(mut st, media.part_name(out), wc_probe_json(wc_expected_json(long_expect)))
     st.keyframe_starts = .Some(3.5)
     let ok = wc_ok()
     ok.writes = wc_vec([out.clone()])
     st.outcomes.push(ok)
     let films = Vec.new<Order>()
     films.push(o.clone())
-    let r = wc_drive(films, saving, st)
+    let r = provide { win.Api, std.sys.Host } { wc_drive(films, saving, st) }
     assert r.problem.is_empty()
     assert wc_has_film(r.events.view_of(), 54u64, .Done, "")
     assert r.keyframes.len() == 1u64 && r.keyframes[0] == r#"C:\V\Fast.mkv@5.0"#
@@ -1109,14 +1173,14 @@ test "convert fast cut checks with the keyframe lead and exact cut without it" {
     let out2 = o2.outs.film ?? ""
     let st2 = WcState {}
     wc_add_probe(mut st2, o2.path.clone(), wc_probe_json(wc_fixture("mixed_basic")?))
-    wc_add_probe(mut st2, out2, wc_probe_json(wc_expected_json(media.expected_film(probe, o2.plan, 0.0))))
+    wc_add_probe(mut st2, media.part_name(out2), wc_probe_json(wc_expected_json(media.expected_film(probe, o2.plan, 0.0))))
     st2.keyframe_starts = .Some(3.5)
     let ok2 = wc_ok()
     ok2.writes = wc_vec([out2.clone()])
     st2.outcomes.push(ok2)
     let films2 = Vec.new<Order>()
     films2.push(o2.clone())
-    let r2 = wc_drive(films2, saving, st2)
+    let r2 = provide { win.Api, std.sys.Host } { wc_drive(films2, saving, st2) }
     assert r2.problem.is_empty()
     assert wc_has_film(r2.events.view_of(), 55u64, .Done, "")
     assert r2.keyframes.len() == 0u64
@@ -1142,7 +1206,7 @@ test "convert sends monotonic percent and 100 only at the film's end" {
     st.outcomes.push(outcome)
     let films = Vec.new<Order>()
     films.push(o.clone())
-    let r = wc_drive(films, saving, st)
+    let r = provide { win.Api, std.sys.Host } { wc_drive(films, saving, st) }
     assert r.problem.is_empty()
     assert wc_has_film(r.events.view_of(), 56u64, .Done, "")
     let p = wc_percents(r.events.view_of(), 56u64)
@@ -1180,7 +1244,7 @@ test "convert pace is smoothed and sent at most twice a second" {
     st.outcomes.push(outcome)
     let films = Vec.new<Order>()
     films.push(o.clone())
-    let r = wc_drive(films, saving, st)
+    let r = provide { win.Api, std.sys.Host } { wc_drive(films, saving, st) }
     assert r.problem.is_empty()
     let mut_readings: u64 = 0
     let reset = false
@@ -1220,7 +1284,7 @@ test "convert a film with no audio and an ASS subtitle maps no audio" {
     st.outcomes.push(outcome)
     let films = Vec.new<Order>()
     films.push(o.clone())
-    let r = wc_drive(films, saving, st)
+    let r = provide { win.Api, std.sys.Host } { wc_drive(films, saving, st) }
     assert r.problem.is_empty()
     assert wc_has_film(r.events.view_of(), 58u64, .Done, "")
     assert r.commands.len() == 1u64
@@ -1245,9 +1309,9 @@ test "cancel at the end of ffmpeg still deletes fresh outputs" {
     st.outcomes.push(outcome)
     let films = Vec.new<Order>()
     films.push(o1)
-    let r = wc_drive(films, saving, st)
+    let r = provide { win.Api, std.sys.Host } { wc_drive(films, saving, st) }
     assert r.problem.is_empty()
-    assert wc_removed_list(r.removed.view_of()) == out_a
+    assert wc_removed_list(r.removed.view_of()) == media.part_name(out_a)
     assert wc_check_cancel_at(r.events.view_of(), 59u64, 59u64)
 }
 
@@ -1263,7 +1327,7 @@ test "ffmpeg that never starts fails the film with the reason and leaves no file
     st.outcomes.push(wc_not_started("ffmpeg not found"))
     let films = Vec.new<Order>()
     films.push(o1)
-    let r = wc_drive(films, saving, st)
+    let r = provide { win.Api, std.sys.Host } { wc_drive(films, saving, st) }
     assert r.problem.is_empty()
     assert r.removed.len() == 0u64
     assert wc_has_film(r.events.view_of(), 61u64, .Failed, "ffmpeg not found")
@@ -1529,4 +1593,177 @@ test "Convert queued before quit still answers one Finished last" {
         assert wc_has_film(events.view_of(), 60u64, .Ready, "Cancelled")
         desk_close(d)
     }
+}
+
+// ---- N1: part files, renames and clean-up ----
+
+test "convert final name taken while ffmpeg runs fails without numbering and removes the part" {
+    let probe = wc_probe("mixed_basic")?
+    let plan = media.FilmPlan { audio: wc_aud([.Convert, .Convert, .Keep]), first_audio: .Some(0) }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o = wc_make_order(71u64, r#"C:\V\Film.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let out = o.outs.film ?? ""
+    let part = media.part_name(out)
+    let st = WcState { rename_attempts: 0u64, rename_fail_at: 0u64, cancel_on_rename: false }
+    wc_add_probe(mut st, o.path.clone(), wc_probe_json(wc_fixture("mixed_basic")?))
+    wc_add_ok_output(mut st, out, media.expected_film(probe, o.plan, 0.0))
+    let outcome = wc_ok()
+    outcome.writes = wc_vec([out.clone()])
+    outcome.collide = wc_vec([out.clone()])
+    st.outcomes.push(outcome)
+    let films = Vec.new<Order>()
+    films.push(o.clone())
+    let r = provide { win.Api, std.sys.Host } { wc_drive(films, saving, st) }
+    assert r.problem.is_empty()
+    let why = "${media.file_name(out)} is already there"
+    assert wc_has_film(r.events.view_of(), 71u64, .Failed, why)
+    assert wc_removed_list(r.removed.view_of()) == part
+    assert wc_list_has(r.existing.view_of(), out)
+    assert !wc_list_has(r.existing.view_of(), part)
+    assert r.renamed.len() == 0u64
+    assert wc_wrote(r.events.view_of(), 71u64) is .None
+}
+
+test "convert final name taken while ffmpeg runs gets the next number for all files and WritesTo" {
+    let probe = wc_probe("subtitle_ass_only")?
+    let plan = media.FilmPlan {
+        audio: wc_aud([.Convert, .Keep]),
+        subs: wc_subs([.File, .File]),
+        first_audio: .Some(0),
+    }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: true }
+    let o = wc_make_order(72u64, r#"C:\V\Film.mkv"#, probe, plan, r#"C:\Out"#, true)
+    let names = wc_out_paths(o)
+    let st = WcState {}
+    wc_add_probe(mut st, o.path.clone(), wc_probe_json(wc_fixture("subtitle_ass_only")?))
+    wc_add_ok_output(mut st, names[0].clone(), media.expected_film(probe, o.plan, 0.0))
+    for f in o.outs.files { wc_add_ok_output(mut st, f.path, media.expected_file()) }
+    let outcome = wc_ok()
+    outcome.writes = names.clone()
+    outcome.collide = wc_vec([names[0].clone()])
+    st.outcomes.push(outcome)
+    st.sizes.push((names[0].clone(), 500u64))
+    let films = Vec.new<Order>()
+    films.push(o.clone())
+    let r = provide { win.Api, std.sys.Host } { wc_drive(films, saving, st) }
+    assert r.problem.is_empty()
+    assert wc_has_film(r.events.view_of(), 72u64, .Done, "")
+    let told = wc_writes_to(r.events.view_of(), 72u64)
+    let .Some(w) = told else { assert false; return }
+    let new_film = media.numbered_name(names[0].clone(), 2u64)
+    let new_s1 = media.numbered_name(names[1].clone(), 2u64)
+    let new_s2 = media.numbered_name(names[2].clone(), 2u64)
+    assert w.film == .Some(new_film.clone())
+    assert w.files.len() == 2u64 && w.files[0].path == new_s1 && w.files[1].path == new_s2
+    for n in [new_film.clone(), new_s1.clone(), new_s2.clone()] {
+        assert wc_list_has(r.existing.view_of(), n)
+    }
+    assert wc_list_has(r.existing.view_of(), names[0].clone())
+    for n in names {
+        assert !wc_list_has(r.existing.view_of(), media.part_name(n))
+    }
+    assert wc_logs_with(r.events.view_of(), "Output: ${new_film}\n")
+    assert wc_logs_with(r.events.view_of(), "Output: ${new_s2}\n")
+}
+
+test "convert deletes a stale part file from a crash before starting" {
+    let probe = wc_probe("hdr10_no_mastering")?
+    let plan = media.FilmPlan { audio: wc_aud([.Convert, .Keep]), first_audio: .Some(0) }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o = wc_make_order(73u64, r#"C:\V\Film.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let out = o.outs.film ?? ""
+    let part = media.part_name(out)
+    let st = WcState {}
+    st.existing.push(part.clone())
+    wc_add_probe(mut st, o.path.clone(), wc_probe_json(wc_fixture("hdr10_no_mastering")?))
+    wc_add_ok_output(mut st, out, media.expected_film(probe, o.plan, 0.0))
+    let outcome = wc_ok()
+    outcome.writes = wc_vec([out.clone()])
+    st.outcomes.push(outcome)
+    let films = Vec.new<Order>()
+    films.push(o.clone())
+    let r = provide { win.Api, std.sys.Host } { wc_drive(films, saving, st) }
+    assert r.problem.is_empty()
+    assert wc_has_film(r.events.view_of(), 73u64, .Done, "")
+    assert wc_list_has(r.removed.view_of(), part)
+    assert wc_list_has(r.existing.view_of(), out)
+    assert !wc_list_has(r.existing.view_of(), part)
+    assert r.renamed.len() == 1u64 && r.renamed[0] == "${part} -> ${out}"
+}
+
+test "convert film and two saved subtitles with the second rename failing keeps the first" {
+    let probe = wc_probe("subtitle_ass_only")?
+    let plan = media.FilmPlan {
+        audio: wc_aud([.Convert, .Keep]),
+        subs: wc_subs([.File, .File]),
+        first_audio: .Some(0),
+    }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o = wc_make_order(74u64, r#"C:\V\Film.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let names = wc_out_paths(o)
+    let st = WcState {}
+    st.rename_fail_at = 2u64
+    wc_add_probe(mut st, o.path.clone(), wc_probe_json(wc_fixture("subtitle_ass_only")?))
+    wc_add_ok_output(mut st, names[0].clone(), media.expected_film(probe, o.plan, 0.0))
+    for f in o.outs.files { wc_add_ok_output(mut st, f.path, media.expected_file()) }
+    let outcome = wc_ok()
+    outcome.writes = names.clone()
+    st.outcomes.push(outcome)
+    let films = Vec.new<Order>()
+    films.push(o.clone())
+    let r = provide { win.Api, std.sys.Host } { wc_drive(films, saving, st) }
+    assert r.problem.is_empty()
+    let held = media.part_name(names[1].clone())
+    let why = "${media.file_name(names[1].clone())} could not be renamed. The file is kept as ${held}"
+    assert wc_has_film(r.events.view_of(), 74u64, .Failed, why)
+    assert wc_list_has(r.existing.view_of(), names[0].clone())
+    assert !wc_list_has(r.existing.view_of(), names[1].clone())
+    assert !wc_list_has(r.existing.view_of(), names[2].clone())
+    // Nothing was in the way, so what is finished is kept under its part name.
+    assert wc_list_has(r.existing.view_of(), held)
+    assert wc_list_has(r.existing.view_of(), media.part_name(names[2].clone()))
+    assert r.renamed.len() == 1u64
+    assert wc_wrote(r.events.view_of(), 74u64) is .None
+}
+
+test "cancel during the finish rename leaves no part file and no final file" {
+    let probe = wc_probe("hdr10_no_mastering")?
+    let plan = media.FilmPlan { audio: wc_aud([.Convert, .Keep]), first_audio: .Some(0) }
+    let saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
+    let o = wc_make_order(75u64, r#"C:\V\Film.mkv"#, probe, plan, r#"C:\Out"#, false)
+    let out = o.outs.film ?? ""
+    let part = media.part_name(out)
+    let st = WcState {}
+    st.cancel_on_rename = true
+    wc_add_probe(mut st, o.path.clone(), wc_probe_json(wc_fixture("hdr10_no_mastering")?))
+    wc_add_ok_output(mut st, out, media.expected_film(probe, o.plan, 0.0))
+    let outcome = wc_ok()
+    outcome.writes = wc_vec([out.clone()])
+    st.outcomes.push(outcome)
+    let films = Vec.new<Order>()
+    films.push(o.clone())
+    let r = provide { win.Api, std.sys.Host } { wc_drive(films, saving, st) }
+    assert r.problem.is_empty()
+    assert wc_check_cancel_at(r.events.view_of(), 75u64, 75u64)
+    assert wc_list_has(r.removed.view_of(), out)
+    assert !wc_list_has(r.existing.view_of(), out)
+    assert !wc_list_has(r.existing.view_of(), part)
+    assert wc_wrote(r.events.view_of(), 75u64) is .None
+}
+
+test "a rename waits for a file that is held, but not for a name that is taken" {
+    let tries = std.cell.Cell.new(0u64)
+    let waits = std.cell.Cell.new(0u64)
+    assert rename_patiently("a", "b", { _a, _b => { tries.set(tries.get() + 1u64); tries.get() == 3u64 } },
+        { p => p == "a" }, { => waits.set(waits.get() + 1u64) })
+    assert tries.get() == 3u64 && waits.get() == 2u64
+    tries.set(0u64)
+    waits.set(0u64)
+    assert !rename_patiently("a", "b", { _a, _b => { tries.set(tries.get() + 1u64); false } },
+        { _p => true }, { => waits.set(waits.get() + 1u64) })
+    assert tries.get() == 1u64 && waits.get() == 0u64
+    tries.set(0u64)
+    assert !rename_patiently("a", "b", { _a, _b => { tries.set(tries.get() + 1u64); false } },
+        { p => p == "a" }, { => waits.set(waits.get() + 1u64) })
+    assert tries.get() == RENAME_TRIES && waits.get() == RENAME_TRIES - 1u64
 }

@@ -27,3 +27,23 @@ test "free space answers more than 0 for a temp folder" {
         }
     }
 }
+
+test "rename without replace never overwrites an existing target" {
+    provide { std.Unsafe } {
+        provide { std.sys.Host, Api } {
+            let t = std.r#test.TempDir.with_prefix("diskrename")?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let a = t.join("a.txt")?
+            let b = t.join("b.txt")?
+            let c = t.join("c.txt")?
+            std.sys.write_text(a, "A")?
+            std.sys.write_text(b, "B")?
+            assert !rename_no_replace(a, b)
+            assert std.sys.Fs.read_text(b)? == "B"
+            assert std.sys.Fs.exists(a)?
+            assert rename_no_replace(a, c)
+            assert !std.sys.Fs.exists(a)?
+            assert std.sys.Fs.read_text(c)? == "A"
+        }
+    }
+}

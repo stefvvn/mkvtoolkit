@@ -1,0 +1,114 @@
+/// N4: the log of one run, written as it happens, and the folder that keeps the 30 newest.
+namespace app
+
+pub const RUN_LOG_KEEP: u64 = 30u64
+priv const RUN_LOG_SUFFIX: str = ".txt"
+
+/// The name of a run's log from its local date and time: `YYYY-MM-DD HH-MM-SS.txt`.
+priv fn run_log_name(dt: std.time.DateTime) -> str {
+    "${std.time.format_civil(dt, "%Y-%m-%d %H-%M-%S")}${RUN_LOG_SUFFIX}"
+}
+
+priv fn run_log_digit(name: str, at: u64) -> bool {
+    if at >= name.len() { return false }
+    let b = name.byte(at)
+    b >= '0' && b <= '9'
+}
+
+/// Only files with the log's own name pattern are ever removed from the folder.
+priv fn is_run_log_name(name: str) -> bool {
+    if name.len() != 23u64 || !name.ends_with(RUN_LOG_SUFFIX) { return false }
+    let digits = [0u64, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18]
+    for i in digits {
+        if !run_log_digit(name, i) { return false }
+    }
+    if name.byte(4) != '-' || name.byte(7) != '-' || name.byte(10) != ' '
+        || name.byte(13) != '-' || name.byte(16) != '-' { return false }
+    // Plausible date and time ranges, so a foreign name that looks close is left alone too.
+    let month = (name.byte(5) - '0').to_u64() * 10u64 + (name.byte(6) - '0').to_u64()
+    let day = (name.byte(8) - '0').to_u64() * 10u64 + (name.byte(9) - '0').to_u64()
+    let hour = (name.byte(11) - '0').to_u64() * 10u64 + (name.byte(12) - '0').to_u64()
+    let minute = (name.byte(14) - '0').to_u64() * 10u64 + (name.byte(15) - '0').to_u64()
+    let second = (name.byte(17) - '0').to_u64() * 10u64 + (name.byte(18) - '0').to_u64()
+    month >= 1u64 && month <= 12u64 && day >= 1u64 && day <= 31u64
+        && hour < 24u64 && minute < 60u64 && second < 60u64
+}
+
+priv fn run_log_remove(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Keeps the 30 newest logs in `folder`; only files with the run log name are counted or deleted.
+pub fn prune_run_logs(folder: str) needs { std.sys.Fs } {
+    if folder.is_empty() { return }
+    let listed: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try { std.sys.Fs.list(folder)? }
+    let entries = match listed {
+        .Ok(v) => v,
+        .Err(_) => return,
+    }
+    let names = Vec<str>.new()
+    for e in entries {
+        if e.kind != .File || !is_run_log_name(e.name) { continue }
+        names.push(e.name.clone())
+    }
+    if names.len() <= RUN_LOG_KEEP { return }
+    // The name is chronological, so sorting by name is sorting by time.
+    names.sort()
+    let remove_n = names.len() - RUN_LOG_KEEP
+    for i in 0..remove_n {
+        run_log_remove(join_path(folder, names[i].clone()))
+    }
+}
+
+/// The log of one run. A folder that cannot be made gives an empty log, which never stops a run.
+pub struct RunLogFile {
+    pub path: Option<str> = .None
+}
+
+pub fn run_log_begin(folder: str) -> RunLogFile needs { std.sys.Fs, std.sys.Clock } {
+    if folder.is_empty() { return RunLogFile {} }
+    let made = try {
+        std.sys.Fs.make_dir_all(folder)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !made { return RunLogFile {} }
+    let now_ns = std.time.wall_ns()
+    let stamp = std.time.Timestamp { ns: now_ns }
+    let local: Result<std.time.DateTime, std.sys.IoError> = try { std.time.local(stamp)? }
+    let dt = match local {
+        .Ok(v) => v,
+        .Err(_) => std.time.utc(stamp),
+    }
+    let path = join_path(folder, run_log_name(dt))
+    let opened = try {
+        let fd = std.sys.Fs.open(path, .Truncate)?
+        std.sys.Fs.close_quiet(fd)
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !opened { return RunLogFile {} }
+    prune_run_logs(folder)
+    RunLogFile { path: .Some(path) }
+}
+
+/// Appends text to the log. A log that cannot be written is ignored, never a reason to stop a run.
+pub fn run_log_write(log: RunLogFile, text: str) needs { std.sys.Fs } {
+    let .Some(path) = log.path else { return }
+    let opened: Result<std.os.Fd, std.sys.IoError> = try { std.sys.Fs.open(path, .Append)? }
+    let fd = match opened {
+        .Ok(v) => v,
+        .Err(_) => return,
+    }
+    let bytes = std.bytes.of_str(text)
+    let wrote: Result<(), std.sys.IoError> = try { std.sys.Fs.write_all(fd, bytes.view_of())? }
+    let _ = wrote
+    std.sys.Fs.close_quiet(fd)
+}

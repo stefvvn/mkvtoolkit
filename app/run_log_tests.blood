@@ -1,0 +1,135 @@
+namespace app
+
+priv fn rlt_pad2(n: u64) -> str {
+    if n < 10u64 { "0${n}" } else { "${n}" }
+}
+
+priv fn rlt_probe() -> media.Probe {
+    let streams = Vec.new<media.Stream>()
+    streams.push(media.Stream { index: 0u64, kind: "video", codec: .Some("hevc") })
+    media.Probe { streams, duration: .Some("60.0") }
+}
+
+test "run log writes its lines to a local-time name and can be read back" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("runlog")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let folder = t.join("logs")?
+        let log = run_log_begin(folder)
+        let .Some(path) = log.path else { assert false; return }
+        assert std.sys.Fs.exists(path)?
+        let name = media.file_name(path)
+        assert name.len() == 23u64 && name.ends_with(".txt")
+        assert is_run_log_name(name)
+        run_log_write(log, "first line\n")
+        run_log_write(log, "second line\n")
+        assert std.sys.Fs.read_text(path)? == "first line\nsecond line\n"
+    }
+}
+
+test "31st log deletes the oldest log and leaves foreign files alone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("runlog30")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let folder = t.join("logs")?
+        std.sys.Fs.make_dir_all(folder)?
+        for i in 0..30u64 {
+            let name = "2000-01-01 00-00-${rlt_pad2(i)}.txt"
+            std.sys.write_text(join_path(folder, name), "old ${i}")?
+        }
+        std.sys.write_text(join_path(folder, "notes.txt"), "keep me")?
+        std.sys.write_text(join_path(folder, "2000-01-01 00-00-00.txt.bak"), "keep too")?
+        let log = run_log_begin(folder)
+        let .Some(path) = log.path else { assert false; return }
+        assert !std.sys.Fs.exists(join_path(folder, "2000-01-01 00-00-00.txt"))?
+        assert std.sys.Fs.exists(join_path(folder, "2000-01-01 00-00-01.txt"))?
+        assert std.sys.Fs.exists(join_path(folder, "notes.txt"))?
+        assert std.sys.Fs.exists(join_path(folder, "2000-01-01 00-00-00.txt.bak"))?
+        assert std.sys.Fs.exists(path)?
+        let entries = std.sys.Fs.list(folder)?
+        let logs = 0u64
+        for e in entries { if e.kind == .File && is_run_log_name(e.name) { logs += 1u64 } }
+        assert logs == 30u64
+    }
+}
+
+test "a log folder that cannot be made gives an empty log and never fails" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("runlogbad")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let blocker = t.join("file")?
+        std.sys.write_text(blocker, "not a folder")?
+        let bad = join_path(blocker, "logs")
+        let log = run_log_begin(bad)
+        assert log.path is .None
+        run_log_write(log, "still fine\n")
+    }
+}
+
+test "uninstalling removes settings, logs and cache but leaves unknown files" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("runloguninstall")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let folder = t.join("MKV Toolkit")?
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(join_path(folder, ".mkvtoolkit_config.json"), "{}")?
+        std.sys.Fs.make_dir_all(join_path(folder, "logs"))?
+        std.sys.write_text(join_path(join_path(folder, "logs"), "2026-12-29 18-00-00.txt"), "log")?
+        std.sys.Fs.make_dir_all(join_path(folder, "cache"))?
+        std.sys.write_text(join_path(join_path(folder, "cache"), "entry.json"), "cache")?
+        let foreign = join_path(folder, "my-notes.txt")
+        std.sys.write_text(foreign, "mine")?
+        remove_installed_settings_in(folder)
+        assert !std.sys.Fs.exists(join_path(folder, ".mkvtoolkit_config.json"))?
+        assert !std.sys.Fs.exists(join_path(folder, "logs"))?
+        assert !std.sys.Fs.exists(join_path(folder, "cache"))?
+        assert std.sys.Fs.exists(foreign)?
+        std.sys.Fs.remove(foreign)?
+        remove_installed_settings_in(folder)
+        assert !std.sys.Fs.exists(folder)?
+    }
+}
+
+test "starting a run sends the log folder only when there is a settings path" {
+    let probe = rlt_probe()
+    let plan = media.FilmPlan { picture: false }
+    let f = Film {
+        id: 1u64,
+        path: "C:\\V\\Film.mkv",
+        stage: .Ready,
+        group: .Convert,
+        probe: .Some(probe),
+        plan,
+    }
+    let s = State {
+        config: Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" },
+        config_path: "",
+    }
+    s.films.push(f.clone())
+    let positions = Vec.new<u64>()
+    positions.push(0u64)
+    let out = Vec.new<Effect>()
+    start_run_positions(mut s, positions.clone(), mut out)
+    let empty_ok = for e in out {
+        if e is .Tell { ask } {
+            if ask is .Convert { log_folder } { break log_folder.is_empty() }
+        }
+    } else { false }
+    assert empty_ok
+
+    let s2 = State {
+        config: Config { ffmpeg: "ffmpeg.exe", ffprobe: "ffprobe.exe" },
+        config_path: "C:\\Users\\me\\AppData\\Roaming\\MKV Toolkit\\.mkvtoolkit_config.json",
+    }
+    s2.films.push(f)
+    let out2 = Vec.new<Effect>()
+    start_run_positions(mut s2, positions, mut out2)
+    let want = log_folder(s2)
+    let got_ok = for e in out2 {
+        if e is .Tell { ask } {
+            if ask is .Convert { log_folder: got } { break got == want }
+        }
+    } else { false }
+    assert got_ok
+    assert want == "C:\\Users\\me\\AppData\\Roaming\\MKV Toolkit\\logs"
+}

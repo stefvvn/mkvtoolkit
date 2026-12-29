@@ -268,7 +268,7 @@ test "run command reports failure code and lines" {
         let args: [str] = [PYTHON_T4.clone(), script.clone()]
         let log = run_simple(args, Option<f64>.Some(1.0))
         match log.outcome {
-            .Failed { code } => assert code == 3,
+            .Failed { code, .. } => assert code == 3,
             _ => assert false,
         }
         assert log.lines.len() == 1
@@ -306,6 +306,83 @@ test "run command says a missing or empty program did not start" {
     }
 }
 
+test "run command hands real ffmpeg failure endings to failure_reason" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("runfail")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let junk = t.join("junk.mkv")?
+        std.sys.write_text(junk, "not media")?
+
+        let unknown: [str] = [
+            FFMPEG_T4.clone(), "-hide_banner", "-nostats",
+            "-f", "lavfi", "-i", "color=c=black:s=16x16:r=1:d=0.1",
+            "-vf", "nosuchfilter", "-f", "null", "-",
+        ]
+        let unknown_log = run_simple(unknown, Option<f64>.None)
+        let unknown_reason = match unknown_log.outcome {
+            .Failed { reason, .. } => reason.clone(),
+            _ => "",
+        }
+        assert unknown_reason == "No such filter: 'nosuchfilter'"
+
+        let broken: [str] = [
+            FFMPEG_T4.clone(), "-hide_banner", "-nostats", "-i", junk.clone(), "-f", "null", "-",
+        ]
+        let broken_log = run_simple(broken, Option<f64>.None)
+        let broken_reason = match broken_log.outcome {
+            .Failed { reason, .. } => reason.clone(),
+            _ => "",
+        }
+        assert broken_reason == "Error opening input: Invalid data found when processing input"
+
+        let missing = t.join("no-such-folder")?
+        let out = "${missing}\\out.mkv"
+        let missing_args: [str] = [
+            FFMPEG_T4.clone(), "-hide_banner", "-nostats",
+            "-f", "lavfi", "-i", "color=c=black:s=16x16:r=1:d=0.1",
+            "-c:v", "mpeg4", out.clone(),
+        ]
+        let missing_log = run_simple(missing_args, Option<f64>.None)
+        let missing_reason = match missing_log.outcome {
+            .Failed { reason, .. } => reason.clone(),
+            _ => "",
+        }
+        assert missing_reason.contains("No such file or directory")
+        assert missing_reason.contains(out)
+        assert !missing_reason.starts_with("Error opening output files")
+
+        let device_args: [str] = [
+            FFMPEG_T4.clone(), "-hide_banner", "-nostats",
+            "-f", "lavfi", "-i", "color=c=black:s=64x64:r=1:d=0.1",
+            "-c:v", "h264_nvenc", "-gpu", "99", "-f", "null", "-",
+        ]
+        let device_log = run_simple(device_args, Option<f64>.None)
+        let device_reason = match device_log.outcome {
+            .Failed { reason, .. } => reason.clone(),
+            _ => "",
+        }
+        assert device_reason.contains("No capable devices found")
+    }
+}
+
+test "run command keeps only the last 40 lines for failure_reason" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("runlast40")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let script = t.join("many.py")?
+        std.sys.write_text(script,
+            "import sys\nsys.stderr.write('No such file or directory\\n')\nfor i in range(50):\n    sys.stderr.write(f'Error: filler {i:02d}\\n')\nsys.exit(1)\n")?
+        let args: [str] = [PYTHON_T4.clone(), script]
+        let log = run_simple(args, Option<f64>.None)
+        let why = match log.outcome {
+            .Failed { reason, .. } => reason.clone(),
+            _ => "",
+        }
+        assert why == "Error: filler 49"
+        assert !why.contains("No such file")
+    }
+}
+
 test "run command runs real ffmpeg for a success and a failure" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("run")?
@@ -335,7 +412,7 @@ test "run command runs real ffmpeg for a success and a failure" {
         ]
         let bad = run_simple(bad_args, Option<f64>.Some(1.0))
         match bad.outcome {
-            .Failed { code } => assert code != 0,
+            .Failed { code, .. } => assert code != 0,
             _ => assert false,
         }
         assert bad.lines.len() > 0

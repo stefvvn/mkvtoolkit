@@ -82,8 +82,9 @@ pub fn start_run_positions(mut s: State, positions: Vec<u64>, mut out: Vec<Effec
     if !(s.menu is .Closed) { s.menu = .Closed }
     out.push(.KeepAwake { on: true })
     out.push(.Taskbar { progress: .Value { done: 0u64, total: 100u64 } })
+    let logs = if s.config_path.is_empty() { "" } else { log_folder(s) }
     out.push(.Tell { ask: .Convert {
-        films: orders, saving: s.saving.clone(), config: s.config.clone(),
+        films: orders, saving: s.saving.clone(), config: s.config.clone(), log_folder: logs,
     } })
 }
 

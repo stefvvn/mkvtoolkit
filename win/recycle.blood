@@ -96,7 +96,7 @@ pub fn recycle(owner: u64, path: str) -> bool needs { Os, std.Unsafe } {
 }
 
 /// Moves `from` to `to` only when nothing is at `to` (`MoveFileExW` without the replace flag).
-pub fn rename_no_replace(from: str, to: str) -> bool needs { Os } {
+pub fn rename_no_replace(from: str, to: str) -> bool needs { Api } {
     if from.len() == 0 || to.len() == 0 { return false }
     let from_w = wide(from)
     let to_w = wide(to)

@@ -4,7 +4,7 @@ namespace app
 @derive(Eq)
 pub enum Outcome {
     Done
-    Failed { code: i32 }
+    Failed { code: i32, reason: str }
     Cancelled
     NotStarted { why: str }
 }
@@ -141,6 +141,7 @@ priv fn run_command_impl(
     let splitter = new_line_splitter()
     let chunk = std.bytes.Bytes.new()
     let lines = Vec<str>.new()
+    let tail = Vec<str>.new()
     let eof = false
     let exit: Option<std.sys.Exit> = .None
     loop {
@@ -154,7 +155,7 @@ priv fn run_command_impl(
                     eof = true
                 } else {
                     feed_line_splitter(mut splitter, chunk.view_of(), mut lines)
-                    emit_lines(mut lines, total, job, on_line, on_pct, parse_time)
+                    emit_lines(mut lines, total, job, on_line, on_pct, parse_time, mut tail)
                 }
             }
         }
@@ -189,7 +190,7 @@ priv fn run_command_impl(
     }
 
     finish_line_splitter(mut splitter, mut lines)
-    emit_lines(mut lines, total, job, on_line, on_pct, parse_time)
+    emit_lines(mut lines, total, job, on_line, on_pct, parse_time, mut tail)
 
     let finished = try {
         c.wait()?
@@ -201,7 +202,7 @@ priv fn run_command_impl(
         on_pct(job, 100.0)
         .Done
     } else {
-        .Failed { code }
+        .Failed { code, reason: media.failure_reason(tail.view_of()) }
     }
 }
 
@@ -288,6 +289,16 @@ priv fn read_stderr_try(mut c: std.sys.IoChild, mut into: std.bytes.Bytes, timeo
     }
 }
 
+priv const FAIL_TAIL_LINES: u64 = 40u64
+
+priv fn remember_line(mut tail: Vec<str>, line: str) {
+    if tail.len() >= FAIL_TAIL_LINES {
+        for i in 1..tail.len() { tail[i - 1] = tail[i].clone() }
+        tail.truncate(FAIL_TAIL_LINES - 1u64)
+    }
+    tail.push(line.clone())
+}
+
 priv fn emit_lines(
     mut lines: Vec<str>,
     total: Option<f64>,
@@ -295,8 +306,10 @@ priv fn emit_lines(
     on_line: str -> (),
     on_pct: (u64, f64) -> (),
     parse_time: str -> Option<f64>,
+    mut tail: Vec<str>,
 ) {
     for line in lines {
+        remember_line(mut tail, line)
         let logged = line.clone()
         logged.push("\n")
         on_line(logged)

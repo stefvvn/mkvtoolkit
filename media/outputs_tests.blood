@@ -29,3 +29,62 @@ test "free_outputs numbers a job's outputs at the first number all are free" {
     t14_out_check("no extension", free_outputs(["C:\\V\\name"], true, |p| p == "C:\\V\\name"),
         ["C:\\V\\name (2)"])
 }
+
+test "part_name and part_format name and format the unfinished file" {
+    assert part_name("C:\\Out\\Film.tv.mkv") == "C:\\Out\\Film.tv.mkv.mkvtoolkit-part"
+    assert part_name(part_name("C:\\Out\\Film.tv.mkv")) == "C:\\Out\\Film.tv.mkv.mkvtoolkit-part"
+    assert part_format("C:\\Out\\Film.tv.mkv") is .None
+    assert part_format("C:\\Out\\Film.tv.mkv.mkvtoolkit-part") is .Some("matroska")
+    assert part_format("C:\\Out\\Film.srt.mkvtoolkit-part") is .Some("srt")
+    assert part_format("C:\\Out\\Film.ass.mkvtoolkit-part") is .Some("ass")
+    assert part_format("C:\\Out\\Film.sup.mkvtoolkit-part") is .Some("sup")
+    assert part_format("C:\\Out\\Film.mks.mkvtoolkit-part") is .Some("matroska")
+    assert part_format("C:\\Out\\Film.MKV.mkvtoolkit-part") is .Some("matroska")
+    assert part_format("C:\\Out\\Film.txt.mkvtoolkit-part") is .None
+}
+
+test "film_command puts -f before each part output and leaves final names alone" {
+    let streams = Vec.new<Stream>()
+    streams.push(Stream { index: 0u64, kind: "video", codec: .Some("h264") })
+    streams.push(Stream { index: 1u64, kind: "subtitle", codec: .Some("subrip") })
+    streams.push(Stream { index: 2u64, kind: "subtitle", codec: .Some("ass") })
+    streams.push(Stream { index: 3u64, kind: "subtitle", codec: .Some("hdmv_pgs_subtitle") })
+    streams.push(Stream { index: 4u64, kind: "subtitle", codec: .Some("dvd_subtitle") })
+    let probe = Probe { streams, size: .None, duration: .Some("60.0") }
+    let plan = FilmPlan {
+        subs: [SubDo.File, SubDo.File, SubDo.File, SubDo.File],
+        first_sub: .None,
+        picture: true,
+    }
+    let files = Vec.new<SubFile>()
+    files.push(SubFile { track: 0u64, path: "C:\\Out\\Film.eng.srt.mkvtoolkit-part" })
+    files.push(SubFile { track: 1u64, path: "C:\\Out\\Film.eng.ass.mkvtoolkit-part" })
+    files.push(SubFile { track: 2u64, path: "C:\\Out\\Film.eng.sup.mkvtoolkit-part" })
+    files.push(SubFile { track: 3u64, path: "C:\\Out\\Film.eng.mks.mkvtoolkit-part" })
+    let outs = Outs { film: .Some("C:\\Out\\Film.edit.mkv.mkvtoolkit-part"), files }
+    let args = film_command("ffmpeg.exe", "C:\\V\\Film.mkv", probe, plan, outs, false)
+    let film_path = "C:\\Out\\Film.edit.mkv.mkvtoolkit-part"
+    let film_i = for i in 0..args.len() { if args[i] == film_path { break i } } else { 999u64 }
+    assert film_i >= 2u64 && args[film_i - 2] == "-f" && args[film_i - 1] == "matroska"
+    let expect = [
+        ("C:\\Out\\Film.eng.srt.mkvtoolkit-part", "srt"),
+        ("C:\\Out\\Film.eng.ass.mkvtoolkit-part", "ass"),
+        ("C:\\Out\\Film.eng.sup.mkvtoolkit-part", "sup"),
+        ("C:\\Out\\Film.eng.mks.mkvtoolkit-part", "matroska"),
+    ]
+    let formats = 0u64
+    for i in 0..args.len() { if args[i] == "-f" { formats += 1u64 } }
+    assert formats == 5u64
+    for pair in expect {
+        let (path, format) = pair
+        let at = for i in 0..args.len() { if args[i] == path { break i } } else { 999u64 }
+        assert at >= 2u64 && args[at - 2] == "-f" && args[at - 1] == format
+    }
+
+    let final_files = Vec.new<SubFile>()
+    final_files.push(SubFile { track: 0u64, path: "C:\\Out\\Film.eng.srt" })
+    let final_outs = Outs { film: .Some("C:\\Out\\Film.edit.mkv"), files: final_files }
+    let final_args = film_command("ffmpeg.exe", "C:\\V\\Film.mkv", probe, plan, final_outs, false)
+    let any_f = for a in final_args { if a == "-f" { break true } } else { false }
+    assert !any_f
+}

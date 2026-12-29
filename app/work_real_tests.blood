@@ -139,26 +139,20 @@ priv fn wr_make_samples(samples_dir: str) -> bool needs { std.sys.Process, std.s
     wr_cmd(args.view_of())
 }
 
+priv fn wr_live_platform(cfg: Config) -> Platform<LiveCtx> {
+    Platform {
+        ctx: LiveCtx {},
+        live: .Some(LivePlatform { keep_config: cfg.clone(), keep_places: MkvPlaces {} }),
+    }
+}
+
 priv fn wr_convert_live(
     films: Vec<Order>, saving: media.Saving, cfg: Config,
-) -> Vec<Event> needs { win.Api, std.sys.Process, std.sys.Fs } {
+) -> Vec<Event> needs { win.Api, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let outbox = std.sync.Shared.new_mutex(Vec.new<Event>())
     defer outbox.release_mutex()
-    let keep_cfg = cfg.clone()
-    perform_convert(
-        films, saving, cfg, { => false }, outbox,
-        { ffprobe, path, cancelled => live_probe(ffprobe, path, cancelled) },
-        { args, total, job, on_line, on_pct, cancelled =>
-            live_run(args, total, job, on_line, on_pct, cancelled) },
-        { p => live_exists(p) },
-        { p => live_size(p) },
-        { p => remove_file(p) },
-        { f => live_folder_problem(f) },
-        { f => win.free_space(f) },
-        { p, a, c, k => look_keyframe(p, a, c, k) },
-        { => live_clock_ms() },
-        { path, out, video, image, cancelled =>
-            keep_mastering(keep_cfg, MkvPlaces {}, path, out, video, image, cancelled) })
+    let platform = wr_live_platform(cfg)
+    perform_convert(films, saving, cfg, { => false }, outbox, platform)
     outbox.with_mutex { mut v => std.mem.take(mut v) }
 }
 
@@ -369,25 +363,22 @@ test "real exact cut on an HDR sample keeps mastering and light data" {
 
 priv fn wr_convert_live_full(
     films: Vec<Order>, saving: media.Saving, cfg: Config,
-) -> Vec<Event> needs { win.Api, std.sys.Process, std.sys.Fs } {
+) -> Vec<Event> needs { win.Api, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let outbox = std.sync.Shared.new_mutex(Vec.new<Event>())
     defer outbox.release_mutex()
-    let keep_cfg = cfg.clone()
-    perform_convert(
-        films, saving, cfg, { => false }, outbox,
-        { ffprobe, path, cancelled => live_probe(ffprobe, path, cancelled) },
-        { args, total, job, on_line, on_pct, cancelled =>
-            live_run(args, total, job, on_line, on_pct, cancelled) },
-        { p => live_exists(p) },
-        { p => live_size(p) },
-        { p => remove_file(p) },
-        { f => live_folder_problem(f) },
-        { _f => Option<u64>.Some(0u64) },
-        { p, a, c, k => look_keyframe(p, a, c, k) },
-        { => live_clock_ms() },
-        { path, out, video, image, cancelled =>
-            keep_mastering(keep_cfg, MkvPlaces {}, path, out, video, image, cancelled) })
+    let platform: Platform<FullFreeCtx> = Platform {
+        ctx: FullFreeCtx {},
+        live: .Some(LivePlatform { keep_config: cfg.clone(), keep_places: MkvPlaces {} }),
+    }
+    perform_convert(films, saving, cfg, { => false }, outbox, platform)
     outbox.with_mutex { mut v => std.mem.take(mut v) }
+}
+
+@derive(Copy) priv struct FullFreeCtx {}
+impl PlatformOps for FullFreeCtx {
+    fn special_free_space(c: FullFreeCtx) -> Option<Option<u64>> {
+        .Some(Option<u64>.Some(0u64))
+    }
 }
 
 priv fn wr_copy_run(
@@ -396,7 +387,7 @@ priv fn wr_copy_run(
 ) -> Outcome needs { std.sys.Fs } {
     let target = args[args.len() - 1]
     let bytes = try { std.sys.Fs.read(short_path)? } catch {
-        std.sys.IoError { .. } => { return .Failed { code: 1 } }
+        std.sys.IoError { .. } => { return .Failed { code: 1, reason: "FFmpeg error" } }
     }
     let wrote = try {
         std.sys.Fs.write(target, bytes)?
@@ -404,7 +395,7 @@ priv fn wr_copy_run(
     } catch {
         std.sys.IoError { .. } => false
     }
-    if !wrote { return .Failed { code: 1 } }
+    if !wrote { return .Failed { code: 1, reason: "FFmpeg error" } }
     on_pct(job, 100.0)
     .Done
 }
@@ -556,28 +547,20 @@ test "real short output from a stand-in ffmpeg fails the check, is kept and name
         let outbox = std.sync.Shared.new_mutex(Vec.new<Event>())
         defer outbox.release_mutex()
         let cfg = wr_cfg()
-        let keep_cfg = cfg.clone()
-        let short_path = short.clone()
+        let platform: Platform<WrShortCtx> = Platform {
+            ctx: WrShortCtx { short_path: short.clone() },
+            live: .Some(LivePlatform { keep_config: cfg.clone(), keep_places: MkvPlaces {} }),
+        }
         perform_convert(
             films, media.Saving { folder: out_dir.clone(), numbered: false }, cfg, { => false }, outbox,
-            { ffprobe, path, cancelled => live_probe(ffprobe, path, cancelled) },
-            { args, total, job, on_line, on_pct, _cancelled =>
-                wr_copy_run(short_path.clone(), args, total, job, on_line, on_pct) },
-            { p => live_exists(p) },
-            { p => live_size(p) },
-            { p => remove_file(p) },
-            { f => live_folder_problem(f) },
-            { f => win.free_space(f) },
-            { p, a, c, k => look_keyframe(p, a, c, k) },
-            { => live_clock_ms() },
-            { path, out, video, image, cancelled =>
-                keep_mastering(keep_cfg, MkvPlaces {}, path, out, video, image, cancelled) })
+            platform)
         let events = outbox.with_mutex { mut v => std.mem.take(mut v) }
         let why = wr_film_why(events.view_of(), 125u64, .Failed)
-        assert why == "Output is incomplete: 0:00:01 instead of 0:00:04"
-        assert wr_logs_with(events.view_of(), "[1/1] ❌ Output is incomplete: 0:00:01 instead of 0:00:04\n")
+        let part = media.part_name(out)
+        assert why == "Output is incomplete: 0:00:01 instead of 0:00:04 The file is kept as ${part}"
+        assert wr_logs_with(events.view_of(), "[1/1] ❌ ${why}\n")
         assert !wr_logs_with(events.view_of(), "✅ Checked:")
-        assert wr_exists(out)
+        assert wr_exists(part) && !wr_exists(out)
         assert wr_wrote(events.view_of(), 125u64) is .None
     }
 }
@@ -655,6 +638,42 @@ priv struct WrCancelState {
     keep_called: bool = false,
 }
 
+priv struct WrShortCtx {
+    short_path: str,
+}
+impl PlatformOps for WrShortCtx {
+    fn special_run(c: WrShortCtx) -> Option<str> { .Some(c.short_path.clone()) }
+}
+
+priv struct WrCancelCtx {
+    state: std.sync.Shared<std.sync.Mutex<WrCancelState>>,
+}
+impl PlatformOps for WrCancelCtx {
+    fn after_probe(c: WrCancelCtx, path: str) {
+        let step = wr_c_step(c.state)
+        let src = c.state.with_mutex { s => s.source.clone() }
+        let triggers = (step == "read" && path == src) || (step == "check" && path != src)
+        if triggers && !(c.state.with_mutex { s => s.triggered }) {
+            wr_c_trigger(c.state)
+        }
+    }
+    fn before_run(c: WrCancelCtx) {
+        c.state.with_mutex { mut s => s.run_started = true }
+    }
+    fn after_free_space(c: WrCancelCtx, _folder: str) {
+        if wr_c_step(c.state) == "before_ffmpeg" { wr_c_trigger(c.state) }
+    }
+    fn after_size(c: WrCancelCtx, path: str) {
+        let step = wr_c_step(c.state)
+        let first = c.state.with_mutex { s => s.first_film.clone() }
+        if step == "between" && path == first { wr_c_trigger(c.state) }
+    }
+    fn after_keep(c: WrCancelCtx, _out: str) {
+        c.state.with_mutex { mut s => s.keep_called = true }
+        if wr_c_step(c.state) == "mastering" { wr_c_trigger(c.state) }
+    }
+}
+
 priv fn wr_c_flag(h: std.sync.Shared<std.sync.Mutex<WrCancelState>>) -> bool {
     h.with_mutex { s => s.killed }
 }
@@ -670,63 +689,6 @@ priv fn wr_c_trigger(h: std.sync.Shared<std.sync.Mutex<WrCancelState>>) {
 
 priv fn wr_c_step(h: std.sync.Shared<std.sync.Mutex<WrCancelState>>) -> str {
     h.with_mutex { s => s.step.clone() }
-}
-
-priv fn wr_c_probe(
-    h: std.sync.Shared<std.sync.Mutex<WrCancelState>>,
-    ffprobe: str, path: str, cancelled: () -> bool,
-) -> ProbeResult needs { std.sys.Process } {
-    let step = wr_c_step(h)
-    let src = h.with_mutex { s => s.source.clone() }
-    if step == "read" && path == src && !(h.with_mutex { s => s.triggered }) {
-        wr_c_trigger(h)
-        // The real ffprobe starts and is told to cancel at once.
-        return live_probe(ffprobe, path, { => true })
-    }
-    if step == "check" && path != src && !(h.with_mutex { s => s.triggered }) {
-        let got = live_probe(ffprobe, path, cancelled)
-        wr_c_trigger(h)
-        return got
-    }
-    live_probe(ffprobe, path, cancelled)
-}
-
-priv fn wr_c_run(
-    h: std.sync.Shared<std.sync.Mutex<WrCancelState>>,
-    args: [str], total: Option<f64>, job: u64,
-    on_line: str -> (), on_pct: (u64, f64) -> (), cancelled: () -> bool,
-) -> Outcome needs { std.sys.Process } {
-    h.with_mutex { mut s => s.run_started = true }
-    live_run(args, total, job, on_line, on_pct, cancelled)
-}
-
-priv fn wr_c_free(
-    h: std.sync.Shared<std.sync.Mutex<WrCancelState>>, folder: str,
-) -> Option<u64> needs { win.Api } {
-    let got = win.free_space(folder)
-    if wr_c_step(h) == "before_ffmpeg" { wr_c_trigger(h) }
-    got
-}
-
-priv fn wr_c_keep(
-    h: std.sync.Shared<std.sync.Mutex<WrCancelState>>,
-    cfg: Config, path: str, out: str, video: media.Stream, image: bool,
-    cancelled: () -> bool,
-) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
-    h.with_mutex { mut s => s.keep_called = true }
-    let line = keep_mastering(cfg, MkvPlaces {}, path, out, video, image, cancelled)
-    if wr_c_step(h) == "mastering" { wr_c_trigger(h) }
-    line
-}
-
-priv fn wr_c_size(
-    h: std.sync.Shared<std.sync.Mutex<WrCancelState>>, path: str,
-) -> Option<u64> needs { std.sys.Fs } {
-    let got = live_size(path)
-    let step = wr_c_step(h)
-    let first = h.with_mutex { s => s.first_film.clone() }
-    if step == "between" && path == first { wr_c_trigger(h) }
-    got
 }
 
 priv fn wr_c_cancel_when_running(
@@ -750,38 +712,23 @@ priv fn wr_c_cancel_when_running(
 priv fn wr_convert_cancelling(
     films: Vec<Order>, saving: media.Saving, cfg: Config,
     h: std.sync.Shared<std.sync.Mutex<WrCancelState>>,
-) -> Vec<Event> needs { win.Api, std.sys.Process, std.sys.Fs } {
+) -> Vec<Event> needs { win.Api, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let outbox = std.sync.Shared.new_mutex(Vec.new<Event>())
     defer outbox.release_mutex()
-    let keep_cfg = cfg.clone()
     let hk = h.share()
     defer hk.release_mutex()
-    let hp = h.share()
-    defer hp.release_mutex()
-    let hr = h.share()
-    defer hr.release_mutex()
-    let hf = h.share()
-    defer hf.release_mutex()
-    let hs = h.share()
-    defer hs.release_mutex()
-    let hkeep = h.share()
-    defer hkeep.release_mutex()
+    let hc = h.share()
+    let platform: Platform<WrCancelCtx> = Platform {
+        ctx: WrCancelCtx { state: hc },
+        live: .Some(LivePlatform { keep_config: cfg.clone(), keep_places: MkvPlaces {} }),
+    }
     perform_convert(
         films, saving, cfg,
         { => wr_c_flag(hk) },
         outbox,
-        { ffprobe, path, cancelled => wr_c_probe(hp, ffprobe, path, cancelled) },
-        { args, total, job, on_line, on_pct, cancelled =>
-            wr_c_run(hr, args, total, job, on_line, on_pct, cancelled) },
-        { p => live_exists(p) },
-        { p => wr_c_size(hs, p) },
-        { p => remove_file(p) },
-        { f => live_folder_problem(f) },
-        { f => wr_c_free(hf, f) },
-        { p, a, c, k => look_keyframe(p, a, c, k) },
-        { => live_clock_ms() },
-        { path, out, video, image, cancelled =>
-            wr_c_keep(hkeep, keep_cfg.clone(), path, out, video, image, cancelled) })
+        platform)
+    let ctx = platform.ctx
+    ctx.state.release_mutex()
     outbox.with_mutex { mut v => std.mem.take(mut v) }
 }
 
@@ -852,6 +799,7 @@ priv fn wr_real_cancel_step(
         // The first film finished before the cancel; its file stays and it is Done, not Ready.
         assert wr_has_film(events.view_of(), 201u64, .Done, "")
         assert wr_exists(out_a)
+        assert !wr_exists(media.part_name(out_a))
         assert wr_wrote(events.view_of(), 201u64) is .Some(_)
         assert !wr_exists(out_b)
         return
@@ -864,6 +812,8 @@ priv fn wr_real_cancel_step(
         assert wr_logs_with(events.view_of(), "▶ Command:")
         assert !wr_exists(out_a)
     }
+    assert !wr_exists(media.part_name(out_a))
+    assert !wr_exists(media.part_name(out_b))
     if step == "mastering" {
         assert h.with_mutex { s => s.keep_called }
         assert !wr_logs_with(events.view_of(), "✅ Checked:")
@@ -899,5 +849,133 @@ test "real cancels at every step leave waiting films and their files alone" {
         wr_real_cancel_step("mastering", a, b, long, hdr, base)?
         wr_real_cancel_step("check", a, b, long, hdr, base)?
         wr_real_cancel_step("between", a, b, long, hdr, base)?
+    }
+}
+
+test "real convert writes its log, removes a stale part and survives an unwritable log folder" {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("t28log")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        let out_dir = wr_join(dir, "Out")
+        std.sys.Fs.make_dir_all(out_dir)?
+        let src = wr_join(dir, "Plain.mkv")
+        assert wr_make_clip(src, "1", "flac")
+        let probe = wr_probe_file(src)?
+        let order = wr_order(131u64, src, probe, media.tv_plan(probe, media.TvFormats {}), out_dir)
+        let out = order.outs.film ?? ""
+        let part = media.part_name(out)
+        std.sys.write_text(part, "stale garbage")?
+        let logs = wr_join(dir, "logs")
+        let cfg = wr_cfg()
+        let outbox = std.sync.Shared.new_mutex(Vec.new<Event>())
+        defer outbox.release_mutex()
+        let platform: Platform<LiveCtx> = Platform {
+            ctx: LiveCtx {},
+            live: .Some(LivePlatform {
+                keep_config: cfg.clone(),
+                keep_places: MkvPlaces {},
+                log: run_log_begin(logs),
+            }),
+        }
+        let films = Vec.new<Order>()
+        films.push(order.clone())
+        perform_convert(
+            films, media.Saving { folder: out_dir.clone(), numbered: false }, cfg.clone(),
+            { => false }, outbox, platform)
+        let events = outbox.with_mutex { mut v => std.mem.take(mut v) }
+        assert wr_has_film(events.view_of(), 131u64, .Done, "")
+        assert wr_exists(out) && !wr_exists(part)
+        assert wr_check_output(out)
+        let entries = std.sys.Fs.list(logs)?
+        assert entries.len() == 1u64 && entries[0].kind == .File
+        let log_path = wr_join(logs, entries[0].name.clone())
+        let log_text = std.sys.Fs.read_text(log_path)?
+        assert log_text.contains("▶ Command:") && log_text.contains("✅ Checked:") && log_text.contains("Output: ${out}")
+
+        // A log folder that cannot be made does not stop the film.
+        let blocker = wr_join(dir, "blocker")
+        std.sys.write_text(blocker, "file")?
+        let bad_logs = wr_join(blocker, "logs")
+        let order2 = wr_order(132u64, src, probe, media.tv_plan(probe, media.TvFormats {}), wr_join(dir, "Out2"))
+        std.sys.Fs.make_dir_all(wr_join(dir, "Out2"))?
+        let outbox2 = std.sync.Shared.new_mutex(Vec.new<Event>())
+        defer outbox2.release_mutex()
+        let platform2: Platform<LiveCtx> = Platform {
+            ctx: LiveCtx {},
+            live: .Some(LivePlatform {
+                keep_config: cfg.clone(),
+                keep_places: MkvPlaces {},
+                log: run_log_begin(bad_logs),
+            }),
+        }
+        let films2 = Vec.new<Order>()
+        films2.push(order2.clone())
+        perform_convert(
+            films2, media.Saving { folder: wr_join(dir, "Out2"), numbered: false }, cfg,
+            { => false }, outbox2, platform2)
+        let events2 = outbox2.with_mutex { mut v => std.mem.take(mut v) }
+        assert wr_has_film(events2.view_of(), 132u64, .Done, "")
+        assert wr_exists(order2.outs.film ?? "")
+    }
+}
+
+test "real ffprobe and mkvpropedit accept part files for every output extension" {
+    provide { win.Api, std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("t28parts")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        let samples = wr_join(dir, "samples")
+        let out_dir = wr_join(dir, "Parts")
+        std.sys.Fs.make_dir_all(samples)?
+        std.sys.Fs.make_dir_all(out_dir)?
+        assert wr_make_samples(samples)
+        let .Some(src04) = wr_find_sample(samples, "04") else { assert false; return }
+        let .Some(src08) = wr_find_sample(samples, "08") else { assert false; return }
+        let mkv_part = media.part_name(wr_join(out_dir, "Film.mkv"))
+        let srt_part = media.part_name(wr_join(out_dir, "Film.eng.srt"))
+        let ass_part = media.part_name(wr_join(out_dir, "Film.eng.ass"))
+        let sup_part = media.part_name(wr_join(out_dir, "Film.eng.sup"))
+        let mks_part = media.part_name(wr_join(out_dir, "Film.eng.mks"))
+        let _ = std.sys.Fs.copy_file(src04, mkv_part)?
+        let srt_args: [str] = [
+            WR_FFMPEG.clone(), "-hide_banner", "-loglevel", "error", "-y",
+            "-i", src04.clone(), "-map", "0:s:1", "-c", "copy", "-f", "srt", srt_part.clone(),
+        ]
+        assert wr_cmd(srt_args)
+        let ass_args: [str] = [
+            WR_FFMPEG.clone(), "-hide_banner", "-loglevel", "error", "-y",
+            "-i", src04.clone(), "-map", "0:s:0", "-c", "copy", "-f", "ass", ass_part.clone(),
+        ]
+        assert wr_cmd(ass_args)
+        let sup_args: [str] = [
+            WR_FFMPEG.clone(), "-hide_banner", "-loglevel", "error", "-y",
+            "-i", src08.clone(), "-map", "0:s:0", "-c", "copy", "-f", "sup", sup_part.clone(),
+        ]
+        assert wr_cmd(sup_args)
+        let mks_args: [str] = [
+            WR_FFMPEG.clone(), "-hide_banner", "-loglevel", "error", "-y",
+            "-i", src08.clone(), "-map", "0:s:0", "-c", "copy", "-f", "matroska", mks_part.clone(),
+        ]
+        assert wr_cmd(mks_args)
+        let film_got = wr_probe_file(mkv_part)?
+        assert media.of_kind(film_got, "video").len() == 1u64
+        let srt_got = wr_probe_file(srt_part)?
+        let srt_s = media.of_kind(srt_got, "subtitle")
+        assert srt_s.len() == 1u64 && srt_s[0].codec == .Some("subrip")
+        let ass_got = wr_probe_file(ass_part)?
+        let ass_s = media.of_kind(ass_got, "subtitle")
+        assert ass_s.len() == 1u64 && ass_s[0].codec == .Some("ass")
+        let sup_got = wr_probe_file(sup_part)?
+        let sup_s = media.of_kind(sup_got, "subtitle")
+        assert sup_s.len() == 1u64 && sup_s[0].codec == .Some("hdmv_pgs_subtitle")
+        let mks_got = wr_probe_file(mks_part)?
+        let mks_s = media.of_kind(mks_got, "subtitle")
+        assert mks_s.len() == 1u64 && mks_s[0].codec == .Some("hdmv_pgs_subtitle")
+        let mkvpropedit = r#"E:\DoVi Scripts\tools\mkvtoolnix\mkvpropedit.exe"#
+        let mp1: [str] = [mkvpropedit.clone(), mkv_part, "--edit", "info", "--set", "title=PartTest"]
+        assert wr_cmd(mp1)
+        let mp2: [str] = [mkvpropedit, mks_part, "--edit", "info", "--set", "title=PartTest"]
+        assert wr_cmd(mp2)
     }
 }

@@ -1,0 +1,39 @@
+namespace media
+
+test "failure_reason strips the ffmpeg prefix and picks the named cause" {
+    assert failure_reason([]) == "FFmpeg error"
+    assert failure_reason(["", "  ", "frame= 0 fps=0.0 q=0.0 Lsize=0KiB time=N/A"]) == "FFmpeg error"
+    let lines = [
+        "[h264_nvenc @ 0x1f4c8406380] No capable devices found",
+        "[vost#0:0/h264_nvenc @ 0x1f4c8411340] Error while opening encoder",
+        "Conversion failed!",
+    ]
+    assert failure_reason(lines) == "No capable devices found"
+    let input_lines = [
+        "[in#0 @ 000001b6cfd6b1c0] Error opening input: Invalid data found when processing input",
+        "Error opening input file E:\\film.mkv.",
+        "Error opening input files: Invalid data found when processing input",
+    ]
+    assert failure_reason(input_lines) == "Error opening input: Invalid data found when processing input"
+    let output_lines = [
+        "[out#0/matroska @ 000001fac8e08c80] Error opening output C:\\Out\\film.mkv: No space left on device",
+        "Error opening output file C:\\Out\\film.mkv.",
+        "Error opening output files: No space left on device",
+        "Conversion failed!",
+    ]
+    assert failure_reason(output_lines) == "Error opening output C:\\Out\\film.mkv: No space left on device"
+}
+
+test "failure_reason cuts long lines to 200 characters" {
+    let many = "Error: 日本語 ${std.text.repeat("x", 300)}"
+    let got = failure_reason([many])
+    assert got.len() <= 200u64
+    let n = 0u64
+    for _c in got.chars() { n += 1u64 }
+    assert n <= 200u64
+    let exact = "Error: ${std.text.repeat("a", 250)}"
+    let cut = failure_reason([exact])
+    assert cut.len() == 200u64
+    let fallback = failure_reason(["Conversion failed!"])
+    assert fallback == "Conversion failed!"
+}
