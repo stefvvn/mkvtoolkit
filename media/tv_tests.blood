@@ -156,19 +156,19 @@ test "film tv_plan converts what does not play, in order, with default kept" {
     }
     let streams = Vec.new<Stream>()
     streams.push(Stream { index: 1, kind: "audio", codec: .Some("mp3"), channels: .Some(2), language: "eng", title: "MP3 Stereo" })
-    streams.push(t14_audio("ac3", 6, "eng", "AC3", false))
+    streams.push(t14_audio("ac3", 6, "spa", "AC3", false))
     streams.push(t14_audio("flac", 8, "jpn", "DTS-HD MA 7.1", true))
     streams.push(Stream { index: 4, kind: "audio", codec: .Some("pcm_s16le"), channels: .Some(1), language: "fra", title: "PCM 2.0" })
     let p = Probe { streams }
     let plan = tv_plan(p, tv)
     let got = t14_plan_show(film_audio(p, plan))
-    let want = "0:eac3:0:2:eng:Stereo EAC3 2.0\n1:copy:0:6:eng:AC3\n2:eac3:default:6:jpn:EAC3 5.1\n3:eac3:0:1:fra:EAC3 1.0\n"
+    let want = "0:eac3:0:2:eng:Stereo EAC3 2.0\n1:copy:0:6:spa:AC3\n2:eac3:default:6:jpn:EAC3 5.1\n3:eac3:0:1:fra:EAC3 1.0\n"
     std.test.assert_eq_str("tv_plan audio got=$got want=$want", got, want)
 
     // No source default: the first sound track gets the star.
     let no_default = Vec.new<Stream>()
     no_default.push(t14_audio("ac3", 6, "eng", "One", false))
-    no_default.push(t14_audio("dts", 6, "eng", "Two", false))
+    no_default.push(t14_audio("dts", 6, "jpn", "Two", false))
     let p2 = Probe { streams: no_default }
     let plan2 = tv_plan(p2, tv)
     let made2 = film_audio(p2, plan2)
@@ -180,10 +180,10 @@ test "film tv_plan converts other codecs now off at the start" {
     let tv = TvFormats {}
     let streams = Vec.new<Stream>()
     streams.push(t14_audio("mp3", 2, "eng", "MP3 Stereo", false))
-    streams.push(t14_audio("vorbis", 2, "eng", "Vorbis", false))
-    streams.push(t14_audio("mp2", 2, "eng", "MP2 Stereo", false))
-    streams.push(t14_audio("pcm_s24le", 2, "eng", "PCM 2.0", false))
-    streams.push(t14_audio("aac", 2, "eng", "AAC", false))
+    streams.push(t14_audio("vorbis", 2, "jpn", "Vorbis", false))
+    streams.push(t14_audio("mp2", 2, "fra", "MP2 Stereo", false))
+    streams.push(t14_audio("pcm_s24le", 2, "deu", "PCM 2.0", false))
+    streams.push(t14_audio("aac", 2, "spa", "AAC", false))
     let p = Probe { streams }
     let plan = tv_plan(p, tv)
     let made = film_audio(p, plan)

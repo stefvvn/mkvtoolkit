@@ -1,0 +1,311 @@
+namespace media
+
+test "N5 a TrueHD track with an AC-3 twin stays and the star moves to the AC-3" {
+    let tv = ft_tv(["aac", "ac3"], ["subrip", "ass", "hdmv_pgs_subtitle", "dvd_subtitle"])
+    let s = Vec.new<Stream>()
+    s.push(ft_audio_def(1, "truehd", 8, "eng", "TrueHD 7.1"))
+    s.push(ft_audio(2, "ac3", 6, "eng", "AC-3 5.1"))
+    let p = ft_probe(s, .Some("1000"), .Some("60.0"))
+    let plan = tv_plan(p, tv)
+    assert plan.audio.len() == 2 && plan.audio[0] == .Keep && plan.audio[1] == .Keep
+    assert plan.first_audio == .Some(1)
+    assert work_of(p, plan) == .Film
+    let made = film_audio(p, plan)
+    assert made.len() == 2 && !made[0].eac3 && !made[1].eac3
+    assert !made[0].is_default && made[1].is_default
+    let w = film_words(p, plan, tv, Check {}, false)
+    std.test.assert_eq_str("badge", w.badge, "Plays")
+    std.test.assert_eq_str("title", w.title, "Your TV can't play the TrueHD sound")
+    std.test.assert_eq_str("line", w.line, "Starts with the AC-3 sound instead")
+    std.test.assert_eq_str("body", w.body,
+        "The film starts with the English AC-3 5.1 track, which your TV plays. The TrueHD track stays.")
+}
+
+test "N5 with the star already on the twin the film already plays" {
+    let tv = ft_tv(["aac", "ac3"], ["subrip"])
+    let s = Vec.new<Stream>()
+    s.push(ft_audio(1, "truehd", 8, "eng", "TrueHD 7.1"))
+    s.push(ft_audio_def(2, "ac3", 6, "eng", "AC-3 5.1"))
+    let p = ft_probe(s, .Some("1000"), .Some("60.0"))
+    let plan = tv_plan(p, tv)
+    assert plan.audio[0] == .Keep && plan.audio[1] == .Keep
+    assert plan.first_audio == .Some(1)
+    assert work_of(p, plan) == .Nothing
+    let w = film_words(p, plan, tv, Check {}, false)
+    std.test.assert_eq_str("badge", w.badge, "Plays")
+    std.test.assert_eq_str("title", w.title, "This film plays on your TV")
+    std.test.assert_eq_str("line", w.line, "Nothing to do")
+    std.test.assert_eq_str("body", w.body, "No new file is needed.")
+}
+
+test "N5 best twin is E-AC-3 first, then more channels, then earlier" {
+    let tv = ft_tv(["ac3"], ["subrip"])
+    let s = Vec.new<Stream>()
+    s.push(ft_audio_def(1, "truehd", 8, "eng", "TrueHD 7.1"))
+    s.push(ft_audio(2, "ac3", 6, "eng", "AC-3"))
+    s.push(ft_audio(3, "eac3", 6, "eng", "E-AC-3"))
+    let p = ft_probe(s, .None, .Some("60.0"))
+    let plan = tv_plan(p, tv)
+    assert plan.audio[0] == .Keep && plan.audio[1] == .Keep && plan.audio[2] == .Keep
+    assert plan.first_audio == .Some(2)
+
+    let c = Vec.new<Stream>()
+    c.push(ft_audio_def(1, "truehd", 8, "eng", "TrueHD"))
+    c.push(ft_audio(2, "ac3", 6, "eng", "Small"))
+    c.push(ft_audio(3, "ac3", 8, "eng", "Big"))
+    let pc = ft_probe(c, .None, .Some("60.0"))
+    assert tv_plan(pc, tv).first_audio == .Some(2)
+}
+
+test "N5 no twin means convert, and twins need channels, commentary and a language" {
+    let tv = ft_tv(["ac3"], ["subrip"])
+    let small = Vec.new<Stream>()
+    small.push(ft_audio_def(1, "truehd", 6, "eng", "TrueHD 5.1"))
+    small.push(ft_audio(2, "ac3", 2, "eng", "Stereo"))
+    let ps = ft_probe(small, .None, .Some("60.0"))
+    let plan = tv_plan(ps, tv)
+    assert plan.audio[0] == .Convert && plan.audio[1] == .Keep
+    assert plan.first_audio == .Some(0)
+    let made = film_audio(ps, plan)
+    assert made[0].eac3 && made[0].is_default && made[0].channels == 6
+
+    let comment = Vec.new<Stream>()
+    comment.push(ft_audio_def(1, "truehd", 6, "eng", "Main"))
+    comment.push(ft_audio(2, "ac3", 6, "eng", "Director's commentary"))
+    let pcom = ft_probe(comment, .None, .Some("60.0"))
+    assert tv_plan(pcom, tv).audio[0] == .Convert
+    let both_comment = Vec.new<Stream>()
+    both_comment.push(ft_audio_def(1, "truehd", 6, "eng", "Commentary"))
+    both_comment.push(ft_audio(2, "ac3", 6, "eng", "Director's commentary"))
+    assert tv_plan(ft_probe(both_comment, .None, .Some("60.0")), tv).audio[0] == .Keep
+
+    let other = Vec.new<Stream>()
+    other.push(ft_audio_def(1, "truehd", 6, "eng", "Main"))
+    other.push(ft_audio(2, "ac3", 6, "jpn", "Main"))
+    assert tv_plan(ft_probe(other, .None, .Some("60.0")), tv).audio[0] == .Convert
+
+    let unknown = Vec.new<Stream>()
+    unknown.push(ft_audio_def(1, "truehd", 6, "und", "Main"))
+    unknown.push(ft_audio(2, "ac3", 6, "und", "Other"))
+    assert tv_plan(ft_probe(unknown, .None, .Some("60.0")), tv).audio[0] == .Convert
+}
+
+test "N5 two unplayable tracks of which only one has a twin" {
+    let tv = ft_tv(["ac3"], ["subrip"])
+    let s = Vec.new<Stream>()
+    s.push(ft_audio(1, "truehd", 6, "eng", "Main"))
+    s.push(ft_audio(2, "dts", 6, "eng", "Director's commentary"))
+    s.push(ft_audio(3, "ac3", 6, "eng", "Main"))
+    let p = ft_probe(s, .None, .Some("60.0"))
+    let plan = tv_plan(p, tv)
+    assert plan.audio[0] == .Keep
+    assert plan.audio[1] == .Convert
+    assert plan.audio[2] == .Keep
+    assert plan.first_audio == .Some(2)
+    let w = film_words(p, plan, tv, Check {}, false)
+    assert w.title == "Your TV can't play 2 of the 3 sound tracks"
+    assert w.line == "Sound becomes E-AC-3 5.1, starts with the AC-3 sound instead"
+    assert same_plan(plan, tidy_plan(p, plan))
+}
+
+test "N5 a twin across ger and deu is the same language" {
+    let tv = ft_tv(["ac3"], ["subrip"])
+    let s = Vec.new<Stream>()
+    s.push(ft_audio_def(1, "truehd", 6, "deu", "Main"))
+    s.push(ft_audio(2, "ac3", 6, "ger", "AC-3"))
+    let p = ft_probe(s, .None, .Some("60.0"))
+    let plan = tv_plan(p, tv)
+    assert plan.audio[0] == .Keep && plan.audio[1] == .Keep
+    assert plan.first_audio == .Some(1)
+}
+
+test "N6 FLAC and Opus stereo formats and 10-bit VP9" {
+    let tv_st = TvFormats { video: ["h264"], audio: ["flac_stereo", "opus_stereo"], subs: [] }
+    assert tv_plays(ft_audio(0, "flac", 1, "eng", ""), tv_st)
+    assert tv_plays(ft_audio(0, "flac", 2, "eng", ""), tv_st)
+    assert !tv_plays(ft_audio(0, "flac", 6, "eng", ""), tv_st)
+    assert !tv_plays(Stream { index: 0, kind: "audio", codec: .Some("flac") }, tv_st)
+    assert tv_plays(ft_audio(0, "opus", 1, "eng", ""), tv_st)
+    assert tv_plays(ft_audio(0, "opus", 2, "eng", ""), tv_st)
+    assert !tv_plays(ft_audio(0, "opus", 6, "eng", ""), tv_st)
+    assert !tv_plays(Stream { index: 0, kind: "audio", codec: .Some("opus") }, tv_st)
+    assert !tv_plays(ft_audio(0, "flac", 2, "eng", ""), TvFormats {})
+    assert !tv_plays(ft_audio(0, "opus", 2, "eng", ""), TvFormats {})
+    let tv_any = TvFormats { video: ["h264"], audio: ["flac", "opus"], subs: [] }
+    assert tv_plays(ft_audio(0, "flac", 7, "eng", ""), tv_any)
+    assert tv_plays(ft_audio(0, "opus", 8, "eng", ""), tv_any)
+    assert tv_plays(Stream { index: 0, kind: "audio", codec: .Some("flac") }, tv_any)
+
+    let tv_v = TvFormats { video: ["vp9", "h264"], audio: ["aac"], subs: [] }
+    assert tv_plays(ft_video(0, "vp9", 3840, 2160, "yuv420p", ""), tv_v)
+    assert !tv_plays(ft_video(0, "vp9", 3840, 2160, "yuv420p10le", ""), tv_v)
+    assert !tv_plays(ft_video(0, "vp9", 3840, 2160, "yuv420p12le", ""), tv_v)
+    let high = Vec.new<Stream>()
+    high.push(ft_video(0, "vp9", 3840, 2160, "yuv420p10le", ""))
+    let warns = tv_warnings(Probe { streams: high }, tv_v, true)
+    assert warns.len() == 1
+    std.test.assert_eq_str("vp9 warning", warns[0], "10-bit VP9 video will not play on your TV")
+}
+
+test "N8 track rules apply only when the film is made again anyway" {
+    let tv = ft_tv(["ac3"], ["subrip"])
+    let plain = Vec.new<Stream>()
+    plain.push(ft_audio_def(1, "ac3", 6, "eng", ""))
+    plain.push(ft_audio(2, "ac3", 6, "jpn", ""))
+    let p = ft_probe(plain, .None, .Some("60.0"))
+    let with_rules = ft_tv(["ac3"], ["subrip"])
+    with_rules.rules = TrackRules { sound: ["jpn"], subs: [], commentary: true }
+    let plan = tv_plan(p, with_rules)
+    assert plan.audio[0] == .Keep && plan.audio[1] == .Keep
+    assert plan.first_audio == .Some(0)
+    assert same_plan(plan, tv_plan(p, tv))
+}
+
+test "N8 sound rules that would leave no main sound are not applied" {
+    let tv = ft_tv(["ac3"], ["subrip"])
+    tv.rules = TrackRules { sound: ["jpn"], subs: [], commentary: true }
+    let s = Vec.new<Stream>()
+    s.push(ft_audio_def(1, "dts", 6, "eng", "Main"))
+    s.push(ft_audio(2, "ac3", 6, "fra", "French"))
+    let p = ft_probe(s, .None, .Some("60.0"))
+    let plan = tv_plan(p, tv)
+    assert plan.audio[0] == .Convert && plan.audio[1] == .Keep
+    assert plan.first_audio == .Some(0)
+    assert same_plan(plan, tidy_plan(p, plan))
+}
+
+test "N8 rules remove other languages and keep ger as deu" {
+    let tv = ft_tv(["ac3"], ["subrip"])
+    tv.rules = TrackRules { sound: ["ger"], subs: [], commentary: true }
+    let s = Vec.new<Stream>()
+    s.push(ft_audio(1, "dts", 6, "deu", "Main"))
+    s.push(ft_audio(2, "ac3", 6, "ger", "AC-3"))
+    s.push(ft_audio(3, "ac3", 6, "fra", "French"))
+    let p = ft_probe(s, .None, .Some("60.0"))
+    let plan = tv_plan(p, tv)
+    assert plan.audio[0] == .Keep && plan.audio[1] == .Keep && plan.audio[2] == .Remove
+    assert plan.first_audio == .Some(1)
+}
+
+test "N8 rules with a twin and a star on a removed track choose a converted track first" {
+    let tv = ft_tv(["ac3"], ["subrip"])
+    tv.rules = TrackRules { sound: ["jpn"], subs: [], commentary: true }
+    let s = Vec.new<Stream>()
+    s.push(ft_audio(1, "truehd", 8, "eng", "Main"))
+    s.push(ft_audio(2, "ac3", 6, "eng", "AC-3"))
+    s.push(ft_audio(3, "ac3", 6, "jpn", "Japanese"))
+    let p = ft_probe(s, .None, .Some("60.0"))
+    let plan = tv_plan(p, tv)
+    assert plan.audio[0] == .Remove && plan.audio[1] == .Remove && plan.audio[2] == .Keep
+    assert plan.first_audio == .Some(2)
+
+    let pref = Vec.new<Stream>()
+    pref.push(ft_audio(1, "ac3", 6, "und", "Unknown"))
+    pref.push(ft_audio(2, "dts", 6, "jpn", "Japanese"))
+    pref.push(ft_audio_def(3, "ac3", 6, "fra", "French"))
+    let pp = ft_probe(pref, .None, .Some("60.0"))
+    let pplan = tv_plan(pp, tv)
+    assert pplan.audio[0] == .Keep && pplan.audio[1] == .Convert && pplan.audio[2] == .Remove
+    assert pplan.first_audio == .Some(1)
+    assert same_plan(pplan, tidy_plan(pp, pplan))
+}
+
+test "N8 commentary rules and und tracks stay" {
+    let tv = ft_tv(["ac3"], ["subrip"])
+    tv.rules = TrackRules { sound: [], subs: ["jpn"], commentary: false }
+    let s = Vec.new<Stream>()
+    s.push(ft_audio_def(1, "dts", 6, "eng", "Main"))
+    s.push(ft_audio(2, "ac3", 6, "eng", "Director's commentary"))
+    s.push(ft_audio(3, "ac3", 6, "jpn", "Japanese"))
+    s.push(ft_audio(4, "ac3", 6, "und", "Unknown"))
+    s.push(ft_sub(5, "subrip", "jpn", "Full"))
+    s.push(ft_sub(6, "subrip", "jpn", "Director's commentary"))
+    s.push(ft_sub(7, "subrip", "und", "Signs"))
+    s.push(ft_audio(8, "ac3", 2, "und", "Commentary"))
+    let p = ft_probe(s, .None, .Some("60.0"))
+    let plan = tv_plan(p, tv)
+    assert plan.audio[0] == .Convert && plan.audio[1] == .Remove
+    assert plan.audio[2] == .Keep && plan.audio[3] == .Keep && plan.audio[4] == .Remove
+    assert plan.subs[0] == .Keep && plan.subs[1] == .Remove && plan.subs[2] == .Keep
+    assert same_plan(plan, tidy_plan(p, plan))
+}
+
+test "N8 a removed subtitle with the star leaves it off" {
+    let tv = ft_tv(["ac3"], ["subrip"])
+    tv.rules = TrackRules { sound: [], subs: ["jpn"], commentary: true }
+    let s = Vec.new<Stream>()
+    s.push(ft_audio_def(1, "dts", 6, "eng", "Main"))
+    s.push(ft_sub_def(2, "subrip", "eng", "English"))
+    s.push(ft_sub(3, "subrip", "jpn", "Japanese"))
+    let p = ft_probe(s, .None, .Some("60.0"))
+    let plan = tv_plan(p, tv)
+    assert plan.subs[0] == .Remove && plan.subs[1] == .Keep
+    assert plan.first_sub is .None
+    assert same_plan(plan, tidy_plan(p, plan))
+}
+
+test "N11 lost height sound is named when the original is not kept" {
+    let tv = ft_tv(["ac3"], ["subrip"])
+    let a = Vec.new<Stream>()
+    a.push(ft_video(0, "h264", 1920, 1080, "yuv420p", "bt709"))
+    let th = ft_audio(1, "truehd", 8, "eng", "TrueHD Atmos")
+    th.profile = "Dolby TrueHD with Dolby Atmos"
+    a.push(th)
+    let pa = ft_probe(a, .None, .Some("60.0"))
+    let plan = tv_plan(pa, tv)
+    assert plan.audio[0] == .Convert
+    let w = film_words(pa, plan, tv, Check {}, false)
+    std.test.assert_eq_str("atmos body", w.body,
+        "It becomes E-AC-3 5.1. Atmos is lost. The picture and everything else are copied without loss.")
+    let kept = tidy_plan(pa, FilmPlan { audio: ft_aud([AudioDo.Both]), first_audio: .Some(0) })
+    let wk = film_words(pa, kept, tv, Check {}, false)
+    assert !wk.body.contains("Atmos is lost.")
+
+    let b = Vec.new<Stream>()
+    b.push(ft_video(0, "h264", 1920, 1080, "yuv420p", "bt709"))
+    let dx = ft_audio(1, "dts", 8, "eng", "DTS:X")
+    dx.profile = "DTS-HD MA + DTS:X"
+    b.push(dx)
+    let pb = ft_probe(b, .None, .Some("60.0"))
+    let wb = film_words(pb, tv_plan(pb, tv), tv, Check {}, false)
+    assert wb.body.contains("It becomes E-AC-3 5.1. DTS:X is lost.")
+
+    let c = Vec.new<Stream>()
+    let hd = ft_audio(1, "dts", 6, "eng", "DTS-HD")
+    hd.profile = "DTS-HD MA"
+    c.push(hd)
+    let pc = ft_probe(c, .None, .Some("60.0"))
+    let wc = film_words(pc, tv_plan(pc, tv), tv, Check {}, false)
+    assert !wc.body.contains("DTS:X is lost.")
+    assert !wc.body.contains("Atmos is lost.")
+}
+
+test "N15 an existing own new file marks the film Converted" {
+    let tv = ft_tv(["ac3"], ["subrip"])
+    let s = Vec.new<Stream>()
+    s.push(ft_audio_def(1, "dts", 6, "eng", "DTS"))
+    let p = ft_probe(s, .None, .Some("60.0"))
+    let plan = tv_plan(p, tv)
+    let outs = film_outs("C:\\V\\Sintel.mkv", p, plan, tv, Saving {}, { _q => false })
+    let film_path = outs.film ?? ""
+    assert film_path == "C:\\V\\Sintel.tv.mkv"
+    let check = film_check("C:\\V\\Sintel.mkv", p, plan, tv, outs, { q => q == film_path.clone() }, { _q => false })
+    std.test.assert_eq_str("why", check.why, "Sintel.tv.mkv is already there")
+    assert check.there
+    let w = film_words(p, plan, tv, check, false)
+    std.test.assert_eq_str("badge", w.badge, "Converted")
+    std.test.assert_eq_str("line", w.line, "Sintel.tv.mkv is already there")
+    std.test.assert_eq_str("title", w.title, "Sintel.tv.mkv is already there")
+
+    let claimed = film_check("C:\\V\\Sintel.mkv", p, plan, tv, outs, { _q => false }, { _q => true })
+    assert !claimed.why.is_empty() && !claimed.there
+    let same = Outs { film: .Some("C:\\V\\Sintel.mkv") }
+    let source = film_check("C:\\V\\Sintel.mkv", p, plan, tv, same, { _q => false }, { _q => false })
+    assert source.why == "Sintel.mkv is already there" && !source.there
+    let bad_cut = tidy_plan(p, FilmPlan {
+        audio: plan.audio.clone(), first_audio: plan.first_audio,
+        cut: .Some(Cut { start: "20", end: "10" }),
+    })
+    let early = film_check("C:\\V\\Sintel.mkv", p, bad_cut, tv, outs, { q => q == film_path }, { _q => false })
+    assert early.why == "The end must be after the start" && !early.there
+}

@@ -88,10 +88,6 @@ priv fn burn_track_of(plan: FilmPlan, sub_count: u64) -> Option<u64> {
     .None
 }
 
-priv fn tv_audio_do(s: Stream, tv: TvFormats) -> AudioDo {
-    if tv_plays(s, tv) { .Keep } else { .Convert }
-}
-
 priv fn tv_sub_do(s: Stream, tv: TvFormats) -> SubDo {
     if tv_makes_srt(s, tv) { .ToSrt } else { .Keep }
 }
@@ -103,23 +99,138 @@ pub fn can_encode(probe: Probe) -> bool {
     !dv_is_profile5(videos[0])
 }
 
+priv fn tv_star_after_twins(audio: [Stream], old: Option<u64>, tv: TvFormats) -> Option<u64> {
+    match old {
+        .Some(i) => if i < audio.len() && !tv_plays(audio[i], tv) {
+            match audio_twin(audio, i, tv) {
+                .Some(t) => .Some(t),
+                .None => old,
+            }
+        } else {
+            old
+        },
+        .None => .None,
+    }
+}
+
+priv fn has_main_sound(audio: [Stream], do: [AudioDo]) -> bool {
+    let n = std.num.min(audio.len(), do.len())
+    for i in 0..n {
+        if do[i] != .Remove && !commentary_track(audio[i]) { return true }
+    }
+    false
+}
+
+/// `language_in` keeps a track without a language.
+priv fn rule_removes_sub(s: Stream, rules: TrackRules) -> bool {
+    if !rules.commentary && commentary_track(s) { return true }
+    !rules.subs.is_empty() && !language_in(s.language, rules.subs)
+}
+
+/// N8: after a removed star, prefer a twin or converted track in the first listed language.
+priv fn tv_star_fallback(
+    audio: [Stream], do: [AudioDo], rules: TrackRules, used_twin: [bool],
+) -> Option<u64> {
+    if !rules.sound.is_empty() {
+        let first_lang = rules.sound[0].clone()
+        for i in 0..audio.len() {
+            if i >= do.len() || do[i] == .Remove { continue }
+            let special = used_twin[i] || do[i] == .Convert
+            if special && same_language(audio[i].language, first_lang) { return .Some(i) }
+        }
+    }
+    for i in 0..audio.len() {
+        if i < do.len() && do[i] != .Remove { return .Some(i) }
+    }
+    .None
+}
+
 /// F7's repair: tracks the TV does not play become E-AC-3 or SRT, all others are kept.
+/// N5 uses a twin the TV plays already; N8 applies track rules only when something else is made again.
 pub fn tv_plan(probe: Probe, tv: TvFormats) -> FilmPlan {
     let audio = of_kind(probe, "audio")
     let subs = of_kind(probe, "subtitle")
-    let audio_do = Vec.new<AudioDo>()
+    let base_audio = Vec.new<AudioDo>()
+    let used_twin = Vec.new<bool>()
+    for i in 0..audio.len() { used_twin.push(false) }
     for i in 0..audio.len() {
-        audio_do.push(tv_audio_do(audio[i], tv))
+        if tv_plays(audio[i], tv) {
+            base_audio.push(.Keep)
+        } else {
+            match audio_twin(audio, i, tv) {
+                .Some(t) => {
+                    base_audio.push(.Keep)
+                    used_twin[t] = true
+                }
+                .None => base_audio.push(.Convert),
+            }
+        }
+    }
+    let base_subs = Vec.new<SubDo>()
+    for i in 0..subs.len() {
+        base_subs.push(tv_sub_do(subs[i], tv))
+    }
+    let base_first_audio = tv_star_after_twins(audio, own_star(audio, true), tv)
+    let base = tidy_plan(probe, FilmPlan {
+        audio: base_audio.clone(),
+        subs: base_subs.clone(),
+        first_audio: base_first_audio,
+        first_sub: own_star(subs, false),
+        picture: true,
+        cut: .None,
+        cq: "15",
+    })
+    // Rules only touch a film that is made again anyway.
+    if work_of(probe, base) == .Nothing { return base }
+    let rules = tv.rules.clone()
+    let sound_do = base.audio.clone()
+    // Each sound rule is only applied when some sound that is not commentary stays.
+    if !rules.sound.is_empty() {
+        let lang_do = Vec.new<AudioDo>()
+        for i in 0..audio.len() {
+            let do = audio_at(base, i)
+            if do == .Remove || !language_in(audio[i].language, rules.sound) {
+                lang_do.push(.Remove)
+            } else {
+                lang_do.push(do)
+            }
+        }
+        if has_main_sound(audio, lang_do) { sound_do = lang_do }
+    }
+    if !rules.commentary {
+        let comm_do = Vec.new<AudioDo>()
+        for i in 0..audio.len() {
+            let do = sound_do[i]
+            if do != .Remove && commentary_track(audio[i]) {
+                comm_do.push(.Remove)
+            } else {
+                comm_do.push(do)
+            }
+        }
+        if has_main_sound(audio, comm_do) { sound_do = comm_do }
     }
     let sub_do = Vec.new<SubDo>()
     for i in 0..subs.len() {
-        sub_do.push(tv_sub_do(subs[i], tv))
+        let do = sub_at(base, i)
+        if do == .Remove || rule_removes_sub(subs[i], rules) {
+            sub_do.push(.Remove)
+        } else {
+            sub_do.push(do)
+        }
+    }
+    let first_audio: Option<u64> = .None
+    if base.first_audio is .Some(i) {
+        if i < sound_do.len() && sound_do[i] != .Remove {
+            first_audio = .Some(i)
+        } else {
+            first_audio = tv_star_fallback(audio, sound_do, rules, used_twin)
+        }
     }
     tidy_plan(probe, FilmPlan {
-        audio: audio_do,
+        audio: sound_do,
         subs: sub_do,
-        first_audio: own_star(audio, true),
-        first_sub: own_star(subs, false),
+        first_audio,
+        first_sub: base.first_sub,
         picture: true,
         cut: .None,
         cq: "15",
@@ -632,15 +743,21 @@ pub fn film_check(
     if why.is_empty() && plan_has_burn(plan) && (!plan.picture || videos.len() == 0) {
         why = "There is no picture to burn subtitles into"
     }
+    let there = false
     if why.is_empty() {
         let all_outs = Vec.new<str>()
         if outs.film is .Some(f) { all_outs.push(f.clone()) }
         for i in 0..outs.files.len() { all_outs.push(outs.files[i].path.clone()) }
         // Even a failed disk lookup must never make the input an available output.
         let source = std.text.lower(path.replace("/", "\\"))
+        let found: Option<u64> = .None
         for i in 0..all_outs.len() {
-            if exists(all_outs[i].clone()) || std.text.lower(all_outs[i].replace("/", "\\")) == source {
-                why = "${file_name(all_outs[i].clone())} is already there"
+            let out = all_outs[i].clone()
+            let has = exists(out.clone())
+            let same_source = std.text.lower(out.replace("/", "\\")) == source
+            if has || same_source {
+                why = "${file_name(out)} is already there"
+                if has && !same_source { found = .Some(i) }
                 break
             }
         }
@@ -651,9 +768,17 @@ pub fn film_check(
                     break
                 }
             }
+        } else if found is .Some(here_idx) {
+            // N15: only that this film's own new file is there already, nothing else in the way.
+            let other_blocked = false
+            for i in 0..all_outs.len() {
+                if i == here_idx { continue }
+                if claimed(all_outs[i].clone()) { other_blocked = true }
+            }
+            if !other_blocked { there = true }
         }
     }
-    Check { why, warning: warning_text(probe, plan, tv) }
+    Check { why, warning: warning_text(probe, plan, tv), there }
 }
 
 priv fn planned_seconds(probe: Probe, plan: FilmPlan) -> Option<f64> {

@@ -38,6 +38,59 @@ priv fn h264_is_ten_bit(s: Stream) -> bool {
     false
 }
 
+/// VP9 at 10 bits or more, whatever is ticked. Reads the bit depth after the "p" in yuv420p10le and the like.
+priv fn pix_bits_ten_or_more(pix: str) -> bool {
+    let p = std.text.lower(pix)
+    let n = p.len()
+    for i in 0..n {
+        if p.byte(i) == 'p' {
+            let j = i + 1
+            let value: u64 = 0
+            let digits: u64 = 0
+            while j < n {
+                let b = p.byte(j)
+                if b >= 48 && b <= 57 {
+                    value = value * 10 + (b - 48).to_u64()
+                    digits += 1
+                    j += 1
+                } else {
+                    break
+                }
+            }
+            if digits > 0 {
+                let end_ok = if j == n {
+                    true
+                } else if j + 2 == n && (p.byte(j) == 'l' || p.byte(j) == 'b') && p.byte(j + 1) == 'e' {
+                    true
+                } else {
+                    false
+                }
+                if end_ok && value >= 10 { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn vp9_is_ten_bit(s: Stream) -> bool {
+    if s.codec is .Some(c) {
+        if std.text.lower(c) == "vp9" {
+            return pix_bits_ten_or_more(s.pix_fmt)
+        }
+    }
+    false
+}
+
+/// N6: FLAC and Opus play as stereo (1 or 2 channels) when their stereo code is ticked,
+/// or with any channel count when the plain code is ticked. Unknown channels are not stereo.
+priv fn stereo(channels: Option<u64>) -> bool {
+    match channels {
+        .Some(1) => true,
+        .Some(2) => true,
+        _ => false,
+    }
+}
+
 /// Whether the TV plays `s`, by its ffprobe codec name and the formats it accepts.
 pub fn tv_plays(s: Stream, tv: TvFormats) -> bool {
     let opt = s.codec
@@ -49,6 +102,11 @@ pub fn tv_plays(s: Stream, tv: TvFormats) -> bool {
         if codec == "eac3" { return true }
         if codec == "pcm" || codec.starts_with("pcm_") {
             if tv_has(tv.audio, "pcm") { return true }
+        }
+        if codec == "flac" || codec == "opus" {
+            if tv_has(tv.audio, codec) { return true }
+            if stereo(s.channels) && tv_has(tv.audio, "${codec}_stereo") { return true }
+            return false
         }
         return tv_has(tv.audio, codec)
     }
@@ -64,6 +122,7 @@ pub fn tv_plays(s: Stream, tv: TvFormats) -> bool {
     }
     if s.kind == "video" {
         if h264_is_ten_bit(s) { return false }
+        if vp9_is_ten_bit(s) { return false }
         if !tv_has(tv.video, codec) { return false }
         if dv_is_profile5(s) && !tv_has(tv.video, "dolby_vision") { return false }
         return true
@@ -95,6 +154,7 @@ priv fn tv_sub_label(codec: Option<str>) -> str {
 
 priv fn tv_video_label(s: Stream, tv: TvFormats) -> str {
     if h264_is_ten_bit(s) { return "10-bit H.264" }
+    if vp9_is_ten_bit(s) { return "10-bit VP9" }
     if dv_is_profile5(s) && !tv_has(tv.video, "dolby_vision") { return "Dolby Vision profile 5" }
     codec_label(s.codec)
 }
@@ -146,6 +206,60 @@ pub fn tv_warnings(probe: Probe, tv: TvFormats, subs_repaired: bool) -> Vec<str>
     out
 }
 
+/// The channels the E-AC-3 track made from `s` will have (D20).
+pub fn converted_channels(s: Stream) -> u64 {
+    match s.channels {
+        .Some(1) => 1,
+        .Some(2) => 2,
+        _ => 6,
+    }
+}
+
+/// Whether the track says it is a commentary.
+pub fn commentary_track(s: Stream) -> bool {
+    let t = std.text.lower(title_of(s))
+    t.contains("commentary") || t.contains("comment")
+}
+
+/// N5: the best TV-playable twin of the sound track at `i`, if it has one.
+pub fn audio_twin(audio: [Stream], i: u64, tv: TvFormats) -> Option<u64> {
+    if i >= audio.len() { return .None }
+    let s = audio[i]
+    if tv_plays(s, tv) { return .None }
+    if language_is_und(s.language) { return .None }
+    let need = converted_channels(s)
+    let mark = commentary_track(s)
+    let best: Option<u64> = .None
+    let best_eac3 = false
+    let best_ch: u64 = 0
+    for j in 0..audio.len() {
+        if j == i { continue }
+        let c = audio[j]
+        if !tv_plays(c, tv) { continue }
+        if language_is_und(c.language) || !same_language(c.language, s.language) { continue }
+        if commentary_track(c) != mark { continue }
+        let .Some(ch) = c.channels else { continue }
+        if ch < need { continue }
+        let eac3 = c.codec is .Some(code) && std.text.lower(code) == "eac3"
+        let better = match best {
+            .None => true,
+            .Some(_) => if eac3 != best_eac3 {
+                eac3
+            } else if ch != best_ch {
+                ch > best_ch
+            } else {
+                false
+            },
+        }
+        if better {
+            best = .Some(j)
+            best_eac3 = eac3
+            best_ch = ch
+        }
+    }
+    best
+}
+
 priv fn track_marked(stream: Stream) -> bool {
     let t = std.text.lower(title_of(stream))
     if t.contains("commentary") || t.contains("comment") { return true }
@@ -182,7 +296,7 @@ pub fn find_track(first: [Stream], here: [Stream], track: Option<u64>) -> Option
     if idx >= first.len() { return .None }
     let f = first[idx]
     let lang = f.language.clone()
-    if lang == "und" || lang.is_empty() { return .None }
+    if language_is_und(lang) { return .None }
     let have = false
     let best: u64 = 0
     let best_title = false
@@ -192,7 +306,7 @@ pub fn find_track(first: [Stream], here: [Stream], track: Option<u64>) -> Option
     let f_title = title_of(f)
     for j in 0..here.len() {
         let c = here[j]
-        if c.language != lang || track_marked(c) != f_mark { continue }
+        if !same_language(c.language, lang) || track_marked(c) != f_mark { continue }
         let same_title = title_of(c) == f_title
         let same_codec = opt_codec_eq(c.codec, f.codec)
         let diff = channels_diff(c.channels, f.channels)

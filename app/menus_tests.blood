@@ -103,12 +103,12 @@ test "track menus list the choices of R9.1 in order with the current tick and se
     let scene = ui.Scene.open<Msg>(4096, 820.0, 780.0)
     scene.prefer(.Instant)
 
-    // DTS sound: all four choices; Convert is the current one.
+    // DTS sound: all four choices; Keep is current since the E-AC-3 track is its twin.
     let b = mn_open_track(s, 1u64, false, 0u64)
     mn_redraw(b, mut scene)
     mn_expect_rows(scene, ["Keep", "Convert to E-AC-3 5.1", "Keep and add E-AC-3", "Remove"])
-    assert scene.rect_of(mn_row_id(1u64).child("tick_row").child("tick")).is_some()
-    assert scene.rect_of(mn_row_id(0u64).child("tick_row")).is_none()
+    assert scene.rect_of(mn_row_id(0u64).child("tick_row").child("tick")).is_some()
+    assert scene.rect_of(mn_row_id(1u64).child("tick_row")).is_none()
     for (i, what) in [(0u64, media.AudioDo.Keep), (1u64, media.AudioDo.Convert), (2u64, media.AudioDo.Both), (3u64, media.AudioDo.Remove)] {
         mn_redraw(b, mut scene)
         mn_press_row(mut b, mut scene, i)

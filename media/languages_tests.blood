@@ -1,0 +1,36 @@
+namespace media
+
+test "language codes read names and codes and list them back" {
+    let (codes, unknown) = language_codes("English, jpn")
+    assert codes.len() == 2 && codes[0] == "eng" && codes[1] == "jpn"
+    assert unknown.len() == 0
+    let (more, bad) = language_codes(" German , deu, ger, French, FRA, fre , ")
+    assert more.len() == 2 && more[0] == "ger" && more[1] == "fre"
+    assert bad.len() == 0
+    let (one, errors) = language_codes("English, Englsh, klingon, Englsh")
+    assert one.len() == 1 && one[0] == "eng"
+    assert errors.len() == 2 && errors[0] == "Englsh" && errors[1] == "klingon"
+    assert language_list(["eng", "jpn"]) == "English, Japanese"
+    assert language_list(["ger", "fre"]) == "German, French"
+    let (round, all_known) = language_codes(language_list(["eng", "jpn", "deu"]))
+    assert all_known.len() == 0 && round.len() == 3
+    assert round[0] == "eng" && round[1] == "jpn" && round[2] == "ger"
+    assert language_list(["xx"]) == "xx"
+    assert language_list([]) == ""
+}
+
+test "the same language across two and three letter codes and both forms" {
+    assert same_language("ger", "deu")
+    assert same_language("ger", "de")
+    assert same_language("fre", "fra")
+    assert same_language("en", "eng")
+    assert same_language("deu", "GER")
+    assert !same_language("eng", "jpn")
+    assert !same_language("xyz", "abc")
+    assert same_language("xyz", "XYZ")
+    assert language_in("deu", ["ger", "jpn"])
+    assert !language_in("fra", ["ger", "jpn"])
+    assert language_in("und", ["jpn"])
+    assert language_is_und("und") && language_is_und("") && language_is_und("UND")
+    assert !language_is_und("eng")
+}

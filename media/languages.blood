@@ -1,0 +1,324 @@
+// N8: language names, codes and the same language in its many spellings.
+namespace media
+
+/// The three-letter code for a language code or English name, case-insensitive.
+pub fn language_code_of(text: str) -> Option<str> {
+    let c = std.text.lower(text.trim())
+    if c.is_empty() { return .None }
+    if c == "eng" || c == "en" || c == "english" { return .Some("eng") }
+    if c == "jpn" || c == "ja" || c == "japanese" { return .Some("jpn") }
+    if c == "fre" || c == "fra" || c == "fr" || c == "french" { return .Some("fre") }
+    if c == "ger" || c == "deu" || c == "de" || c == "german" { return .Some("ger") }
+    if c == "spa" || c == "es" || c == "spanish" { return .Some("spa") }
+    if c == "ita" || c == "it" || c == "italian" { return .Some("ita") }
+    if c == "por" || c == "pt" || c == "portuguese" { return .Some("por") }
+    if c == "chi" || c == "zho" || c == "zh" || c == "chinese" { return .Some("chi") }
+    if c == "kor" || c == "ko" || c == "korean" { return .Some("kor") }
+    if c == "ara" || c == "ar" || c == "arabic" { return .Some("ara") }
+    if c == "hin" || c == "hi" || c == "hindi" { return .Some("hin") }
+    if c == "nld" || c == "dut" || c == "nl" || c == "dutch" { return .Some("nld") }
+    if c == "swe" || c == "sv" || c == "swedish" { return .Some("swe") }
+    if c == "nor" || c == "nb" || c == "nn" || c == "no" || c == "norwegian" { return .Some("nor") }
+    if c == "dan" || c == "da" || c == "danish" { return .Some("dan") }
+    if c == "fin" || c == "fi" || c == "finnish" { return .Some("fin") }
+    if c == "pol" || c == "pl" || c == "polish" { return .Some("pol") }
+    if c == "tur" || c == "tr" || c == "turkish" { return .Some("tur") }
+    if c == "ces" || c == "cze" || c == "cs" || c == "czech" { return .Some("ces") }
+    if c == "ell" || c == "gre" || c == "el" || c == "greek" { return .Some("ell") }
+    if c == "heb" || c == "he" || c == "hebrew" { return .Some("heb") }
+    if c == "tha" || c == "th" || c == "thai" { return .Some("tha") }
+    if c == "vie" || c == "vi" || c == "vietnamese" { return .Some("vie") }
+    if c == "ind" || c == "id" || c == "indonesian" { return .Some("ind") }
+    if c == "ukr" || c == "uk" || c == "ukrainian" { return .Some("ukr") }
+    if c == "rus" || c == "ru" || c == "russian" { return .Some("rus") }
+    if c == "hun" || c == "hu" || c == "hungarian" { return .Some("hun") }
+    if c == "ron" || c == "rum" || c == "ro" || c == "romanian" { return .Some("ron") }
+    if c == "bul" || c == "bg" || c == "bulgarian" { return .Some("bul") }
+    if c == "hrv" || c == "hr" || c == "croatian" { return .Some("hrv") }
+    if c == "srp" || c == "sr" || c == "serbian" { return .Some("srp") }
+    if c == "slk" || c == "slo" || c == "sk" || c == "slovak" { return .Some("slk") }
+    if c == "slv" || c == "sl" || c == "slovenian" { return .Some("slv") }
+    if c == "lit" || c == "lt" || c == "lithuanian" { return .Some("lit") }
+    if c == "lav" || c == "lv" || c == "latvian" { return .Some("lav") }
+    if c == "est" || c == "et" || c == "estonian" { return .Some("est") }
+    if c == "cat" || c == "ca" || c == "catalan" { return .Some("cat") }
+    if c == "eus" || c == "baq" || c == "eu" || c == "basque" { return .Some("eus") }
+    if c == "glg" || c == "gl" || c == "galician" { return .Some("glg") }
+    if c == "fas" || c == "per" || c == "fa" || c == "persian" { return .Some("fas") }
+    if c == "urd" || c == "ur" || c == "urdu" { return .Some("urd") }
+    if c == "ben" || c == "bn" || c == "bengali" { return .Some("ben") }
+    if c == "tam" || c == "ta" || c == "tamil" { return .Some("tam") }
+    if c == "tel" || c == "te" || c == "telugu" { return .Some("tel") }
+    if c == "mar" || c == "mr" || c == "marathi" { return .Some("mar") }
+    if c == "guj" || c == "gu" || c == "gujarati" { return .Some("guj") }
+    if c == "kan" || c == "kn" || c == "kannada" { return .Some("kan") }
+    if c == "mal" || c == "ml" || c == "malayalam" { return .Some("mal") }
+    if c == "pan" || c == "pun" || c == "pa" || c == "punjabi" { return .Some("pan") }
+    if c == "mya" || c == "bur" || c == "my" || c == "burmese" { return .Some("mya") }
+    if c == "khm" || c == "km" || c == "khmer" { return .Some("khm") }
+    if c == "lao" || c == "lo" { return .Some("lao") }
+    if c == "mon" || c == "mn" || c == "mongolian" { return .Some("mon") }
+    if c == "tib" || c == "bod" || c == "bo" || c == "tibetan" { return .Some("tib") }
+    if c == "kaz" || c == "kk" || c == "kazakh" { return .Some("kaz") }
+    if c == "uzb" || c == "uz" || c == "uzbek" { return .Some("uzb") }
+    if c == "aze" || c == "az" || c == "azerbaijani" { return .Some("aze") }
+    if c == "hye" || c == "arm" || c == "hy" || c == "armenian" { return .Some("hye") }
+    if c == "kat" || c == "geo" || c == "ka" || c == "georgian" { return .Some("kat") }
+    if c == "sqi" || c == "alb" || c == "sq" || c == "albanian" { return .Some("sqi") }
+    if c == "mkd" || c == "mac" || c == "mk" || c == "macedonian" { return .Some("mkd") }
+    if c == "bos" || c == "bs" || c == "bosnian" { return .Some("bos") }
+    if c == "isl" || c == "ice" || c == "is" || c == "icelandic" { return .Some("isl") }
+    if c == "gle" || c == "ga" || c == "irish" { return .Some("gle") }
+    if c == "cym" || c == "wel" || c == "cy" || c == "welsh" { return .Some("cym") }
+    if c == "gla" || c == "gd" || c == "scottish gaelic" { return .Some("gla") }
+    if c == "afr" || c == "af" || c == "afrikaans" { return .Some("afr") }
+    if c == "swa" || c == "sw" || c == "swahili" { return .Some("swa") }
+    if c == "zul" || c == "zu" || c == "zulu" { return .Some("zul") }
+    if c == "xho" || c == "xh" || c == "xhosa" { return .Some("xho") }
+    if c == "yor" || c == "yo" || c == "yoruba" { return .Some("yor") }
+    if c == "ibo" || c == "ig" || c == "igbo" { return .Some("ibo") }
+    if c == "haw" || c == "hawaiian" { return .Some("haw") }
+    if c == "mri" || c == "mao" || c == "mi" || c == "maori" { return .Some("mri") }
+    if c == "tgl" || c == "tl" || c == "tagalog" { return .Some("tgl") }
+    if c == "fil" || c == "filipino" { return .Some("fil") }
+    if c == "msa" || c == "may" || c == "ms" || c == "malay" { return .Some("msa") }
+    if c == "amh" || c == "am" || c == "amharic" { return .Some("amh") }
+    if c == "som" || c == "so" || c == "somali" { return .Some("som") }
+    if c == "hat" || c == "ht" || c == "haitian" { return .Some("hat") }
+    if c == "epo" || c == "eo" || c == "esperanto" { return .Some("epo") }
+    if c == "lat" || c == "la" || c == "latin" { return .Some("lat") }
+    if c == "yid" || c == "yi" || c == "yiddish" { return .Some("yid") }
+    if c == "kur" || c == "ku" || c == "kurdish" { return .Some("kur") }
+    if c == "syr" || c == "syriac" { return .Some("syr") }
+    if c == "div" || c == "dv" || c == "divehi" { return .Some("div") }
+    if c == "dzo" || c == "dz" || c == "dzongkha" { return .Some("dzo") }
+    if c == "tgk" || c == "tg" || c == "tajik" { return .Some("tgk") }
+    if c == "tuk" || c == "tk" || c == "turkmen" { return .Some("tuk") }
+    if c == "kir" || c == "ky" || c == "kyrgyz" { return .Some("kir") }
+    if c == "sin" || c == "si" || c == "sinhala" { return .Some("sin") }
+    if c == "uig" || c == "ug" || c == "uyghur" { return .Some("uig") }
+    if c == "aym" || c == "ay" || c == "aymara" { return .Some("aym") }
+    if c == "que" || c == "qu" || c == "quechua" { return .Some("que") }
+    if c == "grn" || c == "gn" || c == "guarani" { return .Some("grn") }
+    if c == "nav" || c == "nv" || c == "navajo" { return .Some("nav") }
+    if c == "kal" || c == "kl" || c == "kalaallisut" { return .Some("kal") }
+    if c == "sme" || c == "se" || c == "northern sami" { return .Some("sme") }
+    if c == "sco" || c == "scots" { return .Some("sco") }
+    if c == "ast" || c == "asturian" { return .Some("ast") }
+    if c == "fur" || c == "friulian" { return .Some("fur") }
+    if c == "lmo" || c == "lombard" { return .Some("lmo") }
+    if c == "nap" || c == "neapolitan" { return .Some("nap") }
+    if c == "scn" || c == "sicilian" { return .Some("scn") }
+    if c == "ven" || c == "venetian" { return .Some("ven") }
+    if c == "wln" || c == "wa" || c == "walloon" { return .Some("wln") }
+    if c == "nds" || c == "low german" { return .Some("nds") }
+    if c == "gsw" || c == "swiss german" { return .Some("gsw") }
+    if c == "ltz" || c == "lb" || c == "luxembourgish" { return .Some("ltz") }
+    if c == "fao" || c == "fo" || c == "faroese" { return .Some("fao") }
+    if c == "roh" || c == "rm" || c == "romansh" { return .Some("roh") }
+    if c == "yue" || c == "cantonese" { return .Some("yue") }
+    if c == "cmn" || c == "mandarin" { return .Some("cmn") }
+    if c == "wuu" || c == "wu" { return .Some("wuu") }
+    if c == "nan" || c == "min nan" { return .Some("nan") }
+    if c == "hak" || c == "hakka" { return .Some("hak") }
+    if c == "mul" || c == "multiple" { return .Some("mul") }
+    .None
+}
+
+priv fn language_display(code: str) -> str {
+    if code == "eng" { return "English" }
+    if code == "jpn" { return "Japanese" }
+    if code == "fre" { return "French" }
+    if code == "ger" { return "German" }
+    if code == "spa" { return "Spanish" }
+    if code == "ita" { return "Italian" }
+    if code == "por" { return "Portuguese" }
+    if code == "chi" { return "Chinese" }
+    if code == "kor" { return "Korean" }
+    if code == "ara" { return "Arabic" }
+    if code == "hin" { return "Hindi" }
+    if code == "nld" { return "Dutch" }
+    if code == "swe" { return "Swedish" }
+    if code == "nor" { return "Norwegian" }
+    if code == "dan" { return "Danish" }
+    if code == "fin" { return "Finnish" }
+    if code == "pol" { return "Polish" }
+    if code == "tur" { return "Turkish" }
+    if code == "ces" { return "Czech" }
+    if code == "ell" { return "Greek" }
+    if code == "heb" { return "Hebrew" }
+    if code == "tha" { return "Thai" }
+    if code == "vie" { return "Vietnamese" }
+    if code == "ind" { return "Indonesian" }
+    if code == "ukr" { return "Ukrainian" }
+    if code == "rus" { return "Russian" }
+    if code == "hun" { return "Hungarian" }
+    if code == "ron" { return "Romanian" }
+    if code == "bul" { return "Bulgarian" }
+    if code == "hrv" { return "Croatian" }
+    if code == "srp" { return "Serbian" }
+    if code == "slk" { return "Slovak" }
+    if code == "slv" { return "Slovenian" }
+    if code == "lit" { return "Lithuanian" }
+    if code == "lav" { return "Latvian" }
+    if code == "est" { return "Estonian" }
+    if code == "cat" { return "Catalan" }
+    if code == "eus" { return "Basque" }
+    if code == "glg" { return "Galician" }
+    if code == "fas" { return "Persian" }
+    if code == "urd" { return "Urdu" }
+    if code == "ben" { return "Bengali" }
+    if code == "tam" { return "Tamil" }
+    if code == "tel" { return "Telugu" }
+    if code == "mar" { return "Marathi" }
+    if code == "guj" { return "Gujarati" }
+    if code == "kan" { return "Kannada" }
+    if code == "mal" { return "Malayalam" }
+    if code == "pan" { return "Punjabi" }
+    if code == "mya" { return "Burmese" }
+    if code == "khm" { return "Khmer" }
+    if code == "lao" { return "Lao" }
+    if code == "mon" { return "Mongolian" }
+    if code == "tib" { return "Tibetan" }
+    if code == "kaz" { return "Kazakh" }
+    if code == "uzb" { return "Uzbek" }
+    if code == "aze" { return "Azerbaijani" }
+    if code == "hye" { return "Armenian" }
+    if code == "kat" { return "Georgian" }
+    if code == "sqi" { return "Albanian" }
+    if code == "mkd" { return "Macedonian" }
+    if code == "bos" { return "Bosnian" }
+    if code == "isl" { return "Icelandic" }
+    if code == "gle" { return "Irish" }
+    if code == "cym" { return "Welsh" }
+    if code == "gla" { return "Scottish Gaelic" }
+    if code == "afr" { return "Afrikaans" }
+    if code == "swa" { return "Swahili" }
+    if code == "zul" { return "Zulu" }
+    if code == "xho" { return "Xhosa" }
+    if code == "yor" { return "Yoruba" }
+    if code == "ibo" { return "Igbo" }
+    if code == "haw" { return "Hawaiian" }
+    if code == "mri" { return "Maori" }
+    if code == "tgl" { return "Tagalog" }
+    if code == "fil" { return "Filipino" }
+    if code == "msa" { return "Malay" }
+    if code == "amh" { return "Amharic" }
+    if code == "som" { return "Somali" }
+    if code == "hat" { return "Haitian" }
+    if code == "epo" { return "Esperanto" }
+    if code == "lat" { return "Latin" }
+    if code == "yid" { return "Yiddish" }
+    if code == "kur" { return "Kurdish" }
+    if code == "syr" { return "Syriac" }
+    if code == "div" { return "Divehi" }
+    if code == "dzo" { return "Dzongkha" }
+    if code == "tgk" { return "Tajik" }
+    if code == "tuk" { return "Turkmen" }
+    if code == "kir" { return "Kyrgyz" }
+    if code == "sin" { return "Sinhala" }
+    if code == "uig" { return "Uyghur" }
+    if code == "aym" { return "Aymara" }
+    if code == "que" { return "Quechua" }
+    if code == "grn" { return "Guarani" }
+    if code == "nav" { return "Navajo" }
+    if code == "kal" { return "Kalaallisut" }
+    if code == "sme" { return "Northern Sami" }
+    if code == "sco" { return "Scots" }
+    if code == "ast" { return "Asturian" }
+    if code == "fur" { return "Friulian" }
+    if code == "lmo" { return "Lombard" }
+    if code == "nap" { return "Neapolitan" }
+    if code == "scn" { return "Sicilian" }
+    if code == "ven" { return "Venetian" }
+    if code == "wln" { return "Walloon" }
+    if code == "nds" { return "Low German" }
+    if code == "gsw" { return "Swiss German" }
+    if code == "ltz" { return "Luxembourgish" }
+    if code == "fao" { return "Faroese" }
+    if code == "roh" { return "Romansh" }
+    if code == "yue" { return "Cantonese" }
+    if code == "cmn" { return "Mandarin" }
+    if code == "wuu" { return "Wu" }
+    if code == "nan" { return "Min Nan" }
+    if code == "hak" { return "Hakka" }
+    if code == "mul" { return "Multiple" }
+    code.clone()
+}
+
+/// The English name of a language code or name.
+pub fn language_name(code: str) -> Option<str> {
+    let c = std.text.lower(code.trim())
+    if c.is_empty() || c == "und" { return .None }
+    match language_code_of(c) {
+        .Some(canon) => .Some(language_display(canon)),
+        .None => .None,
+    }
+}
+
+pub fn language_is_und(code: str) -> bool {
+    let c = std.text.lower(code.trim())
+    c.is_empty() || c == "und"
+}
+
+/// Whether two language codes or names mean the same language, also across `ger`/`deu`.
+pub fn same_language(a: str, b: str) -> bool {
+    let low_a = std.text.lower(a.trim())
+    let low_b = std.text.lower(b.trim())
+    if low_a == low_b { return true }
+    if low_a.is_empty() || low_b.is_empty() { return false }
+    match (language_code_of(low_a), language_code_of(low_b)) {
+        (.Some(x), .Some(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// Whether `code` is one of the listed languages; `und` always counts as kept.
+pub fn language_in(code: str, codes: [str]) -> bool {
+    if language_is_und(code) { return true }
+    for listed in codes {
+        if same_language(code, listed) { return true }
+    }
+    false
+}
+
+priv fn str_list_has_ci(list: [str], word: str) -> bool {
+    let low = std.text.lower(word)
+    for item in list {
+        if std.text.lower(item) == low { return true }
+    }
+    false
+}
+
+/// Known language codes and unknown words from a comma separated list like "English, jpn".
+pub fn language_codes(text: str) -> (Vec<str>, Vec<str>) {
+    let codes = Vec.new<str>()
+    let unknown = Vec.new<str>()
+    for part in text.split(",") {
+        let word = part.trim()
+        if word.is_empty() { continue }
+        match language_code_of(word) {
+            .Some(code) => if !codes.contains(code) { codes.push(code) },
+            .None => if !str_list_has_ci(unknown, word) { unknown.push(word.clone()) },
+        }
+    }
+    (codes, unknown)
+}
+
+/// The comma separated names of language codes, the other way of `language_codes`.
+pub fn language_list(codes: [str]) -> str {
+    let out = ""
+    for code in codes {
+        let word = match language_name(code) {
+            .Some(name) => name,
+            .None => {
+                let t = code.trim()
+                if t.is_empty() { continue }
+                t.clone()
+            },
+        }
+        if !out.is_empty() { out.push(", ") }
+        out.push(word)
+    }
+    out
+}

@@ -81,11 +81,12 @@ test "film tv_plan converts what the TV cannot play and keeps the rest" {
     let tv = ft_tv(["aac", "ac3"], ["subrip", "hdmv_pgs_subtitle", "dvd_subtitle"])
     let plan = tv_plan(p, tv)
     assert plan.audio.len() == 4
-    assert plan.audio[0] == .Convert
+    // N5: DTS has a twin, so it stays; the E-AC-3 track wins over AC-3 and takes the star.
+    assert plan.audio[0] == .Keep
     assert plan.audio[1] == .Keep
     assert plan.audio[2] == .Convert
     assert plan.audio[3] == .Keep
-    assert plan.first_audio == .Some(0)
+    assert plan.first_audio == .Some(3)
     assert plan.subs.len() == 3
     assert plan.subs[0] == .ToSrt
     assert plan.subs[1] == .Keep
@@ -116,12 +117,13 @@ test "film tv_plan starts every film as ForTv with both sound and subtitles" {
     let p = ft_probe(streams, .Some("2000"), .Some("12.0"))
     let tv = ft_tv(["aac", "ac3"], ["subrip", "hdmv_pgs_subtitle", "dvd_subtitle"])
     let plan = tv_plan(p, tv)
-    assert plan.audio[0] == .Convert
+    // N5: the TrueHD track uses the AC-3 track as its twin and the star moves there.
+    assert plan.audio[0] == .Keep
     assert plan.audio[1] == .Convert
     assert plan.audio[2] == .Keep
     assert plan.subs[0] == .ToSrt
     assert plan.subs[1] == .Keep
-    assert plan.first_audio == .Some(0)
+    assert plan.first_audio == .Some(2)
     assert plan.first_sub == .Some(1)
     assert plan.picture
 }
@@ -811,11 +813,11 @@ test "film words cover R5 badge line title and body" {
     let outs = film_outs(r#"C:\V\S.mkv"#, p, plan, tv, saving, { _ => false })
     let check = film_check(r#"C:\V\S.mkv"#, p, plan, tv, outs, { _ => false }, { _ => false })
     let w = film_words(p, plan, tv, check, false)
-    std.test.assert_eq_str("badge one codec", w.badge, "DTS-HD")
-    // Title names the sound track the TV cannot play.
+    // N5: the DTS-HD track stays, the star moves to its AC-3 twin, and only that changes.
+    std.test.assert_eq_str("badge one codec", w.badge, "Plays")
     std.test.assert_eq_str("title single sound", w.title, "Your TV can't play the DTS-HD sound")
-    assert w.line == "Sound becomes E-AC-3 5.1"
-    assert w.body == "It becomes E-AC-3 5.1. The picture and everything else are copied without loss."
+    assert w.line == "Starts with the AC-3 sound instead"
+    assert w.body == "The film starts with the English AC-3 5.1 track, which your TV plays. The DTS-HD track stays."
 
     // Two replaced codecs, then three shows +1.
     let s2 = Vec.new<Stream>()
@@ -846,7 +848,7 @@ test "film words cover R5 badge line title and body" {
     let s4 = Vec.new<Stream>()
     s4.push(ft_audio(0, "dts", 6, "eng", ""))
     s4.push(ft_audio(1, "truehd", 8, "eng", "TrueHD Atmos"))
-    s4.push(ft_audio(2, "ac3", 6, "eng", ""))
+    s4.push(ft_audio(2, "ac3", 6, "fra", ""))
     let p4 = ft_probe(s4, .None, .Some("60.0"))
     // tv default plays dts? default TvFormats audio ["aac","ac3"], both dts and truehd bad.
     let tv4 = TvFormats {}

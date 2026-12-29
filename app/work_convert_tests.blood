@@ -846,7 +846,8 @@ test "convert two films with one name get numbers together, case-insensitively" 
     let out1 = o1.outs.film ?? ""
     wc_add_ok_output(mut st, out1, media.expected_film(probe, o1.plan, 0.0))
     wc_add_probe(mut st, o2.path.clone(), wc_probe_json(wc_fixture("mixed_basic")?))
-    wc_add_ok_output(mut st, r#"C:\Out\Film.tv (2).mkv"#, media.expected_film(probe, o2.plan, 0.0))
+    // N5: with twins the TV plan converts nothing here, so this explicit plan is an Edit.
+    wc_add_ok_output(mut st, r#"C:\Out\Film.edit (2).mkv"#, media.expected_film(probe, o2.plan, 0.0))
     st.outcomes.push(wc_ok())
     st.outcomes.push(wc_ok())
     let r = wc_drive(wc_two_orders(o1, o2), saving, st)
@@ -856,9 +857,9 @@ test "convert two films with one name get numbers together, case-insensitively" 
     assert wc_has_film(r.events.view_of(), 46u64, .Done, "")
     let written = wc_writes_to(r.events.view_of(), 46u64)
     let .Some(w) = written else { assert false; return }
-    assert w.film == .Some(r#"C:\Out\Film.tv (2).mkv"#)
+    assert w.film == .Some(r#"C:\Out\Film.edit (2).mkv"#)
     assert r.commands.len() == 2u64
-    assert r.commands[1][r.commands[1].len() - 1] == r#"C:\Out\Film.tv (2).mkv"#
+    assert r.commands[1][r.commands[1].len() - 1] == r#"C:\Out\Film.edit (2).mkv"#
 
     // Without numbering the second film is refused and its existing image is left alone.
     let plain_saving = media.Saving { folder: r#"C:\Out"#, numbered: false }
