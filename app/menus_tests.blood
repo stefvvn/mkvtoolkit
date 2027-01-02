@@ -550,7 +550,7 @@ struct MnRunBoard {
 
 priv fn mn_run_turn(mut r: ui.app.Runner<u64, Msg>, mut b: MnRunBoard) -> bool needs { ui.WindowHost } {
     r.next(mut b, { _b, mut sh => sh.window_with(0u64, "Menu", ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.app.Size { w: 700.0, h: 650.0 }, visible: true }
+        kind: .Standard { initial_size: ui.Size { w: 700.0, h: 650.0 }, visible: true }
         capacity: 4096u64
     }) }, { _, b, mut v => {
         v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v => menu_layer(b.s, mut v) }

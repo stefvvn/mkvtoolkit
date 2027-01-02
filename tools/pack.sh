@@ -73,7 +73,7 @@ if [[ -e "$work" ]]; then
 fi
 mkdir -p "$work/app" "$work/packed"
 
-build app "$work/app/mkvtoolkit.exe" "MKV Toolkit"
+build program "$work/app/mkvtoolkit.exe" "MKV Toolkit"
 
 # Shipped along, because the program does not start on a PC without the Visual C++ runtime.
 runtime=$(find_runtime)

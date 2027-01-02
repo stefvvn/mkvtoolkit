@@ -81,8 +81,8 @@ priv fn config_path_for(program_path: str) -> str {
 
 /// The one window: its opening size, the smallest it may shrink to, and whether it starts shown.
 priv fn window_spec(shown: bool) -> ui.app.WindowSpec {
-    let opening = ui.app.Size { w: 820.0, h: 780.0 }
-    let smallest = ui.app.Size { w: 700.0, h: 650.0 }
+    let opening = ui.Size { w: 820.0, h: 780.0 }
+    let smallest = ui.Size { w: 700.0, h: 650.0 }
     ui.app.WindowSpec {
         kind: .Standard {
             initial_size: opening,
@@ -369,13 +369,6 @@ fn App.look(mut a: App, d: Desks) needs { win.Os, win.NotifyProc, std.Unsafe, st
         let pressed = win.take_back(a.window)
         a.pointer_back(pressed)
         if pressed { a.carry_out(d) }
-        if win.take_right(a.window) is .Some(at) {
-            // Handed on as the toolkit's own press, so that what lies there answers it.
-            let right = 1u64 << ui.engine.BUTTON_SHIFT.to_u64()
-            let (x, y) = ((at.0 * 16.0).to_i64(), (at.1 * 16.0).to_i64())
-            let _ = ui.WindowHost.post_event(a.host, ui.engine.EV_DOWN.to_u64(), right, x, y)
-            let _ = ui.WindowHost.post_event(a.host, ui.engine.EV_UP.to_u64(), right, x, y)
-        }
     }
     for e in d.take() {
         a.hear(.From { event: e.clone() })
@@ -415,7 +408,7 @@ priv fn App.note_place(mut a: App) needs { win.Os, win.MonitorProc, std.Unsafe, 
     }
 }
 
-/// What the toolkit does not do for its window: dropped files, the wheel, the one bar, the icon and the
+/// What the toolkit does not do for its window: dropped files, the back button, the one bar, the icon and the
 /// title's colour.
 priv fn App.take_window(mut a: App) needs { win.Os, win.MonitorProc, win.WindowProc, std.Unsafe, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     if a.window != 0u64 { return }
@@ -693,23 +686,20 @@ priv fn window_main() needs { win.Os, win.MonitorProc, win.WindowProc, win.Notif
     d.close()
 }
 
-pub fn main() -> u8 {
-    provide { std.Unsafe } {
-        provide { win.Api, win.Call, win.MonitorProc, win.WindowProc, win.NotifyProc, Tick, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
-            let args = std.os.args()
-            if !args.is_empty() && is_veloapp_flag(args[0]) {
-                if args[0] == "--veloapp-uninstall" { remove_installed_settings() }
-                return 0
-            }
-            if args.is_empty() {
-                win.leave_console()
-                window_main()
-                return 0
-            }
-            let console = win.start_console()
-            defer win.end_console(console)
-            let program = std.sys.Process.self_path() ?? ""
-            cli_main(args.view_of(), program_config_path(program))
-        }
+/// The whole program: the window without arguments, else the command line.
+pub fn run_program() -> u8 needs { win.Os, win.MonitorProc, win.WindowProc, win.NotifyProc, Tick, std.Unsafe, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } {
+    let args = std.os.args()
+    if !args.is_empty() && is_veloapp_flag(args[0]) {
+        if args[0] == "--veloapp-uninstall" { remove_installed_settings() }
+        return 0
     }
+    if args.is_empty() {
+        win.leave_console()
+        window_main()
+        return 0
+    }
+    let console = win.start_console()
+    defer win.end_console(console)
+    let program = std.sys.Process.self_path() ?? ""
+    cli_main(args.view_of(), program_config_path(program))
 }

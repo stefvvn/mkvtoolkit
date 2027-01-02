@@ -1,1 +1,1 @@
-Workspace { members: ["media", "win", "app", "gallery"] }
+Workspace { members: ["media", "win", "app", "program", "gallery"], toolchain: "0.0.30" }

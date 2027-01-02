@@ -160,7 +160,7 @@ priv fn cp_settings_scrolled_shot(
     r.set_idle_wait_ms(10u64)
     let ok = for n in 0..8u32 {
         let on = r.next(mut shot, { _ws, mut sh => sh.window_with(ui.app.MAIN, "MKV Toolkit", ui.app.WindowSpec {
-            kind: .Standard { initial_size: ui.app.Size { w, h }, visible: true }
+            kind: .Standard { initial_size: ui.Size { w, h }, visible: true }
             capacity: 4096u64
         }) }, { _, ws, mut v => app.draw(ws.s, mut v) }, { mut _ws, move _m, mut _c => {} })
         if !on { break false }

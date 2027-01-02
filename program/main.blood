@@ -1,0 +1,9 @@
+namespace program
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { win.Api, win.Call, win.MonitorProc, win.WindowProc, win.NotifyProc, app.Tick, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+            app.run_program()
+        }
+    }
+}

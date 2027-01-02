@@ -592,7 +592,7 @@ priv fn gallery_shot(screen: u64, scale: ui.BackingScale, path: str) -> bool nee
     let ok = true
     while n < 8u32 {
         let on = r.next(mut s, { s, mut sh => sh.window_with(ui.app.MAIN, "MKV Toolkit Gallery", ui.app.WindowSpec {
-            kind: .Standard { initial_size: ui.app.Size { w: gallery_w(s.screen), h: gallery_h(s.screen) }, visible: true }
+            kind: .Standard { initial_size: ui.Size { w: gallery_w(s.screen), h: gallery_h(s.screen) }, visible: true }
             capacity: 4096u64
         }) }, { _, s, mut v => gallery_draw(s, mut v) }, { mut s, move m, mut _c => gallery_hear(mut s, move m) })
         if !on { ok = false; break }

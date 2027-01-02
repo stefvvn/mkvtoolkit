@@ -35,7 +35,7 @@ priv fn foc_hear(mut b: FocBoard, m: FocMsg) {
 
 priv fn foc_turn(mut r: ui.app.Runner<u64, FocMsg>, mut b: FocBoard) -> bool needs { ui.WindowHost } {
     let on = r.next(mut b, { _b, mut sh => sh.window_with(1u64, "Focus", ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.app.Size { w: 400.0, h: 300.0 }, visible: true }
+        kind: .Standard { initial_size: ui.Size { w: 400.0, h: 300.0 }, visible: true }
         capacity: 4096u64
     }) }, { _, b, mut v => foc_draw(b, mut v) }, { mut b, move m, mut _c => foc_hear(mut b, m) })
     if !on { return false }

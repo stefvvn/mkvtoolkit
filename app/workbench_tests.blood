@@ -567,7 +567,7 @@ test "workbench right click on a row opens the film menu at the pointer" {
         let ok = true
         while n < 4u32 {
             let on = r.next(mut board, { _b, mut sh => sh.window_with(1u64, "Workbench", ui.app.WindowSpec {
-                kind: .Standard { initial_size: ui.app.Size { w: 820.0, h: 780.0 }, visible: true }
+                kind: .Standard { initial_size: ui.Size { w: 820.0, h: 780.0 }, visible: true }
                 capacity: 4096u64
             }) }, { _, b, mut v => app.draw(b.s, mut v) }, { mut b, move m, mut _c => { b.said.push(m) } })
             if !on { ok = false; break }
@@ -583,7 +583,7 @@ test "workbench right click on a row opens the film menu at the pointer" {
         let _ = ui.WindowHost.post_event(host, ui.engine.EV_DOWN.to_u64(), right, (px * 16.0).to_i64(), (py * 16.0).to_i64())
         let _ = ui.WindowHost.post_event(host, ui.engine.EV_UP.to_u64(), right, (px * 16.0).to_i64(), (py * 16.0).to_i64())
         let _ = r.next(mut board, { _b, mut sh => sh.window_with(1u64, "Workbench", ui.app.WindowSpec {
-            kind: .Standard { initial_size: ui.app.Size { w: 820.0, h: 780.0 }, visible: true }
+            kind: .Standard { initial_size: ui.Size { w: 820.0, h: 780.0 }, visible: true }
             capacity: 4096u64
         }) }, { _, b, mut v => app.draw(b.s, mut v) }, { mut b, move m, mut _c => { b.said.push(m) } })
         r.close()

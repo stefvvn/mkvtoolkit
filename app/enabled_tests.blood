@@ -26,7 +26,7 @@ priv fn en_state() -> State {
 }
 
 priv fn en_type(text: str, old_len: u64) -> ui.FieldChange {
-    ui.FieldChange { operation: .Type, selection: ui.FieldSelection { anchor: 0, caret: old_len }, text: text.clone() }
+    ui.FieldChange { operation: .Type, selection: ui.doc.Selection { anchor: 0, caret: old_len }, text: text.clone() }
 }
 
 priv fn en_film(id: u64, dts: bool, dur: Option<str>, sub: bool) -> Film {

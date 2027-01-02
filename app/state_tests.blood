@@ -117,7 +117,7 @@ priv fn st29_find_tell(e: [Effect], want: str) -> Option<Ask> {
 priv fn st29_type(text: str, old_len: u64) -> ui.FieldChange {
     ui.FieldChange {
         operation: .Type,
-        selection: ui.FieldSelection { anchor: 0, caret: old_len },
+        selection: ui.doc.Selection { anchor: 0, caret: old_len },
         text: text.clone(),
     }
 }
@@ -1074,7 +1074,7 @@ test "a caret that moves, and the same choice again, change nothing" {
         let s = st29_state()
         st29_two(mut s)
         let _ = state_on(mut s, .Open { id: 1u64 })
-        let caret = ui.FieldChange { operation: .Type, selection: ui.FieldSelection { anchor: 0, caret: 0 }, text: "" }
+        let caret = ui.FieldChange { operation: .Type, selection: ui.doc.Selection { anchor: 0, caret: 0 }, text: "" }
         let e = state_on(mut s, .EditStart { change: caret })
         assert !st29_tell(e.view_of(), "later")
         let same = s.films[0].plan.audio[0]

@@ -513,7 +513,7 @@ test "a right click on a card's picture or words opens the film menu at the poin
         let ok = true
         while n < 4u32 {
             let on = r.next(mut board, { _b, mut sh => sh.window_with(0u64, "Shelf", ui.app.WindowSpec {
-                kind: .Standard { initial_size: ui.app.Size { w: 672.0, h: 676.0 }, visible: true }
+                kind: .Standard { initial_size: ui.Size { w: 672.0, h: 676.0 }, visible: true }
                 capacity: 4096u64
             }) }, { _, b, mut v => { let _ = shelf(b.s, mut v, 672.0, 676.0) } },
                 { mut b, move m, mut _c => sh31_run_hear(mut b, move m) })
@@ -527,7 +527,7 @@ test "a right click on a card's picture or words opens the film menu at the poin
         let _ = ui.WindowHost.post_event(host, ui.engine.EV_DOWN.to_u64(), right, 80i64 * 16i64, 90i64 * 16i64)
         let _ = ui.WindowHost.post_event(host, ui.engine.EV_UP.to_u64(), right, 80i64 * 16i64, 90i64 * 16i64)
         let _ = r.next(mut board, { _b, mut sh => sh.window_with(0u64, "Shelf", ui.app.WindowSpec {
-            kind: .Standard { initial_size: ui.app.Size { w: 672.0, h: 676.0 }, visible: true }
+            kind: .Standard { initial_size: ui.Size { w: 672.0, h: 676.0 }, visible: true }
             capacity: 4096u64
         }) }, { _, b, mut v => { let _ = shelf(b.s, mut v, 672.0, 676.0) } },
             { mut b, move m, mut _c => sh31_run_hear(mut b, move m) })
@@ -537,7 +537,7 @@ test "a right click on a card's picture or words opens the film menu at the poin
         let _ = ui.WindowHost.post_event(host, ui.engine.EV_DOWN.to_u64(), right, 60i64 * 16i64, 166i64 * 16i64)
         let _ = ui.WindowHost.post_event(host, ui.engine.EV_UP.to_u64(), right, 60i64 * 16i64, 166i64 * 16i64)
         let _ = r.next(mut board, { _b, mut sh => sh.window_with(0u64, "Shelf", ui.app.WindowSpec {
-            kind: .Standard { initial_size: ui.app.Size { w: 672.0, h: 676.0 }, visible: true }
+            kind: .Standard { initial_size: ui.Size { w: 672.0, h: 676.0 }, visible: true }
             capacity: 4096u64
         }) }, { _, b, mut v => { let _ = shelf(b.s, mut v, 672.0, 676.0) } },
             { mut b, move m, mut _c => sh31_run_hear(mut b, move m) })
@@ -892,7 +892,7 @@ test "a search typed far down the list shows its films, and only a pressed headi
     b.s.list_scroll = far
     let _ = provide { std.sys.Host } { State.on(mut b.s, .OpenSearch) }
     let change = ui.FieldChange {
-        operation: .Type, selection: ui.FieldSelection { anchor: 0, caret: 0 }, text: "zanz",
+        operation: .Type, selection: ui.doc.Selection { anchor: 0, caret: 0 }, text: "zanz",
     }
     let _ = provide { std.sys.Host } { State.on(mut b.s, .EditSearch { change }) }
     assert search_typed(b.s) && seen_order(b.s).len() == 1u64

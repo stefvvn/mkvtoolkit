@@ -210,7 +210,7 @@ Apart from D18, never delete a user's file.
 
 | What | Where |
 | --- | --- |
-| Blood 0.0.21 | `blood` on PATH; guides: `blood guide list`; signatures: `%LOCALAPPDATA%\blood\v0.0.21\share\blood\skill\{SKILL.md,std.sig,pkg.sig,references\}` |
+| Blood 0.0.30 | pinned in `workspace.blood`; guides: `blood guide list`; signatures: `%LOCALAPPDATA%\blood\toolchains\v0.0.30\share\blood\skill\{SKILL.md,std.sig,pkg.sig,references\}` |
 | Python 3.14 with tkinter | `C:\Users\Stefan\AppData\Local\Python\pythoncore-3.14-64\python.exe`. Plain `python` in Git Bash is the Store stub |
 | ffmpeg (2024-02-22), ffprobe 6.1.1 | `E:\DoVi Scripts\tools\` |
 | GPU | RTX 3090; `hevc_nvenc`, `overlay_cuda`, `subtitles` present |
@@ -232,8 +232,8 @@ Apart from D18, never delete a user's file.
    (Windows 11 24H2 and later). From a shell it has the shell's console; started by a program without a console it has
    none, and none flashes: `spec/probes/console`. On older Windows, call `FreeConsole` when the program is the only one in
    its console (`GetConsoleProcessList` = 1) and has no arguments.
-7. The toolkit has no file drop and moves 24 pt per wheel notch. A window procedure in front of the toolkit's
-   (`win/window.blood`) handles both, `WM_DROPFILES` and the wheel.
+7. The toolkit has no file drop on Windows. A window procedure in front of the toolkit's (`win/window.blood`) handles
+   `WM_DROPFILES`. The wheel moves as far as Windows is set to, 100 pt per notch at first.
 8. A window holds 256 nodes unless `WindowSpec.capacity` says more. Set 4096.
 9. Package names may not be Windows device names (`con`, `aux`, …).
 10. While the window is moved, resized or its menu is open, Windows runs a loop of its own, and the toolkit draws nothing

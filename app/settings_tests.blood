@@ -18,7 +18,7 @@ priv fn st_exists(path: str) -> bool needs { std.sys.Fs } {
 priv fn st_type(text: str) -> ui.FieldChange {
     ui.FieldChange {
         operation: ui.FieldOperation.Type,
-        selection: ui.FieldSelection { anchor: 0, caret: 0 },
+        selection: ui.doc.Selection { anchor: 0, caret: 0 },
         text: text.clone(),
     }
 }
@@ -249,7 +249,7 @@ test "layout, folder and numbering are remembered and saved with the settings" {
 priv fn st_replace(text: str, old_len: u64) -> ui.FieldChange {
     ui.FieldChange {
         operation: ui.FieldOperation.Type,
-        selection: ui.FieldSelection { anchor: 0, caret: old_len },
+        selection: ui.doc.Selection { anchor: 0, caret: old_len },
         text: text.clone(),
     }
 }

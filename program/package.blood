@@ -1,0 +1,12 @@
+/// The program itself: only its entry point. It is a package of its own because the gallery uses `app`,
+/// and a package that others use may not open `std.Unsafe` in a `main`.
+Package {
+    name: "program"
+    entry: "program.main"
+    deps: [
+        Dep { name: "app", allow_ffi: true }
+        Dep { name: "win", allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+    ffi: Ffi {}
+}

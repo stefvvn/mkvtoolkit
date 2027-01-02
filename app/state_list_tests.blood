@@ -20,7 +20,7 @@ priv fn ul_push(mut s: State, id: u64, name: str, group: Group) {
 priv fn ul_type(text: str, old_len: u64) -> ui.FieldChange {
     ui.FieldChange {
         operation: .Type,
-        selection: ui.FieldSelection { anchor: 0, caret: old_len },
+        selection: ui.doc.Selection { anchor: 0, caret: old_len },
         text: text.clone(),
     }
 }

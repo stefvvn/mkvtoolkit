@@ -67,6 +67,7 @@ app/     window, state, worker, command line
   (tests: *_tests.blood, work_convert_tests, work_new_tests, work_real_tests,
    run_through_tests, state_*_tests, controls_tests, film_parts_tests,
    end_tests, run_log_tests, probe_cache_tests)
+program/ the program's entry point (`program.main`), which only calls `app.run_program`
 gallery/ gallery entry for tools/shots.py: main, shelf_pages, film_pages,
          workbench_pages, chrome_pages, common, preview_png, pages_tests, package
 tools/   check.sh, golden.py, samples.py, shots.py, fill.py, icon.py, finish.py, pack.sh, release.py, release_tests.py, finish_tests.py
@@ -84,7 +85,7 @@ Naming in `app`: `f` is always a place in `s.films` (`0..s.films.len()`), `id` i
 - Read the specs, your task, and the reference lines it names before writing. The original wins unless a spec explicitly departs.
 - Change only files your task owns. A wrong behaviour elsewhere, or a contract that does not fit, goes in the report; do not silently change a contract type.
 - Test first where golden data exists; break the code once to see a new test notice.
-- Before handing back run `blood check --all-errors`, `blood lint`, `blood test` (one `blood` command at a time in a checkout), and `blood build app.main -o out/mkvtoolkit.exe` when you touch an entry point. `tools/check.sh` runs check, lint, tests, release build, finish and `--help`.
+- Before handing back run `blood check --all-errors`, `blood lint`, `blood test` (one `blood` command at a time in a checkout), and `blood build program.main -o out/mkvtoolkit.exe` when you touch an entry point. `tools/check.sh` runs check, lint, tests, release build, finish and `--help`.
 - Keep commands short (about a minute). At most two ffmpeg runs and one GPU encode at a time; do not skip slow tests.
 - Do not open a window, move the pointer, take focus or change the clipboard. Use headless tests and `tools/shots.py` for pictures.
 - Test files go under `E:\mkvtoolkit-test\` in a folder of your own, 1 GB at most in all, deleted afterwards (`C:` is nearly full).
@@ -97,7 +98,7 @@ Naming in `app`: `f` is always a place in `s.films` (`0..s.films.len()`), `id` i
 
 - Python: `C:\Users\Stefan\AppData\Local\Python\pythoncore-3.14-64\python.exe`. Plain `python` in Git Bash is the Microsoft Store stub and fails. `bash` is `C:\Program Files\Git\bin\bash.exe`.
 - ffmpeg / ffprobe: `E:\DoVi Scripts\tools\ffmpeg.exe` and `...\ffprobe.exe` (quote the space). Never write there. `mkvmerge` in `E:\DoVi Scripts\tools\mkvtoolnix\mkvmerge.exe` is only used by `tools/samples.py` for the HDR10 mastering sample.
-- Blood 0.0.21: `blood guide language|std|testing|packages|effects|traps`, `blood check --all-errors`, `blood lint`, `blood test`, `blood build`.
+- Blood 0.0.30, pinned by `toolchain` in `workspace.blood` and installed in `%LOCALAPPDATA%\Blood\toolchains\v0.0.30`; the `blood` on PATH is older and switches to it by itself. After a new pin run `blood pkg update`. `blood rewrite` does not run on Windows. `blood guide language|std|testing|packages|effects|traps`, `blood check --all-errors`, `blood lint`, `blood test`, `blood build`.
 - One test: `blood test 'film names follow R2 and File extensions' --engine native` (use the test name from a `test "..."` line; a `media.` prefix also works).
 - Pictures: `& '...\python.exe' tools/shots.py --out E:/mkvtoolkit-test/<your-folder>` builds `gallery.main`, draws all 176 headless PNGs at 700x650, 820x780, 1600x900 and 1x/2x, and checks their sizes. The folder is created or reused.
 - Samples: `& '...\python.exe' tools/samples.py <folder>` makes nine 3-second MKVs and checks them with ffprobe; it exits non-zero on any difference. `05 HDR10 Mastering L'Écran.mkv` needs `mkvmerge`; sample 09 needs a Windows TTF and attaches it as a font.
@@ -132,6 +133,9 @@ Cases are JSON objects with a unique `name`; `result` is the original's output (
 - `$` in a string interpolates an identifier: write `$$` for a literal `$` (`"$$HOME"`).
 - Values move: a read parameter cannot move a field out (`move` the parameter or `.clone()`), a loop variable is borrowed (`cut.clone()`), and a cloned field must be cloned before its first move. `copy` types (`@derive(Copy)`) are exempt.
 - `blood check` compiles `*_tests.blood` too, so an error in a generated test string shows up in `check` as well as `test`.
+- A package that others depend on may not open `std.Unsafe` in its `main`: that is why `program` is apart from `app`.
+- The toolkit answers wheel, right button and pointer-leave messages itself since 0.0.30. `win/window.blood` and `win/top.blood` stand in front of it, so after an update read what its `shell_win.c` now does with every message they touch; no test sees a click or a notch handled twice.
+- `Scroll` and `List` keep `border_w` free at each side: text wrapped by hand for one must be narrower by twice that.
 - Test names become identifiers in the namespace: a test named `"a"` collided with `fn a` (`duplicate_definition`). Use descriptive test names.
 - Sibling test files in the same package/namespace share `pub const`s; a const file with no test is accepted by `check`/`test`.
 - `blood lint` prints advice for fetched packages; `tools/check.sh` filters it to findings on our `media`/`app`/`win`/`gallery` packages and prints a count of the rest, while still failing if `blood lint` fails. Fix warnings (`unused_local`, etc.) in our files; advice is okay.

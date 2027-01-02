@@ -337,13 +337,13 @@ nothing else.
 
 ## Building from source
 
-Requirements: Blood 0.0.21, Clang 16 or newer with the Windows SDK, and Python 3.
+Requirements: Blood 0.0.30 (pinned in `workspace.blood`), Clang 16 or newer with the Windows SDK, and Python 3.
 
 ```sh
 blood check --all-errors
 blood lint
 blood test
-blood build app.main -o out/mkvtoolkit.exe --release
+blood build program.main -o out/mkvtoolkit.exe --release
 python tools/icon.py
 python tools/finish.py out/mkvtoolkit.exe "MKV Toolkit" "0.3.1"
 ```

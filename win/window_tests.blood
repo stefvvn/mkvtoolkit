@@ -3,10 +3,13 @@ namespace win
 priv const TEST_PING: u32 = 0x8000
 priv const TEST_PING_RETURN: u64 = 0x1234_5678
 priv const TEST_WHEEL_RETURN: u64 = 0x4321
+priv const TEST_HEARD_RETURN: u64 = 0x5432
 
 priv const TEST_PING_W: [u16; 13] = [77, 107, 118, 84, 101, 115, 116, 80, 105, 110, 103, 87, 0]
 priv const TEST_PING_L: [u16; 13] = [77, 107, 118, 84, 101, 115, 116, 80, 105, 110, 103, 76, 0]
 priv const TEST_WHEEL: [u16; 13] = [77, 107, 118, 84, 101, 115, 116, 87, 104, 101, 101, 108, 0]
+/// The last right button or leave message the old procedure got.
+priv const TEST_HEARD: [u16; 13] = [77, 107, 118, 84, 101, 115, 116, 72, 101, 97, 114, 100, 0]
 
 @c_fn("mkv_win_test_old_proc")
 pub fn test_old_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 {
@@ -20,6 +23,10 @@ pub fn test_old_proc(hwnd: u64, msg: u32, w: u64, l: u64) -> u64 {
         if msg == 0x20a {
             let _ = Windows.set_prop_w(hwnd, TEST_WHEEL, w)
             return TEST_WHEEL_RETURN
+        }
+        if msg == 0x204 || msg == 0x205 || msg == 0x2a3 {
+            let _ = Windows.set_prop_w(hwnd, TEST_HEARD, msg.to_u64())
+            return TEST_HEARD_RETURN
         }
         Windows.def_window_proc_w(hwnd, msg, w, l)
     } }
@@ -84,17 +91,7 @@ priv fn long_test_path() -> str {
     path
 }
 
-test "wheel turns four times with small touchpad steps and keeps direction" {
-    assert faster(120 << 16 | 4) == 480 << 16 | 4
-    assert faster((0x10000 - 120) << 16) == (0x10000 - 480) << 16
-    assert faster(15 << 16 | 7) == 60 << 16 | 7
-    assert faster((0x10000 - 15) << 16) == (0x10000 - 60) << 16
-    assert faster(1 << 16) == 4 << 16
-    assert faster(32767 << 16) == 32760 << 16
-    assert faster(0x8000 << 16) == (0x10000 - 32760) << 16
-}
-
-test "unhandled messages and the wheel reach the old procedure" {
+test "unhandled messages and the wheel reach the old procedure unchanged" {
     provide { std.Unsafe } { provide { Os, WindowProc, OldProc } {
         let hwnd = test_window()
         assert hwnd != 0
@@ -106,10 +103,10 @@ test "unhandled messages and the wheel reach the old procedure" {
 
         let r2 = Windows.send_message_w(hwnd, 0x20a, (15u64 << 16) | 4, 0)
         assert r2 == TEST_WHEEL_RETURN
-        assert Windows.get_prop_w(hwnd, TEST_WHEEL) == (60u64 << 16) | 4
+        assert Windows.get_prop_w(hwnd, TEST_WHEEL) == (15u64 << 16) | 4
         let r3 = Windows.send_message_w(hwnd, 0x20a, ((0x10000u64 - 120) << 16) | 2, 0)
         assert r3 == TEST_WHEEL_RETURN
-        assert Windows.get_prop_w(hwnd, TEST_WHEEL) == ((0x10000u64 - 480) << 16) | 2
+        assert Windows.get_prop_w(hwnd, TEST_WHEEL) == ((0x10000u64 - 120) << 16) | 2
         let _ = Windows.destroy_window(hwnd)
     } }
 }
@@ -155,27 +152,37 @@ test "two drops collect in order and take_dropped empties the collection" {
     } }
 }
 
-test "a right click is kept with its place until it is asked for" {
+test "the toolkit gets the right button itself" {
     provide { std.Unsafe } { provide { Os, WindowProc, OldProc } {
         let hwnd = test_window()
         assert hwnd != 0
         watch_window(hwnd)
-        assert take_right(hwnd) is .None
-        let scale = std.num.max(Windows.get_dpi_for_window(hwnd), 96).to_f32() / 96.0
-        let _ = Windows.send_message_w(hwnd, 0x205, 0, 60 << 16 | 90)
-        let .Some(at) = take_right(hwnd) else { assert false; return }
-        assert std.f32.abs(at.0 * scale - 90.0) < 0.01 && std.f32.abs(at.1 * scale - 60.0) < 0.01
-        assert take_right(hwnd) is .None
-        // In the very corner, where the place is nothing but zeros.
-        let _ = Windows.send_message_w(hwnd, 0x205, 0, 0)
-        assert take_right(hwnd) == .Some((0.0, 0.0))
-        // To the left of or above the primary screen the coordinates are negative.
-        let _ = Windows.send_message_w(hwnd, 0x205, 0, joined(-300, -20))
-        let .Some(off) = take_right(hwnd) else { assert false; return }
-        assert std.f32.abs(off.0 * scale + 300.0) < 0.01 && std.f32.abs(off.1 * scale + 20.0) < 0.01
-        // Pressed only: nothing yet.
-        let _ = Windows.send_message_w(hwnd, 0x204, 2, 60 << 16 | 90)
-        assert take_right(hwnd) is .None
+        for msg in [0x204u32, 0x205] {
+            assert Windows.send_message_w(hwnd, msg, 2, 60 << 16 | 90) == TEST_HEARD_RETURN
+            assert Windows.remove_prop_w(hwnd, TEST_HEARD) == msg.to_u64()
+        }
+        let _ = Windows.destroy_window(hwnd)
+    } }
+}
+
+test "a pointer that goes to the header has not left the window for the toolkit" {
+    provide { std.Unsafe } { provide { Os, WindowProc, OldProc } {
+        let hwnd = test_window()
+        assert hwnd != 0
+        watch_window(hwnd)
+        // The pointer stays where it is: the hidden window is put around it.
+        let at = [0i32, 0]
+        let _ = Windows.get_cursor_pos(mut at)
+        // SWP_NOZORDER | SWP_NOACTIVATE.
+        let _ = Windows.set_window_pos(hwnd, 0, at[0] - 50, at[1] - 10, 100, 400, 0x14)
+        assert Windows.send_message_w(hwnd, 0x2a3, 0, 0) == 0
+        assert Windows.get_prop_w(hwnd, TEST_HEARD) == 0
+        // Below the header, and beside the window.
+        for place in [[-50i32, -300], [50i32, -10]] {
+            let _ = Windows.set_window_pos(hwnd, 0, at[0] + place[0], at[1] + place[1], 100, 400, 0x14)
+            assert Windows.send_message_w(hwnd, 0x2a3, 0, 0) == TEST_HEARD_RETURN
+            assert Windows.remove_prop_w(hwnd, TEST_HEARD) == 0x2a3
+        }
         let _ = Windows.destroy_window(hwnd)
     } }
 }

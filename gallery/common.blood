@@ -121,7 +121,7 @@ pub fn gallery_event(mut s: app.State, move event: app.Event) needs { std.sys.Fs
 pub fn gallery_type(text: str, old_len: u64) -> ui.FieldChange {
     ui.FieldChange {
         operation: .Type,
-        selection: ui.FieldSelection { anchor: 0u64, caret: old_len },
+        selection: ui.doc.Selection { anchor: 0u64, caret: old_len },
         text: text.clone(),
     }
 }
@@ -284,7 +284,7 @@ priv fn page_shot(move s: app.State, kind: PageKind, w: f32, h: f32, path: str) 
     let frames = match kind { .Window | .Shelf => 4u32, .Chrome => 6u32, _ => 8u32 }
     let ok = for n in 0..frames {
         let on = r.next(mut shot, { ws, mut sh => sh.window_with(ui.app.MAIN, "MKV Toolkit", ui.app.WindowSpec {
-            kind: .Standard { initial_size: ui.app.Size { w: ws.w, h: ws.h }, visible: true }
+            kind: .Standard { initial_size: ui.Size { w: ws.w, h: ws.h }, visible: true }
             capacity: 4096u64
         }) }, { _, ws, mut v => {
             if kind == .Tracks { fpg_table_draw(ws, mut v) } else { app.draw(ws.s, mut v) }
